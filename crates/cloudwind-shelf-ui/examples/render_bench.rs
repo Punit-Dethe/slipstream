@@ -28,7 +28,12 @@ const NOW: u64 = 1_800_000_000;
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+    /// With RENDER_BENCH_HASH: a virtual clock (16 ms per frame) so every frame is deterministic
+    /// and two builds can be compared pixel for pixel.
+    static CLOCK: std::cell::Cell<Option<std::time::Duration>> = const { std::cell::Cell::new(None) };
 }
+
+static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 
 struct Headless(f32);
 
@@ -40,6 +45,10 @@ impl Platform for Headless {
         });
         WINDOW.with(|slot| *slot.borrow_mut() = Some(win.clone()));
         Ok(win)
+    }
+
+    fn duration_since_start(&self) -> std::time::Duration {
+        CLOCK.get().unwrap_or_else(|| START.get_or_init(Instant::now).elapsed())
     }
 }
 
@@ -81,12 +90,17 @@ impl TargetPixel for Bgra {
 
 struct Frames {
     buf: Vec<Bgra>,
+    /// FNV-1a over every rendered frame (RENDER_BENCH_HASH).
+    hash: Option<u64>,
 }
 
 impl Frames {
     /// Render one frame; returns (nanoseconds, dirty pixels). `fresh` = full repaint into a new
     /// buffer, like the adapter after a DIB (re)allocation.
     fn frame(&mut self, fresh: bool) -> (u128, u64) {
+        if let Some(now) = CLOCK.get() {
+            CLOCK.set(Some(now + std::time::Duration::from_millis(16)));
+        }
         slint::platform::update_timers_and_animations();
         let win = WINDOW.with(|w| w.borrow().clone()).expect("window");
         let size = win.size();
@@ -111,6 +125,13 @@ impl Frames {
             let s = dirty.bounding_box_size();
             out = (ns, u64::from(s.width) * u64::from(s.height));
         });
+        if let Some(hash) = &mut self.hash {
+            for p in &self.buf {
+                for b in [p.blue, p.green, p.red, p.alpha] {
+                    *hash = (*hash ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
+                }
+            }
+        }
         out
     }
 }
@@ -205,7 +226,11 @@ fn main() -> anyhow::Result<()> {
         size.width, size.height, runs
     );
 
-    let mut frames = Frames { buf: Vec::new() };
+    let hashing = std::env::var_os("RENDER_BENCH_HASH").is_some();
+    if hashing {
+        CLOCK.set(Some(std::time::Duration::ZERO));
+    }
+    let mut frames = Frames { buf: Vec::new(), hash: hashing.then_some(0xcbf2_9ce4_8422_2325) };
     let mut cold = Stats::default();
     let mut full = Stats::default();
     let mut open = Stats::default();
@@ -213,6 +238,7 @@ fn main() -> anyhow::Result<()> {
     let mut hover = Stats::default();
     let mut scroll = Stats::default();
     let mut idle = Stats::default();
+    let mut first_open = Stats::default();
     let along = ui.get_shelf_along();
     let w = ui.get_shelf_canvas_width();
     let h = ui.get_shelf_height();
@@ -241,6 +267,10 @@ fn main() -> anyhow::Result<()> {
         }
         ui.set_notch_reveal(0.0);
         frames.frame(false);
+        // The first frame of an open: a new buffer (the DIB is released on hide) at reveal 0.
+        frames.buf = Vec::new();
+        win.request_redraw();
+        first_open.push(frames.frame(true));
         let mut reveal = Spring { value: 0.0, velocity: 0.0, target: 1.0 };
         let mut width = Spring { value: along, velocity: 0.0, target: along };
         for _ in 0..40 {
@@ -273,7 +303,9 @@ fn main() -> anyhow::Result<()> {
             scroll.push(frames.frame(false));
             for _ in 0..3 {
                 // Let any scroll animation run.
-                std::thread::sleep(std::time::Duration::from_millis(4));
+                if !hashing {
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
                 scroll.push(frames.frame(false));
             }
         }
@@ -289,12 +321,16 @@ fn main() -> anyhow::Result<()> {
 
     cold.row("cold first", canvas);
     full.row("full repaint", canvas);
+    first_open.row("fresh reveal 0", canvas);
     open.row("open spring", canvas);
     close.row("close spring", canvas);
     hover.row("hover sweep", canvas);
     scroll.row("wheel scroll", canvas);
     idle.row("idle redraw", canvas);
     println!("total {:.2} s", total.elapsed().as_secs_f64());
+    if let Some(hash) = frames.hash {
+        println!("frame hash {hash:016x}");
+    }
     #[cfg(windows)]
     if let Some(profiler) = profiler {
         profiler.report();
@@ -308,7 +344,6 @@ fn main() -> anyhow::Result<()> {
 #[cfg(windows)]
 mod sampler {
     use std::{
-        os::windows::ffi::OsStrExt,
         collections::HashMap,
         mem, ptr,
         sync::{
@@ -324,7 +359,7 @@ mod sampler {
         System::{
             Diagnostics::Debug::{
                 GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, SymFromAddr,
-                SymInitialize, SymLoadModuleExW, SymGetLineFromAddr64, IMAGEHLP_LINE64, SymRefreshModuleList, SymSetOptions, CONTEXT, CONTEXT_CONTROL_AMD64, SYMBOL_INFO,
+                SymGetLineFromAddr64, SymInitialize, SymSetOptions, IMAGEHLP_LINE64, CONTEXT, CONTEXT_CONTROL_AMD64, SYMBOL_INFO,
                 UNW_FLAG_NHANDLER,
             },
             Threading::{
@@ -420,13 +455,12 @@ mod sampler {
             let process = unsafe { GetCurrentProcess() };
             unsafe {
                 SymSetOptions(0x2 /* UNDNAME */ | 0x4 /* DEFERRED_LOADS */);
-                let dir = format!("{} ", std::env::current_exe().unwrap().parent().unwrap().display());
+                // Look for the PDB next to the exe.
+                let dir = format!(
+                    "{}\0",
+                    std::env::current_exe().unwrap().parent().unwrap().display()
+                );
                 SymInitialize(process, dir.as_ptr(), 1);
-                SymRefreshModuleList(process);
-                let exe: Vec<u16> = std::env::current_exe().unwrap().as_os_str().encode_wide().chain(Some(0)).collect();
-                let base = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ptr::null()) as u64;
-                let loaded = SymLoadModuleExW(process, ptr::null_mut(), exe.as_ptr(), ptr::null(), base, 0, ptr::null(), 0);
-                eprintln!("sym load {loaded:#x} base {base:#x} err {}", windows_sys::Win32::Foundation::GetLastError());
             }
             let mut names: HashMap<u64, String> = HashMap::new();
             let mut name_of = |pc: u64| -> String {

@@ -105,14 +105,7 @@ mod bench {
 
     pub fn run() -> anyhow::Result<()> {
         let cycles: usize = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(10);
-        let env_cost = {
-            let start = Instant::now();
-            for _ in 0..2000 {
-                std::hint::black_box(std::env::var("SLINT_SLOW_ANIMATIONS").is_ok());
-            }
-            start.elapsed().as_secs_f64() * 1e6 / 2000.0
-        };
-        println!("env var lookup (what Slint does per update_timers_and_animations): {env_cost:.1} us, {} vars", std::env::vars_os().count());
+        clock_jitter();
         let trace = std::env::temp_dir().join(format!("cw-present-bench-{}.csv", std::process::id()));
         std::env::set_var("CLOUDWIND_SHELF_FRAME_TRACE", &trace);
         select_notch_backend()?;
@@ -122,8 +115,10 @@ mod bench {
         ui.set_native_host(true);
         let native = ShelfWindowHandle::from_window(&ui.window().window_handle())?;
         let hwnd = native.hwnd().expect("HWND") as HWND;
-        let base = Instant::now();
         let surface = NotchSurface::attach(&ui, &native, |e| eprintln!("render error: {e:#}"))?;
+        // The frame trace clock starts inside `attach`; start ours right after so trace times
+        // are never earlier than the bench marks they follow.
+        let base = Instant::now();
         let motion = NotchMotion::new(&ui, surface.clone(), || {});
         let ctrl = ShelfController::attach_deterministic(ui, api, 1_800_000_000);
         ctrl.set_theme(ThemeMode::Dark);
@@ -316,6 +311,19 @@ mod bench {
             .iter()
             .filter_map(|o| frames.iter().find(|f| f.at_ms >= *o).map(|f| f.at_ms - o))
             .collect();
+        let first: Vec<(f64, f64)> = opens
+            .iter()
+            .filter_map(|o| frames.iter().find(|f| f.at_ms >= *o).map(|f| (f.render_us, f.ulw_us)))
+            .collect();
+        if let Some(((cr, cu), warm)) = first.split_first() {
+            let mut wr: Vec<f64> = warm.iter().map(|w| w.0).collect();
+            let mut wu: Vec<f64> = warm.iter().map(|w| w.1).collect();
+            println!(
+                "first frame of an open: render cold {cr:.0} us, warm median {:.0} us; ULW cold {cu:.0} us, warm median {:.0} us",
+                pct(&mut wr, 0.5),
+                pct(&mut wu, 0.5)
+            );
+        }
         if let Some((cold, warm)) = latency.split_first() {
             let mut warm = warm.to_vec();
             println!(
@@ -325,6 +333,28 @@ mod bench {
             );
         }
         Ok(())
+    }
+
+    /// How evenly the frame clock that drives the springs advances: the wake time after each
+    /// compositor tick, which is what `wait_for_compositor_frame` returns. (DWM's `qpcVBlank`
+    /// is no alternative: it stops advancing while nothing on screen changes.)
+    fn clock_jitter() {
+        let mut wake = Vec::new();
+        for _ in 0..240 {
+            wake.push(cloudwind_platform::wait_for_compositor_frame());
+        }
+        let mut steps: Vec<f64> =
+            wake.windows(2).map(|w| (w[1] - w[0]).as_secs_f64() * 1000.0).collect();
+        let mean = steps.iter().sum::<f64>() / steps.len() as f64;
+        let mut dev: Vec<f64> = steps.iter().map(|x| (x - mean).abs()).collect();
+        println!(
+            "frame clock: mean step {mean:.3} ms, |step - mean| median {:.3} p95 {:.3} max {:.3} ms, min/max step {:.3}/{:.3} ms",
+            pct(&mut dev, 0.5),
+            pct(&mut dev, 0.95),
+            pct(&mut dev, 1.0),
+            pct(&mut steps, 0.0),
+            pct(&mut steps, 1.0),
+        );
     }
 
     thread_local! {

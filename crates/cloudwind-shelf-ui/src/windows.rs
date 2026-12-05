@@ -430,6 +430,13 @@ impl Win32Platform {
                 win.needs_frame()
             }
         };
+        // Ask for the next compositor tick before rendering this one, so the clock thread waits
+        // for it while this frame renders. Asking only after the present made every frame
+        // interval one period plus the render time, and a frame that rendered for just over a
+        // period waited for a second tick (half rate) instead of presenting late by a little.
+        if frame.is_some() && windows.iter().any(|win| needs(win)) {
+            self.request_compositor_frame();
+        }
         if let Some(now) = frame {
             for win in &windows {
                 if needs(win) {
@@ -453,10 +460,16 @@ impl Win32Platform {
                 }
             }
         }
-        if windows.iter().any(|win| needs(win)) {
-            if let Some(clock) = &self.clock {
-                self.frame_pending.set(clock.try_send(()).is_ok());
-            }
+        if !self.frame_pending.get() && windows.iter().any(|win| needs(win)) {
+            self.request_compositor_frame();
+        }
+    }
+
+    /// Queue one compositor tick. A request already in the channel counts as pending.
+    fn request_compositor_frame(&self) {
+        if let Some(clock) = &self.clock {
+            let pending = !matches!(clock.try_send(()), Err(mpsc::TrySendError::Disconnected(_)));
+            self.frame_pending.set(pending);
         }
     }
 }
