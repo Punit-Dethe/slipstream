@@ -219,10 +219,12 @@ impl LayeredSurface {
             ..Default::default()
         };
         let submitted = self.trace.as_ref().map(|trace| trace.start.elapsed());
+        let input_trace = crate::input_trace::timestamp();
         if unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) } == 0 {
             self.dib = None;
             return Err(last_error("UpdateLayeredWindowIndirect"));
         }
+        crate::input_trace::record(input_trace, "present", self.hwnd as usize);
         if let (Some(trace), Some(submitted)) = (&mut self.trace, submitted) {
             let _ = writeln!(trace.file, "{}", submitted.as_nanos());
         }

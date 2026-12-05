@@ -104,6 +104,7 @@ unsafe extern "system" fn dispatch(
     data: usize,
 ) -> LRESULT {
     if msg == WM_HOTKEY && wparam == HOTKEY_ID as usize {
+        crate::input_trace::mark("hotkey", hwnd as usize);
         // The callback itself may drop the registration. Hold a reference while invoking it.
         let callback = unsafe { (&*(data as *const Callback)).clone() };
         if catch_unwind(AssertUnwindSafe(|| callback())).is_err() {

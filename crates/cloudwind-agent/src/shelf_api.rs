@@ -16,6 +16,7 @@ use crate::{
     paired_devices::LEGACY_DEVICE_ID,
     runtime::{open_target, reveal_in_folder, Runtime},
     shelf_bridge::ShelfBridge,
+    wake::Wake,
 };
 
 const OUTBOX_HANDLE: &str = "outbox:";
@@ -25,6 +26,7 @@ pub(crate) struct AgentShelfApi {
     drops: Arc<DropStore>,
     bridge: Arc<ShelfBridge>,
     device_subscribers: Mutex<Vec<mpsc::SyncSender<()>>>,
+    pub(crate) runtime_wake: Arc<Wake>,
 }
 
 impl AgentShelfApi {
@@ -38,6 +40,7 @@ impl AgentShelfApi {
             drops,
             bridge,
             device_subscribers: Mutex::default(),
+            runtime_wake: Wake::new(),
         }
     }
 

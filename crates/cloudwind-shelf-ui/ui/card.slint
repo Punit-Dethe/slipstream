@@ -89,6 +89,10 @@ export component ShelfCard inherits Rectangle {
     out property <bool> hovered: card-ta.has-hover;
     private property <bool> selected: data.select-order > 0;
     private property <bool> show-actions: root.force-hover || root.menu-open || card-ta.has-hover;
+    private property <float> overlay-op: root.show-actions ? 1 : 0;
+    animate overlay-op { duration: Theme.anim-fast; easing: ease-out; }
+    private property <float> star-op: root.show-actions || data.favorite ? 1 : 0;
+    animate star-op { duration: Theme.anim-fast; easing: ease-out; }
     private property <length> action-step: CardMetrics.button + 2px;
     private property <length> copy-x: root.width - 6px - CardMetrics.button;
 
@@ -606,19 +610,17 @@ export component ShelfCard inherits Rectangle {
         }
 
         // Hover band: a soft shade across the top that carries Delete (left) and Copy (right,
-        // beside the star). The full menu stays on right-click.
-        overlay := Rectangle {
+        // beside the star). The full menu stays on right-click. Instantiated on demand while
+        // hovered or fading out so resting cards don't carry 3 OverlayButtons/TouchAreas/Paths.
+        if root.show-actions || root.overlay-op > 0 : Rectangle {
             x: 0px;
             y: 0px;
             width: root.width;
             height: CardMetrics.button + 20px;
-            opacity: root.show-actions ? 1 : 0;
-            visible: self.opacity > 0;
+            opacity: root.overlay-op;
             background: root.is-media-bg || root.is-color
                 ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
                 : @linear-gradient(180deg, root.surface 0%, root.surface 70%, root.surface.with-alpha(0) 100%);
-
-            animate opacity { duration: Theme.anim-fast; easing: ease-out; }
 
             OverlayButton {
                 x: 6px;
@@ -665,17 +667,14 @@ export component ShelfCard inherits Rectangle {
         }
 
         // The star keeps one spot: an outline on hover, filled in place once favorited.
-        star := OverlayButton {
+        if root.show-actions || data.favorite || root.star-op > 0 : OverlayButton {
             x: root.copy-x - root.action-step * (data.show-save-button ? 2 : 1);
             y: 6px;
             plate: root.show-actions;
-            opacity: root.show-actions || data.favorite ? 1 : 0;
-            visible: self.opacity > 0;
+            opacity: root.star-op;
             label: data.favorite ? "Remove from favorites" : "Add to favorites";
             clicked => { root.favorite-clicked(data.id); }
             right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-
-            animate opacity { duration: Theme.anim-fast; easing: ease-out; }
 
             StarIcon {
                 x: (parent.width - self.width) / 2;

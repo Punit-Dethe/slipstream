@@ -69,7 +69,7 @@ export {
 // The ring is inset (drawn inside the pill) because the tab row clips to the pill height.
 component PillDropRing inherits Rectangle {
     in property <bool> drop-hover: false;
-    in property <bool> pulse: false;
+    in property <float> pulse-opacity: 0;
     in property <bool> on-active: false;
 
     private property <color> ring: on-active ? Theme.tab-drop-border-on-active : Theme.tab-drop-border;
@@ -82,15 +82,14 @@ component PillDropRing inherits Rectangle {
     border-width: 1.5px;
     border-color: drop-hover ? root.ring : transparent;
 
-    Rectangle {
+    if root.pulse-opacity > 0 : Rectangle {
         width: 100%;
         height: 100%;
         border-radius: self.height / 2;
         border-width: 1.5px;
         border-color: root.ring;
         background: root.wash;
-        opacity: root.pulse ? 1 : 0;
-        animate opacity { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
+        opacity: root.pulse-opacity;
     }
 }
 
@@ -107,6 +106,8 @@ component IconChip inherits Rectangle {
     callback clicked();
 
     private property <bool> round: root.icon-only && root.count < 0;
+    private property <float> pulse-op: root.pulse ? 1 : 0;
+    animate pulse-op { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
 
     height: Theme.tab-height;
     width: root.round ? self.height : self.preferred-width;
@@ -121,9 +122,9 @@ component IconChip inherits Rectangle {
     accessible-role: button;
     accessible-label: root.accessible-name;
 
-    PillDropRing {
+    if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
-        pulse: root.pulse;
+        pulse-opacity: root.pulse-op;
         on-active: root.active;
     }
 
@@ -168,6 +169,8 @@ component TextTabChip inherits Rectangle {
     callback right-clicked(id: string, x: length, y: length);
 
     private property <bool> lit: root.enabled && (ta.has-hover || root.menu-open);
+    private property <float> pulse-op: root.pulse ? 1 : 0;
+    animate pulse-op { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
 
     height: Theme.tab-height;
     border-radius: self.height / 2;
@@ -182,9 +185,9 @@ component TextTabChip inherits Rectangle {
     accessible-role: button;
     accessible-label: tab.label;
 
-    PillDropRing {
+    if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
-        pulse: root.pulse;
+        pulse-opacity: root.pulse-op;
         on-active: tab.active;
     }
 
@@ -480,7 +483,13 @@ export component ShelfWindow inherits Window {
     callback menu-canvas-changed();
     changed menu-canvas-width => { if root.category-menu-open { root.menu-canvas-changed(); } }
     changed menu-canvas-height => { if root.category-menu-open { root.menu-canvas-changed(); } }
-    changed category-menu-open => { root.menu-canvas-changed(); }
+    changed category-menu-open => {
+        if !root.category-menu-open {
+            root.menu-card = root.empty-card;
+            root.category-menu-page = "main";
+        }
+        root.menu-canvas-changed();
+    }
 
     // Menu anchor and geometry are in monitor work-area coordinates. The canvas is flush
     // with its mounted edge and centred on the other axis, even while it grows.
@@ -674,6 +683,7 @@ export component ShelfWindow inherits Window {
     // "main" (actions) or "categories" (move-to-category list)
     in-out property <string> category-menu-page: "main";
     in-out property <CardData> menu-card;
+    private property <CardData> empty-card;
 
     // Devices & Send status (shared by normal-mode send action & drag-mode Quick Send box)
     in property <[DeviceChipData]> devices;
@@ -693,6 +703,10 @@ export component ShelfWindow inherits Window {
     in-out property <string> toast-kind: "info";
     in-out property <string> toast-action: "";
     in-out property <bool> toast-shown: false;
+    private property <float> toast-opacity: root.toast-shown ? 1 : 0;
+    animate toast-opacity { duration: Theme.anim-med; easing: ease-out; }
+    private property <length> toast-y: root.toast-shown ? 12px : 6px;
+    animate toast-y { duration: Theme.anim-med; easing: ease-out; }
     callback toast-action-clicked();
 
     // Card footprint for virtualization: CardMetrics on every edge. A row shelf scrolls cards
@@ -818,7 +832,25 @@ export component ShelfWindow inherits Window {
         if root.mode != UiShelfMode.drag {
             return "";
         }
-        return drag-row.target-at(x, y);
+        let rx = cards-row.absolute-position.x;
+        let ry = cards-row.absolute-position.y;
+        let rw = cards-row.width;
+        let rh = cards-row.height;
+        let gap = root.vertical ? 10px : 14px;
+        let quick = root.vertical ? 116px : rh;
+        let qw = root.vertical ? rw : quick;
+        let qh = quick;
+        let qx = rx + (root.vertical ? 0px : rw - qw);
+        let qy = ry + (root.vertical ? rh - qh : 0px);
+        if x >= qx && x < qx + qw && y >= qy && y < qy + qh {
+            return "quick-send";
+        }
+        let zw = root.vertical ? rw : max(0px, rw - quick - gap);
+        let zh = root.vertical ? max(0px, rh - quick - gap) : rh;
+        if x >= rx && x < rx + zw && y >= ry && y < ry + zh {
+            return "history";
+        }
+        return "";
     }
 
     // While a shelf card is dragged: whether (x, y) is over the in-shelf Quick Send box.
@@ -826,7 +858,14 @@ export component ShelfWindow inherits Window {
         if !root.card-dragging || root.mode != UiShelfMode.normal || root.show-about {
             return false;
         }
-        return card-send-zone.target-at(x, y);
+        let rw = cards-viewport.width;
+        let rh = cards-viewport.height;
+        let quick = root.vertical ? 116px : rh;
+        let bw = root.vertical ? rw : quick;
+        let bh = quick;
+        let bx = cards-viewport.absolute-position.x + (root.vertical ? 0px : root.card-send-at-start ? 0px : rw - bw);
+        let by = cards-viewport.absolute-position.y + (!root.vertical ? 0px : root.card-send-at-start ? 0px : rh - bh);
+        return x >= bx && x < bx + bw && y >= by && y < by + bh;
     }
 
     in-out property <int> reorder-source: -1;
@@ -914,7 +953,6 @@ export component ShelfWindow inherits Window {
         root.adding-category = true;
         root.new-category-name = "";
         root.request-text-focus();
-        new-cat-input.focus();
     }
 
     public function cancel-add-category() {
@@ -1000,6 +1038,7 @@ export component ShelfWindow inherits Window {
     function close-card-menu() {
         root.category-menu-open = false;
         root.category-menu-page = "main";
+        root.menu-card = root.empty-card;
     }
 
     function open-pill-menu(tab: TabChipData, x: length, y: length) {
@@ -1206,6 +1245,7 @@ export component ShelfWindow inherits Window {
                                     height: 100%;
                                     text <=> root.search-query;
                                     color: Theme.ink;
+                                    selection-foreground-color: Theme.ink;
                                     selection-background-color: Theme.accent-tint;
                                     font-family: Theme.font-sans;
                                     font-size: 12.5px;
@@ -1637,11 +1677,10 @@ export component ShelfWindow inherits Window {
                         }
 
                         // The "+" button (when not adding)
-                        IconChip {
+                        if !root.adding-category : IconChip {
                             x: parent.pill-x;
                             y: 0px;
-                            visible: !root.adding-category;
-                            width: root.adding-category ? 0px : self.height;
+                            width: self.height;
                             icon-only: true;
                             active: false;
                             enabled: !root.show-filter-row
@@ -1659,17 +1698,16 @@ export component ShelfWindow inherits Window {
                         }
 
                         // The new-category text input pill (when adding)
-                        Rectangle {
+                        if root.adding-category : Rectangle {
                             x: parent.pill-x;
                             y: 0px;
-                            visible: root.adding-category;
                             height: Theme.tab-height;
                             width: parent.pill-w;
                             opacity: root.pill-stagger-opacity(root.tabs.length + 1);
                             clip: true;
                             border-radius: self.height / 2;
                             background: Theme.tab-bg;
-                            border-width: root.adding-category ? 1px : 0px;
+                            border-width: 1px;
                             border-color: Theme.tab-input-border;
 
                             HorizontalLayout {
@@ -1696,11 +1734,13 @@ export component ShelfWindow inherits Window {
                                         height: 100%;
                                         text <=> root.new-category-name;
                                         color: Theme.ink;
+                                        selection-foreground-color: Theme.ink;
                                         selection-background-color: Theme.accent-tint;
                                         font-family: Theme.font-sans;
                                         font-size: 11px;
                                         vertical-alignment: center;
                                         single-line: true;
+                                        init => { self.focus(); }
                                         accepted => {
                                             if self.text != "" {
                                                 root.add-category-submitted(self.text);
@@ -1843,13 +1883,12 @@ export component ShelfWindow inherits Window {
                 // ROW 3: Virtualized horizontal card strip (clipped, edge fades). No Flickable:
                 // the wheel (vertical or horizontal) scrolls with easing and press-drag never pans,
                 // so dragging a card out in any direction always starts an OLE drag instead.
-                Rectangle {
+                cards-row := Rectangle {
                     vertical-stretch: 1;
                     min-height: CardMetrics.height;
 
                     // Drag mode: the dashed drop zone and the Quick Send box replace the cards.
-                    drag-row := DragDropRow {
-                        visible: root.mode == UiShelfMode.drag;
+                    if root.mode == UiShelfMode.drag : DragDropRow {
                         vertical: root.vertical;
                         width: 100%;
                         height: 100%;
@@ -2036,8 +2075,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         // Dragging a shelf card: the Quick Send box over the far end of the row.
-                        card-send-zone := CardSendZone {
-                            visible: root.card-send-reveal > 0.001 && root.mode == UiShelfMode.normal;
+                        if root.card-send-reveal > 0.001 && root.mode == UiShelfMode.normal : CardSendZone {
                             reveal: root.card-send-reveal;
                             width: 100%;
                             height: 100%;
@@ -2200,7 +2238,7 @@ export component ShelfWindow inherits Window {
                                 opacity: root.pill-swatch-drawer-h / 76px;
                                 clip: true;
 
-                                VerticalLayout {
+                                if root.pill-swatch-drawer-h > 0px || root.pill-menu-color-expanded : VerticalLayout {
                                     x: 0px;
                                     y: 0px;
                                     width: parent.width;
@@ -2382,19 +2420,18 @@ export component ShelfWindow inherits Window {
             }
 
             // Toast: drops in at the top of the notch, over the search row, so it never covers
-            // or pushes the cards.
-            ShelfToast {
+            // or pushes the cards. Created on demand and kept alive while fading out.
+            if root.toast-shown || root.toast-opacity > 0 : ShelfToast {
                 // Lives in the notch's content box (`side-width` in a column, `shelf-width` in a row).
                 private property <length> body-w: root.vertical ? root.side-width : root.shelf-width;
                 x: (self.body-w - self.width) / 2;
-                y: root.toast-shown ? 12px : 6px;
+                y: root.toast-y;
+                opacity: root.toast-opacity;
                 limit-width: root.vertical ? max(120px, root.side-width - 24px) : min(360px, root.shelf-width - 96px);
                 text: root.toast-text;
                 kind: root.toast-kind;
                 action: root.toast-action;
-                shown: root.toast-shown;
                 action-clicked => { root.toast-action-clicked(); }
-                animate y { duration: Theme.anim-med; easing: ease-out; }
             }
         }
 
@@ -2478,8 +2515,7 @@ export component ShelfWindow inherits Window {
                 // Swallow clicks on the menu chrome so they don't dismiss it.
                 TouchArea {}
 
-                Flickable {
-                    visible: root.category-menu-page == "main";
+                if root.category-menu-page == "main" : Flickable {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;
@@ -2548,8 +2584,7 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                Flickable {
-                    visible: root.category-menu-page == "categories";
+                if root.category-menu-page == "categories" : Flickable {
                     width: 100%;
                     height: 100%;
                     mouse-drag-pan-enabled: false;

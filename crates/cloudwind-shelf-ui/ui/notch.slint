@@ -33,66 +33,81 @@ export component Notch inherits Rectangle {
     out property <bool> content-visible: root.content-opacity > 0;
     opacity: root.surface-opacity;
 
-    // Edge-local path coordinates (u along the edge, v away from it) to path x / y.
-    private property <float> pd: root.notch-depth / 1px;
-    pure function px(u: float, v: float) -> float {
-        return root.edge == NotchEdge.left ? v : root.edge == NotchEdge.right ? root.pd - v : u;
-    }
-    pure function py(u: float, v: float) -> float {
-        return root.edge == NotchEdge.top ? v : root.edge == NotchEdge.bottom ? root.pd - v : u;
-    }
-
     // The outer curves are the reverse of the inner corners. Their tangents meet the monitor
-    // edge without a kink.
-    Path {
+    // edge without a kink. Drawing the body as a rounded Rectangle and only the two tiny
+    // `flare x flare` concave fillets as static Paths avoids allocating and zeno-rasterizing a
+    // full-window Path mask on every dirty frame (scroll, hover, menus, search).
+    Rectangle {
         x: root.edge == NotchEdge.left ? 0px : root.edge == NotchEdge.right ? root.width - self.width : (root.width - self.width) / 2;
         y: root.edge == NotchEdge.top ? 0px : root.edge == NotchEdge.bottom ? root.height - self.height : (root.height - self.height) / 2;
         width: root.notch-width;
         height: root.notch-height;
-        fill: #000;
-        private property <float> w: root.notch-along / 1px;
-        private property <float> h: root.notch-depth / 1px;
-        private property <float> f: root.flare / 1px;
-        private property <float> r: root.corner / 1px;
-        private property <float> k: 0.55228475;
-        MoveTo { x: root.px(0, 0); y: root.py(0, 0); }
-        LineTo { x: root.px(w, 0); y: root.py(w, 0); }
-        CubicTo {
-            control-1-x: root.px(w - f * k, 0);
-            control-1-y: root.py(w - f * k, 0);
-            control-2-x: root.px(w - f, f * (1 - k));
-            control-2-y: root.py(w - f, f * (1 - k));
-            x: root.px(w - f, f);
-            y: root.py(w - f, f);
+
+        // Solid black body between the two flares.
+        Rectangle {
+            x: root.vertical ? 0px : root.flare;
+            y: root.vertical ? root.flare : 0px;
+            width: root.vertical ? parent.width : max(0px, parent.width - 2 * root.flare);
+            height: root.vertical ? max(0px, parent.height - 2 * root.flare) : parent.height;
+            background: #000;
+            border-top-left-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
+            border-top-right-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
+            border-bottom-left-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
+            border-bottom-right-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
         }
-        LineTo { x: root.px(w - f, h - r); y: root.py(w - f, h - r); }
-        CubicTo {
-            control-1-x: root.px(w - f, h - r + r * k);
-            control-1-y: root.py(w - f, h - r + r * k);
-            control-2-x: root.px(w - f - r + r * k, h);
-            control-2-y: root.py(w - f - r + r * k, h);
-            x: root.px(w - f - r, h);
-            y: root.py(w - f - r, h);
+
+        // Concave outer flares (each `flare x flare` = 16x16 logical px; static compile-time PathData).
+        // A 1-unit (1px at full size) straight overlap tab on the inner edge prevents a subpixel
+        // seam between the zeno-rasterized flare and the rounded body Rectangle at fractional DPI
+        // scales or fractional flare sizes (e.g. StatusNotch 10.8px).
+        if root.edge == NotchEdge.top : Path {
+            x: 0px; y: 0px; width: root.flare * 17 / 16; height: root.flare;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
+            fill: #000;
+            commands: "M 0 0 L 17 0 L 17 16 L 16 16 C 16 7.163444 8.836556 0 0 0 Z";
         }
-        LineTo { x: root.px(f + r, h); y: root.py(f + r, h); }
-        CubicTo {
-            control-1-x: root.px(f + r - r * k, h);
-            control-1-y: root.py(f + r - r * k, h);
-            control-2-x: root.px(f, h - r + r * k);
-            control-2-y: root.py(f, h - r + r * k);
-            x: root.px(f, h - r);
-            y: root.py(f, h - r);
+        if root.edge == NotchEdge.top : Path {
+            x: parent.width - self.width; y: 0px; width: root.flare * 17 / 16; height: root.flare;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
+            fill: #000;
+            commands: "M 0 0 L 17 0 C 8.163444 0 1 7.163444 1 16 L 0 16 Z";
         }
-        LineTo { x: root.px(f, f); y: root.py(f, f); }
-        CubicTo {
-            control-1-x: root.px(f, f * (1 - k));
-            control-1-y: root.py(f, f * (1 - k));
-            control-2-x: root.px(f * k, 0);
-            control-2-y: root.py(f * k, 0);
-            x: root.px(0, 0);
-            y: root.py(0, 0);
+        if root.edge == NotchEdge.bottom : Path {
+            x: 0px; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
+            fill: #000;
+            commands: "M 0 16 L 17 16 L 17 0 L 16 0 C 16 8.836556 8.836556 16 0 16 Z";
         }
-        Close {}
+        if root.edge == NotchEdge.bottom : Path {
+            x: parent.width - self.width; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
+            fill: #000;
+            commands: "M 0 16 L 17 16 C 8.163444 16 1 8.836556 1 0 L 0 0 Z";
+        }
+        if root.edge == NotchEdge.left : Path {
+            x: 0px; y: 0px; width: root.flare; height: root.flare * 17 / 16;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
+            fill: #000;
+            commands: "M 0 0 L 0 17 L 16 17 L 16 16 C 7.163444 16 0 8.836556 0 0 Z";
+        }
+        if root.edge == NotchEdge.left : Path {
+            x: 0px; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
+            fill: #000;
+            commands: "M 0 0 L 0 17 C 0 8.163444 7.163444 1 16 1 L 16 0 Z";
+        }
+        if root.edge == NotchEdge.right : Path {
+            x: parent.width - root.flare; y: 0px; width: root.flare; height: root.flare * 17 / 16;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
+            fill: #000;
+            commands: "M 16 0 L 16 17 L 0 17 L 0 16 C 8.836556 16 16 8.836556 16 0 Z";
+        }
+        if root.edge == NotchEdge.right : Path {
+            x: parent.width - root.flare; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
+            fill: #000;
+            commands: "M 16 0 L 16 17 C 16 8.163444 8.836556 1 0 1 L 0 0 Z";
+        }
     }
 
     // Delay content until the body is large enough to contain it. The clip hugs the mounted

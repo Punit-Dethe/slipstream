@@ -1580,6 +1580,7 @@ unsafe extern "system" fn shelf_wnd_proc(
             return 0;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            cloudwind_platform::input_trace::mark("key-down", hwnd as usize);
             win.handle_key(wparam, lparam, true);
             if msg == WM_KEYDOWN {
                 return 0;
@@ -1611,6 +1612,7 @@ unsafe extern "system" fn shelf_wnd_proc(
         // WM_IME_CHAR only arrives from IMEs that bypass WM_IME_COMPOSITION results. The emoji
         // panel and Unicode input send surrogate pairs through WM_CHAR.
         WM_CHAR | WM_IME_CHAR => {
+            cloudwind_platform::input_trace::mark("text-input", hwnd as usize);
             win.handle_char(wparam, lparam);
             return 0;
         }
