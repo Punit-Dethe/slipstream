@@ -76,3 +76,16 @@ Status key: `todo` · `research` · `decided` · `parked`
 
 - GPT: D4 + S13 (send queue and notches, collection reordering): merged
 - GPT: G1 + P3 (Grain integration, phone Theme rename): merged
+
+## Round 3: feedback from the first real use (2026-12-05)
+
+| # | Item | Status |
+|---|------|--------|
+| F1 | **Drag-to-send box shows immediately:** it appears as soon as a card drag starts, with a quick fade-in, so the user knows which side to go to. Today it only shows near the edge. | todo |
+| F2 | **Preview is not a drag source:** no drag-out from the preview for any type. Dragging pans the zoomed image instead. Allow more zoom than 2× if memory allows. | todo |
+| F3 | **Selection semantics:** a single click only opens the preview and never anchors a selection. Ctrl+click selects that card (even the first one, showing the blue ring right away), and further Ctrl+clicks add cards. Shift+click selects the first card, then the range. Bug: after opening and closing a preview, the previewed card got counted in the next Ctrl+selection, and a first lone Ctrl+click looked like it did nothing. | todo |
+| F4 | **Compact colour picker in the collection pill menu:** a single "Colour" row showing the current colour (or None) that expands into the swatches, instead of the large always-open grid. | todo |
+| F5 | **Smoother notch animation:** the small Received/Sent/queue notches open and close jerkily. They should ease in and out smoothly. | todo |
+| F6 | **Bug: the previous app's taskbar button sometimes flashes red/orange** after returning from the shelf. Probably a refused `SetForegroundWindow` during focus restore. | todo |
+
+Round 3 sessions: GPT: F2 + F3 + F6 · Gemini: F1 + F4 + F5
