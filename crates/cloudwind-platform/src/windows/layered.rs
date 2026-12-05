@@ -179,7 +179,9 @@ impl LayeredSurface {
         }
         let dib = self.dib.as_mut().expect("frame size allocated");
         let pixels = unsafe { slice::from_raw_parts_mut(dib.pixels, len) };
+        let drawing = self.trace.as_ref().map(|_| Instant::now());
         let changed = draw(pixels, fresh);
+        let render_ns = drawing.map_or(0, |start| start.elapsed().as_nanos());
         let dirty = if fresh || origin.is_some() {
             RECT { left: 0, top: 0, right: width, bottom: height }
         } else {
@@ -218,13 +220,26 @@ impl LayeredSurface {
             prcDirty: &dirty,
             ..Default::default()
         };
-        let submitted = self.trace.as_ref().map(|trace| trace.start.elapsed());
+        let submitted = self
+            .trace
+            .as_ref()
+            .map(|trace| (trace.start.elapsed(), Instant::now()));
         if unsafe { UpdateLayeredWindowIndirect(self.hwnd, &info) } == 0 {
             self.dib = None;
             return Err(last_error("UpdateLayeredWindowIndirect"));
         }
-        if let (Some(trace), Some(submitted)) = (&mut self.trace, submitted) {
-            let _ = writeln!(trace.file, "{}", submitted.as_nanos());
+        if let (Some(trace), Some((submitted, start))) = (&mut self.trace, submitted) {
+            let dirty_px =
+                i64::from(dirty.right - dirty.left) * i64::from(dirty.bottom - dirty.top);
+            let _ = writeln!(
+                trace.file,
+                "{},{},{},{},{}",
+                submitted.as_nanos(),
+                render_ns,
+                start.elapsed().as_nanos(),
+                dirty_px,
+                i64::from(width) * i64::from(height),
+            );
         }
         Ok(())
     }
@@ -239,7 +254,7 @@ impl FrameTrace {
     fn open() -> Option<Self> {
         let path = std::env::var_os("CLOUDWIND_SHELF_FRAME_TRACE")?;
         let mut file = BufWriter::new(File::create(path).ok()?);
-        let _ = writeln!(file, "present_qpc_elapsed_ns");
+        let _ = writeln!(file, "present_qpc_elapsed_ns,render_ns,ulw_ns,dirty_px,frame_px");
         Some(Self {
             // Windows Instant uses QueryPerformanceCounter.
             start: Instant::now(),

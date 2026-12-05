@@ -31,3 +31,9 @@ opt-level = 3
 
 [profile.release.package.sha2]
 opt-level = 3
+
+# `cargo build --profile profiling`: release code with symbols, for the render_bench sampler.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"
+strip = false
