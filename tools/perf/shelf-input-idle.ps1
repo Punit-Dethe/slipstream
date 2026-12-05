@@ -71,12 +71,12 @@ public static class ShelfPerfDesktop {
         } finally { CloseHandle(thread); }
     }
 
-    private static IntPtr FindOwnedWindow(IntPtr parent, string cls, int pid) {
+    private static IntPtr FindOwnedWindow(IntPtr parent, string cls, int pid, IntPtr skip) {
         IntPtr window = IntPtr.Zero;
         while ((window = FindWindowEx(parent, window, cls, null)) != IntPtr.Zero) {
             int owner;
             GetWindowThreadProcessId(window, out owner);
-            if (owner == pid) break;
+            if (owner == pid && window != skip) break;
         }
         return window;
     }
@@ -93,20 +93,25 @@ public static class ShelfPerfDesktop {
         var probe = new Thread(() => {
             try {
                 if (!SetThreadDesktop(desktop)) throw new Win32Exception();
-                var hotkey = FindOwnedWindow(new IntPtr(-3), "Static", pid);
+                var messages = new IntPtr(-3);
+                var hotkey = FindOwnedWindow(messages, "Static", pid, IntPtr.Zero);
                 if (hotkey == IntPtr.Zero) throw new InvalidOperationException("Shelf hotkey HWND missing");
                 // WM_HOTKEY goes only to this agent's registration on the private desktop.
                 stamps[0] = Send(hotkey, 0x0312, 1, (0x87 << 16) | 7);
                 var wait = Stopwatch.StartNew();
                 IntPtr shelf;
                 do {
-                    shelf = FindOwnedWindow(IntPtr.Zero, "CloudwindShelfWindowClass", pid);
+                    shelf = FindOwnedWindow(IntPtr.Zero, "CloudwindShelfWindowClass", pid, IntPtr.Zero);
                     if (shelf != IntPtr.Zero && IsWindowVisible(shelf)) break;
                     Thread.Sleep(10);
                     if (wait.ElapsedMilliseconds > 5000)
                         throw new InvalidOperationException("Shelf never became visible");
                 } while (true);
                 Thread.Sleep(500);
+                var searchHotkey = FindOwnedWindow(messages, "Static", pid, hotkey);
+                if (searchHotkey == IntPtr.Zero) throw new InvalidOperationException("Search hotkey HWND missing");
+                Send(searchHotkey, 0x0312, 1, (0x46 << 16) | 2);
+                Thread.Sleep(100);
                 stamps[1] = Send(shelf, 0x0102, 'a', 1);
                 Thread.Sleep(350);
                 stamps[2] = Send(shelf, 0x0100, 0x27, 1);

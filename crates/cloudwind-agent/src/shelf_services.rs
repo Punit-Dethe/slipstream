@@ -382,6 +382,8 @@ impl Shared {
             Ok(outcome) => {
                 match &outcome {
                     CaptureOutcome::Stored(items) => {
+                        #[cfg(windows)]
+                        cloudwind_platform::input_trace::mark("clipboard-stored", items.len());
                         // Newly inserted items are handled through the store's Added event.
                         for result in items.iter().filter(|result| !result.inserted) {
                             self.request_link_preview(&result.item);

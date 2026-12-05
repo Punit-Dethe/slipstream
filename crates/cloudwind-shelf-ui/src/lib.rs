@@ -1598,6 +1598,8 @@ impl ShelfController {
                         s.reload_items_only(&w);
                     }
                     w.invoke_reset_scroll();
+                    #[cfg(windows)]
+                    cloudwind_platform::input_trace::mark("search-updated", 0);
                 }
             });
         }
