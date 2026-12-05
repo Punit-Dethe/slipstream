@@ -301,9 +301,9 @@ impl SqliteStore {
     }
 
     /// Fast covering-index path for 1-2 char substring searches in History or Quick Send.
-    /// Evaluates `substr(search_body, 1, 128)` and `length(search_body)` straight from
+    /// Evaluates `substr(CAST(search_body AS BLOB), 1, 128)` and `length(CAST(search_body AS BLOB))` straight from
     /// `items_search_prefix`, only touching the `items` table (and its overflow pages) when a row
-    /// is longer than 128 chars and did not already match in its prefix.
+    /// is longer than 128 bytes and did not already match in its prefix.
     fn short_lane_search_seqs(
         &self,
         conn: &rusqlite::Connection,
@@ -334,8 +334,8 @@ impl SqliteStore {
         let sql = format!(
             "SELECT seq,
                     CASE
-                        WHEN instr(substr(search_body, 1, 128), ?2) > 0 THEN 1
-                        WHEN length(search_body) <= 128 THEN 0
+                        WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST(?2 AS BLOB)) > 0 THEN 1
+                        WHEN length(CAST(search_body AS BLOB)) <= 128 THEN 0
                         ELSE -1
                     END
              FROM items
@@ -704,25 +704,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteStore::open_in_memory(dir.path()).unwrap();
 
-        // 1. Short row <= 128 chars, matches 'xy' inside prefix.
+        // 1. Short row <= 128 bytes, matches 'xy' inside prefix.
         let i_short_hit = store
             .insert(NewItem::from_text(Lane::Clipboard, "hello xy world", Origin::pc(None), 10))
             .unwrap();
-        // 2. Short row <= 128 chars, does NOT match 'xy'.
+        // 2. Short row <= 128 bytes, does NOT match 'xy'.
         let _i_short_miss = store
             .insert(NewItem::from_text(Lane::Clipboard, "plain note without target", Origin::pc(None), 20))
             .unwrap();
-        // 3. Long row > 128 chars where 'xy' spans exact boundary char 128..=129 (1-based).
+        // 3. Long row > 128 bytes where 'xy' spans exact boundary char 128..=129 (1-based).
         let boundary = format!("{}xy{}", "a".repeat(127), "b".repeat(40));
         let i_boundary = store
             .insert(NewItem::from_text(Lane::Clipboard, boundary, Origin::pc(None), 30))
             .unwrap();
-        // 4. Long row > 128 chars where 'xy' appears only well past char 128.
+        // 4. Long row > 128 bytes where 'xy' appears only well past char 128.
         let tail = format!("{}xy", "c".repeat(300));
         let i_tail = store
             .insert(NewItem::from_text(Lane::Clipboard, tail, Origin::pc(None), 40))
             .unwrap();
-        // 5. Long row > 128 chars with NO 'xy'.
+        // 5. Long row > 128 bytes with NO 'xy'.
         let _i_long_miss = store
             .insert(NewItem::from_text(Lane::Clipboard, "d".repeat(300), Origin::pc(None), 50))
             .unwrap();
@@ -759,8 +759,8 @@ mod tests {
                 "EXPLAIN QUERY PLAN
                  SELECT seq,
                         CASE
-                            WHEN instr(substr(search_body, 1, 128), 'xy') > 0 THEN 1
-                            WHEN length(search_body) <= 128 THEN 0
+                            WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST('xy' AS BLOB)) > 0 THEN 1
+                            WHEN length(CAST(search_body AS BLOB)) <= 128 THEN 0
                             ELSE -1
                         END
                  FROM items

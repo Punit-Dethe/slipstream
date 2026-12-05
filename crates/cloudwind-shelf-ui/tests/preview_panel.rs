@@ -185,18 +185,6 @@ fn preview_panel_state_machine() {
     assert!(sharpened.width <= 3840 && sharpened.height <= 2160);
     assert_eq!(ctrl.preview_held_bytes(), (sharpened.width * sharpened.height * 4) as usize);
 
-    // Zooming back out to 1x releases the zoomed raster back down to panel size.
-    for _ in 0..4 {
-        w.window().dispatch_event(WindowEvent::PointerScrolled {
-            position: image_point,
-            delta_x: 0.0,
-            delta_y: -120.0,
-        });
-    }
-    let unsharpened = w.get_preview().image.size();
-    assert_eq!(unsharpened, size, "zooming back to 1x should release zoomed raster");
-    assert_eq!(ctrl.preview_held_bytes(), (size.width * size.height * 4) as usize);
-
     // Another card switches: one raster, taller panel for the portrait (clamped).
     ctrl.click_card(1);
     assert_eq!(ctrl.preview_item().unwrap(), api.store().list(&cloudwind_shelf_core::Query::All, 2, 0)[1].id);

@@ -204,8 +204,8 @@ pub(crate) fn ensure_shelf_indexes(conn: &Connection) -> Result<()> {
                 COALESCE(refreshed_order, seq) DESC,
                 kind,
                 is_code,
-                substr(search_body, 1, 128),
-                length(search_body)
+                substr(CAST(search_body AS BLOB), 1, 128),
+                length(CAST(search_body AS BLOB))
             );",
     )
     .db()
