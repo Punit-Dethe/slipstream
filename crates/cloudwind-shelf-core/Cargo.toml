@@ -38,3 +38,7 @@ serde_json = "1"
 tempfile = "3"
 # Loopback HTTP server for the linkmeta end-to-end tests (no real network).
 tiny_http = "0.12"
+
+[[example]]
+name = "capture_write_perf"
+required-features = ["sqlite"]
