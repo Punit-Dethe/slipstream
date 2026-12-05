@@ -52,6 +52,9 @@ const NOTCH_HOVER_RECHECK: Duration = Duration::from_millis(600);
 const DROP_GRACE: Duration = Duration::from_millis(180);
 const DRAG_EXIT_GRACE: Duration = Duration::from_millis(450);
 
+#[path = "perf_probe.rs"]
+mod perf_probe;
+
 static HOVER_STATE: HoverStateSnapshot = HoverStateSnapshot::new();
 
 thread_local! {
@@ -140,6 +143,7 @@ impl DesktopShelf {
                 notch_generation: Cell::new(0),
             }));
         });
+        perf_probe::install(runtime.clone());
         let ui: Arc<dyn ShelfUiHandle> = Arc::new(SlintShelfUi);
         let _ = runtime.shelf_ui.set(ui);
         // Create the first guards on the running loop, after the platform has initialized, then
@@ -884,6 +888,7 @@ impl DesktopWindow {
                     .record_error(format!("Shelf could not hide: {error:#}"))
             });
         }
+        perf_probe::event("hidden", 0);
         self.surface.release_buffer();
         self.controller.suspend();
         with_host(Host::refresh_inputs);

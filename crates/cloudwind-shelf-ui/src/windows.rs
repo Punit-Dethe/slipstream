@@ -746,6 +746,7 @@ impl Win32WindowAdapter {
     }
 
     fn present(&self) -> anyhow::Result<()> {
+        let _trace = crate::perf::FrameTrace::begin(self.hwnd as isize);
         // A pending move/resize: Slint already has the new size; the window takes it, its new
         // origin and the new frame in one UpdateLayeredWindowIndirect below.
         let pending = self.pending_bounds.take();

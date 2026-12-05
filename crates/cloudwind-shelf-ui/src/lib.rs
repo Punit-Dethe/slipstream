@@ -22,6 +22,8 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 pub mod adapter;
 pub mod format;
+#[cfg(windows)]
+pub mod perf;
 mod notch_motion;
 pub mod tab_drop;
 pub mod placeholder;

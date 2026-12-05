@@ -1,0 +1,978 @@
+//! Whole-process measurement harness for the shelf agent (docs/perf/HARNESS.md).
+//!
+//! Seeds scratch profiles under `%TEMP%`, starts the release `cloudwind-app.exe` on a private,
+//! never-shown Windows desktop (so nothing appears on the user's screen and focus never moves),
+//! drives the shelf through the agent's `CLOUDWIND_PERF_PROBE` window, and samples the process
+//! from outside after every step. Writes `samples.csv`, `timings.csv` and `summary.md`.
+//!
+//! ```text
+//! cargo build --release -p cloudwind-agent --features shelf
+//! cargo run --release -p cloudwind-agent --features shelf --example shelf_perf -- \
+//!     --items 0,500,5000 --runs 3 --label baseline
+//! ```
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("shelf_perf runs on Windows only");
+}
+
+#[cfg(windows)]
+fn main() -> anyhow::Result<()> {
+    if harness::report()? {
+        return Ok(());
+    }
+    harness::main()
+}
+
+#[cfg(windows)]
+mod harness {
+    use std::{
+        collections::BTreeMap,
+        ffi::OsStr,
+        fmt::Write as _,
+        fs,
+        io::BufWriter,
+        os::windows::ffi::OsStrExt,
+        path::{Path, PathBuf},
+        ptr,
+        time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    };
+
+    use anyhow::{bail, Context, Result};
+    use cloudwind_shelf_core::{
+        sqlite::SqliteStore, Category, CategoryId, ItemStore, Kind, Lane, NewItem, Origin, Payload,
+        SourceApp,
+    };
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, FILETIME, HANDLE, HWND, WAIT_OBJECT_0},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
+            ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2},
+            StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop, HDESK},
+            Threading::{
+                CreateProcessW, GetGuiResources, GetProcessHandleCount, GetProcessTimes,
+                TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, GR_GDIOBJECTS,
+                GR_USEROBJECTS, PROCESS_INFORMATION, STARTUPINFOW,
+            },
+        },
+        UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_APP},
+    };
+
+    // Probe commands: keep in sync with `src/perf_probe.rs`.
+    const BASE: u32 = WM_APP + 0x200;
+    const PING: u32 = BASE;
+    const OPEN: u32 = BASE + 1;
+    const HIDE: u32 = BASE + 2;
+    const STATUS: u32 = BASE + 3;
+    const WHEEL: u32 = BASE + 4;
+    const FOCUS_SEARCH: u32 = BASE + 5;
+    const CHAR: u32 = BASE + 6;
+    const CLEAR_SEARCH: u32 = BASE + 7;
+    const PREVIEW: u32 = BASE + 8;
+    const PREVIEW_CLOSE: u32 = BASE + 9;
+    const NOTCH: u32 = BASE + 10;
+    const TRACE: u32 = BASE + 11;
+    const MEMDUMP: u32 = BASE + 12;
+    const QUIT: u32 = BASE + 13;
+
+    const S_SHOWN: isize = 1;
+    const S_MAPPED: isize = 2;
+    const S_PREVIEW: isize = 4;
+    const S_NOTCH: isize = 8;
+
+    const MIB: f64 = 1024.0 * 1024.0;
+
+    struct Args {
+        exe: PathBuf,
+        init_exe: PathBuf,
+        items: Vec<usize>,
+        runs: usize,
+        cycles: usize,
+        out: PathBuf,
+        label: String,
+        memdump: bool,
+        keep: bool,
+        port_base: u16,
+    }
+
+    fn parse_args() -> Result<Args> {
+        let release = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release");
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let mut args = Args {
+            exe: release.join("cloudwind-app.exe"),
+            init_exe: release.join("cloudwind.exe"),
+            items: vec![0, 500, 5000],
+            runs: 3,
+            cycles: 20,
+            out: std::env::temp_dir().join(format!("slipstream-perf-{stamp}")),
+            label: "run".into(),
+            memdump: false,
+            keep: false,
+            port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
+        };
+        let mut it = std::env::args().skip(1);
+        while let Some(arg) = it.next() {
+            let mut value = || it.next().context("missing value");
+            match arg.as_str() {
+                "--exe" => args.exe = value()?.into(),
+                "--init-exe" => args.init_exe = value()?.into(),
+                "--items" => {
+                    args.items = value()?
+                        .split(',')
+                        .map(|s| s.trim().parse())
+                        .collect::<Result<_, _>>()?
+                }
+                "--runs" => args.runs = value()?.parse()?,
+                "--cycles" => args.cycles = value()?.parse()?,
+                "--out" => args.out = value()?.into(),
+                "--label" => args.label = value()?,
+                "--memdump" => args.memdump = true,
+                "--keep" => args.keep = true,
+                "--port-base" => args.port_base = value()?.parse()?,
+                other => bail!("unknown argument {other}"),
+            }
+        }
+        if !(49_000..49_990).contains(&args.port_base) {
+            bail!("--port-base must be in 49000..49990");
+        }
+        Ok(args)
+    }
+
+    fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+        s.as_ref().encode_wide().chain(Some(0)).collect()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Seeding
+
+    fn write_png(path: &Path, width: u32, height: u32, seed: u32) -> Result<()> {
+        let file = BufWriter::new(fs::File::create(path)?);
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header()?;
+        let mut data = vec![0u8; (width * height * 4) as usize];
+        let (r0, g0, b0) = ((seed * 37) % 256, (seed * 91) % 256, (seed * 53) % 256);
+        for y in 0..height {
+            for x in 0..width {
+                let i = ((y * width + x) * 4) as usize;
+                data[i] = ((r0 + x * 255 / width) % 256) as u8;
+                data[i + 1] = ((g0 + y * 255 / height) % 256) as u8;
+                data[i + 2] = ((b0 + (x ^ y) % 64) % 256) as u8;
+                data[i + 3] = 255;
+            }
+        }
+        writer.write_image_data(&data)?;
+        Ok(())
+    }
+
+    const WORDS: &[&str] = &[
+        "meeting", "notes", "draft", "release", "invoice", "design", "shelf", "budget", "client",
+        "sprint", "review", "quarterly", "follow", "up", "address", "phone", "recipe", "travel",
+        "booking", "reference", "the", "and", "with", "for", "from", "about", "plan", "idea",
+    ];
+
+    fn text(i: usize, words: usize) -> String {
+        let mut s = String::with_capacity(words * 8);
+        let mut x = i.wrapping_mul(2_654_435_761) | 1;
+        for w in 0..words {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            if w > 0 {
+                s.push(if w % 14 == 0 { '\n' } else { ' ' });
+            }
+            s.push_str(WORDS[x % WORDS.len()]);
+        }
+        let _ = write!(s, " #{i}");
+        s
+    }
+
+    /// Seed `state_dir/shelf.db` with `n` items: 20% images (with thumbnails), 50% text (1 in 10
+    /// long), 20% links, 10% colours; 400 newest in History, the rest across three coloured
+    /// categories, plus a Grain collection (5%). Three shared source-app icons.
+    fn seed(state_dir: &Path, media: &Path, n: usize) -> Result<()> {
+        fs::create_dir_all(state_dir)?;
+        fs::create_dir_all(media)?;
+        let store = SqliteStore::open_in_state_dir(state_dir)?;
+        let categories = [("work", "Work", "#3B82F6"), ("ideas", "Ideas", "#F59E0B"), ("design", "Design", "#10B981")];
+        for (position, (id, name, color)) in categories.iter().enumerate() {
+            store.upsert_category(Category {
+                id: CategoryId((*id).into()),
+                name: (*name).into(),
+                position: position as u32,
+                color: Some((*color).into()),
+            })?;
+        }
+        let mut icons = Vec::new();
+        for (index, app) in ["Notepad", "Edge", "Code"].iter().enumerate() {
+            let path = media.join(format!("icon-{index}.png"));
+            write_png(&path, 32, 32, 900 + index as u32)?;
+            icons.push(SourceApp {
+                name: (*app).into(),
+                key: Some(format!("exe:c:\\apps\\{app}.exe").to_lowercase()),
+                icon_png: Some(fs::read(&path)?.into()),
+            });
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        // Oldest first so the newest rows get the highest timestamps.
+        for i in (0..n).rev() {
+            let created_at = now - 30 - i as u64 * 45;
+            let origin = Origin::pc(Some(icons[i % icons.len()].clone()));
+            let category = if i < 400 {
+                None
+            } else {
+                Some(CategoryId(categories[i % categories.len()].0.into()))
+            };
+            if i % 20 == 7 {
+                let mut origin = Origin::pc(None);
+                origin.grain_dictation_id = Some(format!("3f2b9c1e-1b14-4ccd-8d6f-{i:012x}"));
+                store.insert_grain_dictation(NewItem::from_text(Lane::Clipboard, text(i, 40), origin, created_at))?;
+                continue;
+            }
+            let mut item = match i % 10 {
+                0 | 5 => {
+                    let original = media.join(format!("img-{i}.png"));
+                    let thumb = media.join(format!("thumb-{i}.png"));
+                    if !original.exists() {
+                        write_png(&original, 640, 400, i as u32)?;
+                        write_png(&thumb, 256, 160, i as u32)?;
+                    }
+                    let size = fs::metadata(&original)?.len();
+                    NewItem {
+                        kind: Kind::Image,
+                        lane: Lane::Clipboard,
+                        payload: Payload::File {
+                            path: original,
+                            name: format!("Screenshot {i}.png"),
+                            size,
+                            mime: "image/png".into(),
+                            sha256: Some(format!("{i:064x}")),
+                        },
+                        origin,
+                        created_at,
+                        expires_at: None,
+                        favorite: false,
+                        category: None,
+                        thumb: Some(thumb),
+                    }
+                }
+                1 | 6 => NewItem::from_text(Lane::Clipboard, format!("https://example.com/articles/{i}/{}", WORDS[i % WORDS.len()]), origin, created_at),
+                3 => NewItem::from_text(Lane::Clipboard, format!("#{:06X}", (i * 2_654_435_761) & 0xFF_FFFF), origin, created_at),
+                _ => {
+                    let words = if i % 10 == 9 { 2400 } else { 8 + (i * 7) % 60 };
+                    NewItem::from_text(Lane::Clipboard, text(i, words), origin, created_at)
+                }
+            };
+            item.category = category;
+            store.insert(item)?;
+        }
+        Ok(())
+    }
+
+    fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                copy_dir(&entry.path(), &target)?;
+            } else {
+                fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_config(args: &Args, profile: &Path, ports: (u16, u16)) -> Result<PathBuf> {
+        let config = profile.join("config.json");
+        let status = std::process::Command::new(&args.init_exe)
+            .arg("--config")
+            .arg(&config)
+            .arg("init")
+            .output()
+            .context("running cloudwind.exe init")?;
+        if !status.status.success() {
+            bail!("init failed: {}", String::from_utf8_lossy(&status.stderr));
+        }
+        let mut json: serde_json::Value = serde_json::from_slice(&fs::read(&config)?)?;
+        json["lan_port"] = ports.0.into();
+        json["ui_port"] = ports.1.into();
+        json["receive_dir"] = profile.join("receive").to_string_lossy().into_owned().into();
+        json["device_name"] = "perf-harness".into();
+        json["shelf"] = serde_json::json!({
+            "hotkey": "Ctrl+Alt+Shift+F11",
+            "clipboard_capture": false,
+            "link_preview_opt_in": false,
+        });
+        fs::write(&config, serde_json::to_vec_pretty(&json)?)?;
+        Ok(config)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Process control
+
+    struct Agent {
+        process: HANDLE,
+        pid: u32,
+        probe: HWND,
+        probe_dir: PathBuf,
+    }
+
+    impl Agent {
+        fn send(&self, msg: u32, wparam: usize) -> Result<isize> {
+            let mut result = 0usize;
+            let ok = unsafe {
+                SendMessageTimeoutW(self.probe, msg, wparam, 0, SMTO_ABORTIFHUNG, 20_000, &mut result)
+            };
+            if ok == 0 {
+                bail!("probe message {msg:#x} failed: {}", std::io::Error::last_os_error());
+            }
+            Ok(result as isize)
+        }
+
+        fn status(&self) -> Result<(isize, u64)> {
+            let s = self.send(STATUS, 0)?;
+            Ok((s & 0xFFFF, (s >> 16) as u64))
+        }
+
+        /// Wait until `pred(status)` holds and no frame was presented for `quiet` ms.
+        fn wait(&self, quiet: u64, timeout: Duration, pred: impl Fn(isize) -> bool) -> Result<()> {
+            let start = Instant::now();
+            loop {
+                let (bits, idle) = self.status()?;
+                if pred(bits) && idle >= quiet {
+                    return Ok(());
+                }
+                if start.elapsed() > timeout {
+                    bail!("timed out waiting (status {bits:#x}, idle {idle} ms)");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn trace(&self, tag: usize) -> Result<Trace> {
+            self.send(TRACE, tag)?;
+            Trace::read(&self.probe_dir.join(format!("trace-{tag}.txt")))
+        }
+    }
+
+    fn launch(exe: &Path, config: &Path, desktop: &str, probe_dir: &Path) -> Result<Agent> {
+        std::env::set_var("CLOUDWIND_PERF_PROBE", probe_dir);
+        let mut cmdline = wide(format!("\"{}\" --config \"{}\"", exe.display(), config.display()));
+        let mut desktop_w = wide(format!("WinSta0\\{desktop}"));
+        let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop_w.as_mut_ptr();
+        let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        let exe_w = wide(exe);
+        let ok = unsafe {
+            CreateProcessW(
+                exe_w.as_ptr(),
+                cmdline.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                CREATE_NO_WINDOW,
+                ptr::null(),
+                ptr::null(),
+                &si,
+                &mut pi,
+            )
+        };
+        std::env::remove_var("CLOUDWIND_PERF_PROBE");
+        if ok == 0 {
+            bail!("CreateProcessW: {}", std::io::Error::last_os_error());
+        }
+        unsafe { CloseHandle(pi.hThread) };
+        let hwnd_file = probe_dir.join("probe.hwnd");
+        let start = Instant::now();
+        let probe = loop {
+            if let Ok(text) = fs::read_to_string(&hwnd_file) {
+                if let Some(hwnd) = text.split_whitespace().next().and_then(|h| h.parse::<isize>().ok()) {
+                    break hwnd as HWND;
+                }
+            }
+            if start.elapsed() > Duration::from_secs(30)
+                || unsafe { WaitForSingleObject(pi.hProcess, 0) } == WAIT_OBJECT_0
+            {
+                unsafe {
+                    TerminateProcess(pi.hProcess, 1);
+                    CloseHandle(pi.hProcess);
+                }
+                bail!("agent did not start its perf probe");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let agent = Agent {
+            process: pi.hProcess,
+            pid: pi.dwProcessId,
+            probe,
+            probe_dir: probe_dir.to_owned(),
+        };
+        if agent.send(PING, 0)? != 1 {
+            bail!("probe did not answer");
+        }
+        Ok(agent)
+    }
+
+    fn stop(agent: &Agent) {
+        let _ = agent.send(QUIT, 0);
+        unsafe {
+            if WaitForSingleObject(agent.process, 15_000) != WAIT_OBJECT_0 {
+                eprintln!("agent {} did not exit; terminating it", agent.pid);
+                TerminateProcess(agent.process, 1);
+                WaitForSingleObject(agent.process, 5_000);
+            }
+            CloseHandle(agent.process);
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Sampling
+
+    #[derive(Clone, Copy, Default)]
+    struct Sample {
+        private_bytes: f64,
+        private_ws: f64,
+        ws: f64,
+        peak_ws: f64,
+        peak_commit: f64,
+        threads: u32,
+        handles: u32,
+        gdi: u32,
+        user: u32,
+        cpu_ms: f64,
+    }
+
+    fn cpu_ms(process: HANDLE) -> f64 {
+        let (mut a, mut b, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        unsafe { GetProcessTimes(process, &mut a, &mut b, &mut k, &mut u) };
+        let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 10_000.0;
+        t(k) + t(u)
+    }
+
+    fn thread_count(pid: u32) -> u32 {
+        let mut count = 0;
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut ok = Thread32First(snapshot, &mut entry) != 0;
+            while ok {
+                if entry.th32OwnerProcessID == pid {
+                    count += 1;
+                }
+                ok = Thread32Next(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        count
+    }
+
+    fn sample(agent: &Agent, cpu_before: f64) -> Sample {
+        let mut pmc: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        unsafe {
+            GetProcessMemoryInfo(agent.process, (&raw mut pmc).cast::<PROCESS_MEMORY_COUNTERS>(), pmc.cb)
+        };
+        let mut handles = 0;
+        unsafe { GetProcessHandleCount(agent.process, &mut handles) };
+        Sample {
+            private_bytes: pmc.PrivateUsage as f64 / MIB,
+            private_ws: pmc.PrivateWorkingSetSize as f64 / MIB,
+            ws: pmc.WorkingSetSize as f64 / MIB,
+            peak_ws: pmc.PeakWorkingSetSize as f64 / MIB,
+            peak_commit: pmc.PeakPagefileUsage as f64 / MIB,
+            threads: thread_count(agent.pid),
+            handles,
+            gdi: unsafe { GetGuiResources(agent.process, GR_GDIOBJECTS) },
+            user: unsafe { GetGuiResources(agent.process, GR_USEROBJECTS) },
+            cpu_ms: cpu_ms(agent.process) - cpu_before,
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Trace analysis
+
+    #[derive(Default)]
+    struct Trace {
+        events: Vec<(f64, String, i64)>,
+        frames: Vec<(isize, f64, f64)>,
+    }
+
+    impl Trace {
+        fn read(path: &Path) -> Result<Self> {
+            let mut trace = Trace::default();
+            for line in fs::read_to_string(path)?.lines() {
+                let parts: Vec<&str> = line.split(' ').collect();
+                match parts.as_slice() {
+                    ["E", at, name, arg] => trace.events.push((at.parse::<f64>()? / 1000.0, (*name).into(), arg.parse()?)),
+                    ["F", hwnd, start, end] => trace.frames.push((hwnd.parse()?, start.parse::<f64>()? / 1000.0, end.parse::<f64>()? / 1000.0)),
+                    _ => {}
+                }
+            }
+            Ok(trace)
+        }
+
+        fn event(&self, name: &str) -> Option<f64> {
+            self.events.iter().find(|e| e.1 == name).map(|e| e.0)
+        }
+
+        fn first_frame_after(&self, t: f64) -> Option<f64> {
+            self.frames.iter().find(|f| f.1 >= t).map(|f| f.2)
+        }
+
+        fn last_frame_end(&self) -> Option<f64> {
+            self.frames.last().map(|f| f.2)
+        }
+
+        fn frame_times(&self) -> Vec<f64> {
+            self.frames.iter().map(|f| f.2 - f.1).collect()
+        }
+
+        fn intervals(&self) -> Vec<f64> {
+            self.frames.windows(2).map(|w| w[1].1 - w[0].1).collect()
+        }
+    }
+
+    fn pct(values: &[f64], p: f64) -> f64 {
+        if values.is_empty() {
+            return f64::NAN;
+        }
+        let mut v = values.to_vec();
+        v.sort_by(|a, b| a.total_cmp(b));
+        let rank = (p / 100.0 * (v.len() - 1) as f64).round() as usize;
+        v[rank.min(v.len() - 1)]
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Scenario
+
+    struct Run<'a> {
+        agent: &'a Agent,
+        samples: Vec<(String, Sample)>,
+        timings: Vec<(String, f64)>,
+        cpu_mark: f64,
+        tag: usize,
+        memdump: bool,
+    }
+
+    impl Run<'_> {
+        fn sample(&mut self, state: &str) {
+            let s = sample(self.agent, self.cpu_mark);
+            self.cpu_mark = cpu_ms(self.agent.process);
+            self.samples.push((state.into(), s));
+            if self.memdump {
+                let _ = self.agent.send(MEMDUMP, self.tag * 100 + self.samples.len());
+                let dumped = self.agent.probe_dir.join(format!("mem-{}.txt", self.tag * 100 + self.samples.len()));
+                let named = self.agent.probe_dir.join(format!("mem-{}-{state}.txt", self.tag));
+                let _ = fs::rename(dumped, named);
+            }
+        }
+
+        fn time(&mut self, metric: &str, value: Option<f64>) {
+            if let Some(v) = value.filter(|v| v.is_finite()) {
+                self.timings.push((metric.into(), v));
+            }
+        }
+
+        fn trace(&mut self) -> Result<Trace> {
+            self.tag += 1;
+            self.agent.trace(self.tag)
+        }
+
+        fn frame_stats(&mut self, prefix: &str, trace: &Trace) {
+            let times = trace.frame_times();
+            let intervals = trace.intervals();
+            self.time(&format!("{prefix}_frames"), Some(times.len() as f64));
+            if !times.is_empty() {
+                self.time(&format!("{prefix}_frame_p50"), Some(pct(&times, 50.0)));
+                self.time(&format!("{prefix}_frame_p95"), Some(pct(&times, 95.0)));
+                self.time(&format!("{prefix}_frame_max"), Some(pct(&times, 100.0)));
+            }
+            if !intervals.is_empty() {
+                self.time(&format!("{prefix}_interval_p50"), Some(pct(&intervals, 50.0)));
+                self.time(&format!("{prefix}_interval_p95"), Some(pct(&intervals, 95.0)));
+            }
+        }
+
+        fn scenario(&mut self, cycles: usize) -> Result<()> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
+            // Startup settles (tray, first trims, thumbnail worker).
+            std::thread::sleep(Duration::from_secs(3));
+            self.trace()?;
+            self.cpu_mark = cpu_ms(a.process);
+            self.sample("startup");
+            std::thread::sleep(Duration::from_secs(5));
+            self.sample("idle_closed_5s");
+            let t = self.trace()?;
+            self.time("idle_closed_frames", Some(t.frames.len() as f64));
+
+            // First open (cold: creates the window, Slint tree and model).
+            a.send(OPEN, 0)?;
+            a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+            let t = self.trace()?;
+            let open = t.event("open").unwrap_or(0.0);
+            self.time("cold_open_first_frame", t.first_frame_after(open).map(|f| f - open));
+            self.time("cold_open_settled", t.last_frame_end().map(|f| f - open));
+            self.frame_stats("cold_open", &t);
+            self.sample("open_cold");
+
+            std::thread::sleep(Duration::from_secs(3));
+            let t = self.trace()?;
+            self.time("open_idle_frames", Some(t.frames.len() as f64));
+            self.sample("open_idle_3s");
+
+            // Scroll the card row: 12 notches right then back, 40 ms apart.
+            for i in 0..24 {
+                a.send(WHEEL, if i < 12 { (-120i32) as u32 as usize } else { 120 })?;
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            a.wait(300, quiet, |_| true)?;
+            let t = self.trace()?;
+            self.frame_stats("scroll", &t);
+            self.sample("scrolled");
+
+            // Search: type a word into the focused search field, 120 ms per key.
+            a.send(FOCUS_SEARCH, 0)?;
+            std::thread::sleep(Duration::from_millis(100));
+            self.trace()?;
+            for c in "notes".chars() {
+                a.send(CHAR, c as usize)?;
+                std::thread::sleep(Duration::from_millis(120));
+            }
+            a.wait(300, quiet, |_| true)?;
+            let t = self.trace()?;
+            let keys: Vec<f64> = t.events.iter().filter(|e| e.1 == "char").map(|e| e.0).collect();
+            let lat: Vec<f64> = keys.iter().filter_map(|&k| t.first_frame_after(k).map(|f| f - k)).collect();
+            self.time("search_key_to_frame_p50", Some(pct(&lat, 50.0)));
+            self.time("search_key_to_frame_max", Some(pct(&lat, 100.0)));
+            self.frame_stats("search", &t);
+            self.sample("searched");
+            a.send(CLEAR_SEARCH, 0)?;
+            a.wait(300, quiet, |_| true)?;
+            self.trace()?;
+
+            // Preview of the first card (if there is one), then close it.
+            a.send(PREVIEW, 0)?;
+            if a.wait(400, Duration::from_secs(2), |s| s & S_PREVIEW != 0).is_ok() {
+                let t = self.trace()?;
+                let at = t.event("preview").unwrap_or(0.0);
+                self.time("preview_first_frame", t.first_frame_after(at).map(|f| f - at));
+                self.time("preview_settled", t.last_frame_end().map(|f| f - at));
+                self.frame_stats("preview", &t);
+                self.sample("preview_open");
+                a.send(PREVIEW_CLOSE, 0)?;
+                a.wait(400, quiet, |s| s & S_PREVIEW == 0)?;
+                self.trace()?;
+                self.sample("preview_closed");
+            } else {
+                self.trace()?;
+            }
+
+            // Hide.
+            a.send(HIDE, 0)?;
+            a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
+            let t = self.trace()?;
+            let hide = t.event("hide").unwrap_or(0.0);
+            self.time("hide_to_hidden", t.event("hidden").map(|h| h - hide));
+            self.frame_stats("hide", &t);
+            std::thread::sleep(Duration::from_secs(1));
+            self.sample("closed");
+
+            // Warm open/close cycles.
+            let mut first = Vec::new();
+            let mut settled = Vec::new();
+            let mut hidden = Vec::new();
+            let mut frame_times = Vec::new();
+            for _ in 0..cycles {
+                a.send(OPEN, 0)?;
+                a.wait(150, quiet, |s| s & S_SHOWN != 0)?;
+                a.send(HIDE, 0)?;
+                a.wait(150, quiet, |s| s & S_MAPPED == 0)?;
+                let t = self.trace()?;
+                let open = t.event("open").unwrap_or(0.0);
+                let hide = t.event("hide").unwrap_or(0.0);
+                if let Some(f) = t.first_frame_after(open) {
+                    first.push(f - open);
+                }
+                if let Some(f) = t.frames.iter().filter(|f| f.2 <= hide).last() {
+                    settled.push(f.2 - open);
+                }
+                if let Some(h) = t.event("hidden") {
+                    hidden.push(h - hide);
+                }
+                frame_times.extend(t.frame_times());
+            }
+            self.time("warm_open_first_frame_p50", Some(pct(&first, 50.0)));
+            self.time("warm_open_first_frame_p95", Some(pct(&first, 95.0)));
+            self.time("warm_open_settled_p50", Some(pct(&settled, 50.0)));
+            self.time("warm_hide_p50", Some(pct(&hidden, 50.0)));
+            self.time("warm_frame_p50", Some(pct(&frame_times, 50.0)));
+            self.time("warm_frame_p95", Some(pct(&frame_times, 95.0)));
+            self.time("warm_frame_p99", Some(pct(&frame_times, 99.0)));
+            std::thread::sleep(Duration::from_millis(1500));
+            self.sample(&format!("closed_after_{cycles}"));
+            std::thread::sleep(Duration::from_secs(5));
+            let t = self.trace()?;
+            self.time("closed_idle_frames", Some(t.frames.len() as f64));
+            self.sample("closed_idle_5s");
+
+            // Status notch: drop, hold, retract, idle trim.
+            a.send(NOTCH, 0)?;
+            a.wait(150, quiet, |s| s & S_NOTCH != 0)?;
+            let t = self.trace()?;
+            let at = t.event("notch").unwrap_or(0.0);
+            self.time("notch_first_frame", t.first_frame_after(at).map(|f| f - at));
+            self.time("notch_settled", t.last_frame_end().map(|f| f - at));
+            self.frame_stats("notch_open", &t);
+            self.sample("notch_shown");
+            a.wait(150, quiet, |s| s & S_NOTCH == 0)?;
+            let t = self.trace()?;
+            self.frame_stats("notch_close", &t);
+            std::thread::sleep(Duration::from_millis(3500));
+            self.sample("notch_gone");
+            Ok(())
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
+
+    struct Desktop(HDESK);
+
+    impl Drop for Desktop {
+        fn drop(&mut self) {
+            unsafe { CloseDesktop(self.0) };
+        }
+    }
+
+    pub fn main() -> Result<()> {
+        let args = parse_args()?;
+        if !args.exe.exists() || !args.init_exe.exists() {
+            bail!("build first: cargo build --release -p cloudwind-agent --features shelf ({} missing)", args.exe.display());
+        }
+        let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
+        let temp = std::env::temp_dir();
+        let root = temp.join(format!("slipstream-perf-profiles-{}", std::process::id()));
+        if root.starts_with(user_profile.join(".config")) {
+            bail!("refusing to use the real config directory");
+        }
+        fs::create_dir_all(&args.out)?;
+        let desktop_name = format!("SlipstreamPerf{}", std::process::id());
+        let name_w = wide(&desktop_name);
+        // DESKTOP_* rights: everything the agent needs to create windows and hooks there.
+        let handle = unsafe { CreateDesktopW(name_w.as_ptr(), ptr::null(), ptr::null(), 0, 0x01FF | 0x000F_0000, ptr::null()) };
+        if handle.is_null() {
+            bail!("CreateDesktopW: {}", std::io::Error::last_os_error());
+        }
+        let _desktop = Desktop(handle);
+        // Window messages do not cross desktops: this thread talks to the probe from inside.
+        if unsafe { SetThreadDesktop(handle) } == 0 {
+            bail!("SetThreadDesktop: {}", std::io::Error::last_os_error());
+        }
+
+        let mut samples_csv = String::from("label,items,run,state,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,peak_commit_mib,threads,handles,gdi,user,cpu_ms\n");
+        let mut timings_csv = String::from("label,items,run,metric,value\n");
+
+        for (set, &n) in args.items.iter().enumerate() {
+            let template = root.join(format!("template-{n}"));
+            let media = root.join(format!("media-{n}"));
+            let started = Instant::now();
+            seed(&template.join("state"), &media, n)?;
+            eprintln!("seeded {n} items in {:.1} s", started.elapsed().as_secs_f64());
+            for run in 0..args.runs {
+                let profile = root.join(format!("p{n}-r{run}"));
+                copy_dir(&template, &profile)?;
+                let port = args.port_base + (set * args.runs + run) as u16 * 2 % 400;
+                let config = write_config(&args, &profile, (port, port + 1))?;
+                let probe_dir = profile.join("probe");
+                fs::create_dir_all(&probe_dir)?;
+                let agent = launch(&args.exe, &config, &desktop_name, &probe_dir)?;
+                eprintln!("items {n} run {run}: agent pid {}", agent.pid);
+                let mut r = Run {
+                    agent: &agent,
+                    samples: Vec::new(),
+                    timings: Vec::new(),
+                    cpu_mark: 0.0,
+                    tag: run * 1000,
+                    memdump: args.memdump,
+                };
+                let result = r.scenario(args.cycles);
+                stop(&agent);
+                result.with_context(|| format!("items {n} run {run}"))?;
+                for (state, s) in &r.samples {
+                    let _ = writeln!(
+                        samples_csv,
+                        "{},{n},{run},{state},{:.3},{:.3},{:.3},{:.3},{:.3},{},{},{},{},{:.1}",
+                        args.label, s.private_bytes, s.private_ws, s.ws, s.peak_ws, s.peak_commit, s.threads, s.handles, s.gdi, s.user, s.cpu_ms
+                    );
+                }
+                for (metric, v) in &r.timings {
+                    let _ = writeln!(timings_csv, "{},{n},{run},{metric},{v:.3}", args.label);
+                }
+                if args.memdump {
+                    for entry in fs::read_dir(&probe_dir)?.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if name.starts_with("mem-") {
+                            let _ = fs::copy(entry.path(), args.out.join(format!("{n}-r{run}-{name}")));
+                        }
+                    }
+                }
+                if !args.keep {
+                    let _ = fs::remove_dir_all(&profile);
+                }
+            }
+        }
+        if !args.keep {
+            let _ = fs::remove_dir_all(&root);
+        }
+
+        fs::write(args.out.join("samples.csv"), samples_csv)?;
+        fs::write(args.out.join("timings.csv"), timings_csv)?;
+        let md = summarize(&args.out)?;
+        println!("{md}");
+        eprintln!("wrote {}", args.out.display());
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Reports from the CSVs (also `--summarize <dir>` and `--compare <before> <after>`).
+
+    const STATE_ORDER: &[&str] = &[
+        "startup", "idle_closed_5s", "open_cold", "open_idle_3s", "scrolled", "searched",
+        "preview_open", "preview_closed", "closed", "closed_after_", "closed_idle_5s",
+        "notch_shown", "notch_gone",
+    ];
+    const METRIC_ORDER: &[&str] = &[
+        "idle_closed", "cold_open", "open_idle", "scroll", "search", "preview", "hide", "warm",
+        "closed_idle", "notch_first", "notch_settled", "notch_open", "notch_close",
+    ];
+
+    fn rank(order: &[&str], name: &str) -> usize {
+        order.iter().position(|p| name.starts_with(p)).unwrap_or(order.len())
+    }
+
+    type Table = BTreeMap<(usize, String), Vec<f64>>;
+
+    /// (label, per (items, state) the 10 sample columns, per (items, metric) the values)
+    fn load(dir: &Path) -> Result<(String, BTreeMap<(usize, String), Vec<Vec<f64>>>, Table)> {
+        let mut label = String::new();
+        let mut samples: BTreeMap<(usize, String), Vec<Vec<f64>>> = BTreeMap::new();
+        for line in fs::read_to_string(dir.join("samples.csv"))?.lines().skip(1) {
+            let cols: Vec<&str> = line.split(',').collect();
+            label = cols[0].into();
+            let values = cols[4..].iter().map(|v| v.parse().unwrap_or(f64::NAN)).collect();
+            samples.entry((cols[1].parse()?, cols[3].into())).or_default().push(values);
+        }
+        let mut timings = Table::new();
+        for line in fs::read_to_string(dir.join("timings.csv"))?.lines().skip(1) {
+            let cols: Vec<&str> = line.split(',').collect();
+            timings.entry((cols[1].parse()?, cols[3].into())).or_default().push(cols[4].parse()?);
+        }
+        Ok((label, samples, timings))
+    }
+
+    fn ordered<'a, T>(map: &'a BTreeMap<(usize, String), T>, n: usize, order: &[&str]) -> Vec<&'a String> {
+        let mut keys: Vec<&String> = map.keys().filter(|k| k.0 == n).map(|k| &k.1).collect();
+        keys.sort_by_key(|k| rank(order, k));
+        keys
+    }
+
+    fn fmt(v: &[f64], digits: usize) -> String {
+        let med = pct(v, 50.0);
+        if v.len() > 1 {
+            format!("{med:.digits$} [{:.digits$}–{:.digits$}]", pct(v, 0.0), pct(v, 100.0))
+        } else {
+            format!("{med:.digits$}")
+        }
+    }
+
+    const COLUMNS: [(&str, usize); 10] = [
+        ("Private bytes", 2), ("Private WS", 2), ("Total WS", 2), ("Peak WS", 2), ("Peak commit", 2),
+        ("Threads", 0), ("Handles", 0), ("GDI", 0), ("USER", 0), ("CPU ms", 0),
+    ];
+
+    fn summarize(dir: &Path) -> Result<String> {
+        let (label, samples, timings) = load(dir)?;
+        let runs = samples.values().map(Vec::len).max().unwrap_or(0);
+        let mut items: Vec<usize> = samples.keys().map(|k| k.0).collect();
+        items.dedup();
+        let mut md = format!(
+            "# Shelf perf: {label}\n\nRuns per item count: {runs}. Cells are median [min–max]. Memory in MiB, CPU in ms since the previous sample.\n\n"
+        );
+        for n in items {
+            let _ = write!(md, "## {n} items\n\n| State |");
+            for (name, _) in COLUMNS {
+                let _ = write!(md, " {name} |");
+            }
+            let _ = writeln!(md, "\n| --- |{}", " ---: |".repeat(COLUMNS.len()));
+            for state in ordered(&samples, n, STATE_ORDER) {
+                let rows = &samples[&(n, state.clone())];
+                let _ = write!(md, "| {state} |");
+                for (c, (_, digits)) in COLUMNS.iter().enumerate() {
+                    let _ = write!(md, " {} |", fmt(&rows.iter().map(|r| r[c]).collect::<Vec<_>>(), *digits));
+                }
+                md.push('\n');
+            }
+            let _ = writeln!(md, "\n| Timing (ms or count) | Value |\n| --- | ---: |");
+            for metric in ordered(&timings, n, METRIC_ORDER) {
+                let _ = writeln!(md, "| {metric} | {} |", fmt(&timings[&(n, metric.clone())], 2));
+            }
+            md.push('\n');
+        }
+        fs::write(dir.join("summary.md"), &md)?;
+        Ok(md)
+    }
+
+    /// Medians before → after (delta) for the main memory columns and every timing.
+    fn compare(before: &Path, after: &Path) -> Result<String> {
+        let (la, sa, ta) = load(before)?;
+        let (lb, sb, tb) = load(after)?;
+        let med = |v: &[f64]| pct(v, 50.0);
+        let mut items: Vec<usize> = sa.keys().map(|k| k.0).filter(|n| sb.keys().any(|k| k.0 == *n)).collect();
+        items.dedup();
+        let mut md = format!("# {la} → {lb}\n\nMedians over runs; MiB for memory, ms or counts for timings.\n\n");
+        for n in items {
+            let _ = writeln!(md, "## {n} items\n\n| State | Private bytes | Private WS | Total WS | Threads |\n| --- | ---: | ---: | ---: | ---: |");
+            for state in ordered(&sa, n, STATE_ORDER) {
+                let (Some(a), Some(b)) = (sa.get(&(n, state.clone())), sb.get(&(n, state.clone()))) else { continue };
+                let _ = write!(md, "| {state} |");
+                for (c, digits) in [(0usize, 2usize), (1, 2), (2, 2), (5, 0)] {
+                    let x = med(&a.iter().map(|r| r[c]).collect::<Vec<_>>());
+                    let y = med(&b.iter().map(|r| r[c]).collect::<Vec<_>>());
+                    let _ = write!(md, " {x:.digits$} → {y:.digits$} ({:+.digits$}) |", y - x);
+                }
+                md.push('\n');
+            }
+            let _ = writeln!(md, "\n| Timing | Before | After | Δ |\n| --- | ---: | ---: | ---: |");
+            for metric in ordered(&ta, n, METRIC_ORDER) {
+                let (Some(a), Some(b)) = (ta.get(&(n, metric.clone())), tb.get(&(n, metric.clone()))) else { continue };
+                let (x, y) = (med(a), med(b));
+                let _ = writeln!(md, "| {metric} | {x:.2} | {y:.2} | {:+.2} |", y - x);
+            }
+            md.push('\n');
+        }
+        Ok(md)
+    }
+
+    /// `--summarize <dir>` and `--compare <before> <after>` work on existing results only.
+    pub fn report() -> Result<bool> {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        match args.as_slice() {
+            [flag, dir] if flag == "--summarize" => {
+                println!("{}", summarize(Path::new(dir))?);
+                Ok(true)
+            }
+            [flag, before, after] if flag == "--compare" => {
+                println!("{}", compare(Path::new(before), Path::new(after))?);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+}

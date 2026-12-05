@@ -1,0 +1,594 @@
+//! Perf probe for the whole-process shelf harness (`examples/shelf_perf.rs`,
+//! docs/perf/HARNESS.md).
+//!
+//! Only exists when `CLOUDWIND_PERF_PROBE=<dir>` is set: a message-only window on the UI thread
+//! that the harness drives with `SendMessageTimeoutW` (the probe writes its HWND to
+//! `<dir>/probe.hwnd`). Commands go through the same `Host` paths the tray, hotkey and arrival
+//! use, so nothing is simulated except the trigger. Without the variable nothing is created.
+
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    path::PathBuf,
+    ptr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use cloudwind_shelf_ui::{perf, slint, StatusNotice};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM},
+    System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        },
+        LibraryLoader::{GetModuleHandleW, GetProcAddress},
+        Memory::{
+            GetProcessHeap, GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, VirtualQuery,
+            MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD,
+            PROCESS_HEAP_ENTRY,
+
+        },
+        Threading::{GetCurrentProcessId, GetThreadDescription, OpenThread, THREAD_QUERY_INFORMATION},
+    },
+    UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, GetWindowRect, PostMessageW, RegisterClassExW,
+        HWND_MESSAGE, WM_APP, WM_CHAR, WM_MOUSEWHEEL, WNDCLASSEXW,
+    },
+};
+
+use super::{with_host, with_window, Host, Reveal};
+use crate::runtime::Runtime;
+
+pub(super) const ENV: &str = "CLOUDWIND_PERF_PROBE";
+
+const PROCESS_HEAP_REGION: u16 = 0x1;
+const PROCESS_HEAP_UNCOMMITTED_RANGE: u16 = 0x2;
+const PROCESS_HEAP_ENTRY_BUSY: u16 = 0x4;
+
+/// Commands (`WM_APP + 0x200 + n`). Keep in sync with `examples/shelf_perf.rs`.
+const BASE: u32 = WM_APP + 0x200;
+const PING: u32 = BASE;
+const OPEN: u32 = BASE + 1;
+const HIDE: u32 = BASE + 2;
+const STATUS: u32 = BASE + 3;
+const WHEEL: u32 = BASE + 4;
+const FOCUS_SEARCH: u32 = BASE + 5;
+const CHAR: u32 = BASE + 6;
+const CLEAR_SEARCH: u32 = BASE + 7;
+const PREVIEW: u32 = BASE + 8;
+const PREVIEW_CLOSE: u32 = BASE + 9;
+const NOTCH: u32 = BASE + 10;
+const TRACE: u32 = BASE + 11;
+const MEMDUMP: u32 = BASE + 12;
+const QUIT: u32 = BASE + 13;
+const MARK: u32 = BASE + 14;
+
+struct Probe {
+    dir: PathBuf,
+    epoch: Instant,
+    events: Vec<(Instant, &'static str, i64)>,
+    runtime: Arc<Runtime>,
+}
+
+thread_local! {
+    static PROBE: RefCell<Option<Probe>> = const { RefCell::new(None) };
+}
+
+/// Install the probe when `CLOUDWIND_PERF_PROBE` is set. Runs on the UI thread.
+pub(super) fn install(runtime: Arc<Runtime>) {
+    let Some(dir) = std::env::var_os(ENV).map(PathBuf::from) else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    perf::enable();
+    let class = windows_sys::w!("SlipstreamPerfProbe");
+    let hwnd = unsafe {
+        let hinstance = GetModuleHandleW(ptr::null());
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinstance,
+            lpszClassName: class,
+            ..std::mem::zeroed()
+        };
+        RegisterClassExW(&wc);
+        CreateWindowExW(
+            0,
+            class,
+            ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            ptr::null_mut(),
+            hinstance,
+            ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return;
+    }
+    PROBE.with_borrow_mut(|probe| {
+        *probe = Some(Probe {
+            dir: dir.clone(),
+            epoch: Instant::now(),
+            events: Vec::with_capacity(4096),
+            runtime,
+        })
+    });
+    let _ = std::fs::write(
+        dir.join("probe.hwnd"),
+        format!("{} {}", hwnd as isize, std::process::id()),
+    );
+}
+
+pub(super) fn event(name: &'static str, arg: i64) {
+    PROBE.with_borrow_mut(|probe| {
+        if let Some(probe) = probe {
+            probe.events.push((Instant::now(), name, arg));
+        }
+    });
+}
+
+unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if !(BASE..=MARK).contains(&msg) {
+        return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+    }
+    match msg {
+        PING => 1,
+        OPEN => {
+            event("open", wparam as i64);
+            with_host(|host| host.reveal(Reveal::Browse));
+            1
+        }
+        HIDE => {
+            event("hide", 0);
+            with_host(Host::hide);
+            1
+        }
+        STATUS => status(),
+        WHEEL => {
+            event("wheel", wparam as i64);
+            wheel(wparam as i32);
+            1
+        }
+        FOCUS_SEARCH => {
+            event("focus_search", 0);
+            with_window(|window| window.ui().invoke_focus_search());
+            1
+        }
+        CHAR => {
+            event("char", wparam as i64);
+            if let Some(shelf) = with_window(|window| window.hwnd()) {
+                unsafe { PostMessageW(shelf, WM_CHAR, wparam, 1) };
+            }
+            1
+        }
+        CLEAR_SEARCH => {
+            event("clear_search", 0);
+            with_window(|window| window.controller.set_search(""));
+            1
+        }
+        PREVIEW => {
+            event("preview", wparam as i64);
+            with_window(|window| window.controller.click_card(wparam));
+            1
+        }
+        PREVIEW_CLOSE => {
+            event("preview_close", 0);
+            with_window(|window| window.controller.close_preview());
+            1
+        }
+        NOTCH => {
+            event("notch", 0);
+            with_host(|host| host.show_notch(StatusNotice::Received, "Perf phone", None));
+            1
+        }
+        TRACE => write_trace(wparam) as LRESULT,
+        MEMDUMP => write_memdump(wparam) as LRESULT,
+        MARK => {
+            event("mark", wparam as i64);
+            1
+        }
+        QUIT => {
+            event("quit", 0);
+            PROBE.with_borrow(|probe| {
+                if let Some(probe) = probe {
+                    probe.runtime.request_shutdown();
+                }
+            });
+            let _ = slint::quit_event_loop();
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Bits: 1 shown, 2 mapped, 4 preview open, 8 status notch up, 16 shelf window exists,
+/// 32 creating. Bits 16.. hold milliseconds since the last presented frame (capped).
+fn status() -> LRESULT {
+    let mut bits = 0isize;
+    with_host(|host| {
+        if host.creating.get() || host.pending.borrow().is_some() {
+            bits |= 32;
+        }
+        if host.notch.borrow().is_some() {
+            bits |= 8;
+        }
+        if let Some(window) = host.window.borrow().as_ref() {
+            bits |= 16;
+            if window.shown.get() {
+                bits |= 1;
+            }
+            if window.mapped.get() {
+                bits |= 2;
+            }
+            if window.controller.preview_open() {
+                bits |= 4;
+            }
+        }
+    });
+    let idle = perf::last_frame_end()
+        .map(|end| end.elapsed().min(Duration::from_millis(60_000)).as_millis() as isize)
+        .unwrap_or(60_000);
+    bits | (idle << 16)
+}
+
+/// A wheel notch over the card row, through the real `WM_MOUSEWHEEL` path (screen point in
+/// `lParam`, as Windows sends it). The pointer itself never moves.
+fn wheel(delta: i32) {
+    let Some(shelf) = with_window(|window| window.hwnd()) else {
+        return;
+    };
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(shelf, &mut rect) };
+    let x = (rect.left + rect.right) / 2;
+    let y = (rect.top + rect.bottom) / 2;
+    let lparam = ((y as u32 & 0xFFFF) << 16) | (x as u32 & 0xFFFF);
+    let wparam = ((delta as u32 & 0xFFFF) << 16) as usize;
+    unsafe { PostMessageW(shelf, WM_MOUSEWHEEL, wparam, lparam as isize) };
+}
+
+/// Append events and frames since the last call to `<dir>/trace-<tag>.txt`. Returns lines written.
+fn write_trace(tag: usize) -> usize {
+    PROBE.with_borrow_mut(|probe| {
+        let Some(probe) = probe else { return 0 };
+        let us = |t: Instant| t.saturating_duration_since(probe.epoch).as_micros();
+        let mut out = String::new();
+        let events = std::mem::take(&mut probe.events);
+        for (at, name, arg) in &events {
+            let _ = writeln!(out, "E {} {name} {arg}", us(*at));
+        }
+        let frames = perf::take_frames();
+        for frame in &frames {
+            let _ = writeln!(out, "F {} {} {}", frame.hwnd, us(frame.start), us(frame.end));
+        }
+        let _ = std::fs::write(probe.dir.join(format!("trace-{tag}.txt")), out);
+        events.len() + frames.len()
+    })
+}
+
+type NtQueryInformationThread =
+    unsafe extern "system" fn(isize, u32, *mut std::ffi::c_void, u32, *mut u32) -> i32;
+
+#[repr(C)]
+#[derive(Default)]
+struct ThreadBasicInformation {
+    exit_status: i32,
+    teb: usize,
+    client_id: [usize; 2],
+    affinity: usize,
+    priority: i32,
+    base_priority: i32,
+}
+
+#[derive(Default, Clone, Copy)]
+struct HeapStats {
+    committed: usize,
+    uncommitted: usize,
+    busy_count: usize,
+    busy_bytes: usize,
+    overhead: usize,
+    free_bytes: usize,
+    /// Busy allocations by size: <=64, <=256, <=1K, <=4K, <=16K, <=64K, <=256K, <=1M, >1M.
+    hist_count: [usize; 9],
+    hist_bytes: [usize; 9],
+}
+
+fn bucket(size: usize) -> usize {
+    [64, 256, 1024, 4096, 16384, 65536, 262_144, 1_048_576]
+        .iter()
+        .position(|&limit| size <= limit)
+        .unwrap_or(8)
+}
+
+/// Write a heap walk, a VirtualQuery breakdown of committed memory and per-thread stacks to
+/// `<dir>/mem-<tag>.txt`. Slow (walks every heap entry); never use it in timing runs.
+fn write_memdump(tag: usize) -> usize {
+    let mut out = String::with_capacity(16 * 1024);
+    let mut heaps = [ptr::null_mut(); 64];
+    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize };
+    let process_heap = unsafe { GetProcessHeap() };
+    // Region bases of every heap, to attribute VirtualQuery regions.
+    let mut heap_ranges: Vec<(usize, usize)> = Vec::with_capacity(1024);
+    let mut stats = vec![HeapStats::default(); count.min(heaps.len())];
+    for (index, &heap) in heaps.iter().take(stats.len()).enumerate() {
+        let mut ranges = [(0usize, 0usize); 512];
+        let mut range_count = 0;
+        let mut s = HeapStats::default();
+        unsafe {
+            if HeapLock(heap) == 0 {
+                continue;
+            }
+            let mut entry: PROCESS_HEAP_ENTRY = std::mem::zeroed();
+            while HeapWalk(heap, &mut entry) != 0 {
+                let flags = entry.wFlags as u32;
+                if flags & PROCESS_HEAP_REGION as u32 != 0 {
+                    let region = entry.Anonymous.Region;
+                    s.committed += region.dwCommittedSize as usize;
+                    s.uncommitted += region.dwUnCommittedSize as usize;
+                    if range_count < ranges.len() {
+                        let start = region.lpFirstBlock as usize;
+                        let end = region.lpLastBlock as usize;
+                        ranges[range_count] = (start, end);
+                        range_count += 1;
+                    }
+                } else if flags & PROCESS_HEAP_UNCOMMITTED_RANGE as u32 != 0 {
+                } else if flags & PROCESS_HEAP_ENTRY_BUSY as u32 != 0 {
+                    let size = entry.cbData as usize;
+                    s.busy_count += 1;
+                    s.busy_bytes += size;
+                    s.overhead += entry.cbOverhead as usize;
+                    let b = bucket(size);
+                    s.hist_count[b] += 1;
+                    s.hist_bytes[b] += size;
+                } else {
+                    s.free_bytes += entry.cbData as usize;
+                }
+            }
+            HeapUnlock(heap);
+        }
+        heap_ranges.extend_from_slice(&ranges[..range_count]);
+        stats[index] = s;
+    }
+    let kib = |b: usize| b as f64 / 1024.0;
+    let _ = writeln!(out, "# heaps ({count})");
+    for (index, s) in stats.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "heap {index}{} committed_kib={:.1} uncommitted_kib={:.1} busy={} busy_kib={:.1} overhead_kib={:.1} free_kib={:.1}",
+            if heaps[index] == process_heap { " (process)" } else { "" },
+            kib(s.committed),
+            kib(s.uncommitted),
+            s.busy_count,
+            kib(s.busy_bytes),
+            kib(s.overhead),
+            kib(s.free_bytes),
+        );
+        let labels = ["<=64", "<=256", "<=1K", "<=4K", "<=16K", "<=64K", "<=256K", "<=1M", ">1M"];
+        let mut line = String::from("  sizes");
+        for (b, label) in labels.iter().enumerate() {
+            if s.hist_count[b] > 0 {
+                let _ = write!(line, " {label}:{}/{:.1}K", s.hist_count[b], kib(s.hist_bytes[b]));
+            }
+        }
+        let _ = writeln!(out, "{line}");
+    }
+
+    // Per-thread stacks (reserve and commit), by name.
+    let mut stacks: Vec<(usize, usize)> = Vec::new();
+    let _ = writeln!(out, "# threads");
+    unsafe {
+        let ntdll = GetModuleHandleW(windows_sys::w!("ntdll.dll"));
+        let query: Option<NtQueryInformationThread> =
+            GetProcAddress(ntdll, c"NtQueryInformationThread".as_ptr().cast())
+                .map(|f| std::mem::transmute::<_, NtQueryInformationThread>(f));
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        let pid = GetCurrentProcessId();
+        let mut entry: THREADENTRY32 = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        let mut ok = Thread32First(snapshot, &mut entry) != 0;
+        while ok {
+            if entry.th32OwnerProcessID == pid {
+                let thread = OpenThread(THREAD_QUERY_INFORMATION, 0, entry.th32ThreadID);
+                let mut name = String::new();
+                let mut reserve = 0usize;
+                let mut commit = 0usize;
+                let mut module = String::new();
+                if !thread.is_null() {
+                    let mut description = ptr::null_mut();
+                    if GetThreadDescription(thread, &mut description) >= 0 && !description.is_null() {
+                        let mut len = 0;
+                        while *description.add(len) != 0 {
+                            len += 1;
+                        }
+                        name = String::from_utf16_lossy(std::slice::from_raw_parts(description, len));
+                        windows_sys::Win32::Foundation::LocalFree(description.cast());
+                    }
+                    let mut info = ThreadBasicInformation::default();
+                    if let Some(query) = query {
+                        if query(
+                            thread as isize,
+                            0,
+                            (&raw mut info).cast(),
+                            std::mem::size_of::<ThreadBasicInformation>() as u32,
+                            ptr::null_mut(),
+                        ) >= 0
+                            && info.teb != 0
+                        {
+                            // x64 TEB: NT_TIB.StackBase at 0x8, DeallocationStack at 0x1478.
+                            let base = *((info.teb + 0x8) as *const usize);
+                            let dealloc = *((info.teb + 0x1478) as *const usize);
+                            reserve = base.saturating_sub(dealloc);
+                            let mut at = dealloc;
+                            while at < base {
+                                let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+                                if VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
+                                    break;
+                                }
+                                if mbi.State == MEM_COMMIT {
+                                    commit += mbi.RegionSize;
+                                }
+                                at = mbi.BaseAddress as usize + mbi.RegionSize;
+                            }
+                            stacks.push((dealloc, base));
+                        }
+                    }
+                    if let Some(query) = query {
+                        let mut start = 0usize;
+                        // ThreadQuerySetWin32StartAddress: the module that started the thread.
+                        if query(thread as isize, 9, (&raw mut start).cast(), 8, ptr::null_mut()) >= 0 {
+                            module = module_of(start);
+                        }
+                    }
+                    CloseHandle(thread);
+                }
+                let _ = writeln!(
+                    out,
+                    "thread {} name={:?} start={module} stack_reserve_kib={:.0} stack_commit_kib={:.0}",
+                    entry.th32ThreadID,
+                    name,
+                    kib(reserve),
+                    kib(commit)
+                );
+            }
+            ok = Thread32Next(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+
+    // Committed memory by kind.
+    let mut image_private = 0usize;
+    let mut image_total = 0usize;
+    let mut mapped = 0usize;
+    let mut private_heap = 0usize;
+    let mut private_stack = 0usize;
+    let mut private_other = 0usize;
+    let mut others: Vec<(usize, usize, u32, usize)> = Vec::new();
+    // (image base, committed bytes, read-write bytes)
+    let mut modules: Vec<(usize, usize, usize)> = Vec::new();
+    let mut at = 0usize;
+    loop {
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe {
+            VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        } == 0
+        {
+            break;
+        }
+        let base = mbi.BaseAddress as usize;
+        let size = mbi.RegionSize;
+        if mbi.State == MEM_COMMIT {
+            match mbi.Type {
+                MEM_IMAGE => {
+                    image_total += size;
+                    let alloc = mbi.AllocationBase as usize;
+                    let module = match modules.iter_mut().find(|m| m.0 == alloc) {
+                        Some(m) => m,
+                        None => {
+                            modules.push((alloc, 0, 0));
+                            modules.last_mut().unwrap()
+                        }
+                    };
+                    module.1 += size;
+                    // Written copy-on-write pages are private (charged commit).
+                    if mbi.Protect & 0x04 != 0 || mbi.Protect & 0x40 != 0 {
+                        image_private += size;
+                        module.2 += size;
+                    }
+                }
+                MEM_MAPPED => mapped += size,
+                MEM_PRIVATE => {
+                    let alloc = mbi.AllocationBase as usize;
+                    if stacks.iter().any(|&(lo, hi)| base >= lo && base < hi)
+                        || mbi.Protect & PAGE_GUARD != 0
+                    {
+                        private_stack += size;
+                    } else if heap_ranges
+                        .iter()
+                        .any(|&(lo, hi)| (base <= hi && base + size > lo) || alloc == lo)
+                    {
+                        private_heap += size;
+                    } else {
+                        private_other += size;
+                        others.push((base, size, mbi.Protect, alloc));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let next = base.wrapping_add(size);
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    let _ = writeln!(out, "# committed");
+    let _ = writeln!(
+        out,
+        "private_heap_kib={:.0} private_stack_kib={:.0} private_other_kib={:.0} image_rw_kib={:.0} image_total_kib={:.0} mapped_kib={:.0}",
+        kib(private_heap),
+        kib(private_stack),
+        kib(private_other),
+        kib(image_private),
+        kib(image_total),
+        kib(mapped)
+    );
+    // Group "other private" by allocation base (non-heap allocators, renderer buffers, ...).
+    others.sort_by_key(|&(_, _, _, alloc)| alloc);
+    let mut grouped: Vec<(usize, usize, u32)> = Vec::new();
+    for (_, size, protect, alloc) in others {
+        match grouped.last_mut() {
+            Some(last) if last.0 == alloc => last.1 += size,
+            _ => grouped.push((alloc, size, protect)),
+        }
+    }
+    grouped.sort_by(|a, b| b.1.cmp(&a.1));
+    for (alloc, size, protect) in grouped.iter().take(24) {
+        let _ = writeln!(out, "other {alloc:#x} kib={:.0} protect={protect:#x}", kib(*size));
+    }
+    let _ = writeln!(out, "# modules ({})", modules.len());
+    modules.sort_by(|a, b| b.1.cmp(&a.1));
+    for (base, size, rw) in &modules {
+        let _ = writeln!(
+            out,
+            "module {} committed_kib={:.0} rw_kib={:.0}",
+            module_of(*base),
+            kib(*size),
+            kib(*rw)
+        );
+    }
+    let lines = out.lines().count();
+    PROBE.with_borrow(|probe| {
+        if let Some(probe) = probe {
+            let _ = std::fs::write(probe.dir.join(format!("mem-{tag}.txt")), &out);
+        }
+    });
+    lines
+}
+
+/// The file name of the module containing `address` (empty if none).
+fn module_of(address: usize) -> String {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    };
+    let mut module = ptr::null_mut();
+    let mut name = [0u16; 260];
+    unsafe {
+        if GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            address as *const u16,
+            &mut module,
+        ) == 0
+        {
+            return String::new();
+        }
+        let len = GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) as usize;
+        let path = String::from_utf16_lossy(&name[..len]);
+        path.rsplit(['\\', '/']).next().unwrap_or_default().to_owned()
+    }
+}
