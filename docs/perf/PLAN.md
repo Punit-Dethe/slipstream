@@ -1,0 +1,96 @@
+# Optimisation phase (1.1): shelf and notches
+
+Started 2026-12-06. Each session reads the shared context below, then its own section.
+
+### Context (shared by all four optimisation sessions)
+
+Slipstream (the code still says "cloudwind") is a Rust workspace for Windows: a background agent with a hover/hotkey **shelf** (Slint 1.19.1, software renderer, our own Win32 layered-window platform in `crates/cloudwind-shelf-ui/src/windows.rs` + `adapter.rs`, `crates/cloudwind-platform/src/windows/layered.rs`) plus small **notches** (the top-centre notch, and the separate non-activating status notch: `status_notch.slint`, `notch_motion.rs`). The main exe is `cloudwind-app.exe`, built by `cargo build --release -p cloudwind-agent --features shelf`.
+
+We are starting the **optimisation phase** of 1.1. The owner's words: the bar for memory optimisation is *research level*; the shelf and notches must use as little memory as possible at every moment and must feel extremely fluid and fast. Priority order: **memory first, then speed/fluidity, binary size last**. A bigger binary is fine when it buys speed (e.g. `opt-level = 3` on hot crates). Scope is **only the shelf and the notches** (plus the agent process they live in). Not the `cloudwind-desktop` app, not Android.
+
+Read first: `docs/SIZE_MEMORY.md`, `docs/audit/MEMORY_STORAGE_AUDIT.md`, `docs/SHELF_PLAN.md`, `docs/SHELF_PREVIEW.md`, `docs/HOVER_TRIGGER.md`. Earlier work already did: working-set trim on hide (`runtime::trim_memory`: HeapCompact + SetProcessWorkingSetSizeEx), 1 KiB text prefixes in the card model, shared icon bytes, bounded thumbnail decode, idle-wakeup reductions. Known numbers: 500 items open ≈ 7.7 MiB private bytes / 5.5 MiB private WS; closed after 20 cycles 7.6 MiB private bytes but only 0.26 MiB private WS (i.e. committed memory is not returned). Beat these, and find what nobody has looked at yet.
+
+Four sessions run in parallel, each in its own worktree, on separate areas:
+- **A (Claude)**: measurement harness + process-level memory (heap/allocator, commit after close, fonts, threads, lifecycle).
+- **B (Claude)**: render pipeline and windows (shelf + notches): frame cost, buffers, partial redraw, open latency, frame pacing, compiler opt levels.
+- **C (Gemini)**: data path: card model, store→model updates, thumbnails/image cache, search, preview memory.
+- **D (Gemini)**: the Slint UI tree: element/instance count, hidden subtrees, timers/animations/bindings that cost CPU or memory while open or closed.
+Stay in your own area. If you find something big in another area, write it in your report instead of fixing it. Keep diffs local (especially in `app.slint` and `lib.rs`, which C and D both touch) so the branches merge cleanly.
+
+### How to work
+
+1. **Measure before you change anything**, with a reproducible method, then measure again after each change. Report numbers for: private bytes (commit), private working set, total working set, peak, thread count, and for speed: wall time and/or frame time (median and p95/p99), CPU time. Use release builds for numbers. Use the same scenario before and after. Say how many runs and the spread. A change that doesn't measurably help memory or speed gets reverted, even if it looks clever.
+2. Think like a researcher: profile first (ETW/WPR, `GetProcessMemoryInfo`, heap walks, counting allocations with a counting global allocator in a test/example build, `cargo bloat`, per-frame timing). Rank the costs by size, attack the biggest first. Consider Windows-specific tools (segment heap, `SetProcessInformation` memory priority, `OfferVirtualMemory`/`DiscardVirtualMemory`, `VirtualAlloc` with `MEM_RESET`, `SetThreadStackGuarantee`, thread stack reserve sizes, lazy init).
+3. Trade-offs: memory wins must not make the shelf slower to open or less smooth; if a trade-off is needed (e.g. drop something on close vs keep it for a fast reopen), measure both sides and pick, explaining why in your report. Hover-open must stay instant.
+4. **Behaviour and look must not change.** Same pixels, same interactions, same animations (unless you're making an animation smoother at the same design). Keep: hover-open takes keyboard focus (the owner wants this; don't remove `activate_foreground`/AttachThreadInput), hide doesn't call `SetForegroundWindow(previous)`, preview not draggable, Ctrl/Shift selection, drag-to-send box, notch timings (250 ms open / 200 ms close ease-out). Dark theme only. No new user-facing features or settings.
+5. Write your findings to your own doc: `docs/perf/<A|B|C|D>-<short-name>.md` (method, baseline table, each change with before/after, what you tried and rejected and why, what's left). Don't edit `docs/SIZE_MEMORY.md` or `docs/ROADMAP-1.1.md` (the orchestrator does that).
+
+### Rules (keep exactly)
+
+- Never touch the real `%USERPROFILE%\.config\cloudwind` in tests or measurements. Use scratch profiles/configs under `%TEMP%` and loopback ports in the 49xxx range (pick a random base to avoid colliding with the other sessions).
+- Don't move the user's mouse or steal focus. Don't show windows that grab focus on the user's desktop. The owner is using this PC. Headless/offscreen measurement or posting messages to your own windows is fine.
+- Only kill processes you started (track PIDs). The owner's own Slipstream may be running from `C:\Projects\cloudwind\target\release\cloudwind-app.exe`; never kill or replace it. Build in your own worktree's target dir.
+- Don't build the release zip. Don't touch keystores or secrets.
+- Keep the app lean: no unrequested features.
+- Tests must pass: `cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast`. If you change visuals by accident, `cargo run -p cloudwind-shelf-ui --example screenshots` regenerates `docs/screenshots/shelf/`; any PNG diff must be explained (the timing-dependent `15h2_card_drag_send_fade_in.png` may wobble; restore it with `git checkout`).
+- Commit on your branch with clear messages. Don't push, don't merge, don't touch other branches. The orchestrator merges.
+
+### Report back (final message)
+
+Short: the top wins with before → after numbers, anything risky the owner should test by hand in the real app (what to try, what it should feel like), what you rejected, and the biggest remaining opportunities (including ones in other sessions' areas).
+
+## Session A: measurement harness + process-level memory (shelf agent)
+
+### Part 1: harness (do this first; the other sessions and the orchestrator will reuse it)
+Build a reproducible measurement tool for the **real** shelf agent (release `cloudwind-app.exe` / `cloudwind.exe --features shelf`), e.g. a `crates/cloudwind-agent/examples/shelf_perf.rs` or a script under `tools/perf/`, documented in `docs/perf/HARNESS.md`. It must:
+- Create a scratch profile under `%TEMP%` with seeded libraries (0, 500, 5,000 items; a realistic mix of text, links, images with thumbnails, colours, a few collections incl. a Grain one), and point the agent at it (check how existing tests/audits pointed the agent at scratch config and ports).
+- Drive the shelf without the user's mouse or focus: hotkey/`WM_HOTKEY` or whatever internal trigger exists, posted to the agent's own windows; open → idle → scroll → search → open preview → close preview → hide; 20 open/close cycles; status notch show/hide.
+- Record per state: private bytes, private WS (`WorkingSetPrivate`), total WS, peak WS/commit, thread count, handle/GDI/USER object counts, CPU time; and timing: trigger → first presented frame, hide → window gone, and per-frame times during the open animation and scrolling if you can get them (an env var or feature-gated trace in the adapter is fine if it costs nothing when off).
+- Output a table/CSV so before/after can be diffed. Several runs, report median and spread.
+Run it on the current code and commit the baseline in `docs/perf/A-process-memory.md`.
+
+### Part 2: process-level memory work (your area)
+Go after what lives in the process rather than in the card list or renderer:
+- **Committed memory after close** (7.6 MiB private bytes stays committed after hide while WS is trimmed). Find out what it is (heap walk by heap, by allocation size; Slint/fontique font collection; glyph caches; renderer buffers; SQLite page cache; thread stacks) and decide what to free on hide vs keep for a fast reopen. Measure the reopen cost of each choice.
+- **Allocator/heap research**: Windows segment heap (`<heapType>SegmentHeap</heapType>` in the app manifest; check how the exe embeds its manifest), the default NT heap + LFH, mimalloc (with its purge/decommit options), and whatever else is credible. Compare commit, WS, fragmentation after 20 cycles, and open/scroll speed. Pick one with data.
+- **Fonts**: what does Slint load (system font enumeration, font DB, fallback fonts, embedded fonts)? Can it be narrowed/lazy, and is its memory freed on hide?
+- **Threads**: count, purpose, stack reservation and commit for each thread in the agent; shrink stack reserves where safe; avoid threads that exist only while idle.
+- **Lifecycle**: lazily create things only when first needed (status notch window, preview machinery, drag machinery, about panel), and release what's cheap to rebuild. The shelf window, model and closed-state should be as close to zero as possible without hurting hover-open speed.
+- `SetProcessInformation(ProcessMemoryPriority)` / power throttling (EcoQoS) for the hidden state, if it measurably helps without slowing hover-open.
+- SQLite settings in the agent (cache_size, mmap) only as they affect the shelf process memory.
+Files you'll likely touch: `crates/cloudwind-agent/src/{runtime.rs,shelf_ui.rs,tray.rs,main or lib.rs}`, the exe manifest/build.rs, Cargo deps. Avoid `windows.rs`/`adapter.rs` render code (session B) and the card model in `lib.rs` (session C) except for narrow hooks.
+
+## Session B: render pipeline and windows (shelf + notches)
+
+Your area: everything from "Slint wants a frame" to "pixels on screen", for the shelf window and both notch windows.
+- **Per-frame cost**: profile a frame of the shelf (open animation, hover over cards, scrolling the card row, pill row scrolling, drag-to-send fade, preview open). Where does the time go: Slint software renderer rasterisation, our pixel conversion/copy into the DIB, `UpdateLayeredWindowIndirect`, allocation per frame? Remove per-frame allocations and copies; render straight into the DIB section if possible.
+- **Partial redraw**: we use `RepaintBufferType::ReusedBuffer`. Check that dirty regions are actually used end-to-end (Slint dirty region → only those rows converted → `UPDATELAYEREDWINDOWINFO.prcDirty`). Animations that move the whole window or alpha should not force full re-rasterisation when the content didn't change (e.g. use the window's SourceConstantAlpha / position for whole-window fades and slides instead of re-rendering, if it gives the same look).
+- **Buffers**: how many full-size buffers exist (Slint buffer, our DIB, any staging)? Size them to the visible content, release on hide if reopen stays instant, and don't keep buffers for windows that are hidden (notches, preview canvas growth for S5/preview).
+- **Open latency**: measure trigger → first presented frame, cold (first open after start) and warm. Make the first frame appear as early as possible (pre-warm cheaply, avoid sync work before the first present, defer non-visible work to after the first frame).
+- **Frame pacing / fluidity**: animations are driven on the DWM compositor clock (`notch_motion.rs`, `FrameDriver`s, `with_modal_frames`). Check for dropped/doubled frames at 60/120/144 Hz, timer granularity, and jitter; check the status notch and main notch open/close at the owner's 250 ms / 200 ms ease-out. Make them perfectly smooth.
+- **Compiler settings**: the workspace uses `opt-level = "s"` with fat LTO. Binary size may now grow for speed. Measure frame time with `opt-level = 3` for hot crates (`i-slint-renderer-software`, `i-slint-core`, `cloudwind-shelf-ui`, `image`, `png`, `zune-*`, font shaping crates, …) via `[profile.release.package.*]`, or for everything, plus `target-cpu` options that are safe for distribution (don't require AVX2 unless with runtime detection). Keep what clearly wins; report the size cost.
+Files you'll likely touch: `crates/cloudwind-shelf-ui/src/{windows.rs,adapter.rs,notch_motion.rs}`, `crates/cloudwind-platform/src/windows/layered.rs`, workspace `Cargo.toml` profiles. Avoid the card model / controller logic in `lib.rs` (session C) and Slint UI tree restructuring in `.slint` files (session D) except tiny hooks.
+For measuring: add a cheap env-var- or feature-gated frame timer (zero cost when off), and/or use the `MinimalSoftwareWindow` examples for rasteriser micro-benchmarks. Session A is building a whole-process harness in parallel; don't wait for it.
+
+## Session C: data path (card model, updates, images, search, preview)
+
+Your area: what the shelf loads and keeps, and how fast it reacts to data.
+- **Card model**: memory per card at 500 and 5,000 items (Rust rows + Slint model rows + strings + images). Is every card instantiated as a Slint component even when off-screen? If the card row instantiates all cards, virtualise it (only the visible window plus a small margin), keeping scroll smooth and keyboard/selection/drag/Ctrl-badges/multi-select order behaviour identical. Loading only what's visible from SQLite (paged/windowed queries) is in scope if measured worthwhile; the audit recommended measuring first.
+- **Store → model updates**: when one item arrives or changes, does the shelf rebuild the whole model? Make it incremental (insert/update/remove rows) and avoid re-decoding images that didn't change. Measure the cost of a new capture while the shelf is open and while it's closed.
+- **Images**: thumbnail decode (thread, size, format), the card image cache (count, bytes, eviction, what's freed on hide), decoding at exactly the displayed pixel size for the current DPI, avoiding duplicate copies (Rust buffer + `SharedPixelBuffer` + Slint texture cache), link preview images and source icons. Decode off the UI thread so scrolling never waits on decode.
+- **Search/filter switching**: latency from keystroke / pill click to new frame at 5,000 items; avoid full reloads where a filter can be applied incrementally; check the SQL (indexes, FTS) only as it affects shelf latency.
+- **Preview**: `preview.rs` / `preview_view.rs`: memory while open (zoom raster is capped at 2560 px / 25 MiB) and that everything is released on close; decode latency to first preview frame; avoid holding both the panel raster and the zoom raster when not needed.
+Files you'll likely touch: `crates/cloudwind-shelf-ui/src/{lib.rs (controller/model parts),format.rs,preview.rs,preview_view.rs,placeholder.rs}`, `crates/cloudwind-shelf-core`, and the card list part of `ui/app.slint` / `ui/card.slint` if virtualising. Session D works on the rest of the Slint tree in parallel and session B on `windows.rs`/`adapter.rs`; keep your edits to those away from their areas.
+For measuring you can extend `crates/cloudwind-shelf-ui/examples/preview_memory.rs` or write a new headless example with `MinimalSoftwareWindow` and a counting global allocator, plus a release-mode timing loop. Session A is building a whole-process harness in parallel; don't wait for it.
+
+## Session D: the Slint UI tree (cost of what exists, even when you can't see it)
+
+Your area: the `.slint` files (`crates/cloudwind-shelf-ui/ui/*.slint`) and the Rust glue that drives their properties, except the card list itself (session C may virtualise it).
+- **Instance count**: count elements/components instantiated when the shelf is open and when it's closed (menus, pill menu, card menu overflow canvas, colour picker, about panel, drag view, toast, send status, status notch, preview, search). Elements hidden with `visible: false` or `opacity: 0` still exist and still cost memory and layout/binding work; turn rarely-shown subtrees into `if` conditionals (created on demand) where that measurably reduces memory and doesn't make them slow or janky to appear. Measure creation latency for each one you convert (menus must still open instantly).
+- **Idle cost while open and while closed**: animations, `Timer`s and bindings that keep ticking when nothing changes (e.g. spinners, pulsing, `animation-tick()`, timers left running when hidden). The closed shelf and idle open shelf should do zero frames and near-zero CPU. Measure redraw count and CPU with the shelf idle open for 10 s and closed for 10 s.
+- **Binding churn**: properties recomputed every frame or on every model change that could be computed once; expensive expressions in repeated elements (per card, per pill); string formatting in bindings.
+- **Images/icons in the tree**: SVG icons rasterised repeatedly or at multiple sizes, `@image-url` assets embedded large, images kept alive by hidden elements.
+- Compare `slint` compiler options that affect runtime (e.g. inlining, `compat` features) only if they measurably help.
+Keep pixels identical: regenerate screenshots (`cargo run -p cloudwind-shelf-ui --example screenshots`) and make sure the only PNG differences are none or explained.
+Files: `ui/*.slint`, and the property-setting glue in `crates/cloudwind-shelf-ui/src/lib.rs` (keep edits minimal and away from the card model code session C is changing). Avoid `windows.rs`/`adapter.rs` (session B).
+For measuring you can write a headless example with `MinimalSoftwareWindow` and a counting global allocator, plus release-mode timing. Session A is building a whole-process harness in parallel; don't wait for it.
