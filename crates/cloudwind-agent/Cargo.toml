@@ -21,9 +21,8 @@ path = "src/bin/cloudwind-app.rs"
 default = []
 # Shelf backend and Windows desktop UI (docs/SHELF_PLAN.md).
 shelf = ["dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails", "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui", "dep:rand"]
-# Experiment (docs/perf/A-process-memory.md): mimalloc as the global allocator.
-exp-mimalloc = ["dep:mimalloc"]
-# Experiment: track live Rust allocations by stack and probe phase (very slow).
+# Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
+# for `shelf_perf --memdump` (very slow; never for a shipped build).
 exp-alloc-trace = []
 
 [dependencies]
@@ -42,7 +41,6 @@ sha2 = "0.10"
 rcgen = "0.14.10"
 if-addrs = "0.15.0"
 rand = { version = "0.8", optional = true }
-mimalloc = { version = "0.1.52", optional = true, default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, default-features = false }

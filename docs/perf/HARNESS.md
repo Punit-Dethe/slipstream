@@ -24,9 +24,33 @@ Options:
 | `--runs` | `3` | Fresh agent process (and fresh copy of the seeded profile) per run. |
 | `--cycles` | `20` | Warm open/hide cycles. |
 | `--label` | `run` | Written into the CSVs. |
-| `--memdump` | off | After every sample the agent writes a heap walk, per-thread stacks, committed memory by kind and loaded modules (`mem-*.txt`, copied to `--out`). Slow: don't use for timing numbers. |
+| `--memdump` | off | After every sample the agent writes a heap walk, per-thread stacks (reserve/commit, start module), committed memory by kind and loaded modules (`mem-*.txt`, copied to `--out`). Slow: don't use for timing numbers. |
+| `--skip` | none | Comma list of steps to leave out: `search` (no TSF load), `preview` (no shell imaging stack). Isolates what each costs. |
+| `--ablate` | off | After `notch_gone`: drop the hidden shelf window and Slint tree (`ablate_window_dropped`), reopen (`ablate_reopen_first_frame`) and hide again (`ablate_reopened_closed`). Measures what the hidden window holds and what rebuilding it costs. |
 | `--keep` | off | Keep the scratch profiles under `%TEMP%\slipstream-perf-profiles-<pid>`. |
 | `--port-base` | `49000 + pid % 400 * 2` | Loopback LAN/API ports (49xxx). |
+
+Report modes (no agent is started):
+
+- `shelf_perf --summarize <dir>` rewrites `<dir>/summary.md` from its CSVs.
+- `shelf_perf --compare <before-dir> <after-dir>` prints medians before → after (Δ) for private
+  bytes, private WS, total WS and threads per state, and every timing metric.
+
+### Allocation trace (diagnostics)
+
+`--features cloudwind-agent/exp-alloc-trace` swaps in a tracking global allocator
+(`crates/cloudwind-agent/src/alloc_trace.rs`): every live Rust allocation with its stack and the
+probe phase it was made in. With `--memdump`, each `mem-*.txt` then ends with live bytes by phase,
+by crate and by call site. Build it into its own target dir, with symbols, and point `--exe` at it:
+
+```powershell
+$env:CARGO_TARGET_DIR="target-exp\trace"; $env:CARGO_PROFILE_RELEASE_STRIP="none"; $env:CARGO_PROFILE_RELEASE_DEBUG="line-tables-only"
+cargo build --release -p cloudwind-agent --features shelf,exp-alloc-trace --bin cloudwind-app
+target\release\examples\shelf_perf.exe --items 500 --runs 1 --cycles 3 --memdump --exe target-exp\trace\release\cloudwind-app.exe --out $env:TEMP\sp-trace
+```
+
+It only sees Rust allocations (not SQLite's C allocations or Windows DLLs) and is very slow, so
+use it for attribution only, never for numbers.
 
 ## How it works
 
@@ -76,6 +100,7 @@ Options:
 | `closed_after_<n>` | n warm open/hide cycles, 1.5 s settle. |
 | `closed_idle_5s` | 5 s idle closed. |
 | `notch_shown` / `notch_gone` | Status notch drops, holds, retracts, then 3.5 s for the idle trim. |
+| `ablate_window_dropped` / `ablate_reopened_closed` | Only with `--ablate`: probe `DROP_WINDOW` (drops the hidden window and its Slint tree, then trims), 1 s; then open, hide, 1 s. |
 
 Timing metrics (ms unless a count): `*_first_frame` = command → end of the first presented frame,
 `*_settled` = command → end of the last frame of the animation, `*_frame_p50/p95/max` = time

@@ -730,22 +730,22 @@ pub fn trim_memory() {
         if !heap.is_null() {
             HeapCompact(heap, 0);
         }
-        // EXPERIMENT (remove before commit): decommit free heap pages in every heap.
-        if std::env::var_os("CLOUDWIND_EXP_OPTRES").is_some() {
-            use windows_sys::Win32::System::Memory::{
-                HeapOptimizeResources, HeapSetInformation,
-            };
+        // Decommit the free pages every heap in the process still holds (ours, SQLite's, the
+        // system DLLs'), not only compact the default one: 1.1-1.3 MiB less committed after
+        // the shelf closes (docs/perf/A-process-memory.md).
+        {
+            use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
             #[repr(C)]
-            struct OptimizeInfo {
+            struct HeapOptimizeResourcesInformation {
                 version: u32,
                 flags: u32,
             }
-            let info = OptimizeInfo { version: 1, flags: 0 };
+            let info = HeapOptimizeResourcesInformation { version: 1, flags: 0 };
             HeapSetInformation(
                 std::ptr::null_mut(),
                 HeapOptimizeResources,
                 (&raw const info).cast(),
-                std::mem::size_of::<OptimizeInfo>(),
+                std::mem::size_of::<HeapOptimizeResourcesInformation>(),
             );
         }
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);

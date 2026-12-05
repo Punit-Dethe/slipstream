@@ -1,9 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(feature = "exp-mimalloc")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
+// Diagnostics only (docs/perf/HARNESS.md); never enabled in a shipped build.
 #[cfg(all(windows, feature = "exp-alloc-trace"))]
 #[global_allocator]
 static GLOBAL: cloudwind_agent::alloc_trace::Tracking = cloudwind_agent::alloc_trace::Tracking;
