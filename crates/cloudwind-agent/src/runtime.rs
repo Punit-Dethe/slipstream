@@ -730,6 +730,24 @@ pub fn trim_memory() {
         if !heap.is_null() {
             HeapCompact(heap, 0);
         }
+        // EXPERIMENT (remove before commit): decommit free heap pages in every heap.
+        if std::env::var_os("CLOUDWIND_EXP_OPTRES").is_some() {
+            use windows_sys::Win32::System::Memory::{
+                HeapOptimizeResources, HeapSetInformation,
+            };
+            #[repr(C)]
+            struct OptimizeInfo {
+                version: u32,
+                flags: u32,
+            }
+            let info = OptimizeInfo { version: 1, flags: 0 };
+            HeapSetInformation(
+                std::ptr::null_mut(),
+                HeapOptimizeResources,
+                (&raw const info).cast(),
+                std::mem::size_of::<OptimizeInfo>(),
+            );
+        }
         SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
     }
 }

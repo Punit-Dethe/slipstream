@@ -63,6 +63,12 @@ const TRACE: u32 = BASE + 11;
 const MEMDUMP: u32 = BASE + 12;
 const QUIT: u32 = BASE + 13;
 const MARK: u32 = BASE + 14;
+/// Ablation: drop the hidden shelf window (Slint tree, controller, surface); the next open
+/// recreates it.
+const DROP_WINDOW: u32 = BASE + 15;
+/// Run the production `trim_memory` now.
+const TRIM: u32 = BASE + 16;
+const LAST: u32 = TRIM;
 
 struct Probe {
     dir: PathBuf,
@@ -126,6 +132,8 @@ pub(super) fn install(runtime: Arc<Runtime>) {
 }
 
 pub(super) fn event(name: &'static str, arg: i64) {
+    #[cfg(feature = "exp-alloc-trace")]
+    crate::alloc_trace::set_phase(name);
     PROBE.with_borrow_mut(|probe| {
         if let Some(probe) = probe {
             probe.events.push((Instant::now(), name, arg));
@@ -134,7 +142,7 @@ pub(super) fn event(name: &'static str, arg: i64) {
 }
 
 unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if !(BASE..=MARK).contains(&msg) {
+    if !(BASE..=LAST).contains(&msg) {
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     match msg {
@@ -189,6 +197,25 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         }
         TRACE => write_trace(wparam) as LRESULT,
         MEMDUMP => write_memdump(wparam) as LRESULT,
+        DROP_WINDOW => {
+            event("drop_window", 0);
+            let dropped = with_host(|host| {
+                let hidden = host.window.borrow().as_ref().is_some_and(|w| !w.mapped.get());
+                let window = if hidden { host.window.borrow_mut().take() } else { None };
+                let dropped = window.is_some();
+                drop(window);
+                if dropped {
+                    host.refresh_inputs();
+                }
+                dropped
+            });
+            crate::runtime::trim_memory();
+            LRESULT::from(dropped == Some(true))
+        }
+        TRIM => {
+            crate::runtime::trim_memory();
+            1
+        }
         MARK => {
             event("mark", wparam as i64);
             1
@@ -560,6 +587,10 @@ fn write_memdump(tag: usize) -> usize {
             kib(*size),
             kib(*rw)
         );
+    }
+    #[cfg(feature = "exp-alloc-trace")]
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::alloc_trace::report(&mut out))) {
+        let _ = writeln!(out, "alloc_trace panicked: {:?}", panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied()));
     }
     let lines = out.lines().count();
     PROBE.with_borrow(|probe| {

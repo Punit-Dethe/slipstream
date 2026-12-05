@@ -1,3 +1,5 @@
+#[cfg(all(windows, feature = "exp-alloc-trace"))]
+pub mod alloc_trace;
 mod autostart;
 mod desktop_launch;
 mod drops;

@@ -190,6 +190,9 @@ pub trait ItemStore: Send + Sync {
         StorageHealth::ok()
     }
 
+    /// Give cached pages back (the shelf just hid). Reads repopulate them from the OS file cache.
+    fn release_memory(&self) {}
+
     /// Fallible reads so callers can distinguish storage failures from an empty shelf.
     fn try_list(&self, q: &Query, limit: usize, offset: usize) -> Result<Vec<Item>> {
         Ok(self.list(q, limit, offset))

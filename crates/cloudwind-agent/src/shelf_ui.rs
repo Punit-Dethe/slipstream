@@ -891,6 +891,10 @@ impl DesktopWindow {
         perf_probe::event("hidden", 0);
         self.surface.release_buffer();
         self.controller.suspend();
+        // EXPERIMENT toggle (remove before commit).
+        if std::env::var_os("CLOUDWIND_EXP_SQLITE_RELEASE").is_some() {
+            ShelfApi::store(&*self.api).release_memory();
+        }
         with_host(Host::refresh_inputs);
         trim_memory();
     }

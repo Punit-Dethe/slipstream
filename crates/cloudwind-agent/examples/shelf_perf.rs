@@ -77,6 +77,7 @@ mod harness {
     const TRACE: u32 = BASE + 11;
     const MEMDUMP: u32 = BASE + 12;
     const QUIT: u32 = BASE + 13;
+    const DROP_WINDOW: u32 = BASE + 15;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -95,6 +96,8 @@ mod harness {
         label: String,
         memdump: bool,
         keep: bool,
+        skip: Vec<String>,
+        ablate: bool,
         port_base: u16,
     }
 
@@ -111,6 +114,8 @@ mod harness {
             label: "run".into(),
             memdump: false,
             keep: false,
+            skip: Vec::new(),
+            ablate: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
         };
         let mut it = std::env::args().skip(1);
@@ -131,6 +136,8 @@ mod harness {
                 "--label" => args.label = value()?,
                 "--memdump" => args.memdump = true,
                 "--keep" => args.keep = true,
+                "--skip" => args.skip = value()?.split(',').map(str::to_owned).collect(),
+                "--ablate" => args.ablate = true,
                 "--port-base" => args.port_base = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
             }
@@ -326,7 +333,7 @@ mod harness {
         fn send(&self, msg: u32, wparam: usize) -> Result<isize> {
             let mut result = 0usize;
             let ok = unsafe {
-                SendMessageTimeoutW(self.probe, msg, wparam, 0, SMTO_ABORTIFHUNG, 20_000, &mut result)
+                SendMessageTimeoutW(self.probe, msg, wparam, 0, SMTO_ABORTIFHUNG, if msg == MEMDUMP { 600_000 } else { 20_000 }, &mut result)
             };
             if ok == 0 {
                 bail!("probe message {msg:#x} failed: {}", std::io::Error::last_os_error());
@@ -559,6 +566,9 @@ mod harness {
         cpu_mark: f64,
         tag: usize,
         memdump: bool,
+        skip_search: bool,
+        skip_preview: bool,
+        ablate: bool,
     }
 
     impl Run<'_> {
@@ -639,6 +649,15 @@ mod harness {
             self.sample("scrolled");
 
             // Search: type a word into the focused search field, 120 ms per key.
+            if !self.skip_search {
+                self.search()?;
+            }
+            self.rest(cycles)
+        }
+
+        fn search(&mut self) -> Result<()> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
             a.send(FOCUS_SEARCH, 0)?;
             std::thread::sleep(Duration::from_millis(100));
             self.trace()?;
@@ -657,10 +676,18 @@ mod harness {
             a.send(CLEAR_SEARCH, 0)?;
             a.wait(300, quiet, |_| true)?;
             self.trace()?;
+            Ok(())
+        }
+
+        fn rest(&mut self, cycles: usize) -> Result<()> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
 
             // Preview of the first card (if there is one), then close it.
-            a.send(PREVIEW, 0)?;
-            if a.wait(400, Duration::from_secs(2), |s| s & S_PREVIEW != 0).is_ok() {
+            if !self.skip_preview {
+                a.send(PREVIEW, 0)?;
+            }
+            if !self.skip_preview && a.wait(400, Duration::from_secs(2), |s| s & S_PREVIEW != 0).is_ok() {
                 let t = self.trace()?;
                 let at = t.event("preview").unwrap_or(0.0);
                 self.time("preview_first_frame", t.first_frame_after(at).map(|f| f - at));
@@ -737,6 +764,25 @@ mod harness {
             self.frame_stats("notch_close", &t);
             std::thread::sleep(Duration::from_millis(3500));
             self.sample("notch_gone");
+
+            if self.ablate {
+                // Ablation: what the hidden shelf window keeps, and what rebuilding it costs.
+                if a.send(DROP_WINDOW, 0)? == 1 {
+                    std::thread::sleep(Duration::from_secs(1));
+                    self.trace()?;
+                    self.sample("ablate_window_dropped");
+                    a.send(OPEN, 0)?;
+                    a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+                    let t = self.trace()?;
+                    let open = t.event("open").unwrap_or(0.0);
+                    self.time("ablate_reopen_first_frame", t.first_frame_after(open).map(|f| f - open));
+                    a.send(HIDE, 0)?;
+                    a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
+                    self.trace()?;
+                    std::thread::sleep(Duration::from_secs(1));
+                    self.sample("ablate_reopened_closed");
+                }
+            }
             Ok(())
         }
     }
@@ -801,6 +847,9 @@ mod harness {
                     cpu_mark: 0.0,
                     tag: run * 1000,
                     memdump: args.memdump,
+                    skip_search: args.skip.iter().any(|s| s == "search"),
+                    skip_preview: args.skip.iter().any(|s| s == "preview"),
+                    ablate: args.ablate,
                 };
                 let result = r.scenario(args.cycles);
                 stop(&agent);

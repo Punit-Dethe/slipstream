@@ -2012,6 +2012,15 @@ impl ItemStore for SqliteStore {
         SqliteStore::health(self)
     }
 
+    fn release_memory(&self) {
+        // Frees the connection's clean page-cache pages (up to 2 MiB by default).
+        let _ = self
+            .conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release_memory();
+    }
+
     fn try_list(&self, q: &Query, limit: usize, offset: usize) -> Result<Vec<Item>> {
         self.try_list_items(q, limit, offset)
     }

@@ -1,5 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+#[cfg(feature = "exp-mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+#[cfg(all(windows, feature = "exp-alloc-trace"))]
+#[global_allocator]
+static GLOBAL: cloudwind_agent::alloc_trace::Tracking = cloudwind_agent::alloc_trace::Tracking;
+
 fn main() {
     if let Err(e) = cloudwind_agent::run_desktop_app() {
         #[cfg(windows)]
