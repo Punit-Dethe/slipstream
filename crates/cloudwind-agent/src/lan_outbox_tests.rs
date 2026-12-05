@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     outbox::{self, Outbox, ALL_PHONES_ID},
-    paired_devices::LEGACY_DEVICE_ID,
+    paired_devices::{PairedDevices, LEGACY_DEVICE_ID},
     shelf_runtime::{LogShelfUi, ShelfRuntime},
     web,
 };
@@ -57,6 +57,8 @@ fn phone_outbox_over_pinned_tls() {
     ));
     let outbox = Arc::new(Outbox::open(&state_dir).unwrap());
     assert!(runtime.outbox.set(outbox.clone()).is_ok());
+    let paired = Arc::new(PairedDevices::load(&state_dir, None).unwrap());
+    runtime.set_paired_devices(paired.clone());
     let shelf = ShelfRuntime::start(
         &state_dir,
         runtime.clone(),
@@ -67,6 +69,8 @@ fn phone_outbox_over_pinned_tls() {
     let api = shelf.api();
     let receiver = Arc::new(
         Lan::new(state, &key)
+            .with_runtime(runtime.clone())
+            .with_paired_devices(paired.clone())
             .with_drops(drops.clone(), dir.path().join("received"))
             .with_outbox(Some(outbox.clone())),
     );
@@ -135,6 +139,9 @@ fn phone_outbox_over_pinned_tls() {
         Err(ShelfError::DeviceNotFound(id)) if id == "other"
     ));
 
+    // Give the store-event burst time to settle so the first authenticated request has
+    // to wake a runtime parked with an empty phone registry.
+    thread::sleep(Duration::from_millis(750));
     assert_eq!(request("GET", "/hello").call().unwrap().status(), 200);
     device_events.recv_timeout(Duration::from_secs(2)).unwrap();
     let devices = api.devices();
@@ -143,6 +150,11 @@ fn phone_outbox_over_pinned_tls() {
     assert!(devices[0].online);
     // Age out the phone without a 90-second wall clock delay. The Shelf still queues to it.
     outbox.record_seen(outbox::now_secs() - 90);
+    let token = key.lan_auth_token();
+    assert!(matches!(
+        paired.authenticate(&token, &token, outbox::now_secs() - 90),
+        AuthOutcome::Authorized { .. }
+    ));
     device_events.recv_timeout(Duration::from_secs(2)).unwrap();
     assert!(!api.devices()[0].online);
     assert!(api.devices()[0].can_send());
