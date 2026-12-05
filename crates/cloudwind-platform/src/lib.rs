@@ -34,6 +34,8 @@ mod drag;
 pub mod geometry;
 pub mod hotkey;
 pub mod hover;
+#[cfg(windows)]
+pub mod input_trace;
 
 pub use geometry::{
     anchored_rect, edge_rect, effective_work_area, hot_zone_rect, monitor_for_point,

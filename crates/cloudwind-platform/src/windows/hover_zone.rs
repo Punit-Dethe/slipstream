@@ -205,6 +205,7 @@ fn run_loop(
                 close_delay,
             ) == AutoCloseAction::Close
             {
+                crate::input_trace::mark("hover-close", 0);
                 host.on_hover_close();
             }
         } else {
@@ -275,6 +276,7 @@ fn run_loop(
                     now,
                     open_delay,
                 ) {
+                    crate::input_trace::mark("hover-open", 0);
                     host.on_hover_open(point);
                 }
             } else if trigger.state() != HoverState::Idle {
@@ -306,8 +308,18 @@ fn run_loop(
         // Still sample movement and clicks throughout the dwell. End the last wait at
         // the deadline so it cannot add another full poll interval.
         let deadline = match (trigger.state(), auto_close.state()) {
-            (HoverState::Dwelling { entered_at, .. }, _) => Some(entered_at + open_delay),
-            (_, AutoCloseState::Leaving { left_at }) => Some(left_at + close_delay),
+            (HoverState::Dwelling { entered_at, .. }, _) => {
+                if entered_at == now {
+                    crate::input_trace::mark("hover-entry-sampled", 0);
+                }
+                Some(entered_at + open_delay)
+            }
+            (_, AutoCloseState::Leaving { left_at }) => {
+                if left_at == now {
+                    crate::input_trace::mark("hover-exit-sampled", 0);
+                }
+                Some(left_at + close_delay)
+            }
             _ => None,
         };
         if let Some(deadline) = deadline {

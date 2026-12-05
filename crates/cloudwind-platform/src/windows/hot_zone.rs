@@ -210,6 +210,9 @@ impl Position {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
         }
         self.shown.set(desired);
+        if desired.is_some() {
+            crate::input_trace::mark("drag-strip-armed", hwnd.0 as usize);
+        }
         Ok(held)
     }
 }
@@ -347,6 +350,7 @@ unsafe extern "system" fn capture_started(
             let strip = CAPTURE_HOOKS
                 .with_borrow(|hooks| hooks.iter().find(|(h, _)| *h == hook).map(|&(_, w)| w));
             if let Some((hwnd, position)) = strip.and_then(|hwnd| Some((hwnd, position(hwnd)?))) {
+                crate::input_trace::mark("mouse-capture", hwnd.0 as usize);
                 position.tick(hwnd);
             }
         },

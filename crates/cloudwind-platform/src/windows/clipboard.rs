@@ -345,6 +345,7 @@ unsafe extern "system" fn wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_CLIPBOARDUPDATE => {
+            crate::input_trace::mark("clipboard-update", hwnd.0 as usize);
             ffi(
                 || (),
                 || {
