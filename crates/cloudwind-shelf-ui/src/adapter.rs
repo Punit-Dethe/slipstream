@@ -634,7 +634,7 @@ pub fn item_to_card_data(
             item.origin.device == cloudwind_shelf_core::Origin::THIS_PC
                 && source_glyph_id.is_empty()
         })
-        .and_then(|a| a.icon_png.as_deref())
+        .and_then(|a| a.icon_png.as_ref())
         .and_then(|bytes| thumbs.get_or_decode_icon(bytes));
     let has_source_icon = source_icon.is_some();
 
@@ -706,6 +706,80 @@ impl SelectionState {
     pub fn clear(&mut self) {
         self.selected.clear();
         self.anchor_index = None;
+    }
+
+    /// Clamp focus and anchor indices to `total` items (used by the windowed card model).
+    pub fn clamp_to_len(&mut self, total: usize) {
+        if self.selected.is_empty() {
+            self.anchor_index = None;
+        }
+        if total == 0 {
+            self.focused_index = 0;
+            self.anchor_index = None;
+        } else {
+            self.focused_index = self.focused_index.min(total - 1);
+            if let Some(a) = self.anchor_index {
+                self.anchor_index = Some(a.min(total - 1));
+            }
+        }
+    }
+
+    pub fn click_with_range(
+        &mut self,
+        total: usize,
+        index: usize,
+        ctrl: bool,
+        shift: bool,
+        clicked_id: &ItemId,
+        range_ids: impl FnOnce(usize, usize) -> Vec<ItemId>,
+    ) {
+        if index >= total {
+            return;
+        }
+        if shift {
+            let anchor = self.anchor_index.unwrap_or(index).min(total - 1);
+            let (lo, hi) = if anchor <= index {
+                (anchor, index)
+            } else {
+                (index, anchor)
+            };
+            if !ctrl {
+                self.selected.clear();
+            }
+            for id in range_ids(lo, hi) {
+                self.selected.insert(id);
+            }
+            self.anchor_index = Some(anchor);
+        } else if ctrl {
+            if !self.selected.remove(clicked_id) {
+                self.selected.insert(clicked_id.clone());
+            }
+            self.anchor_index = (!self.selected.is_empty()).then_some(index);
+        } else {
+            self.clear();
+        }
+        self.focused_index = index;
+    }
+
+    pub fn move_focus_len(&mut self, total: usize, delta: i32) -> Option<usize> {
+        if total == 0 {
+            return None;
+        }
+        let next =
+            (self.focused_index as i64 + delta as i64).clamp(0, (total - 1) as i64) as usize;
+        self.focused_index = next;
+        self.clear();
+        Some(next)
+    }
+
+    pub fn jump_focus_len(&mut self, total: usize, to_end: bool) -> Option<usize> {
+        if total == 0 {
+            return None;
+        }
+        let next = if to_end { total - 1 } else { 0 };
+        self.focused_index = next;
+        self.clear();
+        Some(next)
     }
 
     /// Prune selections that are no longer in `items` and clamp `focused_index`.

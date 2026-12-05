@@ -860,6 +860,7 @@ impl DesktopWindow {
         if !self.shown.replace(false) {
             return;
         }
+        cloudwind_platform::input_trace::mark("hide-start", self.hwnd() as usize);
         let has_preview = self.controller.begin_hide();
         HOVER_STATE.set_open(false, false);
         self.input_timer.stop();

@@ -6,7 +6,7 @@ use std::{
 };
 
 use cloudwind_shelf_core::{
-    detect_kind, CategoryId, Device, DeviceId, DeviceType, ItemId, ItemStore, Kind, Lane, Payload,
+    detect_kind, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Kind, Lane, Payload,
     Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings,
 };
 
@@ -16,6 +16,7 @@ use crate::{
     paired_devices::LEGACY_DEVICE_ID,
     runtime::{open_target, reveal_in_folder, Runtime},
     shelf_bridge::ShelfBridge,
+    wake::Wake,
 };
 
 const OUTBOX_HANDLE: &str = "outbox:";
@@ -24,7 +25,8 @@ pub(crate) struct AgentShelfApi {
     runtime: Arc<Runtime>,
     drops: Arc<DropStore>,
     bridge: Arc<ShelfBridge>,
-    device_subscribers: Mutex<Vec<mpsc::SyncSender<()>>>,
+    device_subscribers: Mutex<Vec<(mpsc::SyncSender<()>, EventWake)>>,
+    pub(crate) runtime_wake: Arc<Wake>,
 }
 
 impl AgentShelfApi {
@@ -38,6 +40,7 @@ impl AgentShelfApi {
             drops,
             bridge,
             device_subscribers: Mutex::default(),
+            runtime_wake: Wake::new(),
         }
     }
 
@@ -45,7 +48,14 @@ impl AgentShelfApi {
         self.device_subscribers
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .retain(|tx| !matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_))));
+            .retain(|(tx, wake)| {
+                match tx.try_send(()) {
+                    Ok(()) => wake(),
+                    Err(mpsc::TrySendError::Full(())) => {},
+                    Err(mpsc::TrySendError::Disconnected(())) => return false,
+                }
+                true
+            });
     }
 
     fn resolve_target_devices(&self, dev: &DeviceId) -> Result<Vec<String>> {
@@ -367,12 +377,12 @@ impl ShelfApi for AgentShelfApi {
         devices
     }
 
-    fn subscribe_devices(&self) -> mpsc::Receiver<()> {
+    fn subscribe_devices_with_wake(&self, wake: EventWake) -> mpsc::Receiver<()> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.device_subscribers
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .push(tx);
+            .push((tx, wake));
         rx
     }
 

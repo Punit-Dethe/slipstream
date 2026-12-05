@@ -16,7 +16,7 @@ use super::{
 use crate::{
     error::Result,
     library::{looks_like_code, LibraryFilter, LibraryPage, LibraryTab, TypeFilter},
-    model::Payload,
+    model::{ItemId, Payload},
 };
 
 pub(super) fn payload_is_code(payload: &Payload) -> bool {
@@ -94,6 +94,14 @@ impl SqliteStore {
     }
 
     fn build_filter_sql(&self, filter: &LibraryFilter) -> Result<(String, Vec<Value>)> {
+        self.build_filter_sql_excluding(filter, &[])
+    }
+
+    fn build_filter_sql_excluding(
+        &self,
+        filter: &LibraryFilter,
+        exclude_ids: &[ItemId],
+    ) -> Result<(String, Vec<Value>)> {
         let mut clauses: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
         Self::build_tab_clause(&filter.tab, &mut clauses, &mut args);
@@ -124,6 +132,14 @@ impl SqliteStore {
                 args.push(Value::Text(needle));
                 clauses.push(format!("instr(search_body, ?{}) > 0", args.len()));
             }
+        }
+        if !exclude_ids.is_empty() {
+            let mut marks = Vec::with_capacity(exclude_ids.len());
+            for id in exclude_ids {
+                args.push(Value::Text(id.0.clone()));
+                marks.push(format!("?{}", args.len()));
+            }
+            clauses.push(format!("id NOT IN ({})", marks.join(",")));
         }
         let filter_sql = if clauses.is_empty() {
             String::new()
@@ -224,6 +240,42 @@ impl SqliteStore {
         self.observe(res, false)
     }
 
+    fn decode_card_row(
+        row: &rusqlite::Row<'_>,
+        read_icon: &mut rusqlite::Statement<'_>,
+        icons: &mut HashMap<i64, Option<Arc<[u8]>>>,
+    ) -> rusqlite::Result<crate::Item> {
+        let text = match row.get_ref(4)? {
+            ValueRef::Blob(bytes) => {
+                // The byte cap can cut the final UTF-8 character.
+                let text = match std::str::from_utf8(bytes) {
+                    Ok(text) => text,
+                    Err(err) if err.error_len().is_none() => {
+                        std::str::from_utf8(&bytes[..err.valid_up_to()])
+                            .map_err(|_| bad_column(4, "text"))?
+                    }
+                    Err(_) => return Err(bad_column(4, "text")),
+                };
+                Some(text.to_owned())
+            }
+            _ => row.get(4)?,
+        };
+        decode_item(row, 0, text, || {
+            let Some(id) = row.get::<_, Option<i64>>(12)? else {
+                return Ok(None);
+            };
+            if let Some(icon) = icons.get(&id) {
+                return Ok(icon.clone());
+            }
+            let icon = read_icon
+                .query_row([id], |r| r.get::<_, Vec<u8>>(0))
+                .optional()?
+                .map(Arc::from);
+            icons.insert(id, icon.clone());
+            Ok(icon)
+        })
+    }
+
     /// The shelf's card model carries a text prefix and one encoded allocation per icon ID.
     pub(super) fn library_cards(&self, filter: &LibraryFilter) -> Result<Vec<crate::Item>> {
         let (filter_sql, args) = self.build_filter_sql(filter)?;
@@ -240,38 +292,365 @@ impl SqliteStore {
             let mut icons = HashMap::<i64, Option<Arc<[u8]>>>::new();
             let rows = stmt
                 .query_map(params_from_iter(args.iter()), |row| {
-                    let text = match row.get_ref(4)? {
-                        ValueRef::Blob(bytes) => {
-                            // The byte cap can cut the final UTF-8 character.
-                            let text = match std::str::from_utf8(bytes) {
-                                Ok(text) => text,
-                                Err(err) if err.error_len().is_none() => {
-                                    std::str::from_utf8(&bytes[..err.valid_up_to()])
-                                        .map_err(|_| bad_column(4, "text"))?
-                                }
-                                Err(_) => return Err(bad_column(4, "text")),
-                            };
-                            Some(text.to_owned())
-                        }
-                        _ => row.get(4)?,
-                    };
-                    decode_item(row, 0, text, || {
-                        let Some(id) = row.get::<_, Option<i64>>(12)? else {
-                            return Ok(None);
-                        };
-                        if let Some(icon) = icons.get(&id) {
-                            return Ok(icon.clone());
-                        }
-                        let icon = read_icon
-                            .query_row([id], |r| r.get::<_, Vec<u8>>(0))
-                            .optional()?
-                            .map(Arc::from);
-                        icons.insert(id, icon.clone());
-                        Ok(icon)
-                    })
+                    Self::decode_card_row(row, &mut read_icon, &mut icons)
                 })
                 .db()?;
             collect_decoded(rows).db()
+        })();
+        self.observe(res, false)
+    }
+
+    /// Fast covering-index path for 1-2 char substring searches in History or Quick Send.
+    /// Evaluates `substr(CAST(search_body AS BLOB), 1, 128)` and `length(CAST(search_body AS BLOB))` straight from
+    /// `items_search_prefix`, only touching the `items` table (and its overflow pages) when a row
+    /// is longer than 128 bytes and did not already match in its prefix.
+    fn short_lane_search_seqs(
+        &self,
+        conn: &rusqlite::Connection,
+        filter: &LibraryFilter,
+        needle: &str,
+        limit: usize,
+        offset: usize,
+        need_total: bool,
+    ) -> Result<Option<(usize, Vec<i64>)>> {
+        let lane = match filter.tab {
+            LibraryTab::History => "clipboard",
+            LibraryTab::QuickSend => "quick_send",
+            _ => return Ok(None),
+        };
+        let mut clauses: Vec<String> = vec!["lane = ?1".into()];
+        let mut args: Vec<Value> = vec![Value::Text(lane.into()), Value::Text(needle.to_owned())];
+        if let Some(kind) = filter.kind {
+            let mut marks = Vec::new();
+            for k in kind.kinds() {
+                args.push(Value::Text(k.as_str().to_owned()));
+                marks.push(format!("?{}", args.len()));
+            }
+            clauses.push(format!("kind IN ({})", marks.join(",")));
+        }
+        if filter.kind == Some(TypeFilter::Code) {
+            clauses.push("is_code = 1".into());
+        }
+        let sql = format!(
+            "SELECT seq,
+                    CASE
+                        WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST(?2 AS BLOB)) > 0 THEN 1
+                        WHEN length(CAST(search_body AS BLOB)) <= 128 THEN 0
+                        ELSE -1
+                    END
+             FROM items
+             WHERE {}
+             {ORDER_NEWEST}",
+            clauses.join(" AND ")
+        );
+        let mut scan = conn.prepare_cached(&sql).db()?;
+        let mut fallback = conn
+            .prepare_cached("SELECT 1 FROM items WHERE seq = ?1 AND instr(search_body, ?2) > 0")
+            .db()?;
+        let mut rows = scan.query(params_from_iter(args.iter())).db()?;
+        let mut total = 0usize;
+        let end = offset.saturating_add(limit);
+        let mut page_seqs = Vec::with_capacity(limit.min(64));
+        while let Some(row) = rows.next().db()? {
+            let verdict: i64 = row.get(1).db()?;
+            let matched = match verdict {
+                1 => true,
+                0 => false,
+                _ => {
+                    let seq: i64 = row.get(0).db()?;
+                    fallback
+                        .query_row(params![seq, needle], |_| Ok(true))
+                        .optional()
+                        .db()?
+                        .unwrap_or(false)
+                }
+            };
+            if matched {
+                if total >= offset && total < end {
+                    page_seqs.push(row.get::<_, i64>(0).db()?);
+                }
+                total += 1;
+                if !need_total && total >= end {
+                    break;
+                }
+            }
+        }
+        Ok(Some((total, page_seqs)))
+    }
+
+    fn fetch_cards_by_seqs(
+        conn: &rusqlite::Connection,
+        seqs: &[i64],
+    ) -> Result<Vec<crate::Item>> {
+        if seqs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut by_seq = conn
+            .prepare_cached(&format!("SELECT {CARD_COLS} FROM items WHERE seq = ?1"))
+            .db()?;
+        let mut read_icon = conn
+            .prepare_cached("SELECT png FROM source_icons WHERE id = ?1")
+            .db()?;
+        let mut icons = HashMap::<i64, Option<Arc<[u8]>>>::new();
+        let mut items = Vec::with_capacity(seqs.len());
+        for &seq in seqs {
+            if let Some(item) = by_seq
+                .query_row([seq], |row| {
+                    Self::decode_card_row(row, &mut read_icon, &mut icons)
+                })
+                .optional()
+                .db()?
+            {
+                items.push(item);
+            }
+        }
+        Ok(items)
+    }
+
+    /// Paged card-projected rows plus total match count.
+    pub(super) fn library_cards_page(
+        &self,
+        filter: &LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<LibraryPage> {
+        let needle = filter.search.trim().to_lowercase();
+        let is_search = !needle.is_empty();
+        let use_short_prefix = is_search
+            && exclude_ids.is_empty()
+            && !(self.fts && needle.chars().count() >= FTS_MIN_CHARS)
+            && matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend);
+        let res = (|| -> Result<LibraryPage> {
+            if use_short_prefix {
+                if filter.kind == Some(TypeFilter::Code) {
+                    self.observe(self.backfill_code(), true)?;
+                }
+                let conn = self.lock();
+                if let Some((total, page_seqs)) =
+                    self.short_lane_search_seqs(&conn, filter, &needle, limit, offset, true)?
+                {
+                    let items = Self::fetch_cards_by_seqs(&conn, &page_seqs)?;
+                    return Ok(LibraryPage { total, items });
+                }
+            }
+
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+            let conn = self.lock();
+            if is_search {
+                // Single pass over search matches (avoids running FTS5 / instr() twice for
+                // COUNT(*) + SELECT). Collects only the `limit` rowids inside [offset..offset+limit].
+                let mut seq_stmt = conn
+                    .prepare_cached(&format!(
+                        "SELECT seq FROM items {filter_sql} {ORDER_NEWEST}"
+                    ))
+                    .db()?;
+                let mut rows = seq_stmt.query(params_from_iter(args.iter())).db()?;
+                let mut total = 0usize;
+                let end = offset.saturating_add(limit);
+                let mut page_seqs = Vec::with_capacity(limit.min(64));
+                while let Some(row) = rows.next().db()? {
+                    if total >= offset && total < end {
+                        page_seqs.push(row.get::<_, i64>(0).db()?);
+                    }
+                    total += 1;
+                }
+                drop(rows);
+                drop(seq_stmt);
+                let items = Self::fetch_cards_by_seqs(&conn, &page_seqs)?;
+                return Ok(LibraryPage { total, items });
+            }
+
+            let total: i64 = conn
+                .prepare_cached(&format!("SELECT COUNT(*) FROM items {filter_sql}"))
+                .db()?
+                .query_row(params_from_iter(args.iter()), |r| r.get(0))
+                .db()?;
+            let total = total.max(0) as usize;
+            if total == 0 || limit == 0 || offset >= total {
+                return Ok(LibraryPage {
+                    total,
+                    items: Vec::new(),
+                });
+            }
+            let n = args.len();
+            args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+            args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT {CARD_COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                    n + 1,
+                    n + 2
+                ))
+                .db()?;
+            let mut read_icon = conn
+                .prepare_cached("SELECT png FROM source_icons WHERE id = ?1")
+                .db()?;
+            let mut icons = HashMap::<i64, Option<Arc<[u8]>>>::new();
+            let rows = stmt
+                .query_map(params_from_iter(args.iter()), |row| {
+                    Self::decode_card_row(row, &mut read_icon, &mut icons)
+                })
+                .db()?;
+            let items = collect_decoded(rows).db()?;
+            Ok(LibraryPage { total, items })
+        })();
+        self.observe(res, false)
+    }
+
+    /// Window slice of card-projected rows without a separate `COUNT(*)` query.
+    pub(super) fn library_cards_window(
+        &self,
+        filter: &LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<crate::Item>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let needle = filter.search.trim().to_lowercase();
+        let use_short_prefix = !needle.is_empty()
+            && exclude_ids.is_empty()
+            && !(self.fts && needle.chars().count() >= FTS_MIN_CHARS)
+            && matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend);
+        let res = (|| -> Result<Vec<crate::Item>> {
+            if use_short_prefix {
+                if filter.kind == Some(TypeFilter::Code) {
+                    self.observe(self.backfill_code(), true)?;
+                }
+                let conn = self.lock();
+                if let Some((_, page_seqs)) =
+                    self.short_lane_search_seqs(&conn, filter, &needle, limit, offset, false)?
+                {
+                    return Self::fetch_cards_by_seqs(&conn, &page_seqs);
+                }
+            }
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+            let conn = self.lock();
+            let n = args.len();
+            args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+            args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT {CARD_COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                    n + 1,
+                    n + 2
+                ))
+                .db()?;
+            let mut read_icon = conn
+                .prepare_cached("SELECT png FROM source_icons WHERE id = ?1")
+                .db()?;
+            let mut icons = HashMap::<i64, Option<Arc<[u8]>>>::new();
+            let rows = stmt
+                .query_map(params_from_iter(args.iter()), |row| {
+                    Self::decode_card_row(row, &mut read_icon, &mut icons)
+                })
+                .db()?;
+            collect_decoded(rows).db()
+        })();
+        self.observe(res, false)
+    }
+
+    /// Single card-projected row by ID.
+    pub(super) fn get_card(&self, id: &ItemId) -> Result<Option<crate::Item>> {
+        let res = (|| -> Result<Option<crate::Item>> {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare_cached(&format!("SELECT {CARD_COLS} FROM items WHERE id = ?1"))
+                .db()?;
+            let mut read_icon = conn
+                .prepare_cached("SELECT png FROM source_icons WHERE id = ?1")
+                .db()?;
+            let mut icons = HashMap::<i64, Option<Arc<[u8]>>>::new();
+            stmt.query_row([&id.0], |row| {
+                Self::decode_card_row(row, &mut read_icon, &mut icons)
+            })
+            .optional()
+            .db()
+        })();
+        self.observe(res, false)
+    }
+
+    /// IDs of items matching `filter` in display order (no payload projection).
+    pub(super) fn library_card_ids(
+        &self,
+        filter: &LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<ItemId>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let res = (|| -> Result<Vec<ItemId>> {
+            let conn = self.lock();
+            let n = args.len();
+            args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+            args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT id FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                    n + 1,
+                    n + 2
+                ))
+                .db()?;
+            let rows = stmt
+                .query_map(params_from_iter(args.iter()), |r| {
+                    Ok(ItemId(r.get::<_, String>(0)?))
+                })
+                .db()?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().db()
+        })();
+        self.observe(res, false)
+    }
+
+    /// 0-based display position of `id` in `filter` (excluding `exclude_ids`).
+    pub(super) fn card_index(
+        &self,
+        filter: &LibraryFilter,
+        id: &ItemId,
+        exclude_ids: &[ItemId],
+    ) -> Result<Option<usize>> {
+        let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let res = (|| -> Result<Option<usize>> {
+            let conn = self.lock();
+            let joiner = if filter_sql.is_empty() { "WHERE" } else { "AND" };
+            let mut probe_args = args.clone();
+            probe_args.push(Value::Text(id.0.clone()));
+            let key: Option<(i64, i64)> = conn
+                .query_row(
+                    &format!(
+                        "SELECT created_at, COALESCE(refreshed_order, seq)
+                         FROM items {filter_sql} {joiner} id = ?{}",
+                        probe_args.len()
+                    ),
+                    params_from_iter(probe_args.iter()),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .db()?;
+            let Some((created_at, order_val)) = key else {
+                return Ok(None);
+            };
+            let n = args.len();
+            args.push(Value::Integer(created_at));
+            args.push(Value::Integer(order_val));
+            let before: i64 = conn
+                .query_row(
+                    &format!(
+                        "SELECT COUNT(*) FROM items {filter_sql} {joiner}
+                         (created_at > ?{} OR (created_at = ?{} AND COALESCE(refreshed_order, seq) > ?{}))",
+                        n + 1,
+                        n + 1,
+                        n + 2
+                    ),
+                    params_from_iter(args.iter()),
+                    |r| r.get(0),
+                )
+                .db()?;
+            Ok(Some(before.max(0) as usize))
         })();
         self.observe(res, false)
     }
@@ -319,6 +698,91 @@ mod tests {
         sqlite::SqliteStore,
         store::ItemStore,
     };
+
+    #[test]
+    fn short_prefix_search_matches_full_body_and_boundary_exact() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_memory(dir.path()).unwrap();
+
+        // 1. Short row <= 128 bytes, matches 'xy' inside prefix.
+        let i_short_hit = store
+            .insert(NewItem::from_text(Lane::Clipboard, "hello xy world", Origin::pc(None), 10))
+            .unwrap();
+        // 2. Short row <= 128 bytes, does NOT match 'xy'.
+        let _i_short_miss = store
+            .insert(NewItem::from_text(Lane::Clipboard, "plain note without target", Origin::pc(None), 20))
+            .unwrap();
+        // 3. Long row > 128 bytes where 'xy' spans exact boundary char 128..=129 (1-based).
+        let boundary = format!("{}xy{}", "a".repeat(127), "b".repeat(40));
+        let i_boundary = store
+            .insert(NewItem::from_text(Lane::Clipboard, boundary, Origin::pc(None), 30))
+            .unwrap();
+        // 4. Long row > 128 bytes where 'xy' appears only well past char 128.
+        let tail = format!("{}xy", "c".repeat(300));
+        let i_tail = store
+            .insert(NewItem::from_text(Lane::Clipboard, tail, Origin::pc(None), 40))
+            .unwrap();
+        // 5. Long row > 128 bytes with NO 'xy'.
+        let _i_long_miss = store
+            .insert(NewItem::from_text(Lane::Clipboard, "d".repeat(300), Origin::pc(None), 50))
+            .unwrap();
+        // 6. Code item with 'xy' past char 128.
+        let code_tail = format!("fn main() {{\n{}\n    let xy = 1;\n}}", "    let z = 0;\n".repeat(12));
+        let i_code = store
+            .insert(NewItem::from_text(Lane::Clipboard, code_tail, Origin::pc(None), 60))
+            .unwrap();
+
+        let after_nul = store
+            .insert(NewItem::from_text(Lane::Clipboard, "leading\0xy", Origin::pc(None), 70))
+            .unwrap();
+
+        let f2 = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: None,
+            search: "xy".into(),
+        };
+        let page = store.try_list_cards_page(&f2, 20, 0, &[]).unwrap();
+        let got: Vec<_> = page.items.iter().map(|i| i.id.clone()).collect();
+        assert_eq!(page.total, 5);
+        assert_eq!(got, vec![after_nul.id, i_code.id.clone(), i_tail.id, i_boundary.id, i_short_hit.id]);
+
+        // Combined with Code type filter.
+        let f_code = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: Some(TypeFilter::Code),
+            search: "xy".into(),
+        };
+        let page_code = store.try_list_cards_page(&f_code, 20, 0, &[]).unwrap();
+        assert_eq!(page_code.total, 1);
+        assert_eq!(page_code.items[0].id, i_code.id);
+
+        // Verify SQLite uses COVERING INDEX items_search_prefix for the prefix scan.
+        let conn = store.lock();
+        let mut st = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT seq,
+                        CASE
+                            WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST('xy' AS BLOB)) > 0 THEN 1
+                            WHEN length(CAST(search_body AS BLOB)) <= 128 THEN 0
+                            ELSE -1
+                        END
+                 FROM items
+                 WHERE lane = 'clipboard'
+                 ORDER BY created_at DESC, COALESCE(refreshed_order, seq) DESC",
+            )
+            .unwrap();
+        let plan: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains("COVERING INDEX items_search_prefix"),
+            "expected covering index scan, got: {joined}"
+        );
+    }
 
     #[test]
     fn code_filter_backfills_legacy_rows_and_pages_in_sql() {

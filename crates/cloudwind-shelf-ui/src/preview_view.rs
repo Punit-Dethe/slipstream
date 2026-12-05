@@ -250,9 +250,9 @@ impl PreviewView {
     }
 
     /// The shelf's items changed: close if the previewed item is gone (deleted, filtered out).
-    pub(crate) fn retain(&self, items: &[Item]) {
+    pub(crate) fn retain_with(&self, contains: impl FnOnce(&ItemId) -> bool) {
         if let Some(id) = self.target_id() {
-            if !items.iter().any(|it| it.id == id) {
+            if !contains(&id) {
                 self.close();
             }
         }

@@ -12,7 +12,7 @@ use crate::{
     error::Result,
     model::{CategoryId, ItemId},
     retention::RetentionPolicy,
-    store::ItemStore,
+    store::{EventWake, ItemStore},
 };
 
 /// Default global hotkey (SHELF_PLAN 11.2).
@@ -217,7 +217,13 @@ pub trait ShelfApi: Send + Sync {
     /// Paired send targets.
     fn devices(&self) -> Vec<Device>;
     /// Notification that the device list or availability should be read again.
-    fn subscribe_devices(&self) -> Receiver<()>;
+    fn subscribe_devices(&self) -> Receiver<()> {
+        self.subscribe_devices_with_wake(Arc::new(|| {}))
+    }
+
+    /// Notify the consumer after publishing a change. The callback must be nonblocking
+    /// and must not call back into the device registry.
+    fn subscribe_devices_with_wake(&self, wake: EventWake) -> Receiver<()>;
     fn send_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle>;
     fn send_progress(&self, h: &SendHandle) -> SendProgress;
     fn cancel_send(&self, h: &SendHandle) -> Result<()>;

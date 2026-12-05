@@ -22,7 +22,7 @@ use crate::{
     error::{Result, ShelfError},
     model::{Category, CategoryId, Item, ItemId, Kind, Lane, LinkMeta, NewItem, Origin, SourceApp},
     retention::{items_to_expire, quick_send_expires_at, RetentionPolicy},
-    store::{Counts, ItemStore, Query, ShelfEvent},
+    store::{Counts, EventWake, ItemStore, Query, ShelfEvent},
 };
 
 #[derive(Default)]
@@ -31,14 +31,20 @@ struct State {
     categories: Vec<Category>,
     /// Shared flag per category (`true` by default, matching SQLite).
     category_shared: HashMap<CategoryId, bool>,
-    subscribers: Vec<Sender<ShelfEvent>>,
+    subscribers: Vec<(Sender<ShelfEvent>, EventWake)>,
     next_id: u64,
     recent_grain_dictations: HashMap<String, u64>,
 }
 
 impl State {
     fn emit(&mut self, ev: ShelfEvent) {
-        self.subscribers.retain(|tx| tx.send(ev.clone()).is_ok());
+        self.subscribers.retain(|(tx, wake)| {
+            if tx.send(ev.clone()).is_err() {
+                return false;
+            }
+            wake();
+            true
+        });
     }
 
     fn find_mut(&mut self, id: &ItemId) -> Result<&mut Item> {
@@ -345,8 +351,12 @@ impl ItemStore for FakeStore {
     }
 
     fn subscribe(&self) -> Receiver<ShelfEvent> {
+        self.subscribe_with_wake(Arc::new(|| {}))
+    }
+
+    fn subscribe_with_wake(&self, wake: EventWake) -> Receiver<ShelfEvent> {
         let (tx, rx) = channel();
-        self.lock().subscribers.push(tx);
+        self.lock().subscribers.push((tx, wake));
         rx
     }
 
@@ -431,7 +441,7 @@ struct FakeSend {
 pub struct FakeShelfApi {
     store: Arc<FakeStore>,
     devices: Mutex<Vec<Device>>,
-    device_subscribers: Mutex<Vec<Sender<()>>>,
+    device_subscribers: Mutex<Vec<(Sender<()>, EventWake)>>,
     settings: Mutex<ShelfSettings>,
     sends: Mutex<HashMap<String, FakeSend>>,
     calls: Mutex<Vec<FakeCall>>,
@@ -493,7 +503,13 @@ impl FakeShelfApi {
     }
 
     fn notify_devices(&self) {
-        lock(&self.device_subscribers).retain(|subscriber| subscriber.send(()).is_ok());
+        lock(&self.device_subscribers).retain(|(tx, wake)| {
+            if tx.send(()).is_err() {
+                return false;
+            }
+            wake();
+            true
+        });
     }
 
     fn record(&self, c: FakeCall) {
@@ -514,9 +530,9 @@ impl ShelfApi for FakeShelfApi {
         lock(&self.devices).clone()
     }
 
-    fn subscribe_devices(&self) -> Receiver<()> {
+    fn subscribe_devices_with_wake(&self, wake: EventWake) -> Receiver<()> {
         let (tx, rx) = channel();
-        lock(&self.device_subscribers).push(tx);
+        lock(&self.device_subscribers).push((tx, wake));
         rx
     }
 

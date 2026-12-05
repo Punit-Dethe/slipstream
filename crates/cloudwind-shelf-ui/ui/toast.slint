@@ -3,8 +3,8 @@
 // (a delete with Undo, a move into another collection, a drop, an error); a star filling or the
 // shelf closing after a copy is feedback enough.
 //
-// Always instantiated: `shown` drives a short fade + slide so the pill animates in and out,
-// and the last text stays during the fade-out.
+// Created on demand while `toast-shown || toast-opacity > 0` in `app.slint` so it costs zero
+// memory (no BoxShadow/TouchArea/layout) while hidden and still animates smoothly in and out.
 
 import { Theme } from "theme.slint";
 import { AlertIcon, CheckIcon, TrashIcon } from "icons.slint";
@@ -15,7 +15,6 @@ export component ShelfToast inherits Rectangle {
     in property <string> kind: "info";
     // Action button label ("Undo"); empty hides it.
     in property <string> action;
-    in property <bool> shown: false;
     in property <length> limit-width: 360px;
     callback action-clicked();
 
@@ -31,12 +30,8 @@ export component ShelfToast inherits Rectangle {
     drop-shadow-blur: 14px;
     drop-shadow-offset-y: 4px;
     drop-shadow-color: #00000099;
-    opacity: root.shown ? 1 : 0;
-    visible: self.opacity > 0;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
-
-    animate opacity { duration: Theme.anim-med; easing: ease-out; }
 
     // Swallow clicks so a toast over the search row doesn't focus the field underneath.
     TouchArea { }

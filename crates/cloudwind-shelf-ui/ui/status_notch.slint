@@ -48,12 +48,14 @@ export component StatusNotch inherits Window {
     private property <length> content: clamp(ceil(root.natural / 1px) * 1px, 140px, root.max-content);
 
     // Fallback Slint animations for standalone/headless usage without StatusNotchMotion.
-    private property <float> fallback-progress: root.shown ? 1 : 0;
+    // Gated on `!motion-driven` so toggling `shown` while DWM motion drives the window never
+    // starts redundant parallel Slint animation timers.
+    private property <float> fallback-progress: !root.motion-driven && root.shown ? 1 : 0;
     animate fallback-progress {
         duration: root.reduced-motion ? 0ms : root.shown ? 250ms : 200ms;
         easing: ease-out;
     }
-    private property <float> fallback-tick: root.shown ? 1 : 0;
+    private property <float> fallback-tick: !root.motion-driven && root.shown ? 1 : 0;
     animate fallback-tick {
         delay: root.reduced-motion || !root.shown ? 0ms : 120ms;
         duration: root.reduced-motion ? 0ms : root.shown ? 220ms : 100ms;

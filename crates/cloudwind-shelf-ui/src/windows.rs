@@ -146,6 +146,19 @@ struct PremultipliedBgra {
 impl TargetPixel for PremultipliedBgra {
     #[inline]
     fn blend(&mut self, color: PremultipliedRgbaColor) {
+        // An opaque source replaces the pixel: with `a == 0` the general formula below reduces
+        // to exactly this, so the result is bit-identical. Slint's path renderer blends every
+        // covered pixel of a path one by one (the notch body is one large path), and this skips
+        // the per-channel multiply/divide for its fully covered interior.
+        if color.alpha == u8::MAX {
+            *self = Self {
+                blue: color.blue,
+                green: color.green,
+                red: color.red,
+                alpha: u8::MAX,
+            };
+            return;
+        }
         let a = (u8::MAX - color.alpha) as u16;
         self.blue = (self.blue as u16 * a / 255) as u8 + color.blue;
         self.green = (self.green as u16 * a / 255) as u8 + color.green;
@@ -417,6 +430,13 @@ impl Win32Platform {
                 win.needs_frame()
             }
         };
+        // Ask for the next compositor tick before rendering this one, so the clock thread waits
+        // for it while this frame renders. Asking only after the present made every frame
+        // interval one period plus the render time, and a frame that rendered for just over a
+        // period waited for a second tick (half rate) instead of presenting late by a little.
+        if frame.is_some() && windows.iter().any(|win| needs(win)) {
+            self.request_compositor_frame();
+        }
         if let Some(now) = frame {
             for win in &windows {
                 if needs(win) {
@@ -440,10 +460,16 @@ impl Win32Platform {
                 }
             }
         }
-        if windows.iter().any(|win| needs(win)) {
-            if let Some(clock) = &self.clock {
-                self.frame_pending.set(clock.try_send(()).is_ok());
-            }
+        if !self.frame_pending.get() && windows.iter().any(|win| needs(win)) {
+            self.request_compositor_frame();
+        }
+    }
+
+    /// Queue one compositor tick. A request already in the channel counts as pending.
+    fn request_compositor_frame(&self) {
+        if let Some(clock) = &self.clock {
+            let pending = !matches!(clock.try_send(()), Err(mpsc::TrySendError::Disconnected(_)));
+            self.frame_pending.set(pending);
         }
     }
 }
@@ -1581,6 +1607,7 @@ unsafe extern "system" fn shelf_wnd_proc(
             return 0;
         }
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            cloudwind_platform::input_trace::mark("key-down", hwnd as usize);
             win.handle_key(wparam, lparam, true);
             if msg == WM_KEYDOWN {
                 return 0;
@@ -1612,6 +1639,7 @@ unsafe extern "system" fn shelf_wnd_proc(
         // WM_IME_CHAR only arrives from IMEs that bypass WM_IME_COMPOSITION results. The emoji
         // panel and Unicode input send surrogate pairs through WM_CHAR.
         WM_CHAR | WM_IME_CHAR => {
+            cloudwind_platform::input_trace::mark("text-input", hwnd as usize);
             win.handle_char(wparam, lparam);
             return 0;
         }
@@ -1758,5 +1786,42 @@ fn write_win32_clipboard(text: &str) {
             }
         }
         CloseClipboard();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The general premultiplied "over" formula the fast path must match.
+    fn blend_reference(dst: PremultipliedBgra, color: PremultipliedRgbaColor) -> [u8; 4] {
+        let a = (u8::MAX - color.alpha) as u16;
+        [
+            (dst.blue as u16 * a / 255) as u8 + color.blue,
+            (dst.green as u16 * a / 255) as u8 + color.green,
+            (dst.red as u16 * a / 255) as u8 + color.red,
+            (dst.alpha as u16 + color.alpha as u16 - (dst.alpha as u16 * color.alpha as u16) / 255)
+                as u8,
+        ]
+    }
+
+    #[test]
+    fn opaque_blend_fast_path_is_bit_identical() {
+        // Every channel is independent, so all destination values x all source values of one
+        // channel (with the others varied alongside) covers the whole input space for alpha 255.
+        for d in 0..=255u8 {
+            for s in 0..=255u8 {
+                let dst = PremultipliedBgra { blue: d, green: 255 - d, red: d / 2, alpha: d };
+                let color = PremultipliedRgbaColor {
+                    red: s,
+                    green: 255 - s,
+                    blue: s / 3,
+                    alpha: 255,
+                };
+                let mut out = dst;
+                out.blend(color);
+                assert_eq!([out.blue, out.green, out.red, out.alpha], blend_reference(dst, color));
+            }
+        }
     }
 }

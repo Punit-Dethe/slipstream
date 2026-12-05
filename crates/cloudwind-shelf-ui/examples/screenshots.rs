@@ -1332,6 +1332,11 @@ fn main() -> anyhow::Result<()> {
                     side_ctrl.set_card_size(size);
                     mount(&side_ctrl, edge, along, depth);
                     side_ctrl.set_mode(ShelfMode::Drag);
+                    // The large drag reference includes the toast. Start it for this shot
+                    // instead of relying on the small shot's toast still being alive.
+                    if size == CardSize::Large {
+                        side_ctrl.show_toast("Copied to clipboard");
+                    }
                     render_edge_to_png(
                         &out_dir.join(format!("{prefix}d_position_{edge_name}_{tag}_drag.png")),
                         false,

@@ -470,8 +470,9 @@ focus returned to the previous window. A Japanese or Chinese IME was not install
 run. The `tests/win32_platform.rs` test covers the cursor kinds, the IME context switching,
 `WM_IME_CHAR` and the editing keys.
 
-Set `CLOUDWIND_SHELF_FRAME_TRACE` to a CSV path to capture submission timestamps
-from a disposable run. Set `CLOUDWIND_SHELF_DRAG_TRACE=1` to log native drag entries
+Set `CLOUDWIND_SHELF_FRAME_TRACE` to a CSV path to capture, per present, the submission
+timestamp, render and ULW time and dirty area from a disposable run (`examples/present_bench.rs`
+summarises them; see [docs/perf/B-render-pipeline.md](perf/B-render-pipeline.md)). Set `CLOUDWIND_SHELF_DRAG_TRACE=1` to log native drag entries
 and offered format names to stderr. See [the Windows shelf checklist](TESTING.md#drag-out-drag-in-and-hot-zone-from-spike_results_dragmd)
 for the real OLE drag harness.
 

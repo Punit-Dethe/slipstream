@@ -48,7 +48,8 @@ use windows_sys::Win32::{
 use crate::{
     hover::{
         choose_poll_interval, hover_activation_band_on, hover_approach_band_on,
-        hover_exit_band_on, should_suppress_hover, AutoCloseAction, AutoCloseSample, HoverAction,
+        hover_exit_band_on, should_suppress_hover, AutoCloseAction, AutoCloseSample, AutoCloseState,
+        HoverAction,
         HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine, SuppressContext,
         POLL_IDLE_FAR,
     },
@@ -204,6 +205,7 @@ fn run_loop(
                 close_delay,
             ) == AutoCloseAction::Close
             {
+                crate::input_trace::mark("hover-close", 0);
                 host.on_hover_close();
             }
         } else {
@@ -274,6 +276,7 @@ fn run_loop(
                     now,
                     open_delay,
                 ) {
+                    crate::input_trace::mark("hover-open", 0);
                     host.on_hover_open(point);
                 }
             } else if trigger.state() != HoverState::Idle {
@@ -295,13 +298,33 @@ fn run_loop(
             }
         }
 
-        let sleep_for = choose_poll_interval(
+        let mut sleep_for = choose_poll_interval(
             in_approach || trigger.is_dwelling(),
             hover_open,
             suppressed,
             last_cursor_move,
             now,
         );
+        // Still sample movement and clicks throughout the dwell. End the last wait at
+        // the deadline so it cannot add another full poll interval.
+        let deadline = match (trigger.state(), auto_close.state()) {
+            (HoverState::Dwelling { entered_at, .. }, _) => {
+                if entered_at == now {
+                    crate::input_trace::mark("hover-entry-sampled", 0);
+                }
+                Some(entered_at + open_delay)
+            }
+            (_, AutoCloseState::Leaving { left_at }) => {
+                if left_at == now {
+                    crate::input_trace::mark("hover-exit-sampled", 0);
+                }
+                Some(left_at + close_delay)
+            }
+            _ => None,
+        };
+        if let Some(deadline) = deadline {
+            sleep_for = sleep_for.min(deadline.saturating_sub(started.elapsed()));
+        }
         wait_or_stop(&control, sleep_for);
     }
 }

@@ -5,9 +5,12 @@
 
 use std::{
     cell::RefCell,
-    collections::VecDeque,
-    rc::Rc,
-    sync::Arc,
+    collections::{HashMap, VecDeque},
+    rc::{Rc, Weak},
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -117,6 +120,72 @@ impl ToastKind {
 
 /// How long a delete can be undone. The items stay in the store (hidden) until then.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
+
+/// Number of card rows kept in Rust RAM around the visible viewport.
+const CARD_WINDOW_SIZE: usize = 48;
+/// Margin kept ahead of/behind the viewport before fetching a new SQLite page.
+const CARD_WINDOW_MARGIN: usize = 16;
+
+static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
+
+type ShelfEventSink = (
+    Weak<RefCell<ControllerState>>,
+    slint::Weak<ShelfWindow>,
+    Arc<AtomicBool>,
+);
+
+thread_local! {
+    static SHELF_EVENT_SINKS: RefCell<HashMap<u64, ShelfEventSink>> =
+        RefCell::new(HashMap::new());
+}
+
+fn schedule_shelf_events(controller_id: u64, pending: &Arc<AtomicBool>) {
+    if pending.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let posted = Arc::clone(pending);
+    if slint::invoke_from_event_loop(move || drain_shelf_events(controller_id, posted)).is_err() {
+        pending.store(false, Ordering::Release);
+    }
+}
+
+fn drain_shelf_events(controller_id: u64, pending: Arc<AtomicBool>) {
+    // Publish an idle wake flag before draining. Events racing with the drain can post
+    // another callback, preserving notifications that arrive after the channel is empty.
+    pending.store(false, Ordering::Release);
+    let entry = SHELF_EVENT_SINKS.with(|sinks| sinks.borrow().get(&controller_id).cloned());
+    let Some((state, window, current)) = entry else {
+        return;
+    };
+    if !Arc::ptr_eq(&pending, &current) {
+        return;
+    }
+    let (Some(state), Some(window)) = (state.upgrade(), window.upgrade()) else {
+        return;
+    };
+    let mut state = state.borrow_mut();
+    let Some(events) = &state.open_events else {
+        return;
+    };
+    const MAX_BATCH: usize = 512;
+    let store: Vec<_> = events.store.try_iter().take(MAX_BATCH).collect();
+    let devices = events.devices.try_iter().take(MAX_BATCH).count();
+    if !store.is_empty() {
+        state.apply_store_events(&window, &store);
+    }
+    if devices != 0 {
+        state.sync_devices(&window);
+    }
+    state.drain_async_thumbs();
+    if store.len() == MAX_BATCH || devices == MAX_BATCH {
+        schedule_shelf_events(controller_id, &pending);
+    }
+}
+
+struct OpenShelfEvents {
+    store: std::sync::mpsc::Receiver<cloudwind_shelf_core::ShelfEvent>,
+    devices: std::sync::mpsc::Receiver<()>,
+}
 
 type SendNoticeHook = Rc<dyn Fn(StatusNotice, &str)>;
 
@@ -283,7 +352,18 @@ struct ControllerState {
     reduced_motion: bool,
     pill_swap: PillSwap,
     pill_timer: Timer,
-    items: Vec<Item>,
+    total_items: usize,
+    window_offset: usize,
+    window_items: Vec<Item>,
+    visible_model: Rc<VecModel<CardData>>,
+    visible_ids: Vec<ItemId>,
+    visible_bound: bool,
+    visible_dirty: bool,
+    visible_time_minute: u64,
+    tabs_model: Rc<VecModel<TabChipData>>,
+    tabs_bound: bool,
+    cached_counts: Option<Counts>,
+    ordered_selected_cache: Option<Vec<ItemId>>,
     categories: Vec<Category>,
     first_visible: usize,
     visible_count: usize,
@@ -298,7 +378,8 @@ struct ControllerState {
     on_send_cleared: Option<Rc<dyn Fn()>>,
     // Host hook run once when a transfer finishes successfully, with the target's name.
     on_send_notice: Option<SendNoticeHook>,
-    refresh_timer: Timer,
+    timestamp_timer: Timer,
+    open_events: Option<OpenShelfEvents>,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -331,6 +412,250 @@ impl ControllerState {
 
     fn invalidate_present_types(&mut self) {
         self.present_types_cache = None;
+    }
+
+    fn pending_delete_ids(&self) -> Vec<ItemId> {
+        self.pending_delete.iter().map(|p| p.id.clone()).collect()
+    }
+
+    fn active_filter(&self) -> Option<cloudwind_shelf_core::LibraryFilter> {
+        self.active_tab.to_filter(self.type_filter, &self.search_query)
+    }
+
+    fn window_end(&self) -> usize {
+        self.window_offset + self.window_items.len()
+    }
+
+    fn item_at(&self, index: usize) -> Option<&Item> {
+        let rel = index.checked_sub(self.window_offset)?;
+        self.window_items.get(rel)
+    }
+
+    fn ensure_window_covers(&mut self, start: usize, end: usize) -> bool {
+        if start == end || (start >= self.window_offset && end <= self.window_end()) {
+            return true;
+        }
+        let Some(filter) = self.active_filter() else {
+            return false;
+        };
+        let offset = start.saturating_sub(CARD_WINDOW_MARGIN);
+        let limit = CARD_WINDOW_SIZE.max(end - offset);
+        let exclude = self.pending_delete_ids();
+        match self.api.store().try_list_cards_window(&filter, limit, offset, &exclude) {
+            Ok(items) if offset + items.len() >= end => {
+                self.window_offset = offset;
+                self.window_items = items;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn item_at_loaded(&self, index: usize) -> Option<Item> {
+        if index >= self.total_items {
+            return None;
+        }
+        if let Some(item) = self.item_at(index) {
+            return Some(item.clone());
+        }
+        // Focus or preview can request an offscreen item before the viewport moves.
+        // Keep the page that backs the current Slint rows available to thumbnail updates.
+        let filter = self.active_filter()?;
+        self.api
+            .store()
+            .try_list_cards_window(&filter, 1, index, &self.pending_delete_ids())
+            .ok()?
+            .into_iter()
+            .next()
+    }
+
+    fn index_of_id(&self, id: &ItemId) -> Option<usize> {
+        if let Some(rel) = self.window_items.iter().position(|it| &it.id == id) {
+            return Some(self.window_offset + rel);
+        }
+        let filter = self.active_filter()?;
+        let exclude = self.pending_delete_ids();
+        self.api
+            .store()
+            .try_card_index(&filter, id, &exclude)
+            .ok()
+            .flatten()
+    }
+
+    fn item_by_id(&self, id: &ItemId) -> Option<Item> {
+        if let Some(it) = self.window_items.iter().find(|it| &it.id == id) {
+            return Some(it.clone());
+        }
+        self.api.store().try_get_card(id).ok().flatten()
+    }
+
+    fn contains_item_id(&self, id: &ItemId) -> bool {
+        if self.window_items.iter().any(|it| &it.id == id) {
+            return true;
+        }
+        let Some(filter) = self.active_filter() else {
+            return false;
+        };
+        let exclude = self.pending_delete_ids();
+        self.api
+            .store()
+            .try_card_index(&filter, id, &exclude)
+            .ok()
+            .flatten()
+            .is_some()
+    }
+
+    fn ids_in_range(&self, lo: usize, hi: usize) -> Vec<ItemId> {
+        if lo > hi || lo >= self.total_items {
+            return Vec::new();
+        }
+        let hi = hi.min(self.total_items - 1);
+        if lo >= self.window_offset && hi < self.window_end() {
+            return self.window_items[lo - self.window_offset..=hi - self.window_offset]
+                .iter()
+                .map(|it| it.id.clone())
+                .collect();
+        }
+        let Some(filter) = self.active_filter() else {
+            return Vec::new();
+        };
+        let exclude = self.pending_delete_ids();
+        self.api
+            .store()
+            .try_list_card_ids(&filter, hi - lo + 1, lo, &exclude)
+            .unwrap_or_default()
+    }
+
+    fn invalidate_selection_order(&mut self) {
+        self.ordered_selected_cache = None;
+    }
+
+    /// Explicit selections in on-screen order (cached until selection or filter changes).
+    fn explicit_selected_in_order(&mut self) -> Vec<ItemId> {
+        if self.selection.selected.is_empty() {
+            return Vec::new();
+        }
+        if let Some(cached) = &self.ordered_selected_cache {
+            return cached.clone();
+        }
+        // Fast path: if every selected ID sits in the loaded window, no SQL query is needed.
+        let in_window: Vec<ItemId> = self
+            .window_items
+            .iter()
+            .filter(|it| self.selection.selected.contains(&it.id))
+            .map(|it| it.id.clone())
+            .collect();
+        let ordered = if in_window.len() == self.selection.selected.len() {
+            in_window
+        } else if let Some(filter) = self.active_filter() {
+            let exclude = self.pending_delete_ids();
+            let all_ids = self
+                .api
+                .store()
+                .try_list_card_ids(&filter, usize::MAX, 0, &exclude)
+                .unwrap_or_default();
+            all_ids
+                .into_iter()
+                .filter(|id| self.selection.selected.contains(id))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.ordered_selected_cache = Some(ordered.clone());
+        ordered
+    }
+
+    fn ordered_selected_ids(&mut self) -> Vec<ItemId> {
+        let mut out = self.explicit_selected_in_order();
+        if out.is_empty() {
+            if let Some(focused) = self.item_at_loaded(self.selection.focused_index) {
+                out.push(focused.id);
+            }
+        }
+        out
+    }
+
+    fn multi_selected_ids(&mut self) -> Option<Vec<ItemId>> {
+        if !self.selection.is_multi() {
+            return None;
+        }
+        let ids = self.explicit_selected_in_order();
+        (ids.len() > 1).then_some(ids)
+    }
+
+    fn select_orders_for_slice(&mut self, start: usize, end: usize) -> Vec<i32> {
+        let count = end.saturating_sub(start);
+        if self.selection.selected.is_empty() || count == 0 {
+            return vec![0; count];
+        }
+        // Fast path: all selected IDs are inside `window_items`.
+        let found_in_window = self
+            .window_items
+            .iter()
+            .filter(|it| self.selection.selected.contains(&it.id))
+            .count();
+        if found_in_window == self.selection.selected.len()
+            && start >= self.window_offset
+            && end <= self.window_end()
+        {
+            let rel_start = start - self.window_offset;
+            let rel_end = end - self.window_offset;
+            let mut order = self.window_items[..rel_start]
+                .iter()
+                .filter(|it| self.selection.selected.contains(&it.id))
+                .count() as i32;
+            return self.window_items[rel_start..rel_end]
+                .iter()
+                .map(|it| {
+                    if self.selection.selected.contains(&it.id) {
+                        order += 1;
+                        order
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+        }
+        // Cross-window multi-select: look up positions from cached full on-screen order.
+        let ordered = self.explicit_selected_in_order();
+        let rel_start = start.saturating_sub(self.window_offset).min(self.window_items.len());
+        let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
+        self.window_items[rel_start..rel_end]
+            .iter()
+            .map(|it| {
+                ordered
+                    .iter()
+                    .position(|id| id == &it.id)
+                    .map(|p| (p + 1) as i32)
+                    .unwrap_or(0)
+            })
+            .collect()
+    }
+
+    fn sync_selection_after_reload(&mut self) {
+        self.invalidate_selection_order();
+        if !self.selection.selected.is_empty() {
+            if self.total_items == 0 {
+                self.selection.clear();
+            } else if self.window_offset == 0 && self.window_items.len() == self.total_items {
+                let valid: std::collections::HashSet<&ItemId> =
+                    self.window_items.iter().map(|i| &i.id).collect();
+                self.selection.selected.retain(|id| valid.contains(id));
+            } else if let Some(filter) = self.active_filter() {
+                let exclude = self.pending_delete_ids();
+                let valid: std::collections::HashSet<ItemId> = self
+                    .api
+                    .store()
+                    .try_list_card_ids(&filter, usize::MAX, 0, &exclude)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect();
+                self.selection.selected.retain(|id| valid.contains(id));
+            } else {
+                self.selection.clear();
+            }
+        }
+        self.selection.clamp_to_len(self.total_items);
     }
 
     fn compute_present_types(
@@ -497,23 +822,74 @@ impl ControllerState {
 
     fn reload_all(&mut self, window: &ShelfWindow) {
         self.invalidate_present_types();
-        self.reload_inner(window);
+        self.reload_inner(window, true);
     }
 
     fn reload_items_only(&mut self, window: &ShelfWindow) {
-        self.reload_inner(window);
+        let missing_cat = matches!(
+            &self.active_tab,
+            ActiveTab::Category(cid) if !self.categories.iter().any(|c| c.id.as_str() == cid)
+        );
+        self.reload_inner(window, missing_cat || self.cached_counts.is_none());
     }
 
-    fn reload_inner(&mut self, window: &ShelfWindow) {
+    fn sync_tabs_model(&mut self, window: &ShelfWindow, counts: &Counts) {
+        let tab_chips = build_tab_chips(
+            counts,
+            &self.categories,
+            &self.active_tab,
+            |id| self.api.category_shared(id) == Some(false),
+        );
+        if !self.tabs_bound {
+            self.tabs_model.set_vec(tab_chips);
+            window.set_tabs(ModelRc::from(Rc::clone(&self.tabs_model)));
+            self.tabs_bound = true;
+            return;
+        }
+        if self.tabs_model.row_count() == tab_chips.len() {
+            for (i, chip) in tab_chips.into_iter().enumerate() {
+                if self.tabs_model.row_data(i).as_ref() != Some(&chip) {
+                    self.tabs_model.set_row_data(i, chip);
+                }
+            }
+        } else {
+            self.tabs_model.set_vec(tab_chips);
+        }
+    }
+
+    fn update_active_tab_in_model(&self) {
+        let active_id = self.active_tab.tab_id();
+        let len = self.tabs_model.row_count();
+        for i in 0..len {
+            if let Some(mut chip) = self.tabs_model.row_data(i) {
+                let should_be_active = chip.id.as_str() == active_id;
+                if chip.active != should_be_active {
+                    chip.active = should_be_active;
+                    self.tabs_model.set_row_data(i, chip);
+                }
+            }
+        }
+    }
+
+    fn reload_inner(&mut self, window: &ShelfWindow, refresh_metadata: bool) {
         if self.suspended {
             return;
         }
         let store = self.api.store();
         let read_result = (|| -> Result<_> {
-            let counts = store.try_counts()?;
-            let categories = store.try_categories()?;
+            let (counts, categories) = if refresh_metadata {
+                let mut counts = store.try_counts()?;
+                if !self.pending_delete.is_empty() {
+                    discount_pending(&mut counts, &self.pending_delete);
+                }
+                let categories = store.try_categories()?;
+                (Some(counts), Some(categories))
+            } else {
+                (None, None)
+            };
+            let cats_ref = categories.as_deref().unwrap_or(&self.categories);
             let effective_tab = match &self.active_tab {
-                ActiveTab::Category(cid) if !categories.iter().any(|c| c.id.as_str() == cid) => {
+                ActiveTab::Category(cid) if !cats_ref.iter().any(|c| c.id.as_str() == cid) => {
                     ActiveTab::History
                 }
                 other => other.clone(),
@@ -541,81 +917,252 @@ impl ControllerState {
                 (Some(tf), Some(present)) if !present.contains(&tf) => None,
                 (tf, _) => tf,
             };
-            let mut items = match effective_tab.to_filter(effective_type_filter, &self.search_query)
-            {
-                Some(filter) => store.try_list_cards(&filter)?,
-                None => Vec::new(),
-            };
-            let mut counts = counts;
-            if !self.pending_delete.is_empty() {
-                items.retain(|it| !self.pending_delete.iter().any(|p| p.id == it.id));
-                discount_pending(&mut counts, &self.pending_delete);
-            }
+            let exclude = self.pending_delete_ids();
+            let desired_offset = self.first_visible.saturating_sub(CARD_WINDOW_MARGIN);
+            let desired_limit = CARD_WINDOW_SIZE.max(self.visible_count + CARD_WINDOW_MARGIN * 2);
+            let counts_ref = counts.as_ref().or(self.cached_counts.as_ref());
+            let (total_items, window_offset, window_items) =
+                match effective_tab.to_filter(effective_type_filter, &self.search_query) {
+                    Some(filter) => {
+                        // When no search or type filter is active and we have fresh counts,
+                        // we already know the exact total and can skip a duplicate COUNT(*).
+                        let known_total = if exclude.is_empty() && filter.kind.is_none()
+                            && filter.search.trim().is_empty()
+                        {
+                            counts_ref.and_then(|c| match &filter.tab {
+                                cloudwind_shelf_core::LibraryTab::History => Some(c.clipboard as usize),
+                                cloudwind_shelf_core::LibraryTab::QuickSend => Some(c.quick_send as usize),
+                                cloudwind_shelf_core::LibraryTab::Favorites => Some(c.favorites as usize),
+                                cloudwind_shelf_core::LibraryTab::Category(cid) => {
+                                    Some(c.category(cid) as usize)
+                                }
+                                cloudwind_shelf_core::LibraryTab::All => None,
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(total) = known_total {
+                            if total == 0 {
+                                (0, 0, Vec::new())
+                            } else {
+                                let clamped = if desired_offset >= total {
+                                    total.saturating_sub(desired_limit)
+                                } else {
+                                    desired_offset
+                                };
+                                let items = store.try_list_cards_window(
+                                    &filter,
+                                    desired_limit,
+                                    clamped,
+                                    &exclude,
+                                )?;
+                                (total, clamped, items)
+                            }
+                        } else {
+                            let page = store.try_list_cards_page(
+                                &filter,
+                                desired_limit,
+                                desired_offset,
+                                &exclude,
+                            )?;
+                            if page.total > 0 && desired_offset >= page.total {
+                                let clamped = page.total.saturating_sub(desired_limit);
+                                let items = store.try_list_cards_window(
+                                    &filter,
+                                    desired_limit,
+                                    clamped,
+                                    &exclude,
+                                )?;
+                                (page.total, clamped, items)
+                            } else {
+                                (page.total, desired_offset, page.items)
+                            }
+                        }
+                    }
+                    None => (0, 0, Vec::new()),
+                };
             Ok((
                 counts,
                 categories,
                 effective_tab,
                 effective_type_filter,
                 present_types,
-                items,
+                total_items,
+                window_offset,
+                window_items,
             ))
         })();
         let health = store.health();
 
         match read_result {
-            Ok((counts, categories, effective_tab, effective_type_filter, present_types, items)) => {
-                self.categories = categories;
+            Ok((
+                counts,
+                categories,
+                effective_tab,
+                effective_type_filter,
+                present_types,
+                total_items,
+                window_offset,
+                window_items,
+            )) => {
+                if let Some(cats) = categories {
+                    self.categories = cats;
+                }
                 self.active_tab = effective_tab;
                 self.type_filter = effective_type_filter;
                 if let Some(types) = present_types {
                     self.present_types_cache = Some((self.active_tab.clone(), types));
                 }
-                self.items = items;
-                self.selection.sync_with_items(&self.items);
+                self.total_items = total_items;
+                self.window_offset = window_offset;
+                // Keep existing rows across structural updates when their content is unchanged.
+                self.visible_dirty |= window_items.iter().any(|item| {
+                    self.visible_ids.contains(&item.id)
+                        && self.window_items.iter().find(|old| old.id == item.id) != Some(item)
+                });
+                self.window_items = window_items;
+                self.sync_selection_after_reload();
 
-                let tab_chips = build_tab_chips(
-                    &counts,
-                    &self.categories,
-                    &self.active_tab,
-                    |id| self.api.category_shared(id) == Some(false),
-                );
-                let cat_options = build_category_options(&counts, &self.categories);
-                let (empty_title, empty_subtitle) = if !health.is_ok() {
-                    storage_error_copy(&health, None)
+                let active_tab_id = self.active_tab.tab_id();
+                if window.get_active_tab_id().as_str() != active_tab_id {
+                    window.set_active_tab_id(active_tab_id.into());
+                }
+
+                if let Some(counts) = counts {
+                    let fav = counts.favorites.min(i32::MAX as u32) as i32;
+                    let qs = counts.quick_send.min(i32::MAX as u32) as i32;
+                    let hist = counts.clipboard.min(i32::MAX as u32) as i32;
+                    if window.get_favorites_count() != fav {
+                        window.set_favorites_count(fav);
+                    }
+                    if window.get_quick_send_count() != qs {
+                        window.set_quick_send_count(qs);
+                    }
+                    if window.get_history_count() != hist {
+                        window.set_history_count(hist);
+                    }
+                    self.sync_tabs_model(window, &counts);
+                    let cat_options = build_category_options(&counts, &self.categories);
+                    window.set_categories(ModelRc::new(VecModel::from(cat_options)));
+                    self.cached_counts = Some(counts);
                 } else {
-                    empty_state_copy(
-                        &self.active_tab,
-                        self.type_filter,
-                        &self.search_query,
-                        &self.categories,
-                    )
-                };
+                    self.update_active_tab_in_model();
+                }
 
-                window.set_active_tab_id(self.active_tab.tab_id().into());
-                window.set_favorites_count(counts.favorites.min(i32::MAX as u32) as i32);
-                window.set_quick_send_count(counts.quick_send.min(i32::MAX as u32) as i32);
-                window.set_history_count(counts.clipboard.min(i32::MAX as u32) as i32);
-                window.set_tabs(ModelRc::new(VecModel::from(tab_chips)));
-                window.set_categories(ModelRc::new(VecModel::from(cat_options)));
-                window.set_total_card_count(self.items.len().min(i32::MAX as usize) as i32);
-                window.set_empty_title(empty_title.into());
-                window.set_empty_subtitle(empty_subtitle.into());
-                window.set_storage_notice(health.banner_text().unwrap_or_default().into());
-                window.set_storage_error(!health.is_ok());
+                let total_i32 = self.total_items.min(i32::MAX as usize) as i32;
+                if window.get_total_card_count() != total_i32 {
+                    window.set_total_card_count(total_i32);
+                }
+                if self.total_items == 0 || !health.is_ok() {
+                    let (empty_title, empty_subtitle) = if !health.is_ok() {
+                        storage_error_copy(&health, None)
+                    } else {
+                        empty_state_copy(
+                            &self.active_tab,
+                            self.type_filter,
+                            &self.search_query,
+                            &self.categories,
+                        )
+                    };
+                    window.set_empty_title(empty_title.into());
+                    window.set_empty_subtitle(empty_subtitle.into());
+                }
+                let notice = health.banner_text().unwrap_or_default();
+                if window.get_storage_notice().as_str() != notice {
+                    window.set_storage_notice(notice.into());
+                }
+                if window.get_storage_error() != !health.is_ok() {
+                    window.set_storage_error(!health.is_ok());
+                }
 
-                self.sync_filter_pills(window);
-                self.sync_devices(window);
+                if refresh_metadata
+                    || self.filter_mode
+                    || window.get_filter_mode()
+                    || !window.get_active_type_filter().is_empty()
+                {
+                    self.sync_filter_pills(window);
+                }
+                if refresh_metadata {
+                    self.sync_devices(window);
+                }
                 self.sync_visible_cards(window);
-                self.preview.retain(&self.items);
+                let preview = Rc::clone(&self.preview);
+                preview.retain_with(|id| self.contains_item_id(id));
             }
             Err(err) => {
                 // Never treat a storage read error as an empty shelf or kick the user off a tab.
                 let (title, body) = storage_error_copy(&health, Some(&err.to_string()));
                 window.set_storage_notice(body.clone().into());
                 window.set_storage_error(true);
-                if self.items.is_empty() {
+                if self.total_items == 0 {
                     window.set_empty_title(title.into());
                     window.set_empty_subtitle(body.into());
+                }
+            }
+        }
+    }
+
+    /// Patch rows whose membership and position are unchanged. Let the store resolve
+    /// structural changes, including recopy ordering and Grain visibility.
+    fn apply_store_events(
+        &mut self,
+        window: &ShelfWindow,
+        events: &[cloudwind_shelf_core::ShelfEvent],
+    ) {
+        use cloudwind_shelf_core::ShelfEvent;
+        if self.suspended || events.is_empty() {
+            return;
+        }
+        if !self.search_query.trim().is_empty()
+            || events.iter().any(|ev| !matches!(ev, ShelfEvent::Changed(_)))
+        {
+            self.reload_all(window);
+            return;
+        }
+        let Some(filter) = self.active_filter() else {
+            self.reload_all(window);
+            return;
+        };
+        let store = self.api.store();
+        let exclude = self.pending_delete_ids();
+        let now = self.now();
+        let bg_rgb = self.card_bg_rgb();
+        for ev in events {
+            let ShelfEvent::Changed(id) = ev else {
+                continue;
+            };
+            let old = self.window_items.iter().position(|item| &item.id == id);
+            match (old, store.try_card_index(&filter, id, &exclude)) {
+                (None, Ok(None)) => {}
+                (None, Ok(Some(index))) if index >= self.window_end() => {}
+                (Some(rel), Ok(Some(index))) if index == self.window_offset + rel => {
+                    let Ok(Some(item)) = store.try_get_card(id) else {
+                        self.reload_all(window);
+                        return;
+                    };
+                    self.window_items[rel] = item;
+                    if let Some(slot) = self.visible_ids.iter().position(|visible| visible == id) {
+                        let order = self
+                            .visible_model
+                            .row_data(slot)
+                            .map_or(0, |row| row.select_order);
+                        let card = Self::build_card_data(
+                            &self.api,
+                            &self.selection,
+                            &mut self.thumbs,
+                            self.total_items,
+                            &self.window_items[rel],
+                            index,
+                            now,
+                            bg_rgb,
+                            order,
+                        );
+                        self.visible_model.set_row_data(slot, card);
+                    }
+                }
+                _ => {
+                    self.reload_all(window);
+                    return;
                 }
             }
         }
@@ -636,41 +1183,294 @@ impl ControllerState {
         window.set_selected_device_alias(alias.into());
     }
 
-    fn sync_visible_cards(&mut self, window: &ShelfWindow) {
+    fn visible_timestamps_changed(&self, window: &ShelfWindow) -> bool {
+        let now = self.now();
+        let (start, end) =
+            virtualized_window(self.total_items, self.first_visible, self.visible_count);
+        let model = window.get_visible_cards();
+        if model.row_count() != end.saturating_sub(start) {
+            return true;
+        }
+        for index in start..end {
+            let Some(item) = self.item_at(index) else {
+                return true;
+            };
+            let row_idx = index - start;
+            let Some(card) = model.row_data(row_idx) else {
+                return true;
+            };
+            if item.lane == Lane::QuickSend {
+                let ttl_text = format::format_ttl_countdown(item, now)
+                    .map(|t| match t.strip_prefix("expires in ") {
+                        Some(rest) => format!("{rest} left"),
+                        None => t,
+                    })
+                    .unwrap_or_default();
+                let ttl_urgent = !ttl_text.is_empty()
+                    && item
+                        .effective_expires_at()
+                        .is_some_and(|exp| exp.saturating_sub(now) < 3600);
+                if card.ttl_text.as_str() != ttl_text || card.ttl_urgent != ttl_urgent {
+                    return true;
+                }
+                if !ttl_text.is_empty() {
+                    continue;
+                }
+            }
+            if card.relative_time.as_str() != format::format_relative_time(item.created_at, now) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn build_card_data(
+        api: &Arc<dyn ShelfApi>,
+        selection: &SelectionState,
+        thumbs: &mut ThumbnailCache,
+        total_items: usize,
+        item: &Item,
+        model_index: usize,
+        now: u64,
+        bg_rgb: (u8, u8, u8),
+        order: i32,
+    ) -> CardData {
+        let selected = selection.selected.contains(&item.id);
+        let focused = model_index == selection.focused_index && total_items > 0;
+        let mut card = item_to_card_data(item, model_index, now, selected, focused, bg_rgb, thumbs);
+        card.can_save = api.can_save(item);
+        card.show_save_button = card.can_save
+            && item.lane == Lane::QuickSend
+            && item.origin.device != cloudwind_shelf_core::Origin::THIS_PC;
+        card.select_order = order;
+        card
+    }
+
+    fn drain_async_thumbs(&mut self) {
         if self.suspended {
             return;
         }
         let now = self.now();
         let bg_rgb = self.card_bg_rgb();
-        let (start, end) =
-            virtualized_window(self.items.len(), self.first_visible, self.visible_count);
+        for result in self.thumbs.drain_async() {
+            let matches: Vec<_> = self
+                .visible_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, id)| {
+                    self.window_items
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| &item.id == id && result.key.matches(item))
+                        .map(|(rel, _)| (slot, rel))
+                })
+                .collect();
+            let Some(&(_, first)) = matches.first() else {
+                continue;
+            };
+            self.thumbs.install_decoded(result, &self.window_items[first]);
+            for (slot, rel) in matches {
+                let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
+                let card = Self::build_card_data(
+                    &self.api,
+                    &self.selection,
+                    &mut self.thumbs,
+                    self.total_items,
+                    &self.window_items[rel],
+                    self.window_offset + rel,
+                    now,
+                    bg_rgb,
+                    order,
+                );
+                self.visible_model.set_row_data(slot, card);
+            }
+        }
+    }
 
-        let orders = self.selection.select_orders(&self.items, start, end);
-        let mut cards = Vec::with_capacity(end.saturating_sub(start));
-        for ((idx, item), order) in self.items[start..end].iter().enumerate().zip(orders) {
-            let model_index = start + idx;
-            let selected = self.selection.selected.contains(&item.id);
-            let focused = model_index == self.selection.focused_index && !self.items.is_empty();
-            let mut card = item_to_card_data(
-                item,
-                model_index,
-                now,
-                selected,
-                focused,
-                bg_rgb,
-                &mut self.thumbs,
-            );
-            card.can_save = self.api.can_save(item);
-            card.show_save_button = card.can_save
-                && item.lane == Lane::QuickSend
-                && item.origin.device != cloudwind_shelf_core::Origin::THIS_PC;
-            card.select_order = order;
-            cards.push(card);
+    fn sync_visible_cards(&mut self, window: &ShelfWindow) {
+        if self.suspended {
+            return;
+        }
+        let now = self.now();
+        let minute = now / 60;
+        let bg_rgb = self.card_bg_rgb();
+        let (start, end) =
+            virtualized_window(self.total_items, self.first_visible, self.visible_count);
+
+        if !self.ensure_window_covers(start, end) {
+            return;
+        }
+        let rel_start = start.saturating_sub(self.window_offset).min(self.window_items.len());
+        let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
+        let actual_end = self.window_offset + rel_end;
+        let orders = self.select_orders_for_slice(start, actual_end);
+        let slice = &self.window_items[rel_start..rel_end];
+        self.thumbs.retain_queued(slice);
+
+        if !self.visible_bound {
+            window.set_visible_cards(ModelRc::from(Rc::clone(&self.visible_model)));
+            self.visible_bound = true;
+            self.visible_dirty = true;
         }
 
-        window.set_visible_cards(ModelRc::new(VecModel::from(cards)));
-        window.set_selected_count(self.selection.selected.len() as i32);
-        window.set_focused_card_index(self.selection.focused_index as i32);
+        let force_rebuild = self.visible_dirty || minute != self.visible_time_minute;
+        let same_ids = !force_rebuild
+            && self.visible_ids.len() == slice.len()
+            && self
+                .visible_ids
+                .iter()
+                .zip(slice.iter())
+                .all(|(old_id, item)| old_id == &item.id);
+
+        if same_ids {
+            // Fast path A: same cards in place (click, focus move, multi-select toggle).
+            // Mutate only the rows whose selection/focus/order actually changed.
+            for (slot, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+                let model_index = (start + slot) as i32;
+                let selected = self.selection.selected.contains(&item.id);
+                let focused = (start + slot) == self.selection.focused_index && self.total_items > 0;
+                if let Some(mut card) = self.visible_model.row_data(slot) {
+                    if card.model_index != model_index
+                        || card.selected != selected
+                        || card.focused != focused
+                        || card.select_order != order
+                    {
+                        card.model_index = model_index;
+                        card.selected = selected;
+                        card.focused = focused;
+                        card.select_order = order;
+                        self.visible_model.set_row_data(slot, card);
+                    }
+                }
+            }
+        } else if !force_rebuild && !self.visible_ids.is_empty() && !slice.is_empty() {
+            // Fast path B: check for contiguous sliding-window overlap (scrolling).
+            let overlap = self.visible_ids.iter().enumerate().find_map(|(oi, oid)| {
+                slice.iter().position(|it| &it.id == oid).and_then(|ni| {
+                    let max_len = (self.visible_ids.len() - oi).min(slice.len() - ni);
+                    let len = (0..max_len)
+                        .take_while(|&k| self.visible_ids[oi + k] == slice[ni + k].id)
+                        .count();
+                    (len > 0).then_some((oi, ni, len))
+                })
+            });
+
+            if let Some((old_pos, new_pos, len)) = overlap {
+                // Trim exited suffix and prefix from the persistent VecModel.
+                let old_len = self.visible_model.row_count();
+                let keep_end = old_pos + len;
+                for _ in keep_end..old_len {
+                    self.visible_model.remove(self.visible_model.row_count() - 1);
+                }
+                for _ in 0..old_pos {
+                    self.visible_model.remove(0);
+                }
+                // Update selection/focus/index on the surviving overlapping rows if needed.
+                for k in 0..len {
+                    let model_index = (start + new_pos + k) as i32;
+                    let item = &slice[new_pos + k];
+                    let selected = self.selection.selected.contains(&item.id);
+                    let focused =
+                        (start + new_pos + k) == self.selection.focused_index && self.total_items > 0;
+                    let order = orders[new_pos + k];
+                    if let Some(mut card) = self.visible_model.row_data(k) {
+                        if card.model_index != model_index
+                            || card.selected != selected
+                            || card.focused != focused
+                            || card.select_order != order
+                        {
+                            card.model_index = model_index;
+                            card.selected = selected;
+                            card.focused = focused;
+                            card.select_order = order;
+                            self.visible_model.set_row_data(k, card);
+                        }
+                    }
+                }
+                // Insert newly entering leading cards (scrolling backward).
+                for i in (0..new_pos).rev() {
+                    let card = Self::build_card_data(
+                        &self.api,
+                        &self.selection,
+                        &mut self.thumbs,
+                        self.total_items,
+                        &slice[i],
+                        start + i,
+                        now,
+                        bg_rgb,
+                        orders[i],
+                    );
+                    self.visible_model.insert(0, card);
+                }
+                // Push newly entering trailing cards (scrolling forward).
+                for i in (new_pos + len)..slice.len() {
+                    let card = Self::build_card_data(
+                        &self.api,
+                        &self.selection,
+                        &mut self.thumbs,
+                        self.total_items,
+                        &slice[i],
+                        start + i,
+                        now,
+                        bg_rgb,
+                        orders[i],
+                    );
+                    self.visible_model.push(card);
+                }
+                self.visible_ids.clear();
+                self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+            } else {
+                // Disjoint scroll jump: full swap.
+                let mut cards = Vec::with_capacity(slice.len());
+                for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+                    cards.push(Self::build_card_data(
+                        &self.api,
+                        &self.selection,
+                        &mut self.thumbs,
+                        self.total_items,
+                        item,
+                        start + idx,
+                        now,
+                        bg_rgb,
+                        order,
+                    ));
+                }
+                self.visible_model.set_vec(cards);
+                self.visible_ids.clear();
+                self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+            }
+        } else {
+            // General path C: initial load, empty list, or full reload.
+            let mut cards = Vec::with_capacity(slice.len());
+            for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+                cards.push(Self::build_card_data(
+                    &self.api,
+                    &self.selection,
+                    &mut self.thumbs,
+                    self.total_items,
+                    item,
+                    start + idx,
+                    now,
+                    bg_rgb,
+                    order,
+                ));
+            }
+            self.visible_model.set_vec(cards);
+            self.visible_ids.clear();
+            self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+        }
+
+        self.visible_dirty = false;
+        self.visible_time_minute = minute;
+
+        let sel_count = self.selection.selected.len() as i32;
+        if window.get_selected_count() != sel_count {
+            window.set_selected_count(sel_count);
+        }
+        let foc_idx = self.selection.focused_index as i32;
+        if window.get_focused_card_index() != foc_idx {
+            window.set_focused_card_index(foc_idx);
+        }
     }
 
     fn show_toast(&self, window: &ShelfWindow, message: impl Into<String>) {
@@ -766,17 +1566,16 @@ impl ControllerState {
 
     /// Copy the focused (or selected) card and hand focus back, as Enter does. A multi-selection
     /// goes on the clipboard as one entry, in on-screen order.
-    fn pick_focused(&self, window: &ShelfWindow) {
-        if let Some(ids) = self.selection.multi_ids(&self.items) {
+    fn pick_focused(&mut self, window: &ShelfWindow) {
+        if let Some(ids) = self.multi_selected_ids() {
             match self.api.copy_items_to_clipboard(&ids) {
                 Ok(()) => window.invoke_item_picked(),
                 Err(err) => self.show_error(window, err.to_string()),
             }
             return;
         }
-        let ids = self.selection.ordered_selected_ids(&self.items);
-        let focused = self.items.get(self.selection.focused_index).map(|item| &item.id);
-        if let Some(first) = ids.first().or(focused) {
+        let ids = self.ordered_selected_ids();
+        if let Some(first) = ids.first() {
             match self.api.copy_to_clipboard(first) {
                 Ok(()) => window.invoke_item_picked(),
                 Err(err) => self.show_error(window, err.to_string()),
@@ -786,8 +1585,8 @@ impl ControllerState {
 
     /// What dragging `id` carries: the whole multi-selection (on-screen order) when `id` is part
     /// of it, otherwise just `id`.
-    fn drag_ids_for(&self, id: &ItemId) -> Vec<ItemId> {
-        match self.selection.multi_ids(&self.items) {
+    fn drag_ids_for(&mut self, id: &ItemId) -> Vec<ItemId> {
+        match self.multi_selected_ids() {
             Some(ids) if ids.contains(id) => ids,
             _ => vec![id.clone()],
         }
@@ -813,9 +1612,9 @@ impl ControllerState {
         };
         let (index, reduced, card_send_motion) = {
             let mut s = state_rc.borrow_mut();
-            let index = s.items.iter().position(|it| &it.id == id);
+            let index = s.index_of_id(id);
             s.dragging = true;
-            s.drag_item = index.map(|i| s.items[i].clone());
+            s.drag_item = s.item_by_id(id);
             s.drag_ids = ids;
             s.pill_timer.stop();
             let target = s.filter_mode;
@@ -1079,13 +1878,31 @@ fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (St
     (title.to_owned(), body)
 }
 
+#[cfg(windows)]
+fn flush_item_tree(window: &ShelfWindow) {
+    let inner = i_slint_core::window::WindowInner::from_pub(window.window());
+    if let Some(root) = inner.try_component() {
+        i_slint_core::item_tree::ensure_item_tree_instantiated(&root);
+    }
+}
+
+#[cfg(not(windows))]
+fn flush_item_tree(_window: &ShelfWindow) {}
+
 /// Drives a [`ShelfWindow`] against a [`ShelfApi`], keeping the UI synchronized with the store.
 pub struct ShelfController {
+    id: u64,
     window: ShelfWindow,
     state: Rc<RefCell<ControllerState>>,
     // x/width of each `tabs` pill relative to the tab row, reported by Slint.
     pill_geometry: Rc<RefCell<Vec<Option<(f32, f32)>>>>,
     subscribe_live: bool,
+}
+
+impl Drop for ShelfController {
+    fn drop(&mut self) {
+        SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
+    }
 }
 
 impl ShelfController {
@@ -1134,7 +1951,18 @@ impl ShelfController {
             reduced_motion: false,
             pill_swap: PillSwap::default(),
             pill_timer: Timer::default(),
-            items: Vec::new(),
+            total_items: 0,
+            window_offset: 0,
+            window_items: Vec::new(),
+            visible_model: Rc::new(VecModel::default()),
+            visible_ids: Vec::new(),
+            visible_bound: false,
+            visible_dirty: true,
+            visible_time_minute: 0,
+            tabs_model: Rc::new(VecModel::default()),
+            tabs_bound: false,
+            cached_counts: None,
+            ordered_selected_cache: None,
             categories: Vec::new(),
             first_visible: 0,
             visible_count: 8,
@@ -1146,7 +1974,8 @@ impl ShelfController {
             send_clear_timer: Timer::default(),
             on_send_cleared: None,
             on_send_notice: None,
-            refresh_timer: Timer::default(),
+            timestamp_timer: Timer::default(),
+            open_events: None,
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -1207,6 +2036,7 @@ impl ShelfController {
             });
         }
         let controller = Self {
+            id: NEXT_CONTROLLER_ID.fetch_add(1, Ordering::Relaxed),
             window,
             state,
             pill_geometry,
@@ -1216,39 +2046,36 @@ impl ShelfController {
         controller
     }
 
-    /// Refresh and subscribe while the window is open. Batch changes from the store and
-    /// device registry on the UI thread before rebuilding models.
+    /// Refresh and subscribe while the window is open. Store and device updates wake
+    /// the UI thread, where one callback applies the available events.
     pub fn resume(&self) {
         let mut state = self.state.borrow_mut();
         state.suspended = false;
-        if self.subscribe_live && !state.refresh_timer.running() {
-            let store_events = state.api.store().subscribe();
-            let device_events = state.api.subscribe_devices();
+        if self.subscribe_live && state.open_events.is_none() {
+            let pending = Arc::new(AtomicBool::new(false));
+            let controller_id = self.id;
+            SHELF_EVENT_SINKS.with(|sinks| {
+                sinks.borrow_mut().insert(
+                    controller_id,
+                    (Rc::downgrade(&self.state), self.window.as_weak(), Arc::clone(&pending)),
+                );
+            });
+            let wake: cloudwind_shelf_core::EventWake =
+                Arc::new(move || schedule_shelf_events(controller_id, &pending));
+            state.thumbs.enable_async(Arc::clone(&wake));
+            state.open_events = Some(OpenShelfEvents {
+                store: state.api.store().subscribe_with_wake(Arc::clone(&wake)),
+                devices: state.api.subscribe_devices_with_wake(wake),
+            });
             let window = self.window.as_weak();
             let weak = Rc::downgrade(&self.state);
-            let mut last_minute = state.now() / 60;
-            state
-                .refresh_timer
-                .start(TimerMode::Repeated, Duration::from_millis(120), move || {
-                    let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else {
-                        return;
-                    };
-                    let changed_store = store_events.try_iter().take(512).count() > 0;
-                    let changed_devices = device_events.try_iter().take(512).count() > 0;
-                    let mut state = state.borrow_mut();
-                    let minute = state.now() / 60;
-                    if changed_store {
-                        state.reload_all(&window);
-                    } else {
-                        if changed_devices {
-                            state.sync_devices(&window);
-                        }
-                        if minute != last_minute {
-                            state.sync_visible_cards(&window);
-                        }
-                    }
-                    last_minute = minute;
-                });
+            state.timestamp_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+                let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else { return };
+                let mut state = state.borrow_mut();
+                if state.visible_timestamps_changed(&window) {
+                    state.sync_visible_cards(&window);
+                }
+            });
         }
         state.reload_all(&self.window);
     }
@@ -1285,10 +2112,35 @@ impl ShelfController {
         // Free the preview's raster, text and canvas with the rest.
         state.preview.finish_shelf_hide();
         state.suspended = true;
-        state.refresh_timer = Timer::default();
-        state.items = Vec::new();
+        state.timestamp_timer.stop();
+        state.open_events = None;
+        state.total_items = 0;
+        state.window_offset = 0;
+        state.window_items = Vec::new();
+        state.visible_ids = Vec::new();
+        state.visible_model.set_vec(Vec::new());
+        state.visible_bound = false;
+        state.visible_dirty = true;
+        state.cached_counts = None;
+        state.ordered_selected_cache = None;
         state.thumbs = ThumbnailCache::new();
+        SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
         self.window.set_visible_cards(ModelRc::default());
+        state.tabs_model.set_vec(Vec::new());
+        state.tabs_bound = false;
+        self.window.set_tabs(ModelRc::default());
+        self.window.set_categories(ModelRc::default());
+        self.window.set_devices(ModelRc::default());
+        self.window.set_category_menu_open(false);
+        self.window.set_pill_menu_open(false);
+        self.window.set_show_about(false);
+        self.window.set_adding_category(false);
+        self.window.set_menu_card(CardData::default());
+        // Slint Repeaters and Conditionals reconcile their child component vectors lazily on the
+        // next item-tree traversal. Because the hidden window stops painting, traverse once now so
+        // dropped ShelfCards (and their thumbnail/icon SharedPixelBuffers), tabs, and overlays are
+        // actually freed while closed.
+        flush_item_tree(&self.window);
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -1395,11 +2247,9 @@ impl ShelfController {
     #[doc(hidden)]
     pub fn set_dragged_card_for_test(&self, id: Option<&ItemId>) {
         let ids = id.and_then(|id| {
-            let state = self.state.borrow();
+            let mut state = self.state.borrow_mut();
             state
-                .items
-                .iter()
-                .any(|it| &it.id == id)
+                .contains_item_id(id)
                 .then(|| state.drag_ids_for(id))
         });
         match (id, ids) {
@@ -1541,7 +2391,7 @@ impl ShelfController {
                     self.select_tab(tab);
                     self.select_type_filter(None);
                     let mut st = self.state.borrow_mut();
-                    if let Some(index) = st.items.iter().position(|it| it.id == id) {
+                    if let Some(index) = st.index_of_id(&id) {
                         st.selection.focused_index = index;
                         st.sync_visible_cards(&self.window);
                         drop(st);
@@ -1600,6 +2450,8 @@ impl ShelfController {
                         s.reload_items_only(&w);
                     }
                     w.invoke_reset_scroll();
+                    #[cfg(windows)]
+                    cloudwind_platform::input_trace::mark("search-updated", 0);
                 }
             });
         }
@@ -1818,6 +2670,7 @@ impl ShelfController {
                     if s.first_visible != next_first || s.visible_count != next_count {
                         s.first_visible = next_first;
                         s.visible_count = next_count;
+
                         s.sync_visible_cards(&w);
                     }
                 }
@@ -1832,16 +2685,43 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
                     if index >= 0 {
-                        let items = s.items.clone();
-                        s.selection.click(&items, index as usize, ctrl, shift);
-                        s.sync_visible_cards(&w);
-                        // A plain click shows, switches or hides the preview.
-                        if !ctrl && !shift {
-                            let item = items.get(index as usize).cloned();
-                            let preview = Rc::clone(&s.preview);
-                            drop(s);
-                            if let Some(item) = item {
-                                preview.click(&item);
+                        let idx = index as usize;
+                        if let Some(clicked_id) = s.item_at_loaded(idx).map(|it| it.id) {
+                            let total = s.total_items;
+                            // Compute range IDs before mutating selection if Shift is held.
+                            let shift_ids = if shift {
+                                let anchor = s
+                                    .selection
+                                    .anchor_index
+                                    .unwrap_or(idx)
+                                    .min(total.saturating_sub(1));
+                                let (lo, hi) = if anchor <= idx {
+                                    (anchor, idx)
+                                } else {
+                                    (idx, anchor)
+                                };
+                                s.ids_in_range(lo, hi)
+                            } else {
+                                Vec::new()
+                            };
+                            s.selection.click_with_range(
+                                total,
+                                idx,
+                                ctrl,
+                                shift,
+                                &clicked_id,
+                                |_, _| shift_ids,
+                            );
+                            s.invalidate_selection_order();
+                            s.sync_visible_cards(&w);
+                            // A plain click shows, switches or hides the preview.
+                            if !ctrl && !shift {
+                                let item = s.item_at_loaded(idx);
+                                let preview = Rc::clone(&s.preview);
+                                drop(s);
+                                if let Some(item) = item {
+                                    preview.click(&item);
+                                }
                             }
                         }
                     }
@@ -1985,10 +2865,10 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let item_id = ItemId(id.to_string());
                     let ids = {
-                        let s = st.borrow();
+                        let mut s = st.borrow_mut();
                         if s.selection.selected.contains(&item_id) && s.selection.selected.len() > 1
                         {
-                            s.selection.ordered_selected_ids(&s.items)
+                            s.ordered_selected_ids()
                         } else {
                             vec![item_id]
                         }
@@ -2006,25 +2886,24 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let item_id = ItemId(id.to_string());
                     let (payload, ids) = {
-                        let s = st.borrow();
+                        let mut s = st.borrow_mut();
                         let ids = s.drag_ids_for(&item_id);
-                        // On-screen order (the order `ids` is already in).
-                        let dragged_items: Vec<&Item> =
-                            s.items.iter().filter(|it| ids.contains(&it.id)).collect();
                         let store = s.api.store();
-                        let full_items: Option<Vec<_>> = dragged_items
-                            .into_iter()
-                            .map(|item| {
-                                if matches!(item.payload, Payload::Text(_)) {
-                                    store.get(&item.id).map(std::borrow::Cow::Owned)
-                                } else {
-                                    Some(std::borrow::Cow::Borrowed(item))
+                        let full_items: Option<Vec<Item>> = ids
+                            .iter()
+                            .map(|drag_id| {
+                                let card = s.item_by_id(drag_id);
+                                match card {
+                                    Some(item) if matches!(item.payload, Payload::Text(_)) => {
+                                        store.get(&item.id)
+                                    }
+                                    other => other,
                                 }
                             })
                             .collect();
                         let payload = full_items.and_then(|items| {
-                            let items: Vec<_> = items.iter().map(AsRef::as_ref).collect();
-                            drag_payload_for_items(&items)
+                            let refs: Vec<&Item> = items.iter().collect();
+                            drag_payload_for_items(&refs)
                         });
                         (payload, ids)
                     };
@@ -2090,10 +2969,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_send_selected_clicked(move || {
                 if let Some(w) = weak.upgrade() {
-                    let ids = {
-                        let s = st.borrow();
-                        s.selection.ordered_selected_ids(&s.items)
-                    };
+                    let ids = st.borrow_mut().ordered_selected_ids();
                     if !ids.is_empty() {
                         ControllerState::start_send(&st, &w, ids);
                     }
@@ -2105,10 +2981,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_delete_selected_clicked(move || {
                 if let Some(w) = weak.upgrade() {
-                    let ids = {
-                        let s = st.borrow();
-                        s.selection.ordered_selected_ids(&s.items)
-                    };
+                    let ids = st.borrow_mut().ordered_selected_ids();
                     ControllerState::soft_delete(&st, &w, ids);
                 }
             });
@@ -2120,6 +2993,7 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
                     s.selection.clear();
+                    s.invalidate_selection_order();
                     s.sync_visible_cards(&w);
                 }
             });
@@ -2133,18 +3007,26 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let (next_idx, item, preview) = {
                         let mut s = st.borrow_mut();
-                        let items = s.items.clone();
-                        let idx = s.selection.move_focus(&items, delta);
+                        let total = s.total_items;
+                        let idx = s.selection.move_focus_len(total, delta);
                         if idx.is_some() {
+                            s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
-                        let item = idx.and_then(|i| items.get(i).cloned());
-                        (idx, item, Rc::clone(&s.preview))
+                        let preview = Rc::clone(&s.preview);
+                        let item = if preview.is_open() {
+                            idx.and_then(|i| s.item_at_loaded(i))
+                        } else {
+                            None
+                        };
+                        (idx, item, preview)
                     };
                     if let Some(idx) = next_idx {
                         w.invoke_ensure_card_visible(idx as i32);
                         // An open preview follows the keyboard focus.
-                        preview.follow(item.as_ref());
+                        if preview.is_open() {
+                            preview.follow(item.as_ref());
+                        }
                     }
                 }
             });
@@ -2156,17 +3038,25 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let (next_idx, item, preview) = {
                         let mut s = st.borrow_mut();
-                        let items = s.items.clone();
-                        let idx = s.selection.jump_focus(&items, to_end);
+                        let total = s.total_items;
+                        let idx = s.selection.jump_focus_len(total, to_end);
                         if idx.is_some() {
+                            s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
-                        let item = idx.and_then(|i| items.get(i).cloned());
-                        (idx, item, Rc::clone(&s.preview))
+                        let preview = Rc::clone(&s.preview);
+                        let item = if preview.is_open() {
+                            idx.and_then(|i| s.item_at_loaded(i))
+                        } else {
+                            None
+                        };
+                        (idx, item, preview)
                     };
                     if let Some(idx) = next_idx {
                         w.invoke_ensure_card_visible(idx as i32);
-                        preview.follow(item.as_ref());
+                        if preview.is_open() {
+                            preview.follow(item.as_ref());
+                        }
                     }
                 }
             });
@@ -2176,7 +3066,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_key_enter(move || {
                 if let Some(w) = weak.upgrade() {
-                    st.borrow().pick_focused(&w);
+                    st.borrow_mut().pick_focused(&w);
                 }
             });
         }
@@ -2187,10 +3077,8 @@ impl ShelfController {
             window.on_key_preview_toggle(move || {
                 let (item, preview) = {
                     let s = st.borrow();
-                    (
-                        s.items.get(s.selection.focused_index).cloned(),
-                        Rc::clone(&s.preview),
-                    )
+                    let idx = s.selection.focused_index;
+                    (s.item_at_loaded(idx), Rc::clone(&s.preview))
                 };
                 preview.toggle(item.as_ref());
             });
@@ -2250,11 +3138,12 @@ impl ShelfController {
                         return;
                     };
                     let mut s = st.borrow_mut();
-                    if index >= s.items.len() {
+                    if index >= s.total_items {
                         return;
                     }
-                    let items = s.items.clone();
-                    s.selection.click(&items, index, false, false);
+                    s.selection.clear();
+                    s.selection.focused_index = index;
+                    s.invalidate_selection_order();
                     s.pick_focused(&w);
                 }
             });
@@ -2274,16 +3163,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_key_delete(move || {
                 if let Some(w) = weak.upgrade() {
-                    let ids = {
-                        let s = st.borrow();
-                        let mut ids = s.selection.ordered_selected_ids(&s.items);
-                        if ids.is_empty() {
-                            if let Some(item) = s.items.get(s.selection.focused_index) {
-                                ids.push(item.id.clone());
-                            }
-                        }
-                        ids
-                    };
+                    let ids = st.borrow_mut().ordered_selected_ids();
                     if !ids.is_empty() {
                         ControllerState::soft_delete(&st, &w, ids);
                     }
@@ -2348,8 +3228,8 @@ impl ShelfController {
             window.on_drop_on_quick_send(move || {
                 if let Some(w) = weak.upgrade() {
                     let ids = {
-                        let s = st.borrow();
-                        let sel = s.selection.ordered_selected_ids(&s.items);
+                        let mut s = st.borrow_mut();
+                        let sel = s.ordered_selected_ids();
                         if !sel.is_empty() {
                             sel
                         } else {
@@ -2463,7 +3343,9 @@ impl ShelfController {
         self.state.borrow_mut().theme = theme;
         self.window.global::<Theme>().set_variant(theme.into());
         self.window.invoke_sync_palette();
-        self.state.borrow_mut().sync_visible_cards(&self.window);
+        let mut st = self.state.borrow_mut();
+        st.visible_dirty = true;
+        st.sync_visible_cards(&self.window);
     }
 
     /// Apply the card size (Small / Medium / Default / Large). The shelf re-lays out at once in
@@ -2479,8 +3361,11 @@ impl ShelfController {
         let focused = self.state.borrow().selection.focused_index;
         self.window.invoke_reset_scroll();
         self.window.invoke_ensure_card_visible(focused as i32);
-        self.state.borrow_mut().sync_visible_cards(&self.window);
-        let preview = Rc::clone(&self.state.borrow().preview);
+        let mut st = self.state.borrow_mut();
+        st.visible_dirty = true;
+        st.sync_visible_cards(&self.window);
+        let preview = Rc::clone(&st.preview);
+        drop(st);
         preview.relayout();
     }
 
@@ -2554,9 +3439,8 @@ impl ShelfController {
     pub fn click_card(&self, index: usize) {
         let id = self
             .state
-            .borrow()
-            .items
-            .get(index)
+            .borrow_mut()
+            .item_at_loaded(index)
             .map(|it| it.id.as_str().into())
             .unwrap_or_default();
         self.window
@@ -2678,20 +3562,21 @@ impl ShelfController {
         s.selection.clear();
         let chosen: Vec<(usize, ItemId)> = indices
             .iter()
-            .filter_map(|&idx| s.items.get(idx).map(|it| (idx, it.id.clone())))
+            .filter_map(|&idx| s.item_at_loaded(idx).map(|it| (idx, it.id)))
             .collect();
         for (idx, id) in chosen {
             s.selection.selected.insert(id);
             s.selection.focused_index = idx;
             s.selection.anchor_index = Some(idx);
         }
+        s.invalidate_selection_order();
         s.sync_visible_cards(&self.window);
     }
 
     /// Force the hover action bar open on a card by index (for deterministic screenshots).
     pub fn set_force_hover_index(&self, index: Option<usize>) {
         let id = index
-            .and_then(|i| self.state.borrow().items.get(i).map(|it| it.id.0.clone()))
+            .and_then(|i| self.state.borrow().item_at_loaded(i).map(|it| it.id.0))
             .unwrap_or_default();
         self.window.set_force_hover_card_id(id.into());
     }
@@ -2710,6 +3595,13 @@ impl ShelfController {
     /// Force a full store & device reload into the window.
     pub fn refresh(&self) {
         self.state.borrow_mut().reload_all(&self.window);
+    }
+
+    /// Benchmark/test hook: feed a batch of store events through the same path as the live
+    /// subscriber loop.
+    #[doc(hidden)]
+    pub fn process_store_events_for_bench(&self, events: &[cloudwind_shelf_core::ShelfEvent]) {
+        self.state.borrow_mut().apply_store_events(&self.window, events);
     }
 
     /// Release cached thumbnail textures (called when hiding the shelf to meet the RAM budget).

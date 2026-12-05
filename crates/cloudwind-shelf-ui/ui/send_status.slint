@@ -44,7 +44,16 @@ export component SendRing inherits Rectangle {
         stroke: root.ring-color;
         stroke-width: root.stroke;
         stroke-line-cap: round;
-        commands: "M 12 2 A 10 10 0 " + (root.shown > 0.5 ? "1" : "0") + " 1 " + root.end-x + " " + root.end-y;
+        MoveTo { x: 12; y: 2; }
+        ArcTo {
+            radius-x: 10;
+            radius-y: 10;
+            x-rotation: 0;
+            large-arc: root.shown > 0.5;
+            sweep: true;
+            x: root.end-x;
+            y: root.end-y;
+        }
     }
 }
 
