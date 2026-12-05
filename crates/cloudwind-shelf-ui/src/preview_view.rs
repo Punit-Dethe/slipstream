@@ -313,7 +313,8 @@ impl PreviewView {
 
     /// Upgrade the current image once on demand, using the ordinary preview worker.
     pub(crate) fn sharpen(&self) {
-        const MAX_ZOOM_SIDE: u32 = 1536;
+        // At most 25 MiB for the retained RGBA8 raster, and never upscale a source.
+        const MAX_ZOOM_SIDE: u32 = 2560;
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -332,8 +333,8 @@ impl PreviewView {
             {
                 return;
             }
-            job.box_w = w.saturating_mul(2).min(MAX_ZOOM_SIDE);
-            job.box_h = h.saturating_mul(2).min(MAX_ZOOM_SIDE);
+            job.box_w = w.saturating_mul(4).min(MAX_ZOOM_SIDE);
+            job.box_h = h.saturating_mul(4).min(MAX_ZOOM_SIDE);
             job.generation = inner.generation;
             if inner.sync_loading {
                 let loaded = finish_job(&job);

@@ -654,7 +654,7 @@ pub fn item_to_card_data(
     }
 }
 
-/// Manages single-click, Ctrl-click toggle, and Shift-click range selection across the current list.
+/// Tracks keyboard focus separately from Ctrl/Shift selection across the current list.
 #[derive(Debug, Default)]
 pub struct SelectionState {
     pub selected: HashSet<ItemId>,
@@ -672,6 +672,9 @@ impl SelectionState {
     pub fn sync_with_items(&mut self, items: &[Item]) {
         let valid: HashSet<&ItemId> = items.iter().map(|i| &i.id).collect();
         self.selected.retain(|id| valid.contains(id));
+        if self.selected.is_empty() {
+            self.anchor_index = None;
+        }
         if items.is_empty() {
             self.focused_index = 0;
             self.anchor_index = None;
@@ -690,7 +693,7 @@ impl SelectionState {
         if shift {
             let anchor = self
                 .anchor_index
-                .unwrap_or(self.focused_index)
+                .unwrap_or(index)
                 .min(items.len() - 1);
             let (lo, hi) = if anchor <= index {
                 (anchor, index)
@@ -703,19 +706,16 @@ impl SelectionState {
             for item in &items[lo..=hi] {
                 self.selected.insert(item.id.clone());
             }
-            self.focused_index = index;
+            self.anchor_index = Some(anchor);
         } else if ctrl {
             if !self.selected.remove(&clicked.id) {
                 self.selected.insert(clicked.id.clone());
             }
-            self.anchor_index = Some(index);
-            self.focused_index = index;
+            self.anchor_index = (!self.selected.is_empty()).then_some(index);
         } else {
-            self.selected.clear();
-            self.selected.insert(clicked.id.clone());
-            self.anchor_index = Some(index);
-            self.focused_index = index;
+            self.clear();
         }
+        self.focused_index = index;
     }
 
     pub fn move_focus(&mut self, items: &[Item], delta: i32) -> Option<usize> {
@@ -725,9 +725,7 @@ impl SelectionState {
         let next =
             (self.focused_index as i64 + delta as i64).clamp(0, (items.len() - 1) as i64) as usize;
         self.focused_index = next;
-        self.selected.clear();
-        self.selected.insert(items[next].id.clone());
-        self.anchor_index = Some(next);
+        self.clear();
         Some(next)
     }
 
@@ -737,9 +735,7 @@ impl SelectionState {
         }
         let next = if to_end { items.len() - 1 } else { 0 };
         self.focused_index = next;
-        self.selected.clear();
-        self.selected.insert(items[next].id.clone());
-        self.anchor_index = Some(next);
+        self.clear();
         Some(next)
     }
 
@@ -756,11 +752,11 @@ impl SelectionState {
     }
 
     /// Order badges (1, 2, 3…) for `items[start..end]`, numbered in on-screen order across the
-    /// whole list; 0 for unselected cards or when fewer than two cards are selected.
+    /// whole list; 0 for unselected cards.
     pub fn select_orders(&self, items: &[Item], start: usize, end: usize) -> Vec<i32> {
         let end = end.min(items.len());
         let start = start.min(end);
-        if !self.is_multi() {
+        if self.selected.is_empty() {
             return vec![0; end - start];
         }
         let mut order = items[..start]
@@ -881,10 +877,10 @@ mod multi_select_tests {
     fn order_is_on_screen_order_not_click_order() {
         let items = items(6);
         let mut sel = SelectionState::default();
-        sel.click(&items, 4, false, false);
+        sel.click(&items, 4, true, false);
         assert!(!sel.is_multi());
         assert_eq!(sel.multi_ids(&items), None, "one card is a normal pick");
-        assert_eq!(sel.select_orders(&items, 0, 6), [0; 6]);
+        assert_eq!(sel.select_orders(&items, 0, 6), [0, 0, 0, 0, 1, 0]);
 
         sel.click(&items, 1, true, false);
         sel.click(&items, 3, true, false);
@@ -897,11 +893,11 @@ mod multi_select_tests {
         // Ctrl+click toggles one out; Shift+click adds a range.
         sel.click(&items, 3, true, false);
         assert_eq!(sel.multi_ids(&items), Some(ids(&["i1", "i4"])));
-        sel.click(&items, 0, false, false);
+        sel.click(&items, 0, true, false);
         sel.click(&items, 2, false, true);
         assert_eq!(sel.multi_ids(&items), Some(ids(&["i0", "i1", "i2"])));
 
-        // A plain click clears the selection back to one card.
+        // A plain click clears the selection.
         sel.click(&items, 5, false, false);
         assert_eq!(sel.multi_ids(&items), None);
         assert_eq!(sel.select_orders(&items, 0, 6), [0; 6]);

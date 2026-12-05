@@ -181,7 +181,8 @@ fn preview_panel_state_machine() {
     });
     let sharpened = w.get_preview().image.size();
     assert!(sharpened.width > size.width);
-    assert!(sharpened.width <= (2 * size.width).min(1536));
+    assert!(sharpened.width.max(sharpened.height) <= 2560);
+    assert!(sharpened.width <= 3840 && sharpened.height <= 2160);
     assert_eq!(ctrl.preview_held_bytes(), (sharpened.width * sharpened.height * 4) as usize);
 
     // Another card switches: one raster, taller panel for the portrait (clamped).
@@ -389,7 +390,7 @@ fn preview_panel_state_machine() {
     w.window().dispatch_event(WindowEvent::KeyPressed { text: "b".into() });
     assert_eq!(w.get_search_query().as_str(), "ab");
 
-    // Dragging from the preview tears down its raster and reserve before native drag dispatch.
+    // Dragging an unzoomed preview leaves it open and never dispatches a native drag.
     w.set_search_query("".into());
     w.invoke_search_changed("".into());
     ctrl.set_preview_double_click_interval(Duration::ZERO);
@@ -402,10 +403,13 @@ fn preview_panel_state_machine() {
     w.window().dispatch_event(WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(image_point.x + 16.0, image_point.y),
     });
-    assert!(ctrl.is_dragging());
-    assert!(ctrl.preview_closed());
-    assert_eq!(ctrl.preview_held_bytes(), 0);
-    assert_eq!(ctrl.preview_reserve(), 0.0);
+    w.window().dispatch_event(WindowEvent::PointerReleased {
+        position: slint::LogicalPosition::new(image_point.x + 16.0, image_point.y),
+        button: slint::platform::PointerEventButton::Left,
+    });
+    assert!(!ctrl.is_dragging());
+    assert!(ctrl.preview_open());
+    assert!(ctrl.preview_held_bytes() > 0);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

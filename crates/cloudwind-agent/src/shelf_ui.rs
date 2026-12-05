@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    ptr,
     rc::Rc,
     sync::Arc,
     thread::{self, JoinHandle},
@@ -24,15 +23,13 @@ use cloudwind_shelf_ui::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
-    System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
-            SetForegroundWindow, WindowFromPoint,
+            GetCursorPos, GetForegroundWindow, SetForegroundWindow, WindowFromPoint,
         },
     },
 };
@@ -188,7 +185,7 @@ enum Reveal {
     /// Tray or programmatic open: shown on top, focus stays with the user's app.
     Browse,
     /// The shelf hotkey: shown on top and focused for keyboard navigation. `WM_HOTKEY` grants
-    /// this process the foreground right; hiding restores the previously focused window.
+    /// this process the foreground right.
     Hotkey,
     Hover(Point),
     Drag,
@@ -495,7 +492,6 @@ struct DesktopWindow {
     native: ShelfWindowHandle,
     mapped: Cell<bool>,
     shown: Cell<bool>,
-    previous: Cell<HWND>,
     input: Cell<Input>,
     outside_press: Cell<bool>,
     input_timer: Timer,
@@ -541,7 +537,6 @@ impl DesktopWindow {
             native,
             mapped: Cell::new(false),
             shown: Cell::new(false),
-            previous: Cell::new(ptr::null_mut()),
             input: Cell::new(Input::default()),
             outside_press: Cell::new(false),
             input_timer: Timer::default(),
@@ -720,7 +715,8 @@ impl DesktopWindow {
                 });
         }
         if hover {
-            self.focus_search();
+            // A hover carries no foreground permission. Prepare search for a user click.
+            self.ui().invoke_focus_search();
         } else if hotkey {
             self.activate();
         }
@@ -856,11 +852,6 @@ impl DesktopWindow {
         self.arrival_idle.set(None);
         self.clear_drop_hover();
         self.drag_over_open.set(false);
-        let previous = self.previous.replace(ptr::null_mut());
-        if foreground() == self.hwnd() && !previous.is_null() && unsafe { IsWindow(previous) } != 0
-        {
-            unsafe { SetForegroundWindow(previous) };
-        }
         self.ui().set_keyboard_active(false);
         self.ui().set_arrival_pending(false);
         self.ui().set_arriving_item("".into());
@@ -893,12 +884,8 @@ impl DesktopWindow {
             return;
         }
         self.surface.raise();
-        let current = foreground();
-        if current != self.hwnd() {
-            if !activate_foreground(self.hwnd(), current, HOVER_STATE.read().opened_by_hover) {
-                return;
-            }
-            self.previous.set(current);
+        if foreground() != self.hwnd() && unsafe { SetForegroundWindow(self.hwnd()) } == 0 {
+            return;
         }
         self.arrival_idle.set(None);
         self.ui().set_keyboard_active(true);
@@ -907,7 +894,7 @@ impl DesktopWindow {
 
     fn is_engaged(&self) -> bool {
         let ui = self.ui();
-        // Hover grants keyboard focus automatically. The pointer can still dismiss the shelf.
+        // The pointer can dismiss a hover-opened shelf even after the user focuses search.
         // A Quick Send in flight does not hold the shelf open: it carries on after the shelf
         // closes and the "Sent to" notch reports the result.
         (ui.get_keyboard_active() && !HOVER_STATE.read().opened_by_hover)
@@ -984,6 +971,8 @@ impl DesktopWindow {
             let ui = self.ui();
             if ui.get_category_menu_open() {
                 ui.set_category_menu_open(false);
+            } else if !drag && ui.get_selected_count() > 0 {
+                ui.invoke_clear_selection_clicked();
             } else {
                 self.hide();
             }
@@ -1212,30 +1201,6 @@ impl DesktopWindow {
 
 fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
-}
-
-fn activate_foreground(shelf: HWND, previous: HWND, hover: bool) -> bool {
-    unsafe {
-        if SetForegroundWindow(shelf) != 0 {
-            return true;
-        }
-        if !hover || previous.is_null() || foreground() != previous {
-            return false;
-        }
-        // Unlike WM_HOTKEY, a hover notification doesn't grant foreground permission.
-        // Share the foreground input queue for the request, then detach immediately.
-        let current_thread = GetCurrentThreadId();
-        let foreground_thread = GetWindowThreadProcessId(previous, ptr::null_mut());
-        if foreground_thread == 0
-            || foreground_thread == current_thread
-            || AttachThreadInput(current_thread, foreground_thread, 1) == 0
-        {
-            return false;
-        }
-        let activated = SetForegroundWindow(shelf) != 0;
-        AttachThreadInput(current_thread, foreground_thread, 0);
-        activated
-    }
 }
 
 fn cursor_position() -> Option<POINT> {

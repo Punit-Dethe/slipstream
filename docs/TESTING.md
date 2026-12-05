@@ -281,12 +281,17 @@ preview_memory -- 1.5 <video>`.
 - [ ] Move the pointer from the Shelf onto the panel and around it → the Shelf stays open; leave both → it auto-closes.
 - [ ] Repeat at the bottom (panel above the Shelf) and the left/right edges (panel beside the column toward the centre);
   the Shelf does not jump while the panel opens or closes.
-- [ ] Settings → **Show previews** off → clicks only select and an open panel closes.
+- [ ] Wheel over an image → zooms toward the pointer up to 4×. Drag while zoomed → pans within
+  the panel. Drag any preview at 1× → no native drag. Drag its card → native drag starts.
+- [ ] Open and close a preview, then Ctrl+click a different card → only the second card has a
+  blue ring and badge, and **Copy 1** appears. Esc clears the selection. With no selection,
+  Shift+click a card, then Shift+click another → selects the range between the two.
+- [ ] Settings → **Show previews** off → plain clicks move keyboard focus and an open panel closes.
 
 ### Top-center hover open and auto-close
 See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, and state machines.
 - [ ] Move the pointer to the top center of the monitor and rest for ~220 ms with no mouse button held → the Shelf opens
-  in normal mode on that monitor and focuses search.
+  in normal mode on that monitor. Click search to give the Shelf keyboard focus.
 - [ ] Maximized browser with tabs at `y = 0`: sweep quickly across the top center, and click several tabs near the top
   center (leaving the pointer resting on the clicked tab) → clicks reach the tabs normally and the Shelf does **not**
   open. Move down into the page and back to the top center without clicking → opens cleanly.
@@ -302,7 +307,8 @@ See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, 
 - [ ] Hover-open the Shelf, move the pointer outside the Shelf + ~24 px margin → stays open if you move back inside
   within ~400 ms; stays outside >400 ms → closes automatically.
 - [ ] Hover-open the Shelf, then engage it and move the pointer far outside for >2 s:
-  - Type in search, then leave the Shelf and preview → hides after the pointer grace period and restores focus.
+  - Click search and type, then leave the Shelf and preview → hides after the pointer grace period
+    and Windows hands off focus.
   - Open a card's **Move to category** menu, **+** add-category prompt, or **About** overlay → stays open while open;
     once dismissed, auto-closes ~400 ms after pointer is outside.
   - Drag a card out of the Shelf into Explorer → stays open during the OLE drag; auto-closes ~400 ms after drop.
@@ -318,9 +324,10 @@ The integrated shelf opens at the top center of the monitor **under the pointer*
 arrival and drag mode. Where an item above says "primary monitor", expect the pointer's monitor instead. See
 `docs/SPIKE_RESULTS.md` → *Shelf integration* for the scripted checks already run.
 - [ ] With a maximized browser (and, if you have one, an always-on-top window) in front, hover the hot zone → the Shelf
-  appears **on top** and focuses search. Type during the reveal and check the whole query appears. Move off the Shelf
-  and panel → the Shelf hides and the previous app gets focus back. Open with the Shelf hotkey and check that
+  appears **on top** while the browser keeps keyboard focus. Open with the Shelf hotkey and check that
   the first typed character goes to search as the Shelf reveals, then dismiss with Esc to check focus restoration.
+- [ ] While the Shelf is focused, activate a different app → the Shelf hides, that app keeps focus,
+  and the previous app's taskbar button stays quiet.
 - [ ] Open the Shelf with the hotkey while typing in Notepad, then click the search field → the search caret blinks. Press **Esc** → the Shelf hides and Notepad has focus again with the caret where it was.
 - [ ] Open the Shelf, then press **Ctrl+F** → the search field takes focus. Press the Shelf hotkey again → it closes and
   Notepad gets focus back. With the Shelf closed, **Ctrl+F** in a browser still opens the browser's Find.

@@ -80,12 +80,12 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
             GetWindowRect, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
-            PostMessageW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, SystemParametersInfoW,
+            PostMessageW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
             TranslateMessage, CW_USEDEFAULT, HWND_MESSAGE, HWND_TOPMOST, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
             IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, MSG,
             GetCursorPos, WindowFromPoint, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
             WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SWP_HIDEWINDOW,
+            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SW_HIDE,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNORMAL,
             WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP,
             WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -1115,17 +1115,8 @@ impl WindowAdapter for Win32WindowAdapter {
             // stays above it unless the shelf moves to the top of that band.
             self.raise();
         } else {
-            unsafe {
-                SetWindowPos(
-                    self.hwnd,
-                    ptr::null_mut(),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
-                );
-            }
+            // Let Windows pick the next active window if the shelf still owns focus.
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
         }
         Ok(())
     }

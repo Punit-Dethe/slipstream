@@ -1259,10 +1259,8 @@ impl ShelfController {
         state.pill_timer.stop();
         // A send in flight keeps its `poll_timer`: closing the shelf never stops a transfer, and
         // its status (and the host's success hook) still update while hidden.
-        // A multi-selection is for one copy or drag; it doesn't outlive the open shelf.
-        if state.selection.is_multi() {
-            state.selection.clear();
-        }
+        state.selection.clear();
+        self.window.set_selected_count(0);
         // Type-filter mode and the selected filter are sticky for the session: they survive a
         // hide/show and only the grid pill leaves filter mode. Only the presence cache and
         // the pill model are dropped here; `resume` recomputes them from the store.
@@ -1816,7 +1814,7 @@ impl ShelfController {
                         let items = s.items.clone();
                         s.selection.click(&items, index as usize, ctrl, shift);
                         s.sync_visible_cards(&w);
-                        // A plain click also shows, switches or hides the preview.
+                        // A plain click shows, switches or hides the preview.
                         if !ctrl && !shift {
                             let item = items.get(index as usize).cloned();
                             let preview = Rc::clone(&s.preview);
@@ -3205,7 +3203,7 @@ mod tests {
             .collect();
         let mut sel = SelectionState::default();
 
-        sel.click(&items, 1, false, false);
+        sel.click(&items, 1, false, true);
         assert_eq!(sel.selected.len(), 1);
         assert!(sel.selected.contains(&ItemId("id-1".into())));
 
@@ -3221,10 +3219,9 @@ mod tests {
         assert_eq!(sel.selected.len(), 2);
         assert!(!sel.selected.contains(&ItemId("id-2".into())));
 
-        // Arrow navigation selects single next item
+        // Arrow navigation moves keyboard focus and clears explicit selection.
         assert_eq!(sel.move_focus(&items, 1), Some(3));
-        assert_eq!(sel.selected.len(), 1);
-        assert!(sel.selected.contains(&ItemId("id-3".into())));
+        assert!(sel.selected.is_empty());
 
         assert_eq!(sel.jump_focus(&items, false), Some(0));
         assert_eq!(sel.jump_focus(&items, true), Some(4));

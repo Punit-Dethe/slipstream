@@ -299,6 +299,11 @@ fn main() -> anyhow::Result<()> {
 
     ctrl.set_force_hover_index(Some(0));
     render_window_to_png(&out_dir.join("02b_received_hover_save.png"), false)?;
+    ctrl.set_card_size(CardSize::Small);
+    fit_canvas(&ctrl);
+    render_window_to_png(&out_dir.join("02c_received_hover_save_small.png"), false)?;
+    ctrl.set_card_size(CardSize::Default);
+    fit_canvas(&ctrl);
     ctrl.set_force_hover_index(None);
 
     // 3. Type-filter mode (Grid toggle): present types only, selected filter, filter + search,
@@ -373,6 +378,11 @@ fn main() -> anyhow::Result<()> {
     ctrl.select_tab("history");
     ctrl.set_force_hover_index(Some(1));
     render_window_to_png(&out_dir.join("11_hover_actions.png"), false)?;
+    ctrl.set_card_size(CardSize::Small);
+    fit_canvas(&ctrl);
+    render_window_to_png(&out_dir.join("11c_hover_actions_small.png"), false)?;
+    ctrl.set_card_size(CardSize::Default);
+    fit_canvas(&ctrl);
     ctrl.set_force_hover_index(Some(3));
     render_window_to_png(&out_dir.join("11b_hover_actions_text.png"), false)?;
     ctrl.set_force_hover_index(None);
@@ -500,8 +510,10 @@ fn main() -> anyhow::Result<()> {
                 .map(|c| c.id.clone())
                 .expect("card is materialized")
         };
-        for (index, ctrl_key) in [(3, false), (1, true), (4, true)] {
-            w.invoke_card_clicked(id_at(index), index, ctrl_key, false);
+        w.invoke_card_clicked(id_at(1), 1, true, false);
+        render_window_to_png(&out_dir.join("15g_single_ctrl_selected.png"), false)?;
+        for index in [3, 4] {
+            w.invoke_card_clicked(id_at(index), index, true, false);
         }
         render_window_to_png(&out_dir.join("15g_multi_select_copy_pill.png"), false)?;
 
@@ -1951,17 +1963,30 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     ctrl.click_card(0);
     fit_canvas(&ctrl);
     let ui = ctrl.window();
-    for _ in 0..4 {
-        ui.window().dispatch_event(slint::platform::WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(
-                ui.get_shelf_canvas_width() * 0.66,
-                ui.get_shelf_depth() + 8.0 + ui.get_preview_panel_height() * 0.5,
-            ),
+    use slint::platform::{PointerEventButton, WindowEvent};
+    let point = slint::LogicalPosition::new(
+        ui.get_shelf_canvas_width() * 0.66,
+        ui.get_shelf_depth() + 8.0 + ui.get_preview_panel_height() * 0.5,
+    );
+    for _ in 0..7 {
+        ui.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: point,
             delta_x: 0.0,
             delta_y: 75.0,
         });
     }
     render_window_to_png(&out_dir.join("50b_preview_image_zoomed.png"), false)?;
+    let panned = slint::LogicalPosition::new(point.x + 170.0, point.y + 55.0);
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: point,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: panned });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: panned,
+        button: PointerEventButton::Left,
+    });
+    render_window_to_png(&out_dir.join("50c_preview_image_zoomed_panned.png"), false)?;
 
     // Bottom mount: the panel sits over the shelf.
     ctrl.click_card(5);

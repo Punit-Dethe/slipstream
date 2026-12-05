@@ -1034,8 +1034,7 @@ export component ShelfWindow inherits Window {
                     root.cancel-add-category();
                     return accept;
                 }
-                // A multi-selection clears first; the next Esc behaves as before.
-                if root.selected-count > 1 && root.mode == UiShelfMode.normal {
+                if root.selected-count > 0 && root.mode == UiShelfMode.normal {
                     root.clear-selection-clicked();
                     return accept;
                 }
@@ -1073,9 +1072,9 @@ export component ShelfWindow inherits Window {
                 return reject;
             }
 
-            // Ctrl+C with several cards selected: copy them all, like Enter.
+            // Ctrl+C copies the selection, like Enter.
             if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt
-                && (ev.text == "c" || ev.text == "C") && root.selected-count > 1 {
+                && (ev.text == "c" || ev.text == "C") && root.selected-count > 0 {
                 root.key-enter();
                 return accept;
             }
@@ -1240,9 +1239,8 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Several cards selected: "Copy N" copies them all (as Enter / Ctrl+C do); the
-                    // × clears the selection (as Esc does).
-                    if root.selected-count > 1 && root.mode == UiShelfMode.normal : Rectangle {
+                    // The pill copies or clears the explicit selection.
+                    if root.selected-count > 0 && root.mode == UiShelfMode.normal : Rectangle {
                         horizontal-stretch: 0;
                         y: 2px;
                         width: copy-n-row.preferred-width;
@@ -1261,7 +1259,8 @@ export component ShelfWindow inherits Window {
                             Rectangle {
                                 width: copy-n-label.preferred-width + 14px;
                                 accessible-role: button;
-                                accessible-label: "Copy " + root.selected-count + " items";
+                                accessible-label: root.selected-count == 1 ? "Copy 1 item"
+                                    : "Copy " + root.selected-count + " items";
 
                                 copy-n-ta := TouchArea {
                                     mouse-cursor: pointer;
@@ -2315,11 +2314,6 @@ export component ShelfWindow inherits Window {
                 reveal-clicked => { root.preview-reveal-file(); }
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
-                drag-started => {
-                    if root.preview.active {
-                        root.card-drag-started(root.preview.id);
-                    }
-                }
                 sharpen-image => { root.preview-sharpen(); }
             }
         }

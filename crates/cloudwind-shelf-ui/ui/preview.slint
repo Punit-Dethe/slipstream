@@ -162,30 +162,8 @@ component MediaImage inherits Image {
     image-fit: abs(self.box-ratio / max(0.001, self.image-ratio) - 1) < root.snap ? cover : contain;
 }
 
-component PreviewDragArea inherits TouchArea {
-    callback drag-started();
-    private property <length> down-x;
-    private property <length> down-y;
-    private property <bool> tracking;
-
-    pointer-event(ev) => {
-        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-            root.tracking = true;
-            root.down-x = self.mouse-x;
-            root.down-y = self.mouse-y;
-        } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
-            root.tracking = false;
-        } else if ev.kind == PointerEventKind.move && root.tracking
-                && (abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px) {
-            root.tracking = false;
-            root.drag-started();
-        }
-    }
-}
-
 component PreviewMedia inherits Rectangle {
     in property <PreviewData> data;
-    callback drag-started();
     callback sharpen-image();
     private property <int> zoom-revision: -1;
     private property <float> stored-zoom: 1;
@@ -202,6 +180,16 @@ component PreviewMedia inherits Rectangle {
     private property <length> image-width: !root.cover ? min(root.width, root.height * root.ratio)
         : max(root.width, root.height * root.ratio);
     private property <length> image-height: root.image-width / max(0.001, root.ratio);
+    private property <bool> can-pan: root.data.kind == "image" && root.data.active
+        && root.data.has-image && root.zoom > 1;
+
+    function pan-offset(offset: length, viewport: length, image: length) -> length {
+        // The fitted image is centered in the scaled box. Keep it centered on an axis
+        // where it still fits, and otherwise stop when its edge reaches the viewport.
+        let center = viewport * (1 - root.zoom) / 2;
+        let travel = max(0px, (image * root.zoom - viewport) / 2);
+        return clamp(offset, center - travel, center + travel);
+    }
 
     border-radius: 10px;
     clip: true;
@@ -215,15 +203,34 @@ component PreviewMedia inherits Rectangle {
         source: root.data.image;
     }
 
-    PreviewDragArea {
-        drag-started => { root.drag-started(); }
+    TouchArea {
+        private property <length> last-x;
+        private property <length> last-y;
+        private property <int> pan-revision: -1;
+        mouse-cursor: root.can-pan ? (self.pressed ? grabbing : grab) : default;
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left && root.can-pan {
+                self.pan-revision = root.data.revision;
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+                self.pan-revision = -1;
+            } else if ev.kind == PointerEventKind.move && root.can-pan && self.pan-revision == root.data.revision {
+                root.stored-x = root.pan-offset(root.offset-x + self.mouse-x - self.last-x,
+                    root.width, min(root.width, root.image-width));
+                root.stored-y = root.pan-offset(root.offset-y + self.mouse-y - self.last-y,
+                    root.height, min(root.height, root.image-height));
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            }
+        }
         scroll-event(ev) => {
             if root.data.kind != "image" || !root.data.active || !root.data.has-image || ev.delta-y == 0px
                     || abs(self.mouse-x - root.offset-x - root.width * root.zoom / 2) > root.image-width * root.zoom / 2
                     || abs(self.mouse-y - root.offset-y - root.height * root.zoom / 2) > root.image-height * root.zoom / 2 {
                 return reject;
             }
-            let next = clamp(root.zoom * (1 + clamp(ev.delta-y / 300px, -0.2, 0.25)), 1, 2);
+            let next = clamp(root.zoom * (1 + clamp(ev.delta-y / 300px, -0.2, 0.25)), 1, 4);
             let factor = next / root.zoom;
             root.stored-x = clamp(self.mouse-x + (root.offset-x - self.mouse-x) * factor, root.width * (1 - next), 0px);
             root.stored-y = clamp(self.mouse-y + (root.offset-y - self.mouse-y) * factor, root.height * (1 - next), 0px);
@@ -246,7 +253,6 @@ export component PreviewPanel inherits Rectangle {
     callback reveal-clicked();
     callback open-clicked();
     callback close-clicked();
-    callback drag-started();
     callback sharpen-image();
 
     background: Theme.panel-bg;
@@ -256,9 +262,7 @@ export component PreviewPanel inherits Rectangle {
     clip: true;
 
     // Swallow clicks on the panel background so they never reach the cards under it.
-    PreviewDragArea {
-        drag-started => { root.drag-started(); }
-    }
+    TouchArea {}
 
     VerticalLayout {
         padding: 12px;
@@ -327,7 +331,6 @@ export component PreviewPanel inherits Rectangle {
             // runs the empty plate is the placeholder (most decodes finish within the fade).
             if root.data.kind == "image" || root.data.kind == "video" : PreviewMedia {
                 data: root.data;
-                drag-started => { root.drag-started(); }
                 sharpen-image => { root.sharpen-image(); }
 
                 if root.data.kind == "video" && root.data.can-play : Rectangle {
