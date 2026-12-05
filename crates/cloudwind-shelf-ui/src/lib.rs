@@ -634,6 +634,43 @@ impl ControllerState {
         window.set_selected_device_alias(alias.into());
     }
 
+    fn visible_timestamps_changed(&self, window: &ShelfWindow) -> bool {
+        let now = self.now();
+        let (start, end) =
+            virtualized_window(self.items.len(), self.first_visible, self.visible_count);
+        let model = window.get_visible_cards();
+        if model.row_count() != end.saturating_sub(start) {
+            return true;
+        }
+        for (row_idx, item) in self.items[start..end].iter().enumerate() {
+            let Some(card) = model.row_data(row_idx) else {
+                return true;
+            };
+            if item.lane == Lane::QuickSend {
+                let ttl_text = format::format_ttl_countdown(item, now)
+                    .map(|t| match t.strip_prefix("expires in ") {
+                        Some(rest) => format!("{rest} left"),
+                        None => t,
+                    })
+                    .unwrap_or_default();
+                let ttl_urgent = !ttl_text.is_empty()
+                    && item
+                        .expires_at
+                        .is_some_and(|exp| exp.saturating_sub(now) < 3600);
+                if card.ttl_text.as_str() != ttl_text || card.ttl_urgent != ttl_urgent {
+                    return true;
+                }
+                if !ttl_text.is_empty() {
+                    continue;
+                }
+            }
+            if card.relative_time.as_str() != format::format_relative_time(item.created_at, now) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn sync_visible_cards(&mut self, window: &ShelfWindow) {
         if self.suspended {
             return;
@@ -1252,7 +1289,7 @@ impl ShelfController {
                         if changed_devices {
                             state.sync_devices(&window);
                         }
-                        if minute != last_minute {
+                        if minute != last_minute && state.visible_timestamps_changed(&window) {
                             state.sync_visible_cards(&window);
                         }
                     }
