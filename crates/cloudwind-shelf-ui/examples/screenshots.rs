@@ -22,7 +22,7 @@ use cloudwind_shelf_core::{
 use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ItemStore};
 use cloudwind_shelf_ui::{
     configure_status_notch, CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
-    StatusNotice, ThemeMode,
+    StatusNotchMotion, StatusNotice, ThemeMode,
 };
 use slint::{
     platform::{
@@ -517,11 +517,17 @@ fn main() -> anyhow::Result<()> {
         }
         render_window_to_png(&out_dir.join("15g_multi_select_copy_pill.png"), false)?;
 
-        // 15h/15i. Dragging a selected card: the Quick Send box over the far end of the row
-        // (card on the left -> box on the right), then hovered.
+        // 15h/15i. Dragging a selected card: the Quick Send box appears immediately on drag
+        // start over the far end of the row (card on the left -> box on the right), with a
+        // quick smooth fade-in, then highlights when hovered.
         let dragged = ItemId(id_at(1).to_string());
+        ctrl.set_reduced_motion(false);
         ctrl.set_dragged_card_for_test(Some(&dragged));
+        ctrl.step_card_send(std::time::Duration::from_millis(50));
+        render_window_to_png(&out_dir.join("15h2_card_drag_send_fade_in.png"), false)?;
+        ctrl.step_card_send(std::time::Duration::from_millis(120));
         render_window_to_png(&out_dir.join("15h_card_drag_send_right.png"), false)?;
+        ctrl.set_reduced_motion(true);
         w.set_card_drop_tab("quick-send".into());
         render_window_to_png(&out_dir.join("15i_card_drag_send_hover.png"), false)?;
         w.set_card_drop_tab("".into());
@@ -1486,8 +1492,9 @@ fn main() -> anyhow::Result<()> {
             mount(&muted_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
             render_window_to_png(&out_dir.join("46c_category_colors_muted.png"), false)?;
 
-            // 46e & 46f: Category pill right-click menu (swatches + Private + Delete) and delete
-            // confirmation, captured on `muted_ctrl` while it is the active software window.
+            // 46e, 46e2, 46e3 & 46f: Category pill right-click menu (F4 compact Colour row
+            // collapsed, expanded inline swatch drawer, Grain Slate swatch, and delete confirm),
+            // captured on `muted_ctrl` while it is the active software window.
             muted_ctrl.select_tab("history");
             let menu_y =
                 muted_ctrl.window().get_tab_row_y() + muted_ctrl.window().get_tab_row_height() + 4.0;
@@ -1496,6 +1503,17 @@ fn main() -> anyhow::Result<()> {
                 .window()
                 .invoke_open_pill_menu_for_slot(2, menu_x, menu_y);
             render_window_to_png(&out_dir.join("46e_category_pill_menu.png"), false)?;
+            muted_ctrl.window().set_pill_menu_color_expanded(true);
+            render_window_to_png(
+                &out_dir.join("46e2_category_pill_menu_color_expanded.png"),
+                false,
+            )?;
+            muted_ctrl.window().set_pill_menu_color_expanded(false);
+            muted_ctrl.window().set_pill_menu_color("#24323C".into());
+            render_window_to_png(
+                &out_dir.join("46e3_category_pill_menu_grain_slate.png"),
+                false,
+            )?;
             muted_ctrl
                 .window()
                 .set_pill_menu_page("confirm-delete".into());
@@ -1747,6 +1765,20 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
         notch.show()?;
         notch.set_shown(true);
         render_edge_to_png(&out_dir.join(name), false, edge)?;
+    }
+    // 60b: Mid-animation open frame (F5 — smooth slide + fade + slight scale at 70 ms).
+    {
+        let notch = StatusNotch::new()?;
+        configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, false);
+        notch.window().set_size(LogicalSize::new(
+            notch.get_canvas_width(),
+            notch.get_canvas_height(),
+        ));
+        let motion = StatusNotchMotion::new(&notch, || {});
+        motion.open(false);
+        notch.show()?;
+        motion.step(std::time::Duration::from_millis(70));
+        render_edge_to_png(&out_dir.join("60b_notch_received_mid_open.png"), false, ShelfEdge::Top)?;
     }
     Ok(())
 }

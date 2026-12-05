@@ -200,6 +200,46 @@ pub fn category_swatch_rows() -> (Vec<CategoryColorSwatch>, Vec<CategoryColorSwa
     )
 }
 
+/// Built-in Grain collection default colour (outside the 12-swatch 6×2 palette).
+pub const GRAIN_DEFAULT_COLOR_HEX: &str = "#24323C";
+
+/// Resolve a category's stored `#RRGGBB` colour into display metadata for the pill menu's
+/// compact "Colour" row: swatch colour + human name, or `"None"` when unset.
+///
+/// Recognizes all 12 built-in 6×2 presets plus Grain's built-in default slate (`#24323C` → `"Slate"`).
+/// Any other valid `#RRGGBB` (e.g. synced from another client) displays its swatch and uppercase hex.
+pub fn category_color_swatch_info(hex: &str) -> CategoryColorSwatch {
+    let trimmed = hex.trim();
+    if trimmed.is_empty() {
+        return CategoryColorSwatch {
+            hex: SharedString::default(),
+            color: Color::from_argb_u8(0, 0, 0, 0),
+            name: "None".into(),
+        };
+    }
+    let Some((r, g, b, _)) = parse_hex_rgba(trimmed) else {
+        return CategoryColorSwatch {
+            hex: SharedString::default(),
+            color: Color::from_argb_u8(0, 0, 0, 0),
+            name: "None".into(),
+        };
+    };
+    let canonical = format!("#{r:02X}{g:02X}{b:02X}");
+    let color = Color::from_rgb_u8(r, g, b);
+    let name = CATEGORY_COLORS_MUTED
+        .iter()
+        .chain(CATEGORY_COLORS_TONAL.iter())
+        .find(|p| p.hex.eq_ignore_ascii_case(&canonical))
+        .map(|p| p.name.to_owned())
+        .or_else(|| canonical.eq_ignore_ascii_case(GRAIN_DEFAULT_COLOR_HEX).then(|| "Slate".to_owned()))
+        .unwrap_or_else(|| canonical.clone());
+    CategoryColorSwatch {
+        hex: canonical.into(),
+        color,
+        name: name.into(),
+    }
+}
+
 /// Build the tab chips list (`All` [internally History] + user categories; Favorites, the
 /// type-filter toggle, and Quick Send are dedicated leading chips in the Slint header).
 pub fn build_tab_chips(
@@ -1014,5 +1054,31 @@ mod send_status_tests {
         }
         assert!(SEND_SUCCESS_LINGER >= std::time::Duration::from_millis(1500));
         assert!(SEND_SUCCESS_LINGER <= std::time::Duration::from_millis(2000));
+    }
+
+    #[test]
+    fn category_color_swatch_info_maps_presets_grain_slate_custom_and_none() {
+        let none = category_color_swatch_info("");
+        assert_eq!(none.hex.as_str(), "");
+        assert_eq!(none.name.as_str(), "None");
+
+        let invalid = category_color_swatch_info("not-a-color");
+        assert_eq!(invalid.hex.as_str(), "");
+        assert_eq!(invalid.name.as_str(), "None");
+
+        for preset in CATEGORY_COLORS_MUTED.iter().chain(CATEGORY_COLORS_TONAL.iter()) {
+            let info = category_color_swatch_info(preset.hex);
+            assert_eq!(info.hex.as_str(), preset.hex);
+            assert_eq!(info.name.as_str(), preset.name);
+        }
+
+        // Grain's default slate (#24323C) is outside the 12-swatch palette.
+        let slate = category_color_swatch_info("#24323c");
+        assert_eq!(slate.hex.as_str(), "#24323C");
+        assert_eq!(slate.name.as_str(), "Slate");
+
+        let custom = category_color_swatch_info("#4a5568");
+        assert_eq!(custom.hex.as_str(), "#4A5568");
+        assert_eq!(custom.name.as_str(), "#4A5568");
     }
 }
