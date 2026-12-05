@@ -78,6 +78,7 @@ mod harness {
     const MEMDUMP: u32 = BASE + 12;
     const QUIT: u32 = BASE + 13;
     const DROP_WINDOW: u32 = BASE + 15;
+    const QUERY_UNIT: u32 = BASE + 17;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -98,6 +99,8 @@ mod harness {
         keep: bool,
         skip: Vec<String>,
         ablate: bool,
+        loopback_cli: bool,
+        hover_open: bool,
         port_base: u16,
     }
 
@@ -116,6 +119,8 @@ mod harness {
             keep: false,
             skip: Vec::new(),
             ablate: false,
+            loopback_cli: false,
+            hover_open: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
         };
         let mut it = std::env::args().skip(1);
@@ -138,6 +143,8 @@ mod harness {
                 "--keep" => args.keep = true,
                 "--skip" => args.skip = value()?.split(',').map(str::to_owned).collect(),
                 "--ablate" => args.ablate = true,
+                "--loopback-cli" => args.loopback_cli = true,
+                "--hover-open" => args.hover_open = true,
                 "--port-base" => args.port_base = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
             }
@@ -315,6 +322,10 @@ mod harness {
             "clipboard_capture": false,
             "link_preview_opt_in": false,
         });
+        if args.hover_open {
+            // The probe supplies the trigger. The private desktop has no live pointer.
+            json["shelf"]["hover_open_enabled"] = false.into();
+        }
         fs::write(&config, serde_json::to_vec_pretty(&json)?)?;
         Ok(config)
     }
@@ -367,9 +378,25 @@ mod harness {
         }
     }
 
-    fn launch(exe: &Path, config: &Path, desktop: &str, probe_dir: &Path) -> Result<Agent> {
+    fn launch(
+        args: &Args,
+        config: &Path,
+        desktop: &str,
+        probe_dir: &Path,
+        (lan_port, ui_port): (u16, u16),
+    ) -> Result<Agent> {
+        let exe = &args.exe;
         std::env::set_var("CLOUDWIND_PERF_PROBE", probe_dir);
-        let mut cmdline = wide(format!("\"{}\" --config \"{}\"", exe.display(), config.display()));
+        let mut cmdline = wide(format!(
+            "\"{}\" --config \"{}\"{}",
+            exe.display(),
+            config.display(),
+            if args.loopback_cli {
+                format!(" run --bind 127.0.0.1 --port {lan_port} --ui-port {ui_port}")
+            } else {
+                String::new()
+            }
+        ));
         let mut desktop_w = wide(format!("WinSta0\\{desktop}"));
         let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
@@ -568,6 +595,7 @@ mod harness {
         memdump: bool,
         skip_search: bool,
         skip_preview: bool,
+        hover_open: bool,
         ablate: bool,
     }
 
@@ -624,7 +652,7 @@ mod harness {
             self.time("idle_closed_frames", Some(t.frames.len() as f64));
 
             // First open (cold: creates the window, Slint tree and model).
-            a.send(OPEN, 0)?;
+            a.send(OPEN, usize::from(self.hover_open))?;
             a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
             let t = self.trace()?;
             let open = t.event("open").unwrap_or(0.0);
@@ -658,17 +686,31 @@ mod harness {
         fn search(&mut self) -> Result<()> {
             let a = self.agent;
             let quiet = Duration::from_secs(10);
-            a.send(FOCUS_SEARCH, 0)?;
-            std::thread::sleep(Duration::from_millis(100));
+            if !self.hover_open {
+                a.send(FOCUS_SEARCH, 0)?;
+                std::thread::sleep(Duration::from_millis(100));
+            }
             self.trace()?;
             for c in "notes".chars() {
                 a.send(CHAR, c as usize)?;
                 std::thread::sleep(Duration::from_millis(120));
             }
             a.wait(300, quiet, |_| true)?;
+            if self.hover_open {
+                for (index, unit) in "notes".encode_utf16().chain(Some(0)).enumerate() {
+                    anyhow::ensure!(
+                        a.send(QUERY_UNIT, index)? == unit as isize,
+                        "unexpected search query at UTF-16 offset {index}"
+                    );
+                }
+            }
             let t = self.trace()?;
             let keys: Vec<f64> = t.events.iter().filter(|e| e.1 == "char").map(|e| e.0).collect();
             let lat: Vec<f64> = keys.iter().filter_map(|&k| t.first_frame_after(k).map(|f| f - k)).collect();
+            let first_key = keys
+                .first()
+                .and_then(|&key| t.first_frame_after(key).map(|frame| frame - key));
+            self.time("first_search_key_to_frame", first_key);
             self.time("search_key_to_frame_p50", Some(pct(&lat, 50.0)));
             self.time("search_key_to_frame_max", Some(pct(&lat, 100.0)));
             self.frame_stats("search", &t);
@@ -718,7 +760,7 @@ mod harness {
             let mut hidden = Vec::new();
             let mut frame_times = Vec::new();
             for _ in 0..cycles {
-                a.send(OPEN, 0)?;
+                a.send(OPEN, usize::from(self.hover_open))?;
                 a.wait(150, quiet, |s| s & S_SHOWN != 0)?;
                 a.send(HIDE, 0)?;
                 a.wait(150, quiet, |s| s & S_MAPPED == 0)?;
@@ -771,7 +813,7 @@ mod harness {
                     std::thread::sleep(Duration::from_secs(1));
                     self.trace()?;
                     self.sample("ablate_window_dropped");
-                    a.send(OPEN, 0)?;
+                    a.send(OPEN, usize::from(self.hover_open))?;
                     a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
                     let t = self.trace()?;
                     let open = t.event("open").unwrap_or(0.0);
@@ -835,10 +877,11 @@ mod harness {
                 let profile = root.join(format!("p{n}-r{run}"));
                 copy_dir(&template, &profile)?;
                 let port = args.port_base + (set * args.runs + run) as u16 * 2 % 400;
-                let config = write_config(&args, &profile, (port, port + 1))?;
+                let ports = (port, port + 1);
+                let config = write_config(&args, &profile, ports)?;
                 let probe_dir = profile.join("probe");
                 fs::create_dir_all(&probe_dir)?;
-                let agent = launch(&args.exe, &config, &desktop_name, &probe_dir)?;
+                let agent = launch(&args, &config, &desktop_name, &probe_dir, ports)?;
                 eprintln!("items {n} run {run}: agent pid {}", agent.pid);
                 let mut r = Run {
                     agent: &agent,
@@ -849,6 +892,7 @@ mod harness {
                     memdump: args.memdump,
                     skip_search: args.skip.iter().any(|s| s == "search"),
                     skip_preview: args.skip.iter().any(|s| s == "preview"),
+                    hover_open: args.hover_open,
                     ablate: args.ablate,
                 };
                 let result = r.scenario(args.cycles);

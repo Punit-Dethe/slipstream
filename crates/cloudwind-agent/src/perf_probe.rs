@@ -68,7 +68,8 @@ const MARK: u32 = BASE + 14;
 const DROP_WINDOW: u32 = BASE + 15;
 /// Run the production `trim_memory` now.
 const TRIM: u32 = BASE + 16;
-const LAST: u32 = TRIM;
+const QUERY_UNIT: u32 = BASE + 17;
+const LAST: u32 = QUERY_UNIT;
 
 struct Probe {
     dir: PathBuf,
@@ -149,7 +150,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         PING => 1,
         OPEN => {
             event("open", wparam as i64);
-            with_host(|host| host.reveal(Reveal::Browse));
+            with_host(|host| {
+                let reason = if wparam == 0 {
+                    Reveal::Browse
+                } else {
+                    Reveal::Hover(cloudwind_platform::Point { x: 0, y: 0 })
+                };
+                host.reveal(reason);
+            });
             1
         }
         HIDE => {
@@ -180,6 +188,15 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             with_window(|window| window.controller.set_search(""));
             1
         }
+        QUERY_UNIT => with_window(|window| {
+            window
+                .ui()
+                .get_search_query()
+                .encode_utf16()
+                .nth(wparam)
+                .map_or(0, |unit| unit as isize)
+        })
+        .unwrap_or(-1),
         PREVIEW => {
             event("preview", wparam as i64);
             with_window(|window| window.controller.click_card(wparam));
