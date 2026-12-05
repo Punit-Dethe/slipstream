@@ -164,7 +164,7 @@ component MediaImage inherits Image {
 
 component PreviewMedia inherits Rectangle {
     in property <PreviewData> data;
-    callback sharpen-image();
+    callback sharpen-image(zoom: float);
     private property <int> zoom-revision: -1;
     private property <float> stored-zoom: 1;
     private property <length> stored-x;
@@ -230,14 +230,17 @@ component PreviewMedia inherits Rectangle {
                     || abs(self.mouse-y - root.offset-y - root.height * root.zoom / 2) > root.image-height * root.zoom / 2 {
                 return reject;
             }
-            let next = clamp(root.zoom * (1 + clamp(ev.delta-y / 300px, -0.2, 0.25)), 1, 4);
-            let factor = next / root.zoom;
+            let prev = root.zoom;
+            let next = clamp(prev * (1 + clamp(ev.delta-y / 300px, -0.2, 0.25)), 1, 4);
+            let factor = next / prev;
             root.stored-x = clamp(self.mouse-x + (root.offset-x - self.mouse-x) * factor, root.width * (1 - next), 0px);
             root.stored-y = clamp(self.mouse-y + (root.offset-y - self.mouse-y) * factor, root.height * (1 - next), 0px);
             root.stored-zoom = next;
             root.zoom-revision = root.data.revision;
             if next > 1 && factor > 1 {
-                root.sharpen-image();
+                root.sharpen-image(next);
+            } else if next <= 1 && prev > 1 {
+                root.sharpen-image(1.0);
             }
             accept
         }
@@ -253,7 +256,7 @@ export component PreviewPanel inherits Rectangle {
     callback reveal-clicked();
     callback open-clicked();
     callback close-clicked();
-    callback sharpen-image();
+    callback sharpen-image(zoom: float);
 
     background: Theme.panel-bg;
     border-radius: 18px;
@@ -331,7 +334,7 @@ export component PreviewPanel inherits Rectangle {
             // runs the empty plate is the placeholder (most decodes finish within the fade).
             if root.data.kind == "image" || root.data.kind == "video" : PreviewMedia {
                 data: root.data;
-                sharpen-image => { root.sharpen-image(); }
+                sharpen-image(zoom) => { root.sharpen-image(zoom); }
 
                 if root.data.kind == "video" && root.data.can-play : Rectangle {
                     width: 52px;

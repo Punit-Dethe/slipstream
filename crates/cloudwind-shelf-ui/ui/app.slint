@@ -540,7 +540,7 @@ export component ShelfWindow inherits Window {
     callback preview-reveal-file();
     callback preview-open();
     callback preview-close();
-    callback preview-sharpen();
+    callback preview-sharpen(zoom: float);
     callback key-preview-toggle();
     // The visible shelf including the preview, for the hover watcher's keep-open bounds.
     out property <length> hover-width: root.preview-reserve <= 0px ? panel.notch-width
@@ -2432,7 +2432,7 @@ export component ShelfWindow inherits Window {
                 reveal-clicked => { root.preview-reveal-file(); }
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
-                sharpen-image => { root.preview-sharpen(); }
+                sharpen-image(zoom) => { root.preview-sharpen(zoom); }
             }
         }
 

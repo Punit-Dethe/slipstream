@@ -181,6 +181,36 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<bool> {
     fts_enabled(conn).db()
 }
 
+/// Additive covering and ordered indexes for paged shelf queries and counts.
+/// Created idempotently without bumping `SCHEMA_VERSION` so older builds remain compatible.
+pub(crate) fn ensure_shelf_indexes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS items_lane_newest
+            ON items(lane, created_at DESC, COALESCE(refreshed_order, seq) DESC, grain_dictation_id);
+         CREATE INDEX IF NOT EXISTS items_lane_kind_newest
+            ON items(lane, kind, created_at DESC, COALESCE(refreshed_order, seq) DESC, grain_dictation_id);
+         CREATE INDEX IF NOT EXISTS items_cat_newest
+            ON items(category, created_at DESC, COALESCE(refreshed_order, seq) DESC)
+            WHERE category IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS items_fav_newest
+            ON items(created_at DESC, COALESCE(refreshed_order, seq) DESC)
+            WHERE favorite = 1;
+         CREATE INDEX IF NOT EXISTS items_counts_cover
+            ON items(lane, grain_dictation_id, favorite, category, kind, is_code);
+         CREATE INDEX IF NOT EXISTS items_search_prefix
+            ON items(
+                lane,
+                created_at DESC,
+                COALESCE(refreshed_order, seq) DESC,
+                kind,
+                is_code,
+                substr(search_body, 1, 128),
+                length(search_body)
+            );",
+    )
+    .db()
+}
+
 /// Migrate up to `target` (tests use this to build old-version databases).
 pub(crate) fn migrate_to(conn: &mut Connection, target: i32) -> Result<()> {
     let current = user_version(conn).db()?;

@@ -572,6 +572,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL").db()?;
         let fts = schema::migrate(&mut conn)?;
         sync::ensure_triggers(&mut conn).db()?;
+        schema::ensure_shelf_indexes(&conn)?;
         let store = Self {
             conn: Mutex::new(conn),
             subscribers: Mutex::new(Vec::new()),
@@ -1965,6 +1966,7 @@ fn try_open_file(
     conn.pragma_update(None, "synchronous", "NORMAL").db()?;
     let fts = schema::migrate(&mut conn)?;
     sync::ensure_triggers(&mut conn).db()?;
+    schema::ensure_shelf_indexes(&conn)?;
     Ok((conn, fts, wal_warning))
 }
 
@@ -2039,6 +2041,49 @@ impl ItemStore for SqliteStore {
 
     fn try_list_cards(&self, filter: &crate::LibraryFilter) -> Result<Vec<Item>> {
         self.library_cards(filter)
+    }
+
+    fn try_list_cards_page(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<crate::LibraryPage> {
+        self.library_cards_page(filter, limit, offset, exclude_ids)
+    }
+
+    fn try_list_cards_window(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<Item>> {
+        self.library_cards_window(filter, limit, offset, exclude_ids)
+    }
+
+    fn try_get_card(&self, id: &ItemId) -> Result<Option<Item>> {
+        self.get_card(id)
+    }
+
+    fn try_list_card_ids(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<ItemId>> {
+        self.library_card_ids(filter, limit, offset, exclude_ids)
+    }
+
+    fn try_card_index(
+        &self,
+        filter: &crate::LibraryFilter,
+        id: &ItemId,
+        exclude_ids: &[ItemId],
+    ) -> Result<Option<usize>> {
+        self.card_index(filter, id, exclude_ids)
     }
 
     fn try_present_types(&self, tab: &crate::LibraryTab) -> Result<Vec<crate::TypeFilter>> {
