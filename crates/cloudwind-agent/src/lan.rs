@@ -819,6 +819,7 @@ impl Lan {
                         }
                     }
                     if let Some(api) = self.runtime.as_ref().and_then(|rt| rt.shelf_api()) {
+                        api.runtime_wake.wake();
                         api.notify_devices();
                     }
                 }
@@ -887,8 +888,9 @@ impl Lan {
             if let Some(outbox) = &self.outbox {
                 outbox.record_seen(crate::outbox::now_secs());
             }
-            if name_changed {
-                if let Some(api) = self.runtime.as_ref().and_then(|rt| rt.shelf_api()) {
+            if let Some(api) = self.runtime.as_ref().and_then(|rt| rt.shelf_api()) {
+                api.runtime_wake.wake();
+                if name_changed {
                     api.notify_devices();
                 }
             }

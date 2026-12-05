@@ -22,12 +22,11 @@ use crate::{
     wake::Wake,
 };
 
-/// Poll phone availability. Store events, settings changes and shutdown wake the worker at once.
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60);
 const RETENTION_DEBOUNCE: Duration = Duration::from_millis(500);
 const RETENTION_MAX_DELAY: Duration = Duration::from_secs(5);
 
-const STATE_POLL: Duration = Duration::from_millis(500);
+const PHONE_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShowReason {
@@ -214,7 +213,7 @@ impl ShelfRuntime {
         ));
         let sync = crate::shelf_sync::ShelfSync::new(api.clone(), bridge.store().clone());
         let store = bridge.store().clone();
-        let wake = Wake::new();
+        let wake = api.runtime_wake.clone();
         let events = bridge.store().subscribe_with_wake({
             let hook = wake.hook();
             move || {
@@ -262,6 +261,9 @@ impl ShelfRuntime {
                         worker_ui.hide();
                     }
                     was_enabled = enabled;
+                    // Read this before the signature so a device registry installed during
+                    // startup cannot be missed by the first long wait.
+                    let has_registry = worker_rt.paired_devices().is_some();
                     let current_presence = worker_api.phone_presence_signature();
                     let phone_changed = current_presence != phone_presence;
                     phone_presence = current_presence;
@@ -326,7 +328,18 @@ impl ShelfRuntime {
                         burst_start = None;
                     }
                     if !worker_stop.load(Ordering::Relaxed) {
-                        worker_wake.wait(STATE_POLL);
+                        let mut next_check = idle_sweep.max(quiet_until);
+                        if let Some(start) = burst_start {
+                            next_check = next_check.min(quiet_until.min(start + RETENTION_MAX_DELAY));
+                        }
+                        let mut timeout = next_check.saturating_duration_since(Instant::now());
+                        // Successful LAN authentication and pairing wake an empty registry.
+                        // Keep the existing availability cadence for known phones and legacy
+                        // runtimes, where availability can change without a new request.
+                        if !has_registry || !phone_presence.is_empty() {
+                            timeout = timeout.min(PHONE_POLL);
+                        }
+                        worker_wake.wait(timeout);
                     }
                 }
             })
