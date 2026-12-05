@@ -2327,6 +2327,10 @@ impl ItemStore for SqliteStore {
         }
     }
 
+    fn subscribe_with_wake(&self, wake: crate::EventWake) -> Receiver<ShelfEvent> {
+        SqliteStore::subscribe_with_wake(self, move || wake())
+    }
+
     fn subscribe(&self) -> Receiver<ShelfEvent> {
         let (tx, rx) = channel();
         self.subscribers

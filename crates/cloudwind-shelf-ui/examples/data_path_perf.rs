@@ -386,7 +386,7 @@ mod bench {
         fn devices(&self) -> Vec<Device> {
             self.devices.clone()
         }
-        fn subscribe_devices(&self) -> mpsc::Receiver<()> {
+        fn subscribe_devices_with_wake(&self, _wake: cloudwind_shelf_core::EventWake) -> mpsc::Receiver<()> {
             let (_tx, rx) = mpsc::channel();
             rx
         }
@@ -802,10 +802,7 @@ mod bench {
             kib(ad_clk.bytes_churned) / 20.0,
         );
 
-        // 4. Store -> model updates while OPEN (simulate what live subscriber does)
-        // We also create a live-attached controller or invoke store_refresh / event drain.
-        // Note: `attach_deterministic` doesn't start the 120ms timer; we test BOTH the
-        // refresh path and a live-subscribed event path!
+        // 4. Time event application and rendering after each committed store mutation.
         {
             // Insert 1 new clipboard text item and refresh via store event handling
             let mut add_us = Vec::new();

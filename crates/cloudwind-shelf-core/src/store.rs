@@ -1,6 +1,6 @@
 //! The [`ItemStore`] contract, queries, counts and change events.
 
-use std::{collections::BTreeMap, path::Path, sync::mpsc::Receiver};
+use std::{collections::BTreeMap, path::Path, sync::{mpsc::Receiver, Arc}};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +10,9 @@ use crate::{
     model::{Category, CategoryId, Item, ItemId, Lane, NewItem, Payload},
     retention::RetentionPolicy,
 };
+
+/// Notification that an event channel has work to drain.
+pub type EventWake = Arc<dyn Fn() + Send + Sync>;
 
 /// What a tab / search shows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -184,6 +187,10 @@ pub trait ItemStore: Send + Sync {
     fn reorder_category(&self, id: &CategoryId, anchor: &CategoryId) -> Result<()>;
     fn sweep(&self, now: u64, policy: &RetentionPolicy) -> usize;
     fn subscribe(&self) -> Receiver<ShelfEvent>;
+
+    /// Subscribe and wake the consumer after publishing events. The callback must be
+    /// nonblocking and must not call back into the store.
+    fn subscribe_with_wake(&self, wake: EventWake) -> Receiver<ShelfEvent>;
 
     /// Current typed storage health of this store.
     fn health(&self) -> StorageHealth {

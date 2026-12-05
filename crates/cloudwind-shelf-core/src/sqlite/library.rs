@@ -732,6 +732,10 @@ mod tests {
             .insert(NewItem::from_text(Lane::Clipboard, code_tail, Origin::pc(None), 60))
             .unwrap();
 
+        let after_nul = store
+            .insert(NewItem::from_text(Lane::Clipboard, "leading\0xy", Origin::pc(None), 70))
+            .unwrap();
+
         let f2 = LibraryFilter {
             tab: LibraryTab::History,
             kind: None,
@@ -739,8 +743,8 @@ mod tests {
         };
         let page = store.try_list_cards_page(&f2, 20, 0, &[]).unwrap();
         let got: Vec<_> = page.items.iter().map(|i| i.id.clone()).collect();
-        assert_eq!(page.total, 4);
-        assert_eq!(got, vec![i_code.id.clone(), i_tail.id, i_boundary.id, i_short_hit.id]);
+        assert_eq!(page.total, 5);
+        assert_eq!(got, vec![after_nul.id, i_code.id.clone(), i_tail.id, i_boundary.id, i_short_hit.id]);
 
         // Combined with Code type filter.
         let f_code = LibraryFilter {

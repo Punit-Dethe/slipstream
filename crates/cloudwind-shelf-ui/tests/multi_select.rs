@@ -8,7 +8,7 @@ use std::{rc::Rc, sync::Arc};
 use cloudwind_platform::ShelfWindowHandle;
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi},
-    ItemId, ShelfApi,
+    ItemId, Lane, LibraryFilter, LibraryTab, NewItem, Origin, ShelfApi,
 };
 use cloudwind_shelf_ui::{
     slint::{ComponentHandle, LogicalSize, Model},
@@ -159,7 +159,30 @@ fn multi_select_copy_and_drag_to_send() {
     });
     assert_eq!(w.get_selected_count(), 0);
     click(&ctrl, 1, true, false);
+    let tabs_before_hide = w.get_tabs().row_count();
     ctrl.suspend();
     ctrl.resume();
     assert_eq!(w.get_selected_count(), 0);
+
+    assert_eq!(w.get_tabs().row_count(), tabs_before_hide, "pills rebind on reopen");
+
+    // Select and drag a range larger than the store page.
+    let store = api.store();
+    for i in 0..100 {
+        store.insert(NewItem::from_text(
+            Lane::Clipboard, format!("range item {i}"), Origin::pc(None), NOW + i + 1,
+        )).unwrap();
+    }
+    ctrl.refresh();
+    ctrl.select_indices(&[0]);
+    w.invoke_visible_range_changed(70, 6);
+    click(&ctrl, 70, false, true);
+    assert_eq!(w.get_selected_count(), 71);
+    let picked = card_id(&ctrl, 70);
+    let selected = store.try_list_cards(&LibraryFilter {
+        tab: LibraryTab::History, search: String::new(), kind: None,
+    }).unwrap().into_iter().take(71).map(|item| item.id).collect::<Vec<_>>();
+    ctrl.set_dragged_card_for_test(Some(&picked));
+    assert_eq!(ctrl.dragged_items(), selected);
+    ctrl.set_dragged_card_for_test(None);
 }

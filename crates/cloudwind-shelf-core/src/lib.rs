@@ -67,7 +67,7 @@ pub use retention::{
 pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
-pub use store::{Counts, ItemStore, Query, ShelfEvent};
+pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};
 
 /// Current time as Unix seconds (saturating to 0 if the clock is before 1970).
 pub fn now_secs() -> u64 {

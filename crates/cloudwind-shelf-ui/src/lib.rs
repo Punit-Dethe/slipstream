@@ -126,22 +126,63 @@ const CARD_WINDOW_MARGIN: usize = 16;
 
 static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
 
+type ShelfEventSink = (
+    Weak<RefCell<ControllerState>>,
+    slint::Weak<ShelfWindow>,
+    Arc<AtomicBool>,
+);
+
 thread_local! {
-    static ASYNC_THUMB_SINKS: RefCell<HashMap<u64, (Weak<RefCell<ControllerState>>, Arc<AtomicBool>)>> =
+    static SHELF_EVENT_SINKS: RefCell<HashMap<u64, ShelfEventSink>> =
         RefCell::new(HashMap::new());
 }
 
-fn drain_async_thumbs_for(controller_id: u64) {
-    let entry = ASYNC_THUMB_SINKS.with(|m| m.borrow().get(&controller_id).cloned());
-    let Some((weak_state, pending)) = entry else {
+fn schedule_shelf_events(controller_id: u64, pending: &Arc<AtomicBool>) {
+    if pending.swap(true, Ordering::AcqRel) {
         return;
-    };
+    }
+    let posted = Arc::clone(pending);
+    if slint::invoke_from_event_loop(move || drain_shelf_events(controller_id, posted)).is_err() {
+        pending.store(false, Ordering::Release);
+    }
+}
+
+fn drain_shelf_events(controller_id: u64, pending: Arc<AtomicBool>) {
+    // Publish an idle wake flag before draining. Events racing with the drain can post
+    // another callback, preserving notifications that arrive after the channel is empty.
     pending.store(false, Ordering::Release);
-    let Some(state_rc) = weak_state.upgrade() else {
-        ASYNC_THUMB_SINKS.with(|m| m.borrow_mut().remove(&controller_id));
+    let entry = SHELF_EVENT_SINKS.with(|sinks| sinks.borrow().get(&controller_id).cloned());
+    let Some((state, window, current)) = entry else {
         return;
     };
-    state_rc.borrow_mut().drain_async_thumbs();
+    if !Arc::ptr_eq(&pending, &current) {
+        return;
+    }
+    let (Some(state), Some(window)) = (state.upgrade(), window.upgrade()) else {
+        return;
+    };
+    let mut state = state.borrow_mut();
+    let Some(events) = &state.open_events else {
+        return;
+    };
+    const MAX_BATCH: usize = 512;
+    let store: Vec<_> = events.store.try_iter().take(MAX_BATCH).collect();
+    let devices = events.devices.try_iter().take(MAX_BATCH).count();
+    if !store.is_empty() {
+        state.apply_store_events(&window, &store);
+    }
+    if devices != 0 {
+        state.sync_devices(&window);
+    }
+    state.drain_async_thumbs();
+    if store.len() == MAX_BATCH || devices == MAX_BATCH {
+        schedule_shelf_events(controller_id, &pending);
+    }
+}
+
+struct OpenShelfEvents {
+    store: std::sync::mpsc::Receiver<cloudwind_shelf_core::ShelfEvent>,
+    devices: std::sync::mpsc::Receiver<()>,
 }
 
 type SendNoticeHook = Rc<dyn Fn(StatusNotice, &str)>;
@@ -335,7 +376,8 @@ struct ControllerState {
     on_send_cleared: Option<Rc<dyn Fn()>>,
     // Host hook run once when a transfer finishes successfully, with the target's name.
     on_send_notice: Option<SendNoticeHook>,
-    refresh_timer: Timer,
+    timestamp_timer: Timer,
+    open_events: Option<OpenShelfEvents>,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -387,50 +429,42 @@ impl ControllerState {
         self.window_items.get(rel)
     }
 
-    fn ensure_window_covers(&mut self, start: usize, end: usize) {
-        let end = end.min(self.total_items);
-        let start = start.min(end);
-        if start == end {
-            return;
-        }
-        if start >= self.window_offset && end <= self.window_end() {
-            return;
+    fn ensure_window_covers(&mut self, start: usize, end: usize) -> bool {
+        if start == end || (start >= self.window_offset && end <= self.window_end()) {
+            return true;
         }
         let Some(filter) = self.active_filter() else {
-            self.window_offset = 0;
-            self.window_items.clear();
-            return;
+            return false;
         };
-        let desired_offset = start.saturating_sub(CARD_WINDOW_MARGIN);
-        let desired_limit = CARD_WINDOW_SIZE.max(end.saturating_sub(desired_offset));
+        let offset = start.saturating_sub(CARD_WINDOW_MARGIN);
+        let limit = CARD_WINDOW_SIZE.max(end - offset);
         let exclude = self.pending_delete_ids();
-        if let Ok(items) = self
-            .api
-            .store()
-            .try_list_cards_window(&filter, desired_limit, desired_offset, &exclude)
-        {
-            self.window_offset = desired_offset;
-            self.window_items = items;
+        match self.api.store().try_list_cards_window(&filter, limit, offset, &exclude) {
+            Ok(items) if offset + items.len() >= end => {
+                self.window_offset = offset;
+                self.window_items = items;
+                true
+            }
+            _ => false,
         }
     }
 
-    fn item_at_loaded(&mut self, index: usize) -> Option<Item> {
+    fn item_at_loaded(&self, index: usize) -> Option<Item> {
         if index >= self.total_items {
             return None;
         }
-        self.ensure_window_covers(index, index + 1);
-        self.item_at(index).cloned()
-    }
-
-    fn item_for_preview(&mut self, index: usize) -> Option<Item> {
-        let item = self.item_at_loaded(index)?;
-        // Card projections cap plain text at 1 KiB; fetch full text on demand for preview.
-        if item.kind == Kind::Text {
-            if let Some(full) = self.api.store().get(&item.id) {
-                return Some(full);
-            }
+        if let Some(item) = self.item_at(index) {
+            return Some(item.clone());
         }
-        Some(item)
+        // Focus or preview can request an offscreen item before the viewport moves.
+        // Keep the page that backs the current Slint rows available to thumbnail updates.
+        let filter = self.active_filter()?;
+        self.api
+            .store()
+            .try_list_cards_window(&filter, 1, index, &self.pending_delete_ids())
+            .ok()?
+            .into_iter()
+            .next()
     }
 
     fn index_of_id(&self, id: &ItemId) -> Option<usize> {
@@ -1092,7 +1126,9 @@ impl ControllerState {
         let now = self.now();
         let bg_rgb = self.card_bg_rgb();
         for ev in events {
-            let ShelfEvent::Changed(id) = ev else { continue };
+            let ShelfEvent::Changed(id) = ev else {
+                continue;
+            };
             let old = self.window_items.iter().position(|item| &item.id == id);
             match (old, store.try_card_index(&filter, id, &exclude)) {
                 (None, Ok(None)) => {}
@@ -1104,10 +1140,20 @@ impl ControllerState {
                     };
                     self.window_items[rel] = item;
                     if let Some(slot) = self.visible_ids.iter().position(|visible| visible == id) {
-                        let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
+                        let order = self
+                            .visible_model
+                            .row_data(slot)
+                            .map_or(0, |row| row.select_order);
                         let card = Self::build_card_data(
-                            &self.api, &self.selection, &mut self.thumbs, self.total_items,
-                            &self.window_items[rel], index, now, bg_rgb, order,
+                            &self.api,
+                            &self.selection,
+                            &mut self.thumbs,
+                            self.total_items,
+                            &self.window_items[rel],
+                            index,
+                            now,
+                            bg_rgb,
+                            order,
                         );
                         self.visible_model.set_row_data(slot, card);
                     }
@@ -1144,7 +1190,9 @@ impl ControllerState {
             return true;
         }
         for index in start..end {
-            let Some(item) = self.item_at(index) else { return true };
+            let Some(item) = self.item_at(index) else {
+                return true;
+            };
             let row_idx = index - start;
             let Some(card) = model.row_data(row_idx) else {
                 return true;
@@ -1203,17 +1251,34 @@ impl ControllerState {
         let now = self.now();
         let bg_rgb = self.card_bg_rgb();
         for result in self.thumbs.drain_async() {
-            let matches: Vec<_> = self.visible_ids.iter().enumerate().filter_map(|(slot, id)| {
-                self.window_items.iter().enumerate().find(|(_, item)| &item.id == id
-                    && result.key.matches(item)).map(|(rel, _)| (slot, rel))
-            }).collect();
-            let Some(&(_, first)) = matches.first() else { continue };
+            let matches: Vec<_> = self
+                .visible_ids
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, id)| {
+                    self.window_items
+                        .iter()
+                        .enumerate()
+                        .find(|(_, item)| &item.id == id && result.key.matches(item))
+                        .map(|(rel, _)| (slot, rel))
+                })
+                .collect();
+            let Some(&(_, first)) = matches.first() else {
+                continue;
+            };
             self.thumbs.install_decoded(result, &self.window_items[first]);
             for (slot, rel) in matches {
                 let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
                 let card = Self::build_card_data(
-                    &self.api, &self.selection, &mut self.thumbs, self.total_items,
-                    &self.window_items[rel], self.window_offset + rel, now, bg_rgb, order,
+                    &self.api,
+                    &self.selection,
+                    &mut self.thumbs,
+                    self.total_items,
+                    &self.window_items[rel],
+                    self.window_offset + rel,
+                    now,
+                    bg_rgb,
+                    order,
                 );
                 self.visible_model.set_row_data(slot, card);
             }
@@ -1230,7 +1295,9 @@ impl ControllerState {
         let (start, end) =
             virtualized_window(self.total_items, self.first_visible, self.visible_count);
 
-        self.ensure_window_covers(start, end);
+        if !self.ensure_window_covers(start, end) {
+            return;
+        }
         let rel_start = start.saturating_sub(self.window_offset).min(self.window_items.len());
         let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
         let actual_end = self.window_offset + rel_end;
@@ -1832,7 +1899,7 @@ pub struct ShelfController {
 
 impl Drop for ShelfController {
     fn drop(&mut self) {
-        ASYNC_THUMB_SINKS.with(|m| m.borrow_mut().remove(&self.id));
+        SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
     }
 }
 
@@ -1905,7 +1972,8 @@ impl ShelfController {
             send_clear_timer: Timer::default(),
             on_send_cleared: None,
             on_send_notice: None,
-            refresh_timer: Timer::default(),
+            timestamp_timer: Timer::default(),
+            open_events: None,
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -1976,60 +2044,36 @@ impl ShelfController {
         controller
     }
 
-    /// Refresh and subscribe while the window is open. Batch changes from the store and
-    /// device registry on the UI thread before rebuilding models.
+    /// Refresh and subscribe while the window is open. Store and device updates wake
+    /// the UI thread, where one callback applies the available events.
     pub fn resume(&self) {
         let mut state = self.state.borrow_mut();
         state.suspended = false;
-        if self.subscribe_live {
-            let pending_wake = Arc::new(AtomicBool::new(false));
+        if self.subscribe_live && state.open_events.is_none() {
+            let pending = Arc::new(AtomicBool::new(false));
             let controller_id = self.id;
-            ASYNC_THUMB_SINKS.with(|m| {
-                m.borrow_mut().insert(
+            SHELF_EVENT_SINKS.with(|sinks| {
+                sinks.borrow_mut().insert(
                     controller_id,
-                    (
-                        Rc::downgrade(&self.state),
-                        Arc::clone(&pending_wake),
-                    ),
+                    (Rc::downgrade(&self.state), self.window.as_weak(), Arc::clone(&pending)),
                 );
             });
-            let wake_flag = Arc::clone(&pending_wake);
-            state.thumbs.enable_async(Arc::new(move || {
-                if !wake_flag.swap(true, Ordering::AcqRel) {
-                    let _ = slint::invoke_from_event_loop(move || {
-                        drain_async_thumbs_for(controller_id);
-                    });
-                }
-            }));
-        }
-        if self.subscribe_live && !state.refresh_timer.running() {
-            let store_events = state.api.store().subscribe();
-            let device_events = state.api.subscribe_devices();
+            let wake: cloudwind_shelf_core::EventWake =
+                Arc::new(move || schedule_shelf_events(controller_id, &pending));
+            state.thumbs.enable_async(Arc::clone(&wake));
+            state.open_events = Some(OpenShelfEvents {
+                store: state.api.store().subscribe_with_wake(Arc::clone(&wake)),
+                devices: state.api.subscribe_devices_with_wake(wake),
+            });
             let window = self.window.as_weak();
             let weak = Rc::downgrade(&self.state);
-            let mut last_minute = state.now() / 60;
-            state
-                .refresh_timer
-                .start(TimerMode::Repeated, Duration::from_millis(120), move || {
-                    let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else {
-                        return;
-                    };
-                    let store_batch: Vec<cloudwind_shelf_core::ShelfEvent> =
-                        store_events.try_iter().take(512).collect();
-                    let changed_devices = device_events.try_iter().take(512).count() > 0;
-                    let mut state = state.borrow_mut();
-                    let minute = state.now() / 60;
-                    if !store_batch.is_empty() {
-                        state.apply_store_events(&window, &store_batch);
-                    }
-                    if changed_devices {
-                        state.sync_devices(&window);
-                    }
-                    if minute != last_minute && state.visible_timestamps_changed(&window) {
-                        state.sync_visible_cards(&window);
-                    }
-                    last_minute = minute;
-                });
+            state.timestamp_timer.start(TimerMode::Repeated, Duration::from_secs(60), move || {
+                let (Some(window), Some(state)) = (window.upgrade(), weak.upgrade()) else { return };
+                let mut state = state.borrow_mut();
+                if state.visible_timestamps_changed(&window) {
+                    state.sync_visible_cards(&window);
+                }
+            });
         }
         state.reload_all(&self.window);
     }
@@ -2066,7 +2110,8 @@ impl ShelfController {
         // Free the preview's raster, text and canvas with the rest.
         state.preview.finish_shelf_hide();
         state.suspended = true;
-        state.refresh_timer = Timer::default();
+        state.timestamp_timer.stop();
+        state.open_events = None;
         state.total_items = 0;
         state.window_offset = 0;
         state.window_items = Vec::new();
@@ -2077,7 +2122,7 @@ impl ShelfController {
         state.cached_counts = None;
         state.ordered_selected_cache = None;
         state.thumbs = ThumbnailCache::new();
-        ASYNC_THUMB_SINKS.with(|m| m.borrow_mut().remove(&self.id));
+        SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
         self.window.set_visible_cards(ModelRc::default());
         state.tabs_model.set_vec(Vec::new());
         state.tabs_bound = false;
@@ -2669,7 +2714,7 @@ impl ShelfController {
                             s.sync_visible_cards(&w);
                             // A plain click shows, switches or hides the preview.
                             if !ctrl && !shift {
-                                let item = s.item_for_preview(idx);
+                                let item = s.item_at_loaded(idx);
                                 let preview = Rc::clone(&s.preview);
                                 drop(s);
                                 if let Some(item) = item {
@@ -2968,7 +3013,7 @@ impl ShelfController {
                         }
                         let preview = Rc::clone(&s.preview);
                         let item = if preview.is_open() {
-                            idx.and_then(|i| s.item_for_preview(i))
+                            idx.and_then(|i| s.item_at_loaded(i))
                         } else {
                             None
                         };
@@ -2999,7 +3044,7 @@ impl ShelfController {
                         }
                         let preview = Rc::clone(&s.preview);
                         let item = if preview.is_open() {
-                            idx.and_then(|i| s.item_for_preview(i))
+                            idx.and_then(|i| s.item_at_loaded(i))
                         } else {
                             None
                         };
@@ -3029,9 +3074,9 @@ impl ShelfController {
             let st = Rc::clone(state);
             window.on_key_preview_toggle(move || {
                 let (item, preview) = {
-                    let mut s = st.borrow_mut();
+                    let s = st.borrow();
                     let idx = s.selection.focused_index;
-                    (s.item_for_preview(idx), Rc::clone(&s.preview))
+                    (s.item_at_loaded(idx), Rc::clone(&s.preview))
                 };
                 preview.toggle(item.as_ref());
             });
@@ -3529,7 +3574,7 @@ impl ShelfController {
     /// Force the hover action bar open on a card by index (for deterministic screenshots).
     pub fn set_force_hover_index(&self, index: Option<usize>) {
         let id = index
-            .and_then(|i| self.state.borrow_mut().item_at_loaded(i).map(|it| it.id.0))
+            .and_then(|i| self.state.borrow().item_at_loaded(i).map(|it| it.id.0))
             .unwrap_or_default();
         self.window.set_force_hover_card_id(id.into());
     }
