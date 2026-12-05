@@ -11,8 +11,9 @@ export component Notch inherits Rectangle {
     in property <length> body-along;
     // Body depth away from the edge.
     in property <length> body-depth;
-    // The content's layout length along the edge: its destination size while the body springs.
+    // The content's layout size: its destination size while the body springs or scales.
     in property <length> layout-along: body-along;
+    in property <length> layout-depth: body-depth;
     in property <float> reveal: 1;
     in property <float> surface-opacity: 1;
 
@@ -115,8 +116,8 @@ export component Notch inherits Rectangle {
         // nudged a few px toward the edge until revealed. The parent clips them to the outline.
         Rectangle {
             private property <length> slide: (root.content-progress - 1) * 4px;
-            width: root.vertical ? root.body-depth : root.layout-along;
-            height: root.vertical ? root.layout-along : root.body-depth;
+            width: root.vertical ? root.layout-depth : root.layout-along;
+            height: root.vertical ? root.layout-along : root.layout-depth;
             x: root.edge == NotchEdge.left ? self.slide : root.edge == NotchEdge.right ? parent.width - self.width - self.slide : (parent.width - self.width) / 2;
             y: root.edge == NotchEdge.top ? self.slide : root.edge == NotchEdge.bottom ? parent.height - self.height - self.slide : (parent.height - self.height) / 2;
             @children

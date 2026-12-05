@@ -12,7 +12,7 @@ use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, ComponentHandle, LogicalSize, Timer, TimerMode},
     windows::select_notch_backend,
-    StatusNotch, StatusNotice,
+    StatusNotch, StatusNotchMotion, StatusNotice,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
@@ -62,11 +62,27 @@ fn status_notch_drops_without_focus_reports_clicks_and_frees_its_window() {
         notch.on_clicked(move || clicks.set(clicks.get() + 1));
     }
 
+    let closed_calls = Rc::new(Cell::new(0));
+    let motion = {
+        let closed_calls = closed_calls.clone();
+        StatusNotchMotion::new(&notch, move || closed_calls.set(closed_calls.get() + 1))
+    };
+
     let foreground = unsafe { GetForegroundWindow() };
+    motion.open(false);
+    assert_eq!(
+        notch.get_progress(),
+        0.0,
+        "starts invisible at progress 0 so frame 0 never pops in"
+    );
     notch.show().expect("show notch");
-    notch.set_shown(true);
-    run_for(700);
+    run_for(450);
     assert_ne!(unsafe { IsWindowVisible(hwnd) }, 0);
+    assert!(
+        (notch.get_progress() - 1.0).abs() < 0.001,
+        "compositor-clocked open must settle at 1.0 within 450 ms, got {}",
+        notch.get_progress()
+    );
     assert_eq!(
         unsafe { GetForegroundWindow() },
         foreground,
@@ -87,13 +103,20 @@ fn status_notch_drops_without_focus_reports_clicks_and_frees_its_window() {
     assert_eq!(clicks.get(), 1, "a click on the body opens the shelf");
     assert_eq!(unsafe { GetForegroundWindow() }, foreground, "clicking does not activate it");
 
-    // Retarget to a "Sent to" notch and retract it.
+    // Retarget to a "Sent to" notch and retract it smoothly via StatusNotchMotion.
     configure_status_notch(&notch, StatusNotice::Sent, "Pixel 8", ShelfEdge::Top, false);
     assert_eq!(notch.get_lead().as_str(), "Sent to");
-    notch.set_shown(false);
-    run_for(400);
+    motion.close();
+    run_for(350);
+    assert_eq!(notch.get_progress(), 0.0, "close must settle cleanly at 0.0");
+    assert_eq!(
+        closed_calls.get(),
+        1,
+        "on_closed callback fires once the close animation finishes"
+    );
 
     notch.hide().expect("hide notch");
+    drop(motion);
     drop(notch);
     assert_eq!(unsafe { IsWindow(hwnd) }, 0, "dropping the notch destroys its window");
 }

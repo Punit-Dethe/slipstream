@@ -580,6 +580,28 @@ export component SlashIcon inherits Rectangle {
     }
 }
 
+// Colour droplet glyph for the collection pill menu's "Colour" row.
+export component PaletteIcon inherits Rectangle {
+    in property <color> icon-color: #ffffff;
+    width: 13px;
+    height: 13px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.55px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 12 3.2 C 12 3.2 6.2 10.2 6.2 14.4 A 5.8 5.8 0 1 0 17.8 14.4 C 17.8 10.2 12 3.2 12 3.2 Z";
+    }
+}
+
 // File-family glyphs, one Path whose outline follows `family` (see Theme.file-color):
 // pdf, doc, sheet, slides, text, audio, video, archive, image, code, app; anything else draws
 // the plain page. Drawn as outlines so a large, faint copy reads as a watermark.

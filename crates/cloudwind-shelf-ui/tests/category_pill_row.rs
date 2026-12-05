@@ -314,12 +314,28 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         assert_eq!(w.get_pill_menu_cat_name().as_str(), "Colors");
         assert!(!w.get_pill_menu_private());
         assert_eq!(w.get_pill_menu_color().as_str(), "");
+        assert_eq!(w.get_pill_menu_color_name().as_str(), "None");
+        assert!(!w.get_pill_menu_color_expanded(), "F4: menu opens compact with swatches collapsed");
+        assert_eq!(w.get_pill_menu_drawer_height(), 0.0);
         assert_eq!(w.get_pill_menu_page().as_str(), "main");
 
-        // Setting a muted colour persists to shelf-core and updates pill data.
+        // F4: Expanding the Colour row reveals the inline swatch drawer; setting a colour
+        // updates the row's label/swatch and collapsing hides the drawer again.
+        w.set_pill_menu_color_expanded(true);
+        layout(w);
+        assert!(
+            w.get_pill_menu_drawer_height() >= 70.0,
+            "expanding Colour row must open the inline swatch drawer"
+        );
+        w.set_pill_menu_color_expanded(false);
+        layout(w);
+        assert_eq!(w.get_pill_menu_drawer_height(), 0.0);
+
+        // Setting a muted colour persists to shelf-core and updates pill data + Colour row name.
         let muted_navy = CATEGORY_COLORS_MUTED[0].hex;
         w.invoke_category_set_color(CAT_COLORS.into(), muted_navy.into());
         layout(w);
+        assert_eq!(w.get_pill_menu_color_name().as_str(), CATEGORY_COLORS_MUTED[0].name);
         assert_eq!(
             store
                 .categories()
@@ -338,10 +354,16 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         assert!(tab.has_color);
         assert_eq!(tab.color_hex.as_str(), muted_navy);
 
+        // F4: Grain's default slate colour (#24323C, outside the 12-swatch palette) displays as "Slate".
+        w.invoke_category_set_color(CAT_COLORS.into(), "#24323C".into());
+        layout(w);
+        assert_eq!(w.get_pill_menu_color_name().as_str(), "Slate");
+
         // Switching to a bright Material You tonal shade updates store and pill data.
         let tonal_green = CATEGORY_COLORS_TONAL[2].hex;
         w.invoke_category_set_color(CAT_COLORS.into(), tonal_green.into());
         layout(w);
+        assert_eq!(w.get_pill_menu_color_name().as_str(), CATEGORY_COLORS_TONAL[2].name);
         assert_eq!(
             store
                 .categories()
@@ -363,6 +385,7 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         // Choosing "None" clears the colour back to default.
         w.invoke_category_set_color(CAT_COLORS.into(), "".into());
         layout(w);
+        assert_eq!(w.get_pill_menu_color_name().as_str(), "None");
         assert_eq!(
             store
                 .categories()

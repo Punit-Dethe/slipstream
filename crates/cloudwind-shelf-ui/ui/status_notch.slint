@@ -24,6 +24,10 @@ export component StatusNotch inherits Window {
     // Drives the drop-down (true) and the retract (false).
     in property <bool> shown: false;
     in property <bool> reduced-motion: false;
+    // Driven by StatusNotchMotion on the DWM compositor clock when `motion-driven` is true.
+    in property <bool> motion-driven: false;
+    in property <float> driven-progress: 0;
+    in property <float> driven-tick: 0;
     out property <bool> hovered: hit.has-hover;
     callback clicked();
 
@@ -43,26 +47,45 @@ export component StatusNotch inherits Window {
     private property <length> natural: 12px + 20px + 8px + row.preferred-width + 16px;
     private property <length> content: clamp(ceil(root.natural / 1px) * 1px, 140px, root.max-content);
 
-    private property <float> reveal: root.shown ? 1 : 0;
-    animate reveal {
-        duration: root.reduced-motion ? 0ms : root.shown ? 420ms : 240ms;
-        easing: cubic-bezier(0.34, 1.32, 0.64, 1);
-    }
-    // The tick draws itself once the body has opened.
-    private property <float> tick: root.shown ? 1 : 0;
-    animate tick {
-        delay: root.reduced-motion || !root.shown ? 0ms : 220ms;
-        duration: root.reduced-motion ? 0ms : root.shown ? 360ms : 120ms;
+    // Fallback Slint animations for standalone/headless usage without StatusNotchMotion.
+    private property <float> fallback-progress: root.shown ? 1 : 0;
+    animate fallback-progress {
+        duration: root.reduced-motion ? 0ms : root.shown ? 250ms : 200ms;
         easing: ease-out;
     }
+    private property <float> fallback-tick: root.shown ? 1 : 0;
+    animate fallback-tick {
+        delay: root.reduced-motion || !root.shown ? 0ms : 120ms;
+        duration: root.reduced-motion ? 0ms : root.shown ? 220ms : 100ms;
+        easing: ease-out;
+    }
+
+    // Eased drop + fade + slight scale inside the fixed-size layered window (F5).
+    // Keeping `body` flush with the screen edge keeps the concave outer flares tangent to the
+    // edge on every single frame while depth, width, opacity and content slide ease smoothly.
+    out property <float> progress: clamp(root.motion-driven ? root.driven-progress : root.fallback-progress, 0, 1);
+    private property <float> tick: clamp(root.motion-driven ? root.driven-tick : root.fallback-tick, 0, 1);
+    private property <float> fade-u: clamp(root.progress / 0.60, 0, 1);
+    private property <float> notch-opacity: root.fade-u * root.fade-u * (3 - 2 * root.fade-u);
+    private property <float> along-scale: 0.84 + 0.16 * root.progress;
+    private property <float> depth-scale: 0.48 + 0.52 * root.progress;
+    private property <length> target-along: root.vertical ? root.bar : root.content;
+    private property <length> target-depth: root.vertical ? root.content : root.bar;
+    private property <length> content-slide: (1 - root.progress) * 6px;
+    private property <float> content-u: clamp((root.progress - 0.15) / 0.70, 0, 1);
+    private property <float> content-alpha: root.content-u * root.content-u * (3 - 2 * root.content-u);
 
     body := Notch {
         width: 100%;
         height: 100%;
         edge: root.edge;
-        body-along: root.vertical ? root.bar : root.content;
-        body-depth: root.vertical ? root.content : root.bar;
-        reveal: max(0, root.reveal);
+        body-along: root.target-along * root.along-scale;
+        body-depth: root.target-depth * root.depth-scale;
+        layout-along: root.target-along;
+        layout-depth: root.target-depth;
+        reveal: 1;
+        surface-opacity: root.notch-opacity;
+        visible: root.notch-opacity > 0.001;
 
         hit := TouchArea {
             mouse-cursor: pointer;
@@ -72,6 +95,9 @@ export component StatusNotch inherits Window {
         // Tick + text always run left to right, whichever edge the notch hangs from: the body is
         // `content` wide on every edge (a left or right notch lays it across, as a tab).
         Rectangle {
+            x: root.edge == NotchEdge.left ? -root.content-slide : root.edge == NotchEdge.right ? root.content-slide : 0px;
+            y: root.edge == NotchEdge.top ? -root.content-slide : root.edge == NotchEdge.bottom ? root.content-slide : 0px;
+            opacity: root.content-alpha;
 
             badge := Rectangle {
                 x: 12px;

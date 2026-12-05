@@ -1,13 +1,23 @@
 #[cfg(windows)]
 use {
-    crate::{windows::NotchSurface, ShelfWindow},
-    slint::{ComponentHandle, Weak},
+    crate::windows::{register_frame_driver, request_frame_for_handle, NotchSurface},
+    cloudwind_platform::ShelfWindowHandle,
+};
+use {
+    crate::{ShelfWindow, StatusNotch},
+    slint::{ComponentHandle, Timer, TimerMode, Weak},
     std::{
         cell::{Cell, RefCell},
         rc::Rc,
-        time::Instant,
+        time::{Duration, Instant},
     },
 };
+
+#[cfg(windows)]
+pub(crate) trait FrameDriver {
+    fn is_running(&self) -> bool;
+    fn advance_frame(&self, now: Instant);
+}
 
 #[cfg(windows)]
 pub struct NotchMotion {
@@ -124,6 +134,523 @@ impl NotchMotion {
             self.stop();
             (self.on_closed)();
         }
+    }
+}
+
+#[cfg(windows)]
+impl FrameDriver for NotchMotion {
+    fn is_running(&self) -> bool {
+        NotchMotion::is_running(self)
+    }
+
+    fn advance_frame(&self, now: Instant) {
+        NotchMotion::advance_frame(self, now);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F1: Quick Send drag-out box fade-in / fade-out (140 ms cubic ease-out)
+// ---------------------------------------------------------------------------
+
+const CARD_SEND_DURATION: f32 = 0.14;
+
+/// Smooth ease-out fade/slide state for the in-shelf Quick Send box (`CardSendZone`).
+#[derive(Default)]
+struct CardSendState {
+    target: f32,
+    value: f32,
+    t: f32,
+    running: bool,
+}
+
+impl CardSendState {
+    fn set_target(&mut self, show: bool, reduced_motion: bool) -> bool {
+        let target = if show { 1.0 } else { 0.0 };
+        self.target = target;
+        if reduced_motion {
+            self.value = target;
+            self.t = 1.0;
+            self.running = false;
+            return false;
+        }
+        if (self.value - target).abs() < 0.001 {
+            self.value = target;
+            self.t = 1.0;
+            self.running = false;
+            return false;
+        }
+        // Resume seamlessly from current visual progress without jumping.
+        let linear_done = if show {
+            1.0 - (1.0 - self.value.clamp(0.0, 1.0)).cbrt()
+        } else {
+            1.0 - self.value.clamp(0.0, 1.0).cbrt()
+        };
+        self.t = linear_done.clamp(0.0, 1.0);
+        self.running = true;
+        true
+    }
+
+    fn snap(&mut self, value: f32) {
+        self.target = value;
+        self.value = value;
+        self.t = 1.0;
+        self.running = false;
+    }
+
+    /// Advance by `dt` seconds. Returns `true` when settled.
+    fn advance(&mut self, dt: f32) -> bool {
+        if !self.running {
+            return true;
+        }
+        self.t = (self.t + dt.max(0.0) / CARD_SEND_DURATION).min(1.0);
+        let inv = 1.0 - self.t;
+        let eased = 1.0 - inv * inv * inv;
+        self.value = if self.target >= 0.5 {
+            eased
+        } else {
+            1.0 - eased
+        };
+        if self.t >= 1.0 - 1e-4 {
+            self.t = 1.0;
+            self.value = self.target;
+            self.running = false;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Drives `ShelfWindow::card-send-reveal` on the DWM compositor clock (including during an OLE
+/// `DoDragDrop` modal loop on Windows), with a timer fallback for non-Win32 windows.
+pub(crate) struct CardSendMotion {
+    ui: Weak<ShelfWindow>,
+    state: RefCell<CardSendState>,
+    last_frame: Cell<Option<Instant>>,
+    compositor_backed: Cell<bool>,
+    fallback_timer: Timer,
+}
+
+impl CardSendMotion {
+    pub(crate) fn new(ui: &ShelfWindow) -> Rc<Self> {
+        let motion = Rc::new(Self {
+            ui: ui.as_weak(),
+            state: RefCell::new(CardSendState::default()),
+            last_frame: Cell::new(None),
+            compositor_backed: Cell::new(false),
+            fallback_timer: Timer::default(),
+        });
+        #[cfg(windows)]
+        if let Ok(handle) = ShelfWindowHandle::from_window(&ui.window().window_handle()) {
+            let weak: std::rc::Weak<dyn FrameDriver> =
+                Rc::downgrade(&motion) as std::rc::Weak<dyn FrameDriver>;
+            if register_frame_driver(&handle, weak) {
+                motion.compositor_backed.set(true);
+            }
+        }
+        motion
+    }
+
+    pub(crate) fn show(self: &Rc<Self>, reduced_motion: bool) {
+        self.set_target(true, reduced_motion);
+    }
+
+    pub(crate) fn hide(self: &Rc<Self>, reduced_motion: bool) {
+        self.set_target(false, reduced_motion);
+    }
+
+    pub(crate) fn snap_hidden(&self) {
+        self.fallback_timer.stop();
+        self.last_frame.set(None);
+        self.state.borrow_mut().snap(0.0);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_card_send_reveal(0.0);
+        }
+    }
+
+    fn set_target(self: &Rc<Self>, show: bool, reduced_motion: bool) {
+        let running = {
+            let mut st = self.state.borrow_mut();
+            let running = st.set_target(show, reduced_motion);
+            if let Some(ui) = self.ui.upgrade() {
+                ui.set_card_send_reveal(st.value);
+            }
+            running
+        };
+        if !running {
+            self.fallback_timer.stop();
+            self.last_frame.set(None);
+            return;
+        }
+        if self.last_frame.get().is_none() {
+            self.last_frame.set(Some(Instant::now()));
+        }
+        if self.compositor_backed.get() {
+            #[cfg(windows)]
+            if let Some(ui) = self.ui.upgrade() {
+                if let Ok(handle) = ShelfWindowHandle::from_window(&ui.window().window_handle()) {
+                    request_frame_for_handle(&handle);
+                }
+            }
+        } else {
+            let weak = Rc::downgrade(self);
+            self.fallback_timer
+                .start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                    if let Some(motion) = weak.upgrade() {
+                        motion.advance_frame(Instant::now());
+                    }
+                });
+        }
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.state.borrow().running
+    }
+
+    pub(crate) fn advance_frame(&self, now: Instant) {
+        let Some(last) = self.last_frame.get() else {
+            return;
+        };
+        let dt = now.saturating_duration_since(last).as_secs_f32();
+        let (value, settled) = {
+            let mut st = self.state.borrow_mut();
+            let settled = st.advance(dt);
+            (st.value, settled)
+        };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_card_send_reveal(value);
+        }
+        if settled {
+            self.last_frame.set(None);
+            self.fallback_timer.stop();
+        } else {
+            self.last_frame.set(Some(now.max(last)));
+        }
+    }
+
+    /// Deterministically advance by `dt` (for tests and mid-fade screenshots).
+    pub(crate) fn step(&self, dt: Duration) -> bool {
+        self.fallback_timer.stop();
+        self.last_frame.set(None);
+        let (value, settled) = {
+            let mut st = self.state.borrow_mut();
+            let settled = st.advance(dt.as_secs_f32());
+            (st.value, settled)
+        };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_card_send_reveal(value);
+        }
+        !settled
+    }
+}
+
+#[cfg(windows)]
+impl FrameDriver for CardSendMotion {
+    fn is_running(&self) -> bool {
+        CardSendMotion::is_running(self)
+    }
+
+    fn advance_frame(&self, now: Instant) {
+        CardSendMotion::advance_frame(self, now);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// F5: StatusNotch compositor-clocked smooth open / close (250 ms / 200 ms)
+// ---------------------------------------------------------------------------
+
+/// Duration of the status notch open slide + fade + scale.
+pub const STATUS_NOTCH_OPEN_SECS: f32 = 0.25;
+/// Duration of the status notch close slide + fade + scale.
+pub const STATUS_NOTCH_CLOSE_SECS: f32 = 0.20;
+const STATUS_NOTCH_TICK_DELAY_SECS: f32 = 0.12;
+const STATUS_NOTCH_TICK_SECS: f32 = 0.22;
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let inv = 1.0 - t.clamp(0.0, 1.0);
+    1.0 - inv * inv * inv
+}
+
+fn inv_ease_out_cubic(v: f32) -> f32 {
+    1.0 - (1.0 - v.clamp(0.0, 1.0)).cbrt()
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 {
+        4.0 * t * t * t
+    } else {
+        1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+    }
+}
+
+fn inv_ease_in_out_cubic(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    if v < 0.5 {
+        (v / 4.0).cbrt()
+    } else {
+        1.0 - ((1.0 - v) * 2.0).cbrt() / 2.0
+    }
+}
+
+#[derive(Default)]
+struct StatusNotchState {
+    open: bool,
+    reduced: bool,
+    progress: f32,
+    t: f32,
+    body_running: bool,
+    tick_elapsed: f32,
+    tick: f32,
+    tick_running: bool,
+}
+
+impl StatusNotchState {
+    fn begin_open(&mut self, reduced: bool) {
+        self.open = true;
+        self.reduced = reduced;
+        if reduced {
+            self.progress = 1.0;
+            self.t = 1.0;
+            self.body_running = false;
+            self.tick = 1.0;
+            self.tick_elapsed = STATUS_NOTCH_TICK_DELAY_SECS + STATUS_NOTCH_TICK_SECS;
+            self.tick_running = false;
+            return;
+        }
+        if self.progress >= 0.999 {
+            self.progress = 1.0;
+            self.t = 1.0;
+            self.body_running = false;
+        } else {
+            // Invert open curve so mid-close retargeting resumes without a jump.
+            self.t = inv_ease_out_cubic(self.progress);
+            self.body_running = true;
+        }
+        // Replay the tick cleanly when opening or retargeting to a fresh notice.
+        self.tick = 0.0;
+        self.tick_elapsed = if self.progress >= 0.999 {
+            STATUS_NOTCH_TICK_DELAY_SECS
+        } else {
+            0.0
+        };
+        self.tick_running = true;
+    }
+
+    fn begin_close(&mut self) -> bool {
+        self.open = false;
+        self.tick_running = false;
+        if self.reduced || self.progress <= 0.001 {
+            self.progress = 0.0;
+            self.t = 1.0;
+            self.body_running = false;
+            return true;
+        }
+        // `progress = 1 - ease_in_out_cubic(t)` -> invert `1 - progress`.
+        self.t = inv_ease_in_out_cubic(1.0 - self.progress);
+        self.body_running = true;
+        false
+    }
+
+    fn is_running(&self) -> bool {
+        self.body_running || self.tick_running
+    }
+
+    /// Advance by `dt` seconds. Returns `(settled, closed)`.
+    fn advance(&mut self, dt: f32) -> (bool, bool) {
+        let dt = dt.max(0.0);
+        if self.body_running {
+            let dur = if self.open {
+                STATUS_NOTCH_OPEN_SECS
+            } else {
+                STATUS_NOTCH_CLOSE_SECS
+            };
+            self.t = (self.t + dt / dur).min(1.0);
+            self.progress = if self.open {
+                ease_out_cubic(self.t)
+            } else {
+                1.0 - ease_in_out_cubic(self.t)
+            };
+            if self.t >= 1.0 - 1e-4 {
+                self.t = 1.0;
+                self.progress = if self.open { 1.0 } else { 0.0 };
+                self.body_running = false;
+            }
+        }
+        if self.tick_running {
+            self.tick_elapsed += dt;
+            let raw = ((self.tick_elapsed - STATUS_NOTCH_TICK_DELAY_SECS) / STATUS_NOTCH_TICK_SECS)
+                .clamp(0.0, 1.0);
+            self.tick = ease_out_cubic(raw);
+            if raw >= 1.0 {
+                self.tick = 1.0;
+                self.tick_running = false;
+            }
+        }
+        let settled = !self.is_running();
+        let closed = settled && !self.open;
+        (settled, closed)
+    }
+
+    fn apply(&self, ui: &StatusNotch) {
+        ui.set_driven_progress(self.progress);
+        ui.set_driven_tick(self.tick);
+    }
+}
+
+/// Compositor-clocked open/close motion for [`StatusNotch`], matching [`NotchMotion`]'s
+/// DWM-vsynced architecture inside a fixed-size layered window.
+pub struct StatusNotchMotion {
+    ui: Weak<StatusNotch>,
+    state: RefCell<StatusNotchState>,
+    last_frame: Cell<Option<Instant>>,
+    compositor_backed: Cell<bool>,
+    fallback_timer: Timer,
+    on_closed: Box<dyn Fn()>,
+}
+
+impl StatusNotchMotion {
+    pub fn new(ui: &StatusNotch, on_closed: impl Fn() + 'static) -> Rc<Self> {
+        ui.set_motion_driven(true);
+        ui.set_driven_progress(0.0);
+        ui.set_driven_tick(0.0);
+        let motion = Rc::new(Self {
+            ui: ui.as_weak(),
+            state: RefCell::new(StatusNotchState::default()),
+            last_frame: Cell::new(None),
+            compositor_backed: Cell::new(false),
+            fallback_timer: Timer::default(),
+            on_closed: Box::new(on_closed),
+        });
+        #[cfg(windows)]
+        if let Ok(handle) = ShelfWindowHandle::from_window(&ui.window().window_handle()) {
+            let weak: std::rc::Weak<dyn FrameDriver> =
+                Rc::downgrade(&motion) as std::rc::Weak<dyn FrameDriver>;
+            if register_frame_driver(&handle, weak) {
+                motion.compositor_backed.set(true);
+            }
+        }
+        motion
+    }
+
+    pub fn open(self: &Rc<Self>, reduced_motion: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let running = {
+            let mut st = self.state.borrow_mut();
+            st.begin_open(reduced_motion);
+            st.apply(&ui);
+            st.is_running()
+        };
+        ui.set_shown(true);
+        if running {
+            self.start();
+        } else {
+            self.fallback_timer.stop();
+            self.last_frame.set(None);
+        }
+    }
+
+    pub fn close(self: &Rc<Self>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let immediate = {
+            let mut st = self.state.borrow_mut();
+            let immediate = st.begin_close();
+            st.apply(&ui);
+            immediate
+        };
+        ui.set_shown(false);
+        if immediate {
+            self.stop();
+            (self.on_closed)();
+        } else {
+            self.start();
+        }
+    }
+
+    pub fn stop(&self) {
+        self.fallback_timer.stop();
+        self.last_frame.set(None);
+        *self.state.borrow_mut() = StatusNotchState::default();
+    }
+
+    fn start(self: &Rc<Self>) {
+        if self.last_frame.get().is_none() {
+            self.last_frame.set(Some(Instant::now()));
+        }
+        if self.compositor_backed.get() {
+            #[cfg(windows)]
+            if let Some(ui) = self.ui.upgrade() {
+                if let Ok(handle) = ShelfWindowHandle::from_window(&ui.window().window_handle()) {
+                    request_frame_for_handle(&handle);
+                }
+            }
+        } else {
+            let weak = Rc::downgrade(self);
+            self.fallback_timer
+                .start(TimerMode::Repeated, Duration::from_millis(16), move || {
+                    if let Some(motion) = weak.upgrade() {
+                        motion.advance_frame(Instant::now());
+                    }
+                });
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state.borrow().is_running()
+    }
+
+    pub(crate) fn advance_frame(&self, now: Instant) {
+        let (Some(ui), Some(last)) = (self.ui.upgrade(), self.last_frame.get()) else {
+            return;
+        };
+        let dt = now.saturating_duration_since(last).as_secs_f32();
+        let (settled, closed) = {
+            let mut st = self.state.borrow_mut();
+            let res = st.advance(dt);
+            st.apply(&ui);
+            res
+        };
+        if settled {
+            self.last_frame.set(None);
+            self.fallback_timer.stop();
+        } else {
+            self.last_frame.set(Some(now.max(last)));
+        }
+        if closed {
+            self.stop();
+            (self.on_closed)();
+        }
+    }
+
+    /// Deterministically advance by `dt` (for tests and mid-animation screenshots).
+    pub fn step(&self, dt: Duration) -> bool {
+        self.fallback_timer.stop();
+        self.last_frame.set(None);
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        let (settled, closed) = {
+            let mut st = self.state.borrow_mut();
+            let res = st.advance(dt.as_secs_f32());
+            st.apply(&ui);
+            res
+        };
+        if closed {
+            self.stop();
+            (self.on_closed)();
+        }
+        !settled
+    }
+}
+
+#[cfg(windows)]
+impl FrameDriver for StatusNotchMotion {
+    fn is_running(&self) -> bool {
+        StatusNotchMotion::is_running(self)
+    }
+
+    fn advance_frame(&self, now: Instant) {
+        StatusNotchMotion::advance_frame(self, now);
     }
 }
 
@@ -280,5 +807,88 @@ mod tests {
         assert_eq!(motion.width.value, 512.0);
         assert!(motion.advance(0.06));
         assert_eq!(motion.fade, 0.0);
+    }
+
+    #[test]
+    fn card_send_fades_in_and_out_smoothly_and_reverses_without_jump() {
+        let mut st = CardSendState::default();
+        assert!(st.set_target(true, false));
+        assert_eq!(st.value, 0.0);
+
+        // Monotonic cubic ease-out over 140 ms.
+        let mut prev = 0.0f32;
+        for _ in 0..8 {
+            st.advance(1.0 / 60.0);
+            assert!(st.value > prev && st.value <= 1.0);
+            prev = st.value;
+        }
+        assert!(st.advance(0.05));
+        assert_eq!(st.value, 1.0);
+        assert!(!st.running);
+
+        // Reverse mid-close without jumping.
+        assert!(st.set_target(false, false));
+        assert!(!st.advance(0.07));
+        let mid = st.value;
+        assert!(mid > 0.05 && mid < 0.95);
+        assert!(st.set_target(true, false));
+        assert!((st.value - mid).abs() < 0.001, "reversing must not jump");
+        assert!(st.advance(0.20));
+        assert_eq!(st.value, 1.0);
+
+        // Reduced motion snaps immediately.
+        assert!(!st.set_target(false, true));
+        assert_eq!(st.value, 0.0);
+    }
+
+    #[test]
+    fn status_notch_opens_smoothly_in_250ms_closes_monotonically_in_200ms_and_retargets() {
+        let mut st = StatusNotchState::default();
+        st.begin_open(false);
+        assert_eq!(st.progress, 0.0);
+        assert_eq!(st.tick, 0.0);
+        assert!(st.is_running());
+
+        // Advance 250 ms in 60 Hz steps: body reaches 1.0 monotonically with no overshoot.
+        let mut prev = 0.0f32;
+        for _ in 0..15 {
+            st.advance(1.0 / 60.0);
+            assert!(st.progress >= prev && st.progress <= 1.0);
+            prev = st.progress;
+        }
+        assert_eq!(st.progress, 1.0);
+        assert!(!st.body_running);
+        assert!(st.tick > 0.0 && st.tick < 1.0, "tick still drawing after body opens");
+
+        // Finish tick draw.
+        let (settled, closed) = st.advance(0.20);
+        assert!(settled && !closed);
+        assert_eq!(st.tick, 1.0);
+
+        // Close monotonically over 200 ms (no overshoot stall).
+        assert!(!st.begin_close());
+        let mut prev = 1.0f32;
+        let mut closed = false;
+        for _ in 0..12 {
+            let (_, c) = st.advance(1.0 / 60.0);
+            assert!(st.progress <= prev && st.progress >= 0.0);
+            prev = st.progress;
+            closed = c;
+        }
+        assert!(closed && st.progress == 0.0);
+
+        // Retarget mid-close resumes smoothly from the exact current progress.
+        st.begin_open(true);
+        assert_eq!(st.progress, 1.0);
+        st.reduced = false;
+        assert!(!st.begin_close());
+        st.advance(0.10);
+        let mid = st.progress;
+        assert!((mid - 0.5).abs() < 0.02);
+        st.begin_open(false);
+        assert!((st.progress - mid).abs() < 0.001);
+        let before = st.progress;
+        st.advance(0.016);
+        assert!(st.progress > before, "retargeting mid-close must immediately move back toward 1");
     }
 }

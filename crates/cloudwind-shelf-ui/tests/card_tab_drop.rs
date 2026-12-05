@@ -125,6 +125,39 @@ fn card_drops_onto_category_and_favorite_pills() {
     ctrl.set_dragged_card_for_test(None);
     assert!(!ctrl.card_drag_leave());
 
+    // F1: With animations enabled, the Quick Send box begins fading in immediately on drag start
+    // (away from the edge), accepts drops immediately, and fades out smoothly when the drag ends.
+    ctrl.set_reduced_motion(false);
+    assert_eq!(w.get_card_send_reveal(), 0.0);
+    ctrl.set_dragged_card_for_test(Some(&item.id));
+    assert!(w.get_card_dragging());
+    assert!(
+        ctrl.step_card_send(Duration::from_millis(50)),
+        "still fading in at 50 ms"
+    );
+    let mid_in = w.get_card_send_reveal();
+    assert!(
+        mid_in > 0.2 && mid_in < 0.95,
+        "expected smooth mid fade-in reveal, got {mid_in}"
+    );
+    assert!(!ctrl.step_card_send(Duration::from_millis(120)));
+    assert_eq!(w.get_card_send_reveal(), 1.0);
+    // Ending the drag fades the box out smoothly.
+    ctrl.set_dragged_card_for_test(None);
+    assert!(!w.get_card_dragging());
+    assert!(
+        ctrl.step_card_send(Duration::from_millis(50)),
+        "still fading out at 50 ms"
+    );
+    let mid_out = w.get_card_send_reveal();
+    assert!(
+        mid_out > 0.02 && mid_out < 0.8,
+        "expected smooth mid fade-out reveal, got {mid_out}"
+    );
+    assert!(!ctrl.step_card_send(Duration::from_millis(120)));
+    assert_eq!(w.get_card_send_reveal(), 0.0);
+    ctrl.set_reduced_motion(true);
+
     // Dropping on the category moves the item there and pulses the pill; repeating is a no-op.
     ctrl.drop_card_on_tab(&item.id, &first_cat);
     let moved = store.get(&item.id).expect("item");

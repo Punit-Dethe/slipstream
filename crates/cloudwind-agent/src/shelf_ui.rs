@@ -20,7 +20,8 @@ use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
-    NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotice, UiShelfMode,
+    NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion,
+    StatusNotice, UiShelfMode,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -48,8 +49,6 @@ const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
 /// How long the status notch stays down before it retracts (longer while the pointer is on it).
 const NOTCH_HOLD: Duration = Duration::from_millis(2600);
 const NOTCH_HOVER_RECHECK: Duration = Duration::from_millis(600);
-/// The retract animation (status_notch.slint), after which the notch window is destroyed.
-const NOTCH_RETRACT: Duration = Duration::from_millis(280);
 const DROP_GRACE: Duration = Duration::from_millis(180);
 const DRAG_EXIT_GRACE: Duration = Duration::from_millis(450);
 
@@ -203,6 +202,7 @@ enum Reveal {
 /// no-activate window (it never takes focus); destroyed, raster and all, once it retracts.
 struct StatusNotchWindow {
     ui: StatusNotch,
+    motion: Rc<StatusNotchMotion>,
     /// The arrived item a click should show in the shelf.
     item: RefCell<Option<ItemId>>,
     failed: Cell<bool>,
@@ -361,9 +361,10 @@ impl Host {
         let reduced = !client_area_animations();
         let existing = self.notch.borrow().clone();
         let notch = match existing {
-            // Already down (or retracting): retarget its text and hold it again.
+            // Already down (or retracting): retarget its text and smoothly reopen.
             Some(notch) => {
                 configure_status_notch(&notch.ui, notice, device, edge, reduced);
+                notch.motion.open(reduced);
                 notch
             }
             None => match StatusNotchWindow::create(notice, device, edge, reduced) {
@@ -380,7 +381,6 @@ impl Host {
         };
         notch.item.replace(item);
         notch.failed.set(notice == StatusNotice::Failed);
-        notch.ui.set_shown(true);
         self.hold_notch(NOTCH_HOLD);
     }
 
@@ -400,23 +400,7 @@ impl Host {
                     host.hold_notch(NOTCH_HOVER_RECHECK);
                     return;
                 }
-                notch.ui.set_shown(false);
-                Timer::single_shot(NOTCH_RETRACT, move || {
-                    with_host(|host| {
-                        if host.notch_generation.get() != generation {
-                            return;
-                        }
-                        host.dismiss_notch();
-                        let shelf_mapped = host
-                            .window
-                            .borrow()
-                            .as_ref()
-                            .is_some_and(|window| window.mapped.get());
-                        if !shelf_mapped {
-                            trim_memory_when_idle();
-                        }
-                    });
-                });
+                notch.motion.close();
             });
         });
     }
@@ -426,6 +410,7 @@ impl Host {
         self.notch_generation.set(self.notch_generation.get() + 1);
         let notch = self.notch.borrow_mut().take();
         if let Some(notch) = notch {
+            notch.motion.stop();
             let _ = notch.ui.hide();
         }
     }
@@ -473,12 +458,36 @@ impl StatusNotchWindow {
             &metrics,
             platform_edge(edge),
         )?;
+        let motion = StatusNotchMotion::new(&ui, || {
+            queue(|host| {
+                let closing = host
+                    .notch
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|notch| !notch.ui.get_shown());
+                if !closing {
+                    return;
+                }
+                host.dismiss_notch();
+                let shelf_mapped = host
+                    .window
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|window| window.mapped.get());
+                if !shelf_mapped {
+                    trim_memory_when_idle();
+                }
+            });
+        });
         // Queued: the click handler must not destroy the window it is running in.
         ui.on_clicked(|| queue(Host::notch_clicked));
+        // Begin the compositor-clocked reveal before showing so frame 0 starts cleanly invisible.
+        motion.open(reduced);
         // Shown without activation (WS_EX_NOACTIVATE, SWP_NOACTIVATE): focus stays put.
         ui.show()?;
         Ok(Rc::new(Self {
             ui,
+            motion,
             item: RefCell::new(None),
             failed: Cell::new(false),
         }))

@@ -430,6 +430,8 @@ export component DragDropRow inherits Rectangle {
 export component CardSendZone inherits Rectangle {
     in property <bool> vertical: false;
     in property <bool> at-start: false;
+    // 0 (hidden) .. 1 (fully visible), driven by CardSendMotion (140 ms ease-out).
+    in property <float> reveal: 1;
     in property <[DeviceChipData]> devices;
     in property <bool> has-sendable-device: false;
     in property <string> selected-device-alias: "";
@@ -441,16 +443,26 @@ export component CardSendZone inherits Rectangle {
     callback select-device(device-id: string);
     callback dismiss-send-status();
 
-    // Window-coordinate hit test for the box itself (logical px).
-    public function target-at(x: length, y: length) -> bool {
-        return x >= box.absolute-position.x && x < box.absolute-position.x + box.width
-            && y >= box.absolute-position.y && y < box.absolute-position.y + box.height;
-    }
-
+    private property <float> progress: clamp(root.reveal, 0, 1);
     private property <length> quick: root.vertical ? 116px : root.height;
     private property <length> gap: root.vertical ? 10px : 14px;
     private property <length> fade: 44px;
     private property <length> solid: root.quick + root.gap;
+    private property <length> slide: (1 - root.progress) * 10px;
+    private property <length> box-w: root.vertical ? root.width : root.quick;
+    private property <length> box-h: root.quick;
+    private property <length> rest-x: root.vertical ? 0px : root.at-start ? 0px : root.width - root.box-w;
+    private property <length> rest-y: !root.vertical ? 0px : root.at-start ? 0px : root.height - root.box-h;
+
+    opacity: root.progress;
+
+    // Window-coordinate hit test against the box's resting footprint (logical px), so drops
+    // register immediately even during the 140 ms fade-in.
+    public function target-at(x: length, y: length) -> bool {
+        let bx = root.absolute-position.x + root.rest-x;
+        let by = root.absolute-position.y + root.rest-y;
+        return x >= bx && x < bx + root.box-w && y >= by && y < by + root.box-h;
+    }
 
     // Solid black behind the box, out to the row's edge.
     Rectangle {
@@ -477,10 +489,10 @@ export component CardSendZone inherits Rectangle {
     }
 
     box := QuickSendBox {
-        x: root.vertical ? 0px : root.at-start ? 0px : root.width - self.width;
-        y: !root.vertical ? 0px : root.at-start ? 0px : root.height - self.height;
-        width: root.vertical ? root.width : root.quick;
-        height: root.quick;
+        x: root.vertical ? 0px : root.at-start ? -root.slide : root.width - self.width + root.slide;
+        y: !root.vertical ? 0px : root.at-start ? -root.slide : root.height - self.height + root.slide;
+        width: root.box-w;
+        height: root.box-h;
         tooltip-above: root.vertical;
         devices: root.devices;
         has-sendable-device: root.has-sendable-device;

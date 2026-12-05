@@ -32,11 +32,13 @@ pub mod windows;
 
 #[cfg(windows)]
 pub use notch_motion::NotchMotion;
+pub use notch_motion::{StatusNotchMotion, STATUS_NOTCH_CLOSE_SECS, STATUS_NOTCH_OPEN_SECS};
 
 use adapter::{
     build_category_options, build_device_chips, build_filter_chips, build_send_status,
-    build_tab_chips, category_swatch_rows, empty_send_status, empty_state_copy, item_to_card_data,
-    virtualized_window, ActiveTab, SelectionState, SEND_SUCCESS_LINGER,
+    build_tab_chips, category_color_swatch_info, category_swatch_rows, empty_send_status,
+    empty_state_copy, item_to_card_data, virtualized_window, ActiveTab, SelectionState,
+    SEND_SUCCESS_LINGER,
 };
 use format::{drag_payload_for_items, make_category_id};
 use placeholder::ThumbnailCache;
@@ -306,6 +308,8 @@ struct ControllerState {
     drag_item: Option<Item>,
     // Everything the drag carries: the multi-selection (on-screen order) or just `drag_item`.
     drag_ids: Vec<ItemId>,
+    // Smooth 140 ms fade-in/out driver for the in-shelf Quick Send box (F1).
+    card_send_motion: Rc<notch_motion::CardSendMotion>,
     pulse_timer: Timer,
     theme: ThemeMode,
     // The preview panel (src/preview_view.rs). It never borrows this state.
@@ -805,7 +809,7 @@ impl ControllerState {
         } else {
             window.get_card_width()
         };
-        let index = {
+        let (index, reduced, card_send_motion) = {
             let mut s = state_rc.borrow_mut();
             let index = s.items.iter().position(|it| &it.id == id);
             s.dragging = true;
@@ -814,7 +818,7 @@ impl ControllerState {
             s.pill_timer.stop();
             let target = s.filter_mode;
             s.pill_swap.snap_to(target);
-            index
+            (index, s.reduced_motion, Rc::clone(&s.card_send_motion))
         };
         if let Some(i) = index {
             let start = pad + i as f32 * stride - scroll;
@@ -822,6 +826,7 @@ impl ControllerState {
         }
         window.set_card_drop_tab("".into());
         window.set_card_dragging(true);
+        card_send_motion.show(reduced);
     }
 
     fn start_send(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, item_ids: Vec<ItemId>) {
@@ -1112,6 +1117,9 @@ impl ShelfController {
         let (muted_swatches, tonal_swatches) = category_swatch_rows();
         window.set_color_swatches_muted(ModelRc::new(VecModel::from(muted_swatches)));
         window.set_color_swatches_tonal(ModelRc::new(VecModel::from(tonal_swatches)));
+        window.on_category_color_info(|hex| category_color_swatch_info(hex.as_str()));
+
+        let card_send_motion = notch_motion::CardSendMotion::new(&window);
 
         let state = Rc::new(RefCell::new(ControllerState {
             api: Arc::clone(&api),
@@ -1144,6 +1152,7 @@ impl ShelfController {
             dragging: false,
             drag_item: None,
             drag_ids: Vec::new(),
+            card_send_motion,
             pulse_timer: Timer::default(),
             theme: ThemeMode::Dark,
             // Tests and screenshots load previews inline; the agent decodes on a worker.
@@ -1272,6 +1281,7 @@ impl ShelfController {
         state.pill_swap.apply(&self.window, 1 + state.categories.len(), 0);
         self.window.set_filter_pills(ModelRc::default());
         self.window.set_card_dragging(false);
+        state.card_send_motion.snap_hidden();
         // Free the preview's raster, text and canvas with the rest.
         state.preview.finish_shelf_hide();
         state.suspended = true;
@@ -1397,16 +1407,25 @@ impl ShelfController {
                 ControllerState::begin_card_drag(&self.state, &self.window, id, ids)
             }
             _ => {
-                {
+                let (reduced, card_send_motion) = {
                     let mut state = self.state.borrow_mut();
                     state.dragging = false;
                     state.drag_item = None;
                     state.drag_ids.clear();
-                }
+                    (state.reduced_motion, Rc::clone(&state.card_send_motion))
+                };
                 self.window.set_card_drop_tab("".into());
                 self.window.set_card_dragging(false);
+                card_send_motion.hide(reduced);
             }
         }
+    }
+
+    /// Deterministically advance the drag-to-send box fade-in/out by `dt` (for tests and
+    /// mid-animation screenshots). Returns whether the transition is still running.
+    pub fn step_card_send(&self, dt: Duration) -> bool {
+        let motion = Rc::clone(&self.state.borrow().card_send_motion);
+        motion.step(dt)
     }
 
     /// Everything the current card drag carries (the multi-selection, or the one card), in
@@ -2019,8 +2038,6 @@ impl ShelfController {
                     }
                     ControllerState::begin_card_drag(&st, &w, &item_id, ids);
                     let preview = Rc::clone(&st.borrow().preview);
-                    #[cfg(windows)]
-                    let preview_was_visible = preview.reserve() > 0.0;
                     preview.close_now();
                     let weak = w.as_weak();
                     let state = Rc::clone(&st);
@@ -2031,10 +2048,12 @@ impl ShelfController {
                             match ShelfWindowHandle::from_window(&win_handle) {
                                 Ok(handle) => {
                                     #[cfg(windows)]
-                                    if preview_was_visible {
-                                        windows::present_before_drag(&handle);
-                                    }
-                                    if let Err(err) = start_drag(&handle, payload, None) {
+                                    let drag_res = windows::with_modal_frames(&handle, || {
+                                        start_drag(&handle, payload, None)
+                                    });
+                                    #[cfg(not(windows))]
+                                    let drag_res = start_drag(&handle, payload, None);
+                                    if let Err(err) = drag_res {
                                         state.borrow().show_error(&w, format!("Drag error: {err}"));
                                     }
                                 }
@@ -2052,10 +2071,14 @@ impl ShelfController {
                             w.set_card_drop_tab("".into());
                             w.set_card_dragging(false);
                         }
-                        let mut s = state.borrow_mut();
-                        s.dragging = false;
-                        s.drag_item = None;
-                        s.drag_ids.clear();
+                        let (reduced, card_send_motion) = {
+                            let mut s = state.borrow_mut();
+                            s.dragging = false;
+                            s.drag_item = None;
+                            s.drag_ids.clear();
+                            (s.reduced_motion, Rc::clone(&s.card_send_motion))
+                        };
+                        card_send_motion.hide(reduced);
                     });
                 }
             });

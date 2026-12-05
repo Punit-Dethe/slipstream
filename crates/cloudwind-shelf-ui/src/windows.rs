@@ -96,7 +96,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{NotchMotion, ShelfWindow};
+use crate::{notch_motion::FrameDriver, NotchMotion, ShelfWindow};
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -117,6 +117,11 @@ static REGISTER_CLASSES: Once = Once::new();
 
 thread_local! {
     static WINDOWS: RefCell<Vec<Weak<Win32WindowAdapter>>> = const { RefCell::new(Vec::new()) };
+    /// Non-null while `Win32Platform::run_event_loop` is running on this thread, allowing
+    /// Win32 modal loops (such as OLE `DoDragDrop`) to keep pumping compositor-clocked frames.
+    static ACTIVE_PLATFORM: Cell<*const Win32Platform> = const { Cell::new(ptr::null()) };
+    static MODAL_FRAMES_DEPTH: Cell<u32> = const { Cell::new(0) };
+    static IN_MODAL_FRAME: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Install the native Win32 layered-window Slint platform.
@@ -204,7 +209,7 @@ impl NotchSurface {
 
     pub(crate) fn set_motion(&self, motion: Weak<NotchMotion>) {
         if let Some(adapter) = self.adapter.upgrade() {
-            adapter.motion.replace(motion);
+            adapter.add_driver(motion);
         }
     }
 
@@ -390,6 +395,10 @@ impl Win32Platform {
     }
 
     fn update_frames(&self) {
+        self.update_frames_inner(false);
+    }
+
+    fn update_frames_inner(&self, modal: bool) {
         let frame = self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).take();
         if frame.is_none() && self.frame_pending.get() {
             return;
@@ -400,12 +409,25 @@ impl Win32Platform {
             list.retain(|w| w.strong_count() > 0);
             list.iter().filter_map(Weak::upgrade).collect()
         });
+        let needs = |win: &Win32WindowAdapter| {
+            if modal {
+                win.needs_modal_frame()
+            } else {
+                win.needs_frame()
+            }
+        };
         if let Some(now) = frame {
             for win in &windows {
-                if win.needs_frame() {
-                    let motion = win.motion.borrow().upgrade();
-                    if let Some(motion) = motion {
-                        motion.advance_frame(now);
+                if needs(win) {
+                    let active: Vec<Rc<dyn FrameDriver>> = {
+                        let mut drivers = win.drivers.borrow_mut();
+                        drivers.retain(|d| d.strong_count() > 0);
+                        drivers.iter().filter_map(Weak::upgrade).collect()
+                    };
+                    for driver in active {
+                        if driver.is_running() {
+                            driver.advance_frame(now);
+                        }
                     }
                     if win.is_visible() {
                         if let Err(err) = win.present() {
@@ -417,7 +439,7 @@ impl Win32Platform {
                 }
             }
         }
-        if windows.iter().any(|win| win.needs_frame()) {
+        if windows.iter().any(|win| needs(win)) {
             if let Some(clock) = &self.clock {
                 self.frame_pending.set(clock.try_send(()).is_ok());
             }
@@ -449,6 +471,13 @@ impl Platform for Win32Platform {
     }
 
     fn run_event_loop(&self) -> Result<(), PlatformError> {
+        struct PlatformGuard(*const Win32Platform);
+        impl Drop for PlatformGuard {
+            fn drop(&mut self) {
+                ACTIVE_PLATFORM.set(self.0);
+            }
+        }
+        let _platform_guard = PlatformGuard(ACTIVE_PLATFORM.replace(self as *const Self));
         self.shared.quit.store(false, Ordering::Release);
         loop {
             self.drain_callbacks();
@@ -567,7 +596,7 @@ struct Win32WindowAdapter {
     size: Cell<PhysicalSize>,
     scale: Cell<f32>,
     redraw_needed: Cell<bool>,
-    motion: RefCell<Weak<NotchMotion>>,
+    drivers: RefCell<Vec<Weak<dyn FrameDriver>>>,
     ui: RefCell<slint::Weak<ShelfWindow>>,
     /// Last cursor Slint requested through `WindowAdapterInternal::set_mouse_cursor`.
     cursor: Cell<PCWSTR>,
@@ -623,7 +652,7 @@ impl Win32WindowAdapter {
             size: Cell::new(PhysicalSize::new(width, height)),
             scale: Cell::new(scale),
             redraw_needed: Cell::new(true),
-            motion: RefCell::new(Weak::new()),
+            drivers: RefCell::new(Vec::new()),
             ui: RefCell::new(slint::Weak::default()),
             cursor: Cell::new(IDC_ARROW),
             ime_caret: Cell::new(None),
@@ -665,11 +694,28 @@ impl Win32WindowAdapter {
         }
     }
 
+    fn add_driver(&self, driver: Weak<dyn FrameDriver>) {
+        let mut drivers = self.drivers.borrow_mut();
+        drivers.retain(|d| d.strong_count() > 0);
+        drivers.push(driver);
+    }
+
+    fn has_running_driver(&self) -> bool {
+        self.drivers
+            .borrow()
+            .iter()
+            .any(|d| d.upgrade().is_some_and(|d| d.is_running()))
+    }
+
     fn needs_frame(&self) -> bool {
         self.is_visible()
             && (self.redraw_needed.get()
                 || self.window.has_active_animations()
-                || self.motion.borrow().upgrade().is_some_and(|motion| motion.is_running()))
+                || self.has_running_driver())
+    }
+
+    fn needs_modal_frame(&self) -> bool {
+        self.is_visible() && (self.redraw_needed.get() || self.has_running_driver())
     }
 
     fn sync_client_geometry(&self) -> PhysicalSize {
@@ -1279,7 +1325,27 @@ impl WindowAdapterInternal for Win32WindowAdapter {
     }
 }
 
-/// Present the collapsed preview before entering the OLE modal loop.
+/// Attach a compositor-clocked [`FrameDriver`] to the Win32 layered window for `handle`.
+/// Returns `true` when backed by `Win32WindowAdapter` (headless test windows return `false`).
+pub(crate) fn register_frame_driver(
+    handle: &ShelfWindowHandle,
+    driver: Weak<dyn FrameDriver>,
+) -> bool {
+    let Some(adapter) = handle.hwnd().and_then(|hwnd| find_window(hwnd as HWND)) else {
+        return false;
+    };
+    adapter.add_driver(driver);
+    true
+}
+
+/// Request a compositor frame for the Win32 layered window owning `handle`.
+pub(crate) fn request_frame_for_handle(handle: &ShelfWindowHandle) {
+    if let Some(adapter) = handle.hwnd().and_then(|hwnd| find_window(hwnd as HWND)) {
+        adapter.request_redraw();
+    }
+}
+
+/// Present any pending window updates before entering an OLE modal loop.
 pub(crate) fn present_before_drag(handle: &ShelfWindowHandle) {
     if let Some(window) = handle.hwnd().and_then(|hwnd| find_window(hwnd as HWND)) {
         if window.is_visible() {
@@ -1290,6 +1356,54 @@ pub(crate) fn present_before_drag(handle: &ShelfWindowHandle) {
             }
         }
     }
+}
+
+/// Present the initial drag-start frame, arm the compositor clock for any active frame drivers
+/// (such as the Quick Send box fade-in), and keep pumping compositor frames while `f` runs an
+/// OLE modal loop (`DoDragDrop`).
+pub(crate) fn with_modal_frames<R>(handle: &ShelfWindowHandle, f: impl FnOnce() -> R) -> R {
+    present_before_drag(handle);
+    let platform = ACTIVE_PLATFORM.get();
+    if !platform.is_null() {
+        // Safety: ACTIVE_PLATFORM is valid while `run_event_loop` is active on this thread.
+        unsafe { (*platform).update_frames_inner(true) };
+    }
+    struct ModalGuard;
+    impl Drop for ModalGuard {
+        fn drop(&mut self) {
+            MODAL_FRAMES_DEPTH.set(MODAL_FRAMES_DEPTH.get().saturating_sub(1));
+        }
+    }
+    MODAL_FRAMES_DEPTH.set(MODAL_FRAMES_DEPTH.get() + 1);
+    let _guard = ModalGuard;
+    f()
+}
+
+unsafe extern "system" fn wake_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_APP_WAKE
+        && MODAL_FRAMES_DEPTH.get() > 0
+        && !IN_MODAL_FRAME.replace(true)
+    {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                IN_MODAL_FRAME.set(false);
+            }
+        }
+        let _reset = Reset;
+        let platform = ACTIVE_PLATFORM.get();
+        if !platform.is_null() {
+            // Safety: ACTIVE_PLATFORM is valid while `run_event_loop` is active on this thread.
+            unsafe { (*platform).update_frames_inner(true) };
+        }
+        return 0;
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
 fn find_window(hwnd: HWND) -> Option<Rc<Win32WindowAdapter>> {
@@ -1332,7 +1446,7 @@ fn register_window_classes(hinstance: HINSTANCE) -> anyhow::Result<()> {
         let wake_name = wake_class_name();
         let wake_cls = WNDCLASSEXW {
             cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(DefWindowProcW),
+            lpfnWndProc: Some(wake_wnd_proc),
             hInstance: hinstance,
             lpszClassName: wake_name.as_ptr(),
             ..unsafe { mem::zeroed() }
