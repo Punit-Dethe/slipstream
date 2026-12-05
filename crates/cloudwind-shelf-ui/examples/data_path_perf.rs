@@ -4,7 +4,7 @@
 //! on disposable SQLite profiles under `%TEMP%`. Never touches the real user profile or steals focus.
 //!
 //! Usage:
-//!   cargo run --release -p cloudwind-shelf-ui --example data_path_perf -- [500|5000|preview|all]
+//!   cargo run --release -p cloudwind-shelf-ui --example data_path_perf -- [500|5000|preview|idle|all]
 
 #[cfg(not(windows))]
 fn main() {
@@ -302,9 +302,28 @@ mod bench {
         static FRAME: RefCell<Vec<PremultipliedRgbaColor>> = const { RefCell::new(Vec::new()) };
     }
 
-    struct Headless(f32);
+    type UiCallback = Box<dyn FnOnce() + Send>;
+
+    #[derive(Clone)]
+    struct EventQueue(mpsc::Sender<UiCallback>);
+
+    impl slint::platform::EventLoopProxy for EventQueue {
+        fn quit_event_loop(&self) -> Result<(), slint::EventLoopError> {
+            Ok(())
+        }
+
+        fn invoke_from_event_loop(&self, callback: UiCallback) -> Result<(), slint::EventLoopError> {
+            self.0.send(callback).map_err(|_| slint::EventLoopError::EventLoopTerminated)
+        }
+    }
+
+    struct Headless(f32, EventQueue);
 
     impl Platform for Headless {
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn slint::platform::EventLoopProxy>> {
+            Some(Box::new(self.1.clone()))
+        }
+
         fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
             let win = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
             win.dispatch_event(WindowEvent::ScaleFactorChanged {
@@ -1224,6 +1243,89 @@ mod bench {
         Ok(())
     }
 
+    fn pump_ui(events: &mpsc::Receiver<UiCallback>, deadline: Instant) -> bool {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let timer = slint::platform::duration_until_next_timer_update();
+        let wait = timer.map_or(remaining, |delay| delay.min(remaining));
+        if let Ok(callback) = events.recv_timeout(wait) {
+            callback();
+        } else if timer.is_none_or(|delay| delay >= remaining) {
+            return false;
+        }
+        slint::platform::update_timers_and_animations();
+        true
+    }
+
+    fn run_idle_suite(events: &mpsc::Receiver<UiCallback>, runs: usize) -> anyhow::Result<()> {
+        use cloudwind_shelf_core::fake::{FakeShelfApi, FakeStore};
+        use std::thread;
+
+        let store = Arc::new(FakeStore::new());
+        let api = Arc::new(FakeShelfApi::with_store(store.clone(), Vec::new()));
+        let ctrl = ShelfController::attach(ShelfWindow::new()?, api.clone());
+        render(&ctrl);
+
+        let mut idle_wakes = Vec::new();
+        for _ in 0..runs {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut wakes = 0;
+            while pump_ui(events, deadline) {
+                wakes += 1;
+            }
+            idle_wakes.push(wakes);
+        }
+        println!("Idle UI-loop wakes per 10 s: {idle_wakes:?}");
+
+        let mut captures = Vec::new();
+        let mut devices = Vec::new();
+        for i in 0..20 {
+            let alias = format!("phone-{i}");
+            let publish = {
+                let api = api.clone();
+                let store = store.clone();
+                let alias = alias.clone();
+                thread::spawn(move || {
+                    thread::sleep(Duration::from_millis((i * 53 + 17) % 120));
+                    let capture_at = Instant::now();
+                    store.insert(NewItem::from_text(
+                        Lane::Clipboard, format!("test capture {i}"), Origin::pc(None), NOW + i,
+                    )).unwrap();
+                    let device_at = Instant::now();
+                    api.set_devices(vec![Device {
+                        id: DeviceId("test-phone".into()),
+                        alias,
+                        device_type: DeviceType::Mobile,
+                        online: true,
+                        queues_offline: true,
+                    }]);
+                    (capture_at, device_at)
+                })
+            };
+            let deadline = Instant::now() + Duration::from_secs(2);
+            let mut captured_at = None;
+            let mut updated_at = None;
+            while (captured_at.is_none() || updated_at.is_none()) && pump_ui(events, deadline) {
+                if ctrl.window().get_total_card_count() == i as i32 + 1 {
+                    captured_at.get_or_insert_with(Instant::now);
+                }
+                if ctrl.window().get_selected_device_alias().as_str() == alias {
+                    updated_at.get_or_insert_with(Instant::now);
+                }
+            }
+            let (capture_at, device_at) = publish.join().unwrap();
+            captures.push(captured_at.ok_or_else(|| anyhow::anyhow!("missing capture"))?
+                .duration_since(capture_at).as_micros() as u64);
+            devices.push(updated_at.ok_or_else(|| anyhow::anyhow!("missing device update"))?
+                .duration_since(device_at).as_micros() as u64);
+        }
+        for (label, values) in [("Capture", captures), ("Device", devices)] {
+            let (med, p95, min, max) = median_p95(values);
+            println!("{label} to UI model: med={med}us p95={p95}us [{min}-{max}us]");
+        }
+        ctrl.suspend();
+        Ok(())
+    }
+
     pub fn run() -> anyhow::Result<()> {
         let mode = std::env::args().nth(1).unwrap_or_else(|| "all".into());
         let runs: usize = std::env::args()
@@ -1231,7 +1333,8 @@ mod bench {
             .and_then(|s| s.parse().ok())
             .unwrap_or(5);
 
-        slint::platform::set_platform(Box::new(Headless(1.5)))
+        let (tx, rx) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless(1.5, EventQueue(tx))))
             .map_err(|e| anyhow::anyhow!("{e}"))?;
 
         let root = std::env::temp_dir().join(format!("cloudwind-session-c-perf-{}", std::process::id()));
@@ -1242,6 +1345,7 @@ mod bench {
                 "500" => run_library_suite(&root, 500, runs)?,
                 "5000" => run_library_suite(&root, 5_000, runs)?,
                 "preview" => run_preview_suite(&root, runs)?,
+                "idle" => run_idle_suite(&rx, runs)?,
                 _ => {
                     run_library_suite(&root, 500, runs)?;
                     run_library_suite(&root, 5_000, runs)?;
