@@ -88,4 +88,4 @@ Status key: `todo` · `research` · `decided` · `parked`
 | F5 | **Smoother notch animation:** the small Received/Sent/queue notches open and close jerkily. They should ease in and out smoothly. | todo |
 | F6 | **Bug: the previous app's taskbar button sometimes flashes red/orange** after returning from the shelf. Probably a refused `SetForegroundWindow` during focus restore. | todo |
 
-Round 3 sessions: GPT: F2 + F3 + F6 · Gemini: F1 + F4 + F5
+Round 3 sessions: GPT: F2 + F3 + F6 · Gemini: F1 + F4 + F5 · all merged 2026-12-06, plus larger card icons and white selected coloured pills
