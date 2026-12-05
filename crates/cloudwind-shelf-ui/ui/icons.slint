@@ -602,7 +602,7 @@ export component PaletteIcon inherits Rectangle {
     }
 }
 
-// File-family glyphs, one Path whose outline follows `family` (see Theme.file-color):
+// File-family glyphs, each compiled to static PathData::Events (zero runtime SVG parsing):
 // pdf, doc, sheet, slides, text, audio, video, archive, image, code, app; anything else draws
 // the plain page. Drawn as outlines so a large, faint copy reads as a watermark.
 export component FileGlyph inherits Rectangle {
@@ -612,30 +612,77 @@ export component FileGlyph inherits Rectangle {
     width: 24px;
     height: 24px;
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: root.stroke-w;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        commands:
-            root.family == "pdf" ? "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.5 18 C 9.75 16 11.25 13 11.75 10.75 C 12.1 9.1 10.9 8.9 10.9 10.4 C 10.9 12.9 13.5 15.6 15.6 15.9 C 16.8 16.1 16.8 14.9 15.5 14.9 C 13.4 14.9 10.3 16.6 8.5 18 Z" :
-            root.family == "doc" ? "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.25 11.25 H 15.75 M 8.25 14 H 15.75 M 8.25 16.75 H 12.75" :
-            root.family == "sheet" ? "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.25 10.75 H 15.75 V 18 H 8.25 Z M 8.25 13.25 H 15.75 M 8.25 15.75 H 15.75 M 11.25 10.75 V 18" :
-            root.family == "slides" ? "M 3 4.25 H 21 M 4.25 4.25 V 15 A 1 1 0 0 0 5.25 16 H 18.75 A 1 1 0 0 0 19.75 15 V 4.25 M 12 16 V 19 M 8.75 21 L 12 19 L 15.25 21 M 8 12.5 L 10.75 9.75 L 13 12 L 16 8.75" :
-            root.family == "text" ? "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 10.25 10.5 L 9.5 17.5 M 13.75 10.5 L 13 17.5 M 8.25 12.75 H 15.5 M 8 15.25 H 15.25" :
-            root.family == "audio" ? "M 9.25 17.5 V 6.25 L 18.75 4.25 V 15.5 M 9.25 9.5 L 18.75 7.5 M 9.25 17.5 A 2.25 2.25 0 1 1 4.75 17.5 A 2.25 2.25 0 1 1 9.25 17.5 Z M 18.75 15.5 A 2.25 2.25 0 1 1 14.25 15.5 A 2.25 2.25 0 1 1 18.75 15.5 Z" :
-            root.family == "video" ? "M 4.5 6.25 H 14 A 1.75 1.75 0 0 1 15.75 8 V 16 A 1.75 1.75 0 0 1 14 17.75 H 4.5 A 1.75 1.75 0 0 1 2.75 16 V 8 A 1.75 1.75 0 0 1 4.5 6.25 Z M 15.75 10.5 L 21.25 7.25 V 16.75 L 15.75 13.5" :
-            root.family == "archive" ? "M 12 2.75 L 20.25 7.25 V 16.75 L 12 21.25 L 3.75 16.75 V 7.25 Z M 3.75 7.25 L 12 11.75 L 20.25 7.25 M 12 11.75 V 21.25 M 7.875 5 L 16.125 9.5" :
-            root.family == "image" ? "M 5 4.25 H 19 A 1.75 1.75 0 0 1 20.75 6 V 18 A 1.75 1.75 0 0 1 19 19.75 H 5 A 1.75 1.75 0 0 1 3.25 18 V 6 A 1.75 1.75 0 0 1 5 4.25 Z M 3.25 16.5 L 8.5 11.25 L 13 15.75 L 15.5 13.25 L 20.75 18.5 M 16.75 8.5 A 1.5 1.5 0 1 1 13.75 8.5 A 1.5 1.5 0 1 1 16.75 8.5 Z" :
-            root.family == "code" ? "M 8.5 7 L 3.5 12 L 8.5 17 M 15.5 7 L 20.5 12 L 15.5 17 M 13.5 4.75 L 10.5 19.25" :
-            root.family == "app" ? "M 5 3.75 H 19 A 1.75 1.75 0 0 1 20.75 5.5 V 18.5 A 1.75 1.75 0 0 1 19 20.25 H 5 A 1.75 1.75 0 0 1 3.25 18.5 V 5.5 A 1.75 1.75 0 0 1 5 3.75 Z M 3.25 8 H 20.75 M 12 10.75 V 16.75 M 9.25 14.25 L 12 17 L 14.75 14.25" :
-            "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75";
+    private property <int> kind-idx:
+        root.family == "pdf" ? 1 :
+        root.family == "doc" ? 2 :
+        root.family == "sheet" ? 3 :
+        root.family == "slides" ? 4 :
+        root.family == "text" ? 5 :
+        root.family == "audio" ? 6 :
+        root.family == "video" ? 7 :
+        root.family == "archive" ? 8 :
+        root.family == "image" ? 9 :
+        root.family == "code" ? 10 :
+        root.family == "app" ? 11 : 0;
+
+    if root.kind-idx == 1 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.5 18 C 9.75 16 11.25 13 11.75 10.75 C 12.1 9.1 10.9 8.9 10.9 10.4 C 10.9 12.9 13.5 15.6 15.6 15.9 C 16.8 16.1 16.8 14.9 15.5 14.9 C 13.4 14.9 10.3 16.6 8.5 18 Z";
+    }
+    if root.kind-idx == 2 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.25 11.25 H 15.75 M 8.25 14 H 15.75 M 8.25 16.75 H 12.75";
+    }
+    if root.kind-idx == 3 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 8.25 10.75 H 15.75 V 18 H 8.25 Z M 8.25 13.25 H 15.75 M 8.25 15.75 H 15.75 M 11.25 10.75 V 18";
+    }
+    if root.kind-idx == 4 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 3 4.25 H 21 M 4.25 4.25 V 15 A 1 1 0 0 0 5.25 16 H 18.75 A 1 1 0 0 0 19.75 15 V 4.25 M 12 16 V 19 M 8.75 21 L 12 19 L 15.25 21 M 8 12.5 L 10.75 9.75 L 13 12 L 16 8.75";
+    }
+    if root.kind-idx == 5 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75 M 10.25 10.5 L 9.5 17.5 M 13.75 10.5 L 13 17.5 M 8.25 12.75 H 15.5 M 8 15.25 H 15.25";
+    }
+    if root.kind-idx == 6 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 9.25 17.5 V 6.25 L 18.75 4.25 V 15.5 M 9.25 9.5 L 18.75 7.5 M 9.25 17.5 A 2.25 2.25 0 1 1 4.75 17.5 A 2.25 2.25 0 1 1 9.25 17.5 Z M 18.75 15.5 A 2.25 2.25 0 1 1 14.25 15.5 A 2.25 2.25 0 1 1 18.75 15.5 Z";
+    }
+    if root.kind-idx == 7 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 4.5 6.25 H 14 A 1.75 1.75 0 0 1 15.75 8 V 16 A 1.75 1.75 0 0 1 14 17.75 H 4.5 A 1.75 1.75 0 0 1 2.75 16 V 8 A 1.75 1.75 0 0 1 4.5 6.25 Z M 15.75 10.5 L 21.25 7.25 V 16.75 L 15.75 13.5";
+    }
+    if root.kind-idx == 8 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 12 2.75 L 20.25 7.25 V 16.75 L 12 21.25 L 3.75 16.75 V 7.25 Z M 3.75 7.25 L 12 11.75 L 20.25 7.25 M 12 11.75 V 21.25 M 7.875 5 L 16.125 9.5";
+    }
+    if root.kind-idx == 9 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 5 4.25 H 19 A 1.75 1.75 0 0 1 20.75 6 V 18 A 1.75 1.75 0 0 1 19 19.75 H 5 A 1.75 1.75 0 0 1 3.25 18 V 6 A 1.75 1.75 0 0 1 5 4.25 Z M 3.25 16.5 L 8.5 11.25 L 13 15.75 L 15.5 13.25 L 20.75 18.5 M 16.75 8.5 A 1.5 1.5 0 1 1 13.75 8.5 A 1.5 1.5 0 1 1 16.75 8.5 Z";
+    }
+    if root.kind-idx == 10 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 8.5 7 L 3.5 12 L 8.5 17 M 15.5 7 L 20.5 12 L 15.5 17 M 13.5 4.75 L 10.5 19.25";
+    }
+    if root.kind-idx == 11 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 5 3.75 H 19 A 1.75 1.75 0 0 1 20.75 5.5 V 18.5 A 1.75 1.75 0 0 1 19 20.25 H 5 A 1.75 1.75 0 0 1 3.25 18.5 V 5.5 A 1.75 1.75 0 0 1 5 3.75 Z M 3.25 8 H 20.75 M 12 10.75 V 16.75 M 9.25 14.25 L 12 17 L 14.75 14.25";
+    }
+    if root.kind-idx == 0 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 24; viewbox-height: 24;
+        fill: transparent; stroke: root.icon-color; stroke-width: root.stroke-w; stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6.5 2.75 H 13.75 L 18.75 7.75 V 20 A 1.25 1.25 0 0 1 17.5 21.25 H 6.5 A 1.25 1.25 0 0 1 5.25 20 V 4 A 1.25 1.25 0 0 1 6.5 2.75 Z M 13.75 2.75 V 7.75 H 18.75";
     }
 }
