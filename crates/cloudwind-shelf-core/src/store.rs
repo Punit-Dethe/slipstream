@@ -224,6 +224,74 @@ pub trait ItemStore: Send + Sync {
         self.try_list_filtered(filter, usize::MAX, 0)
     }
 
+    /// Paged display rows for the shelf plus total match count, optionally excluding a small set
+    /// of soft-deleted IDs (waiting out the Undo window).
+    fn try_list_cards_page(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<crate::LibraryPage> {
+        let mut items = self.try_list_cards(filter)?;
+        if !exclude_ids.is_empty() {
+            items.retain(|it| !exclude_ids.contains(&it.id));
+        }
+        let total = items.len();
+        let page = items.into_iter().skip(offset).take(limit).collect();
+        Ok(crate::LibraryPage { total, items: page })
+    }
+
+    /// Slice of display rows without running a separate `COUNT(*)` (for scrolling inside a known
+    /// filter window).
+    fn try_list_cards_window(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<Item>> {
+        self.try_list_cards_page(filter, limit, offset, exclude_ids)
+            .map(|p| p.items)
+    }
+
+    /// Single display-projected row by ID (for incremental store updates).
+    fn try_get_card(&self, id: &ItemId) -> Result<Option<Item>> {
+        self.try_get(id)
+    }
+
+    /// IDs of items matching `filter` in display order (for Shift-range selection and cross-window
+    /// multi-select ordering without materializing row payloads).
+    fn try_list_card_ids(
+        &self,
+        filter: &crate::LibraryFilter,
+        limit: usize,
+        offset: usize,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<ItemId>> {
+        let mut items = self.try_list_cards(filter)?;
+        if !exclude_ids.is_empty() {
+            items.retain(|it| !exclude_ids.contains(&it.id));
+        }
+        Ok(items
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|it| it.id)
+            .collect())
+    }
+
+    /// 0-based position of `id` within `filter` (excluding `exclude_ids`), if present.
+    fn try_card_index(
+        &self,
+        filter: &crate::LibraryFilter,
+        id: &ItemId,
+        exclude_ids: &[ItemId],
+    ) -> Result<Option<usize>> {
+        let ids = self.try_list_card_ids(filter, usize::MAX, 0, exclude_ids)?;
+        Ok(ids.iter().position(|candidate| candidate == id))
+    }
+
     /// Which [`crate::TypeFilter`] kinds have at least one item in `tab`, in canonical order
     /// ([`crate::TypeFilter::ALL`]).
     fn try_present_types(&self, tab: &crate::LibraryTab) -> Result<Vec<crate::TypeFilter>> {

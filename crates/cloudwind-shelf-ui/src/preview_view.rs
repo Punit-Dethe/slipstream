@@ -10,9 +10,13 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc::{self, Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -22,16 +26,29 @@ use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Time
 use crate::{
     format::format_size,
     preview::{
-        classify, description_lines, estimate_lines, format_duration, image_dimensions,
+        classify, description_lines, estimate_lines, fit_side, format_duration, image_dimensions,
         link_facts, link_media_box, media_box, panel_size,
-        run_job, truncate_chars, BodySpec, ColorFormats, LoadJob, MediaFacts, PanelSize,
+        run_job_buffer, truncate_chars, BodySpec, ColorFormats, LoadJob, MediaFacts, PanelSize,
         PreviewKind, PreviewMotion, ShelfLayout, Step, MAX_PREVIEW_CHARS, PANEL_PAD,
         LINK_FAVICON, SVG_RENDER_H,
     },
     PreviewColorRow, PreviewData, ShelfWindow,
 };
 
-/// A finished load, converted to Slint's pixel buffer on the worker (which is `Send`).
+static NEXT_VIEW_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static ACTIVE_VIEWS: RefCell<HashMap<u64, Weak<PreviewView>>> = RefCell::new(HashMap::new());
+}
+
+fn wake_preview_view(view_id: u64) {
+    let view = ACTIVE_VIEWS.with(|map| map.borrow().get(&view_id).and_then(Weak::upgrade));
+    if let Some(view) = view {
+        view.on_frame();
+    }
+}
+
+/// A finished load, carrying Slint's pixel buffer directly from the worker (which is `Send`).
 struct Loaded {
     generation: u64,
     buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
@@ -41,16 +58,10 @@ struct Loaded {
 }
 
 fn finish_job(job: &LoadJob) -> Loaded {
-    let result = run_job(job);
-    let buffer = result.pixels.map(|px| {
-        let (w, h) = (px.width(), px.height());
-        let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(px.as_raw(), w, h);
-        drop(px);
-        buffer
-    });
+    let result = run_job_buffer(job);
     Loaded {
         generation: result.generation,
-        buffer,
+        buffer: result.buffer,
         media: result.media,
         markup: result.markup,
         error: result.error,
@@ -97,6 +108,7 @@ struct Inner {
 
 /// The preview controller attached to one shelf window.
 pub(crate) struct PreviewView {
+    view_id: u64,
     window: slint::Weak<ShelfWindow>,
     inner: RefCell<Inner>,
     timer: Timer,
@@ -104,9 +116,19 @@ pub(crate) struct PreviewView {
     this: Weak<PreviewView>,
 }
 
+impl Drop for PreviewView {
+    fn drop(&mut self) {
+        let _ = ACTIVE_VIEWS.try_with(|map| {
+            map.borrow_mut().remove(&self.view_id);
+        });
+    }
+}
+
 impl PreviewView {
     pub(crate) fn new(window: &ShelfWindow, sync_loading: bool) -> Rc<Self> {
-        Rc::new_cyclic(|this| Self {
+        let view_id = NEXT_VIEW_ID.fetch_add(1, Ordering::Relaxed);
+        let view = Rc::new_cyclic(|this| Self {
+            view_id,
             window: window.as_weak(),
             inner: RefCell::new(Inner {
                 shelf_hiding: false,
@@ -133,7 +155,11 @@ impl PreviewView {
             timer: Timer::default(),
             canvas_hook: RefCell::new(None),
             this: this.clone(),
-        })
+        });
+        ACTIVE_VIEWS.with(|map| {
+            map.borrow_mut().insert(view_id, Rc::downgrade(&view));
+        });
+        view
     }
 
     /// Run `hook` whenever the canvas the window needs changes (the host resizes the window).
@@ -250,9 +276,9 @@ impl PreviewView {
     }
 
     /// The shelf's items changed: close if the previewed item is gone (deleted, filtered out).
-    pub(crate) fn retain(&self, items: &[Item]) {
+    pub(crate) fn retain_with(&self, contains: impl FnOnce(&ItemId) -> bool) {
         if let Some(id) = self.target_id() {
-            if !items.iter().any(|it| it.id == id) {
+            if !contains(&id) {
                 self.close();
             }
         }
@@ -299,7 +325,7 @@ impl PreviewView {
                     } else if inner.loader.in_flight.is_some() {
                         inner.loader.queued = Some(job);
                     } else {
-                        inner.loader.in_flight = Some(spawn_load(job));
+                        inner.loader.in_flight = Some(spawn_load(self.view_id, job));
                     }
                 }
                 None => {
@@ -311,8 +337,10 @@ impl PreviewView {
         self.after_change(&window);
     }
 
-    /// Upgrade the current image once on demand, using the ordinary preview worker.
-    pub(crate) fn sharpen(&self) {
+    /// Match the preview raster resolution to the current zoom tier, upgrading on zoom-in
+    /// (2× up to 2.0 zoom, 4× above 2.0, capped at 2560 px) and releasing back to the 1× panel
+    /// raster when zoomed back out to 1.0 so zoomed rasters don't linger in memory.
+    pub(crate) fn sharpen(&self, zoom: f32) {
         // At most 25 MiB for the retained RGBA8 raster, and never upscale a source.
         const MAX_ZOOM_SIDE: u32 = 2560;
         let Some(window) = self.window.upgrade() else {
@@ -323,24 +351,43 @@ impl PreviewView {
             if inner.pending.is_some() || !inner.shown.active || !inner.shown.has_image {
                 return;
             }
-            let Some(mut job) = inner.zoom_load.take() else {
+            let Some(mut job) = inner.zoom_load.clone() else {
                 return;
             };
             let (w, h) = media_box(inner.panel, true, window.window().scale_factor());
             let raster = inner.shown.image.size();
-            if raster.width.max(raster.height) >= MAX_ZOOM_SIDE
-                || job.src_dims.is_some_and(|(w, h)| w <= raster.width && h <= raster.height)
+            let current_side = raster.width.max(raster.height);
+            let zoom_out = zoom <= 1.01;
+            let mult: u32 = if zoom_out {
+                1
+            } else if zoom <= 2.0 {
+                2
+            } else {
+                4
+            };
+            job.box_w = w.saturating_mul(mult).min(MAX_ZOOM_SIDE);
+            job.box_h = h.saturating_mul(mult).min(MAX_ZOOM_SIDE);
+            let target_side = fit_side(job.src_dims, job.box_w, job.box_h);
+            if zoom_out {
+                if current_side <= target_side.saturating_add(2) {
+                    return;
+                }
+            } else if current_side >= target_side.saturating_sub(2)
+                || current_side >= MAX_ZOOM_SIDE
+                || job
+                    .src_dims
+                    .is_some_and(|(sw, sh)| sw <= raster.width && sh <= raster.height)
             {
                 return;
             }
-            job.box_w = w.saturating_mul(4).min(MAX_ZOOM_SIDE);
-            job.box_h = h.saturating_mul(4).min(MAX_ZOOM_SIDE);
             job.generation = inner.generation;
             if inner.sync_loading {
                 let loaded = finish_job(&job);
                 Self::accept_loaded(&mut inner, &window, &read_layout(&window), loaded);
+            } else if inner.loader.in_flight.is_some() {
+                inner.loader.queued = Some(job);
             } else {
-                inner.loader.in_flight = Some(spawn_load(job));
+                inner.loader.in_flight = Some(spawn_load(self.view_id, job));
             }
         }
         self.ensure_timer();
@@ -544,12 +591,20 @@ impl PreviewView {
         let polled = inner.loader.in_flight.as_ref().map(|rx| rx.try_recv());
         match polled {
             Some(Ok(loaded)) => {
-                inner.loader.in_flight = inner.loader.queued.take().map(spawn_load);
+                inner.loader.in_flight = inner
+                    .loader
+                    .queued
+                    .take()
+                    .map(|job| spawn_load(self.view_id, job));
                 let layout = read_layout(window);
                 Self::accept_loaded(inner, window, &layout, loaded);
             }
             Some(Err(TryRecvError::Disconnected)) => {
-                inner.loader.in_flight = inner.loader.queued.take().map(spawn_load);
+                inner.loader.in_flight = inner
+                    .loader
+                    .queued
+                    .take()
+                    .map(|job| spawn_load(self.view_id, job));
             }
             Some(Err(TryRecvError::Empty)) | None => {}
         }
@@ -595,7 +650,8 @@ impl PreviewView {
         let Some(pending) = inner.pending.as_mut() else {
             if let Some(buffer) = loaded.buffer {
                 let current = inner.shown.image.size();
-                if buffer.width() > current.width || buffer.height() > current.height {
+                if buffer.width() != current.width || buffer.height() != current.height {
+                    // Release the previous raster before installing the new zoom tier.
                     inner.shown.image = Image::default();
                     window.set_preview(inner.shown.clone());
                     inner.shown.image = Image::from_rgba8(buffer);
@@ -663,13 +719,16 @@ impl PreviewView {
     }
 }
 
-fn spawn_load(job: LoadJob) -> Receiver<Loaded> {
+fn spawn_load(view_id: u64, job: LoadJob) -> Receiver<Loaded> {
     let (tx, rx) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("shelf-preview".into())
         .stack_size(512 * 1024)
         .spawn(move || {
-            let _ = tx.send(finish_job(&job));
+            let loaded = finish_job(&job);
+            if tx.send(loaded).is_ok() {
+                let _ = slint::invoke_from_event_loop(move || wake_preview_view(view_id));
+            }
         });
     if spawned.is_err() {
         // The receiver reports Disconnected and the panel shows "No preview".
