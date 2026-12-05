@@ -79,13 +79,14 @@ use windows_sys::Win32::{
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-            GetWindowRect, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW,
+            GetForegroundWindow, GetWindowRect, IsWindowVisible, LoadCursorW,
+            MsgWaitForMultipleObjectsEx, PeekMessageW,
             PostMessageW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
             TranslateMessage, CW_USEDEFAULT, HWND_MESSAGE, HWND_TOPMOST, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
             IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, MSG,
             GetCursorPos, WindowFromPoint, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
             WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SW_HIDE,
+            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SWP_HIDEWINDOW, SW_HIDE,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNORMAL,
             WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP,
             WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
@@ -1114,9 +1115,22 @@ impl WindowAdapter for Win32WindowAdapter {
             // any always-on-top window shown since (another app, an overlay, a shell surface)
             // stays above it unless the shelf moves to the top of that band.
             self.raise();
-        } else {
-            // Let Windows pick the next active window if the shelf still owns focus.
+        } else if unsafe { GetForegroundWindow() } == self.hwnd {
+            // Let Windows pick the next active window when the shelf owns focus.
             unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+        } else {
+            // The shelf may have opened in drag mode or lost focus during its closing animation.
+            unsafe {
+                SetWindowPos(
+                    self.hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_HIDEWINDOW | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+                );
+            }
         }
         Ok(())
     }

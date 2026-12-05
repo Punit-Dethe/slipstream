@@ -217,5 +217,8 @@ fn native_win32_platform_renders_and_handles_input() {
         "Esc on Win32 event loop must trigger request-close"
     );
 
+    ctrl.set_mode(ShelfMode::Drag);
+    ctrl.window().hide().expect("hide non-activating drag shelf");
+    assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0, "window should be hidden");
     surface.release_buffer();
 }

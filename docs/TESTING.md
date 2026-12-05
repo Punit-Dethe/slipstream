@@ -291,7 +291,7 @@ preview_memory -- 1.5 <video>`.
 ### Top-center hover open and auto-close
 See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, and state machines.
 - [ ] Move the pointer to the top center of the monitor and rest for ~220 ms with no mouse button held → the Shelf opens
-  in normal mode on that monitor. Click search to give the Shelf keyboard focus.
+  in normal mode on that monitor with keyboard focus in search.
 - [ ] Maximized browser with tabs at `y = 0`: sweep quickly across the top center, and click several tabs near the top
   center (leaving the pointer resting on the clicked tab) → clicks reach the tabs normally and the Shelf does **not**
   open. Move down into the page and back to the top center without clicking → opens cleanly.
@@ -307,7 +307,7 @@ See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, 
 - [ ] Hover-open the Shelf, move the pointer outside the Shelf + ~24 px margin → stays open if you move back inside
   within ~400 ms; stays outside >400 ms → closes automatically.
 - [ ] Hover-open the Shelf, then engage it and move the pointer far outside for >2 s:
-  - Click search and type, then leave the Shelf and preview → hides after the pointer grace period
+  - Type in search, then leave the Shelf and preview → hides after the pointer grace period
     and Windows hands off focus.
   - Open a card's **Move to category** menu, **+** add-category prompt, or **About** overlay → stays open while open;
     once dismissed, auto-closes ~400 ms after pointer is outside.
@@ -324,8 +324,9 @@ The integrated shelf opens at the top center of the monitor **under the pointer*
 arrival and drag mode. Where an item above says "primary monitor", expect the pointer's monitor instead. See
 `docs/SPIKE_RESULTS.md` → *Shelf integration* for the scripted checks already run.
 - [ ] With a maximized browser (and, if you have one, an always-on-top window) in front, hover the hot zone → the Shelf
-  appears **on top** while the browser keeps keyboard focus. Open with the Shelf hotkey and check that
-  the first typed character goes to search as the Shelf reveals, then dismiss with Esc to check focus restoration.
+  appears **on top** with search focused. Type during the reveal and check the whole query appears.
+  Move off the Shelf and panel → the Shelf hides and Windows hands off focus. Repeat with the Shelf hotkey
+  and dismiss with Esc.
 - [ ] While the Shelf is focused, activate a different app → the Shelf hides, that app keeps focus,
   and the previous app's taskbar button stays quiet.
 - [ ] Open the Shelf with the hotkey while typing in Notepad, then click the search field → the search caret blinks. Press **Esc** → the Shelf hides and Notepad has focus again with the caret where it was.

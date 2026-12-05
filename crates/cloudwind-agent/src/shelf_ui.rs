@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    ptr,
     rc::Rc,
     sync::Arc,
     thread::{self, JoinHandle},
@@ -23,13 +24,15 @@ use cloudwind_shelf_ui::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
+    System::Threading::{AttachThreadInput, GetCurrentThreadId},
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::{
             GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
         },
         WindowsAndMessaging::{
-            GetCursorPos, GetForegroundWindow, SetForegroundWindow, WindowFromPoint,
+            GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+            WindowFromPoint,
         },
     },
 };
@@ -715,8 +718,7 @@ impl DesktopWindow {
                 });
         }
         if hover {
-            // A hover carries no foreground permission. Prepare search for a user click.
-            self.ui().invoke_focus_search();
+            self.focus_search();
         } else if hotkey {
             self.activate();
         }
@@ -884,7 +886,10 @@ impl DesktopWindow {
             return;
         }
         self.surface.raise();
-        if foreground() != self.hwnd() && unsafe { SetForegroundWindow(self.hwnd()) } == 0 {
+        let current = foreground();
+        if current != self.hwnd()
+            && !activate_foreground(self.hwnd(), current, HOVER_STATE.read().opened_by_hover)
+        {
             return;
         }
         self.arrival_idle.set(None);
@@ -894,7 +899,7 @@ impl DesktopWindow {
 
     fn is_engaged(&self) -> bool {
         let ui = self.ui();
-        // The pointer can dismiss a hover-opened shelf even after the user focuses search.
+        // Hover grants keyboard focus automatically. The pointer can still dismiss the shelf.
         // A Quick Send in flight does not hold the shelf open: it carries on after the shelf
         // closes and the "Sent to" notch reports the result.
         (ui.get_keyboard_active() && !HOVER_STATE.read().opened_by_hover)
@@ -1203,6 +1208,34 @@ fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+fn can_retry_hover_activation(hover: bool, previous: HWND, current: HWND) -> bool {
+    hover && !previous.is_null() && previous == current
+}
+
+fn activate_foreground(shelf: HWND, previous: HWND, hover: bool) -> bool {
+    unsafe {
+        if SetForegroundWindow(shelf) != 0 {
+            return true;
+        }
+        if !can_retry_hover_activation(hover, previous, foreground()) {
+            return false;
+        }
+        // Unlike WM_HOTKEY, a hover notification doesn't grant foreground permission.
+        // Share the foreground input queue for the request, then detach immediately.
+        let current_thread = GetCurrentThreadId();
+        let foreground_thread = GetWindowThreadProcessId(previous, ptr::null_mut());
+        if foreground_thread == 0
+            || foreground_thread == current_thread
+            || AttachThreadInput(current_thread, foreground_thread, 1) == 0
+        {
+            return false;
+        }
+        let activated = SetForegroundWindow(shelf) != 0;
+        AttachThreadInput(current_thread, foreground_thread, 0);
+        activated
+    }
+}
+
 fn cursor_position() -> Option<POINT> {
     let mut point = POINT::default();
     (unsafe { GetCursorPos(&mut point) } != 0).then_some(point)
@@ -1392,5 +1425,21 @@ fn platform_edge(edge: ShelfEdge) -> Edge {
         ShelfEdge::Bottom => Edge::Bottom,
         ShelfEdge::Left => Edge::Left,
         ShelfEdge::Right => Edge::Right,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hover_activation_retry_requires_the_same_foreground_window() {
+        let (mut previous_token, mut other_token) = (0u8, 0u8);
+        let previous = ptr::from_mut(&mut previous_token).cast();
+        let other = ptr::from_mut(&mut other_token).cast();
+        assert!(can_retry_hover_activation(true, previous, previous));
+        assert!(!can_retry_hover_activation(true, previous, other));
+        assert!(!can_retry_hover_activation(false, previous, previous));
+        assert!(!can_retry_hover_activation(true, ptr::null_mut(), ptr::null_mut()));
     }
 }
