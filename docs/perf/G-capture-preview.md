@@ -59,6 +59,19 @@ Several batch ranges overlap. Removing a trigger can also shrink the bytecode SQ
 
 At 5,000 items the covering counts index cut badge counts from 4.09 to 1.17 ms. The ordered collection and favorites indexes cut their first pages from 11.80 to 0.39 ms and 2.31 to 0.37 ms. The ordered lane/type index cut the typed page from 0.59 to 0.26 ms. The ordered lane index cut the trigram query from 2.23 to 1.70 ms. The prefix index cut the two-character query from 17.83 to 14.13 ms. Switching off FTS writes and querying the full body cost 13.93 ms for the same longer query. Installed sync and cleanup triggers also preserve production invariants that the insert-only fixture cannot exercise.
 
+### Prepared insert
+
+The production insert now reuses the store's existing SQLite statement cache. This keeps one compiled statement in the bounded cache. rusqlite clears the bound values when it returns a statement to the cache, so clipboard contents are released. Transaction boundaries, indexes, and trigger behavior are unchanged by this step.
+
+Nine paired runs per library size against the same schema. Individual latency is median / p95 in ms. Batch latency is median [min–max] in ms.
+
+| Items | Individual, before → cached | Batch, before → cached |
+| ---: | ---: | ---: |
+| 500 | 0.735 / 1.190 → 0.627 / 1.101 | 174.0 [167.3–207.8] → 165.4 [144.3–199.4] |
+| 5,000 | 0.759 / 1.239 → 0.666 / 1.166 | 197.9 [189.1–291.0] → 178.5 [174.6–249.8] |
+
+The 5,000-item conditional sync insert trigger ablation saved 22.2 ms per batch before caching and 11.2 ms with caching. The FTS insert trigger still cost about 48 ms per batch with caching, which reflects actual indexing work.
+
 ## Native preview benchmark
 
 Use [the native harness](HARNESS.md) with release builds at the same scale, fresh agents, and identical scratch profiles. The initial image card points to a 640 × 400 PNG. Its stored card thumbnail is already present. Skipping search isolates preview from TSF. The native first-frame metric includes the initial panel frame, which can precede raster installation. The headless 4K comparison separately measures synchronous decoding and reports the allocator's Rust heap peak, which excludes Shell and other Windows allocations.
