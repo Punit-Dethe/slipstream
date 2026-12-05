@@ -1077,6 +1077,17 @@ fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (St
     (title.to_owned(), body)
 }
 
+#[cfg(windows)]
+fn flush_item_tree(window: &ShelfWindow) {
+    let inner = i_slint_core::window::WindowInner::from_pub(window.window());
+    if let Some(root) = inner.try_component() {
+        i_slint_core::item_tree::ensure_item_tree_instantiated(&root);
+    }
+}
+
+#[cfg(not(windows))]
+fn flush_item_tree(_window: &ShelfWindow) {}
+
 /// Drives a [`ShelfWindow`] against a [`ShelfApi`], keeping the UI synchronized with the store.
 pub struct ShelfController {
     window: ShelfWindow,
@@ -1287,6 +1298,19 @@ impl ShelfController {
         state.items = Vec::new();
         state.thumbs = ThumbnailCache::new();
         self.window.set_visible_cards(ModelRc::default());
+        self.window.set_tabs(ModelRc::default());
+        self.window.set_categories(ModelRc::default());
+        self.window.set_devices(ModelRc::default());
+        self.window.set_category_menu_open(false);
+        self.window.set_pill_menu_open(false);
+        self.window.set_show_about(false);
+        self.window.set_adding_category(false);
+        self.window.set_menu_card(CardData::default());
+        // Slint Repeaters and Conditionals reconcile their child component vectors lazily on the
+        // next item-tree traversal. Because the hidden window stops painting, traverse once now so
+        // dropped ShelfCards (and their thumbnail/icon SharedPixelBuffers), tabs, and overlays are
+        // actually freed while closed.
+        flush_item_tree(&self.window);
     }
 
     pub fn is_dragging(&self) -> bool {
