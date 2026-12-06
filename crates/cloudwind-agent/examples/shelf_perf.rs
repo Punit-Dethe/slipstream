@@ -33,6 +33,7 @@ mod harness {
         fs,
         io::BufWriter,
         os::windows::ffi::OsStrExt,
+        os::windows::process::CommandExt,
         path::{Path, PathBuf},
         ptr,
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -103,6 +104,7 @@ mod harness {
         loopback_cli: bool,
         hover_open: bool,
         activate: bool,
+        idle_context: bool,
         port_base: u16,
     }
 
@@ -124,6 +126,7 @@ mod harness {
             loopback_cli: false,
             hover_open: false,
             activate: false,
+            idle_context: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
         };
         let mut it = std::env::args().skip(1);
@@ -149,6 +152,7 @@ mod harness {
                 "--loopback-cli" => args.loopback_cli = true,
                 "--hover-open" => args.hover_open = true,
                 "--activate" => args.activate = true,
+                "--idle-context" => args.idle_context = true,
                 "--port-base" => args.port_base = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
             }
@@ -326,7 +330,7 @@ mod harness {
             "clipboard_capture": false,
             "link_preview_opt_in": false,
         });
-        if args.hover_open {
+        if args.hover_open && !args.idle_context {
             // The probe supplies the trigger. The private desktop has no live pointer.
             json["shelf"]["hover_open_enabled"] = false.into();
         }
@@ -493,6 +497,31 @@ mod harness {
         t(k) + t(u)
     }
 
+    /// Raw WMI thread counters, matching the idle-cost probe in tools/perf/shelf-input-idle.ps1.
+    /// Query from the harness process so the agent does not load any instrumentation DLLs.
+    fn context_switches(pid: u32) -> Result<BTreeMap<u32, (u64, u32)>> {
+        let query = format!(
+            "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_PerfRawData_PerfProc_Thread -Filter 'IDProcess={pid}' | ForEach-Object {{ '{{0}},{{1}},{{2}}' -f $_.IDThread,$_.Timestamp_Sys100NS,$_.ContextSwitchesPersec }}"
+        );
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &query])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?;
+        if !output.status.success() {
+            bail!("idle thread counters: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        String::from_utf8(output.stdout)?
+            .lines()
+            .map(|row| {
+                let mut fields = row.trim().split(',');
+                let tid = fields.next().context("missing thread ID")?.parse()?;
+                let timestamp = fields.next().context("missing timestamp")?.parse()?;
+                let switches = fields.next().context("missing context switches")?.parse()?;
+                Ok((tid, (timestamp, switches)))
+            })
+            .collect()
+    }
+
     fn thread_count(pid: u32) -> u32 {
         let mut count = 0;
         unsafe {
@@ -601,6 +630,7 @@ mod harness {
         skip_preview: bool,
         hover_open: bool,
         activate: bool,
+        idle_context: bool,
         ablate: bool,
     }
 
@@ -621,6 +651,31 @@ mod harness {
             if let Some(v) = value.filter(|v| v.is_finite()) {
                 self.timings.push((metric.into(), v));
             }
+        }
+
+        fn idle(&mut self, phase: &str, seconds: u64) -> Result<()> {
+            let before = self
+                .idle_context
+                .then(|| context_switches(self.agent.pid))
+                .transpose()?;
+            std::thread::sleep(Duration::from_secs(seconds));
+            if let Some(before) = before {
+                let after = context_switches(self.agent.pid)?;
+                let rates: Vec<f64> = before
+                    .iter()
+                    .filter_map(|(tid, &(start, count))| {
+                        let &(end, final_count) = after.get(tid)?;
+                        let elapsed = end.checked_sub(start)? as f64 / 10_000_000.0;
+                        (elapsed > 0.0)
+                            .then(|| f64::from(final_count.wrapping_sub(count)) / elapsed)
+                    })
+                    .collect();
+                if rates.is_empty() {
+                    bail!("no comparable thread counters for {phase}");
+                }
+                self.time(&format!("{phase}_ctx_per_second"), Some(rates.iter().sum()));
+            }
+            Ok(())
         }
 
         /// Record the probe's foreground, focus and text-services bits as 0/1 metrics.
@@ -660,7 +715,7 @@ mod harness {
             self.trace()?;
             self.cpu_mark = cpu_ms(a.process);
             self.sample("startup");
-            std::thread::sleep(Duration::from_secs(5));
+            self.idle("idle_closed", 5)?;
             self.sample("idle_closed_5s");
             self.flags("idle_closed")?;
             let t = self.trace()?;
@@ -680,7 +735,7 @@ mod harness {
             self.sample("open_cold");
             self.flags("open_cold")?;
 
-            std::thread::sleep(Duration::from_secs(3));
+            self.idle("open_idle", 3)?;
             let t = self.trace()?;
             self.time("open_idle_frames", Some(t.frames.len() as f64));
             self.sample("open_idle_3s");
@@ -823,7 +878,7 @@ mod harness {
             std::thread::sleep(Duration::from_millis(1500));
             self.sample(&format!("closed_after_{cycles}"));
             self.flags("closed_after")?;
-            std::thread::sleep(Duration::from_secs(5));
+            self.idle("closed_idle", 5)?;
             let t = self.trace()?;
             self.time("closed_idle_frames", Some(t.frames.len() as f64));
             self.sample("closed_idle_5s");
@@ -930,6 +985,7 @@ mod harness {
                     skip_preview: args.skip.iter().any(|s| s == "preview"),
                     hover_open: args.hover_open,
                     activate: args.activate,
+                    idle_context: args.idle_context,
                     ablate: args.ablate,
                 };
                 let result = r.scenario(args.cycles);

@@ -34,7 +34,7 @@ use cloudwind_shelf_core::{
     linkmeta::{log_host, sqlite_image_writer, LinkEvent, LinkPreviewConfig, LinkPreviewer},
     now_secs,
     sqlite::{SqliteStore, ThumbnailJob},
-    thumbs::{RequestStatus, ThumbCache, Thumbnail},
+    thumbs::{decode_preview_image, RequestStatus, ThumbCache, Thumbnail},
     CapturePolicy, Item, ItemId, ItemStore, Payload, Query, ShelfEvent, DEFAULT_PAUSE_HOTKEY,
 };
 
@@ -99,9 +99,21 @@ impl Default for ServiceOptions {
     fn default() -> Self {
         Self {
             thumbnailer: Box::new(|path, max| {
-                Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(
-                    path, max,
-                )?)?)
+                // Share the preview's bounded, colour-managed decoder. The Shell still
+                // handles other file types and images that need a system codec or profile.
+                if let Ok(image) = decode_preview_image(path, max) {
+                    return Ok(image);
+                }
+                #[cfg(windows)]
+                {
+                    Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(
+                        path, max,
+                    )?)?)
+                }
+                #[cfg(not(windows))]
+                {
+                    Ok(cloudwind_shelf_core::thumbs::decode_thumbnail(path, max)?)
+                }
             }),
             link_config: LinkPreviewConfig::default(),
             os_clipboard: cfg!(windows),
