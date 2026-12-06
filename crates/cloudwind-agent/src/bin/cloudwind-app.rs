@@ -6,6 +6,7 @@
 static GLOBAL: cloudwind_agent::alloc_trace::Tracking = cloudwind_agent::alloc_trace::Tracking;
 
 fn main() {
+    cloudwind_agent::init_process_memory();
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]
     cloudwind_platform::video::run_video_helper_if_requested();

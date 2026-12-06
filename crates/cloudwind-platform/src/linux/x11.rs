@@ -100,7 +100,7 @@ pub struct PointerSample {
     pub button_down: bool,
 }
 
-pub fn sample_pointer() -> Result<PointerSample> {
+fn with_display<T>(f: impl FnOnce(&RustConnection, usize, &Atoms) -> Result<T>) -> Result<T> {
     thread_local! {
         static DISPLAY: RefCell<Option<(RustConnection, usize, Atoms)>> = const { RefCell::new(None) };
     }
@@ -111,12 +111,16 @@ pub fn sample_pointer() -> Result<PointerSample> {
             *display = Some((conn, index, atoms));
         }
         let (conn, index, atoms) = display.as_ref().expect("display initialized");
-        let sample = read_pointer(conn, *index, atoms);
-        if sample.is_err() {
+        let result = f(conn, *index, atoms);
+        if result.is_err() {
             display.take();
         }
-        sample
+        result
     })
+}
+
+pub fn sample_pointer() -> Result<PointerSample> {
+    with_display(read_pointer)
 }
 
 fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<PointerSample> {
@@ -198,66 +202,68 @@ pub fn window_id(handle: &ShelfWindowHandle) -> Option<u32> {
 }
 
 pub fn prepare_window(window: u32) -> Result<()> {
-    let (conn, _) = x11rb::connect(None).map_err(error)?;
-    let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
-    conn.change_property32(
-        PropMode::REPLACE,
-        window,
-        atoms._NET_WM_STATE,
-        AtomEnum::ATOM,
-        &[
-            atoms._NET_WM_STATE_ABOVE,
-            atoms._NET_WM_STATE_SKIP_TASKBAR,
-            atoms._NET_WM_STATE_SKIP_PAGER,
-        ],
-    )
-    .map_err(error)?
-    .check()
-    .map_err(error)?;
-    // ICCCM InputHint = false. The WM can still activate the shelf on an explicit request.
-    conn.change_property32(
-        PropMode::REPLACE,
-        window,
-        atoms.WM_HINTS,
-        atoms.WM_HINTS,
-        &[1, 0, 0, 0, 0, 0, 0, 0, 0],
-    )
-    .map_err(error)?
-    .check()
-    .map_err(error)?;
-    Ok(())
+    with_display(|conn, _, atoms| {
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            atoms._NET_WM_STATE,
+            AtomEnum::ATOM,
+            &[
+                atoms._NET_WM_STATE_ABOVE,
+                atoms._NET_WM_STATE_SKIP_TASKBAR,
+                atoms._NET_WM_STATE_SKIP_PAGER,
+            ],
+        )
+        .map_err(error)?
+        .check()
+        .map_err(error)?;
+        // ICCCM InputHint = false. The WM can still activate the shelf on an explicit request.
+        conn.change_property32(
+            PropMode::REPLACE,
+            window,
+            atoms.WM_HINTS,
+            atoms.WM_HINTS,
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0],
+        )
+        .map_err(error)?
+        .check()
+        .map_err(error)?;
+        Ok(())
+    })
 }
 
 pub fn accept_keyboard(window: u32) -> Result<()> {
-    let (conn, _) = x11rb::connect(None).map_err(error)?;
-    let hint = u32::from(AtomEnum::WM_HINTS);
-    let reply = conn
-        .get_property(false, window, hint, hint, 0, 9)
-        .map_err(error)?
-        .reply()
-        .map_err(error)?;
-    let mut hints = [0; 9];
-    if let Some(values) = reply.value32() {
-        for (slot, value) in hints.iter_mut().zip(values) {
-            *slot = value;
+    with_display(|conn, _, _| {
+        let hint = u32::from(AtomEnum::WM_HINTS);
+        let reply = conn
+            .get_property(false, window, hint, hint, 0, 9)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        let mut hints = [0; 9];
+        if let Some(values) = reply.value32() {
+            for (slot, value) in hints.iter_mut().zip(values) {
+                *slot = value;
+            }
         }
-    }
-    hints[0] |= 1;
-    hints[1] = 1;
-    conn.change_property32(PropMode::REPLACE, window, hint, hint, &hints)
-        .map_err(error)?
-        .check()
-        .map_err(error)?;
-    Ok(())
+        hints[0] |= 1;
+        hints[1] = 1;
+        conn.change_property32(PropMode::REPLACE, window, hint, hint, &hints)
+            .map_err(error)?
+            .check()
+            .map_err(error)?;
+        Ok(())
+    })
 }
 
 pub fn place(window: u32, rect: Rect) -> Result<()> {
-    let (conn, _) = x11rb::connect(None).map_err(error)?;
-    conn.configure_window(window, &ConfigureWindowAux::new().x(rect.x).y(rect.y))
-        .map_err(error)?
-        .check()
-        .map_err(error)?;
-    Ok(())
+    with_display(|conn, _, _| {
+        conn.configure_window(window, &ConfigureWindowAux::new().x(rect.x).y(rect.y))
+            .map_err(error)?
+            .check()
+            .map_err(error)?;
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy)]

@@ -803,6 +803,11 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     Ok(())
 }
 
+/// Configure platform-specific allocator defaults early in `main` before spawning threads.
+pub fn init_process_memory() {
+    os_memory::init_allocator();
+}
+
 /// Entry point for the windowless desktop launcher (`cloudwind-app.exe`).
 pub fn run_desktop_app() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
