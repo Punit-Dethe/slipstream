@@ -102,8 +102,135 @@ live), timers (no growth in idle samples), transient full-size decodes (images-n
 originals behave like thumbnail-backed images: the bounded decoders never hold an original),
 keyboard navigation and Ctrl selection (same curve as wheel scrolling).
 
-## Part 2
+## The stress library (`D:\SlipstreamBench\library-2000`)
 
-In progress: artwork kept only for the instantiated slice ± 2 cards (with low-priority prefetch),
-opaque rasters as RGB8, SQLite page cache released when scrolling rests, and no working-set trim
-while the shelf is open. Results follow below once measured.
+The owner-reported numbers come from the stress bench ([STRESS_BENCH.md](STRESS_BENCH.md): 2,000
+items, ~40% images, ~20% of those 12–48 MP). Two more culprits there:
+
+8. **Cold thumbnails: the card fallback full-decoded originals.** With `--cold-thumbs` (thumbnails
+   not generated yet) a card with no `preview` fell back to `decode_bounded_image` on the original
+   file: a full RGBA decode, then a downscale to card size. One job at a time (the single
+   `shelf-card-thumbs` worker), so not parallelism, and nothing was kept afterwards: it is the
+   transient size of one decode. Measured in isolation: 12 MP original 37.8 MiB peak commit, 24 MP
+   77.5 MiB, 48 MP allocated and then failed the bound. That is the bench's **peak commit 99 MiB /
+   peak WS 121 MiB**, and the segment heap keeps part of it afterwards (scroll private bytes
+   17.3–18.6 MiB; 12.5 MiB still 20 s after close).
+9. **"+5 MiB with ready thumbnails"** (open idle 12.5 → 16.7–17.9 MiB while scrolling) is culprits
+   1, 3 and 4 together in that library: the artwork LRU filling to 32 rasters / 4 MiB (+3–3.5 MiB
+   live), the SQLite page cache walking deeper `OFFSET`s (up to +1.3 MiB of C heap), shaping and
+   glyph caches for the text/code cards (~+0.5–0.9 MiB), and 1–3 MiB allocator gap on top that
+   comes and goes. Culprit 6 hides it in the private WS (the band runs down to 2.4 MiB when the
+   60 s trim fires mid-scroll, then faults back in).
+
+## Part 2: the fixes
+
+Each step was measured on its own and committed separately.
+
+1. **Artwork only for the slice on screen** (`d30357d`). The artwork cache keeps exactly the
+   cards Slint has instantiated (visible + 2 overscan) plus `ARTWORK_MARGIN` = 2 cards each side;
+   everything else is dropped as the window moves (`ThumbnailCache::retain_window`). The margin
+   cards are decoded ahead at low priority (`prefetch`: the worker pops urgent jobs first), so a
+   card scrolled into view usually has its artwork ready, as before. Source icons follow the same
+   window. Opaque rasters (every generated thumbnail and every JPEG) are kept as RGB8 instead of
+   RGBA8: 25% smaller, and Slint's software renderer draws RGB8 and opaque RGBA8 through the same
+   path, so the pixels are identical (the screenshots were byte-identical for this step).
+2. **No working-set trim while the shelf is open** (`b4dfe08`). The 60 s maintenance trim skips
+   its `trim_memory()` while the shelf is mapped (`shelf_ui::shelf_mapped()`); closing still
+   trims as before. One line in `lib.rs`, kept small because session I owns the trim path.
+3. **SQLite cache released when scrolling rests** (`7d181fc`). One second after the last
+   visible-range change, the shelf calls `ItemStore::release_memory()` (the same call A added for
+   hide). Costs one cold page fetch afterwards (28 → 42 µs, once per rest).
+4. **Bounded decode for cold cards** (`b2eeff8`). When an image item has no thumbnail yet, the card
+   fallback uses `decode_preview_image` (reduced-size JPEG IDCT, streaming PNG rows) instead of a
+   full decode. Peak for a 48 MP JPEG: ~5.7 MiB instead of failing at >150 MiB. Cards with a
+   thumbnail are unchanged.
+
+Rejected: releasing SQLite's cache after **every** page fetch (heap peak 5.81 → 5.59 MiB on the
+stress mix, within noise; costs a cold fetch on every page). Not done: a smaller artwork margin
+(2 is what keeps artwork appearing with the card at 6 notches per wheel event).
+
+## Results
+
+### Stress library, before/after (the owner's bench)
+
+`tools/bench/run-bench.ps1` settings via `shelf_perf --stress-profile D:\SlipstreamBench\library-2000
+--runs 1 --cycles 20`, base = `0dabe31` (the bench commit, all earlier rounds), fix = this branch.
+MiB. "Scroll band" = private bytes over every page sample of rounds 2–3 (round 1 includes the
+open).
+
+| | Base cold | Fix cold | Base ready | Fix ready |
+| --- | ---: | ---: | ---: | ---: |
+| Open, idle 10 s | 16.93 | 17.26 | 12.47 | 10.32 |
+| Scroll band, private bytes | 17.09–19.86 | 13.28–16.27 | 16.57–19.02 | 13.02–15.97 |
+| Scroll band, private WS | 0.36–12.68 | 9.20–12.10 | 2.43–12.58 | 8.96–11.73 |
+| Scroll round 1 max, private bytes | 23.84 | 20.63 | 19.12 | 15.67 |
+| **Peak commit** | **99.03** | **25.22** | 19.25 | 16.10 |
+| **Peak WS** | **120.91** | **47.16** | 41.10 | 39.47 |
+| Closed, after 20 s | 12.52 | 9.31 | 9.19 | 11.27 |
+| Scroll frame p95 / max, ms | 2.49 / 5.50 | 2.71 / 10.88 | 2.54 / 69.00 | 2.39 / 4.78 |
+
+- The ceiling is now **constant**: rounds 2 and 3 have the same band (fix ready 13.02–15.80 and
+  13.14–15.97), and the private WS no longer collapses and refills mid-scroll.
+- Ready: the +5 MiB plateau becomes +3.5 MiB above open idle, 3 MiB lower in absolute terms. What
+  is left is the 15-card artwork window (~1 MiB), shaping/glyph caches, and allocator gap.
+- Cold: the remaining peak commit (23–25 MiB) is reached **before scrolling**, at open, in both
+  base and fix (`open_cold` peak commit 26.6 base / 23.0 fix), together with ~5.4 s of CPU in the
+  first 5 s idle: that is the agent's startup thumbnail generation, not the card path.
+- "Closed after 20 s" depends on whether the 60 s maintenance trim has fired yet in that run
+  (single run each; base-cold and fix-ready caught it before, the other two after). Closed right
+  after hide is 9.0–9.6 MiB in all four.
+- Frame times are the same within noise (one run, the machine ran other sessions' benches).
+
+### Per content type, 500 items (my harness, one scroll pass each way)
+
+| Library | Private max, base → fix | Heap busy max, base → fix | Private at idle after |
+| --- | --- | --- | --- |
+| mixed | 16.34 → 12.91 | 7.54 → 4.21 | 14.89 → 11.29 |
+| images | 10.79 → 8.52 | 5.79 → 3.63 | 9.63 → 7.02 |
+| images, no thumbnail | 11.13 → 8.79 | 5.94 → 3.79 | 9.83 → 7.07 |
+| video | 10.68 → 8.50 | 5.80 → 3.65 | 9.65 → 7.02 |
+| links | 9.52 → 7.91 | 4.64 → 3.01 | 8.52 → 6.49 |
+| code | 9.81 → 9.72 | 4.89 → 4.89 | 8.68 → 8.59 |
+| text | 8.11 → 7.80 | 3.00 → 3.00 | 7.30 → 6.99 |
+| colors | 6.14 → 6.12 | 1.77 → 1.77 | 5.41 → 5.39 |
+| files | 11.88 → 11.70 | 3.22 → 3.06 | 10.27 → 10.06 |
+
+Live heap in the image libraries is now flat after the first page (3.5 ± 0.1 MiB from card 12 to
+card 495). Code and text are unchanged by design: their growth is Slint's text layout cache and
+glyph cache (bounded, see below).
+
+### Long scrolls
+
+- Images, 5,000 items, with a 1.2 s rest every 10 pages: heap busy at rest 5.1–5.6 → 3.2–3.8 MiB,
+  private bytes at idle after the scroll 11.57 → 6.62 MiB, max 13.24 → 10.56.
+- My own `stress` mix (2,000 items, same proportions as the bench, generated): private max
+  15.23 → 11.60, idle after 12.28 → 7.24, heap max 8.91 → 5.81, closed 4.73 → 4.72.
+
+## Remaining (not fixed here)
+
+- **Slint's `TextLayoutCache`** keeps shaped paragraphs per item until it passes 1,024 entries
+  (~+0.9 MiB in the code library) and the glyph cache (`clru`) grows with distinct glyphs. Both
+  bounded, no public API to cap or flush them: upstream issue/patch.
+- **harfrust shaper data per fallback font** (+262 KiB for CJK/Arabic/Devanagari/Thai/Hebrew/emoji)
+  is kept after close. Small; would need the font stack to drop shapers on hide.
+- **Allocator gap** 0.5–3 MiB oscillates with raster churn (segment heap keeps freed 120–160 KiB
+  blocks). Not a ratchet. A per-size pooled buffer for card rasters could remove most of it.
+- **Startup thumbnail generation** is the cold-start peak commit (23–27 MiB) and, for libraries with
+  file items, the Shell thumbnail stack (+4 MiB for the life of the process). Sessions H/I's area.
+
+## Screenshots
+
+`b2eeff8` changes 50 fixture PNGs in `docs/screenshots/shelf/`: the fixture image items point at
+originals without thumbnails, so their cards now go through the reduced-size decoder instead of a
+full decode + resize. The difference is resampling only (sub-pixel smoothing in card artwork), and
+matches what the card shows once the capture thumbnail exists. Layout, text and colours are
+unchanged. Steps 1–3 produced byte-identical screenshots.
+
+## What to test by hand
+
+- Scroll a long History quickly with the wheel and with arrow keys: artwork should still be there
+  when a card arrives (prefetch), and never flash a placeholder for cards already seen nearby.
+- Copy a large photo (12 MP+) and open the shelf straight away, before its thumbnail exists:
+  the card shows the image, no RAM spike in Task Manager.
+- Leave the shelf open for over a minute while scrolling: Task Manager "Memory" should stay level
+  instead of dropping and climbing back.
