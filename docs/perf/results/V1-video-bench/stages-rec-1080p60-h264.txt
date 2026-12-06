@@ -1,0 +1,6 @@
+| Stage (cumulative, this process) | Private MiB | Private WS MiB | WS MiB | Threads | Modules |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| nothing | 1.48 | 0.09 | 0.26 | 4 | 30 |
+| + MFStartup | 1.50 | 0.43 | 2.14 | 4 | 30 |
+| + D3D11 video device + DXGI manager | 48.73 | 7.85 | 29.28 | 20 | 58 |
+| + Media Engine pre-rolled (first device dropped) | 119.33 | 48.18 | 88.04 | 37 | 91 |

@@ -125,6 +125,10 @@ mod imp {
             let mut found = None;
             while ok {
                 if e.th32ParentProcessID == me {
+                    if std::env::var_os("VIDEO_BENCH_DEBUG").is_some() {
+                        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                        eprintln!("child {} {}", e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n]));
+                    }
                     found = Some(e.th32ProcessID);
                 }
                 ok = Process32NextW(snap, &mut e).is_ok();
