@@ -154,13 +154,13 @@ export component ShelfCard inherits Rectangle {
         image-fit: cover;
     }
 
-    // Bottom scrim: just enough for the footer on photos; taller and deeper behind a link
+    // Bottom scrim: just enough for the footer on photos; deeper behind a link's one-line
     // title so white text stays legible on bright previews.
     if root.is-media-bg : Rectangle {
         width: 100%;
         height: 100%;
         background: root.is-link-preview
-            ? @linear-gradient(180deg, #00000000 0%, #0000001f 16%, #00000080 38%, #000000c2 60%, #000000eb 100%)
+            ? @linear-gradient(180deg, #00000000 0%, #00000000 30%, #0000001f 44%, #00000080 60%, #000000c2 76%, #000000eb 100%)
             : @linear-gradient(180deg, #00000000 0%, #00000000 52%, #00000052 74%, #000000b8 100%);
     }
 
@@ -255,7 +255,8 @@ export component ShelfCard inherits Rectangle {
             color: data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(400);
+            // Same weight as a preview card's title.
+            font-weight: data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
             wrap: no-wrap;
             overflow: elide;
             vertical-alignment: top;
