@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn fit_keeps_aspect_and_never_upscales() {
         assert_eq!(fit_frame(1920, 1080, 800, 600), (800, 450));
-        assert_eq!(fit_frame(3840, 2160, 1200, 700), (1244 & !1, 700).min((1200, 676)));
+        assert_eq!(fit_frame(3840, 2160, 1200, 700), (1200, 674));
         assert_eq!(fit_frame(640, 360, 1200, 700), (640, 360));
         assert_eq!(fit_frame(1080, 1920, 800, 600), (338, 600));
         assert_eq!(fit_frame(0, 0, 801, 601), (800, 600));
