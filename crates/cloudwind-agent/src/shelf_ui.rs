@@ -40,7 +40,7 @@ use windows_sys::Win32::{
 
 use crate::{
     outbox::Outgoing,
-    runtime::{trim_memory, trim_memory_when_idle, Runtime},
+    runtime::{trim_memory, BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
     shelf_runtime::{arrival_suppressed, HoverStateSnapshot, NativeInputs, ShelfUiHandle, ShowReason},
 };
@@ -148,7 +148,9 @@ impl DesktopShelf {
         let _ = runtime.shelf_ui.set(ui);
         // Create the first guards on the running loop, after the platform has initialized, then
         // follow settings changes (hotkey, hot zone, hover trigger).
-        Timer::single_shot(Duration::ZERO, || {
+        let init_guard = runtime.begin_background_work();
+        Timer::single_shot(Duration::ZERO, move || {
+            let _guard = init_guard;
             with_host(Host::refresh_inputs);
         });
         let watching = Arc::new(());
@@ -176,6 +178,7 @@ impl Drop for DesktopShelf {
         if let Some(host) = host {
             host.notch.borrow_mut().take();
             host.hide();
+            host.runtime.set_shelf_open(false);
             if let Some(window) = host.window.borrow().as_ref() {
                 window.motion.stop();
                 window.finish_hide();
@@ -210,6 +213,8 @@ struct StatusNotchWindow {
     /// The arrived item a click should show in the shelf.
     item: RefCell<Option<ItemId>>,
     failed: Cell<bool>,
+    /// Holds idle memory release until the status notch finishes retracting and is destroyed.
+    _work: BackgroundWorkGuard,
 }
 
 struct Host {
@@ -289,8 +294,12 @@ impl Host {
         }
         // The shelf takes the notch's place at the same edge.
         self.dismiss_notch();
+        self.runtime.set_shelf_open(true);
         if let Some(window) = self.window.borrow().clone() {
             if let Err(error) = window.open(reason) {
+                if !window.mapped.get() {
+                    self.runtime.set_shelf_open(false);
+                }
                 self.runtime
                     .record_error(format!("Shelf could not open: {error:#}"));
             }
@@ -313,16 +322,21 @@ impl Host {
                         host.refresh_inputs();
                         if let Some(reason) = pending {
                             host.reveal(reason);
+                        } else {
+                            host.runtime.set_shelf_open(false);
                         }
                     }
-                    Err(error) => host
-                        .runtime
-                        .record_error(format!("Shelf window unavailable: {error:#}")),
+                    Err(error) => {
+                        host.runtime.set_shelf_open(false);
+                        host.runtime
+                            .record_error(format!("Shelf window unavailable: {error:#}"));
+                    }
                 }
             });
         }) {
             self.creating.set(false);
             self.pending.take();
+            self.runtime.set_shelf_open(false);
             self.runtime
                 .record_error(format!("Shelf window unavailable: {error:#}"));
         }
@@ -332,6 +346,8 @@ impl Host {
         self.pending.take();
         if let Some(window) = self.window.borrow().as_ref() {
             window.hide();
+        } else if !self.creating.get() {
+            self.runtime.set_shelf_open(false);
         }
     }
 
@@ -371,7 +387,7 @@ impl Host {
                 notch.motion.open(reduced);
                 notch
             }
-            None => match StatusNotchWindow::create(notice, device, edge, reduced) {
+            None => match StatusNotchWindow::create(&self.runtime, notice, device, edge, reduced) {
                 Ok(notch) => {
                     self.notch.replace(Some(notch.clone()));
                     notch
@@ -441,11 +457,13 @@ impl Host {
 
 impl StatusNotchWindow {
     fn create(
+        runtime: &Arc<Runtime>,
         notice: StatusNotice,
         device: &str,
         edge: ShelfEdge,
         reduced: bool,
     ) -> Result<Rc<Self>> {
+        let work = runtime.begin_background_work();
         let ui = StatusNotch::new()?;
         configure_status_notch(&ui, notice, device, edge, reduced);
         let (width, height) = (ui.get_canvas_width(), ui.get_canvas_height());
@@ -473,14 +491,6 @@ impl StatusNotchWindow {
                     return;
                 }
                 host.dismiss_notch();
-                let shelf_mapped = host
-                    .window
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|window| window.mapped.get());
-                if !shelf_mapped {
-                    trim_memory_when_idle();
-                }
             });
         });
         // Queued: the click handler must not destroy the window it is running in.
@@ -494,6 +504,7 @@ impl StatusNotchWindow {
             motion,
             item: RefCell::new(None),
             failed: Cell::new(false),
+            _work: work,
         }))
     }
 }
@@ -896,6 +907,7 @@ impl DesktopWindow {
         ShelfApi::store(&*self.api).release_memory();
         with_host(Host::refresh_inputs);
         trim_memory();
+        with_host(|host| host.runtime.set_shelf_open(false));
     }
 
     fn activate(&self) {

@@ -571,6 +571,14 @@ impl Lan {
         )
     }
 
+    fn schedule_idle_release(&self) {
+        if let Some(rt) = &self.runtime {
+            rt.note_background_activity();
+        } else {
+            crate::runtime::trim_memory_when_idle();
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn receive_for_device_with_origin(
         &self,
@@ -586,6 +594,7 @@ impl Lan {
         now: u64,
         body: &mut dyn Read,
     ) -> Result<Received> {
+        let _work = self.runtime.as_ref().map(Runtime::begin_background_work);
         if !valid_sha(sha256) {
             bail!("bad hash");
         }
@@ -701,7 +710,7 @@ impl Lan {
                                     rt.record_drop(quick_activity_label(item.kind), true);
                                 }
                             }
-                            crate::runtime::trim_memory_when_idle();
+                            self.schedule_idle_release();
                             if let Some(cid) = clean_client_id {
                                 self.quick_receipts.record(device_id, cid, &item.id.0, now);
                                 return Ok(Received::DropStored {
@@ -733,14 +742,14 @@ impl Lan {
         }
         if let Some(cid) = clean_client_id {
             self.quick_receipts.record(device_id, cid, &entry.id, now);
-            crate::runtime::trim_memory_when_idle();
+            self.schedule_idle_release();
             return Ok(Received::DropStored {
                 path: Some(entry.path),
                 drop_id: entry.id,
                 duplicate: false,
             });
         }
-        crate::runtime::trim_memory_when_idle();
+        self.schedule_idle_release();
         Ok(Received::Stored { path: Some(entry.path) })
     }
 
@@ -899,6 +908,10 @@ impl Lan {
                     sync.record_device_name(name);
                 }
                 if let Some(suffix) = path.strip_prefix("/lan/v1/shelf/") {
+                    // Long-poll event streams stay open while idle and must not block idle release.
+                    let _work = (suffix != "events")
+                        .then(|| self.runtime.as_ref().map(Runtime::begin_background_work))
+                        .flatten();
                     let is_active = || self.is_device_active(&device_id);
                     crate::shelf_sync::serve_lan(
                         sync,
@@ -958,6 +971,7 @@ impl Lan {
                 .filter(|s| s.is_empty() || s.starts_with('/'))
             {
                 if let Some(outbox) = &self.outbox {
+                    let _work = self.runtime.as_ref().map(Runtime::begin_background_work);
                     self.handle_outbox(outbox, &device_id, req, suffix, &query);
                 } else {
                     req.respond_json(500, r#"{"error":"outbox_unavailable"}"#);
@@ -1304,7 +1318,7 @@ impl Lan {
         if let Some(cid) = clean_client_id {
             self.quick_receipts.record(device_id, cid, &item.id.0, now);
         }
-        crate::runtime::trim_memory_when_idle();
+        self.schedule_idle_release();
         Ok(QuickTextReceived::Stored {
             item_id: item.id.0,
             kind: item.kind.as_str(),
@@ -1318,6 +1332,7 @@ impl Lan {
         device_name: Option<&str>,
         req: &mut crate::lan_http::Request<'_>,
     ) -> (u16, String) {
+        let _work = self.runtime.as_ref().map(Runtime::begin_background_work);
         #[derive(Deserialize)]
         struct QuickTextReq {
             #[serde(default)]

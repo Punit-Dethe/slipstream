@@ -621,6 +621,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         None,
         ui_url.clone(),
     ));
+    let startup_guard = rt.begin_background_work();
     #[cfg(windows)]
     handle_console_ctrl(&rt);
     rt.load_identity_prefs(cfg.device_name.clone());
@@ -722,33 +723,47 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         .name("maintenance".into())
         .stack_size(256 * 1024)
         .spawn(move || {
+            const PERIODIC_INTERVAL: Duration = Duration::from_secs(60);
+            // Startup already swept expired drops, outbox items, and LAN partials above; wait a
+            // full interval before the first periodic sweep, while servicing settled-idle releases.
+            let mut next_periodic = std::time::Instant::now() + PERIODIC_INTERVAL;
             loop {
-                if last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
-                    if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
-                        eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
+                let now = std::time::Instant::now();
+                if now >= next_periodic {
+                    if last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
+                        if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
+                            eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
+                        }
+                        last_partial_sweep = std::time::Instant::now();
                     }
-                    last_partial_sweep = std::time::Instant::now();
-                }
-                let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-                #[cfg(feature = "shelf")]
-                if let Some(outbox) = rt_maintenance.outbox.get() {
-                    let _ = outbox.sweep(now_s);
-                }
-                let swept = {
+                    let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                     #[cfg(feature = "shelf")]
-                    let _settings = rt_maintenance.lock_settings();
-                    drops_maintenance.sweep_expired(rt_maintenance.quick_send_ttl_secs(), now_s)
-                };
-                if swept > 0 {
-                    rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
+                    if let Some(outbox) = rt_maintenance.outbox.get() {
+                        let _ = outbox.sweep(now_s);
+                    }
+                    let swept = {
+                        #[cfg(feature = "shelf")]
+                        let _settings = rt_maintenance.lock_settings();
+                        drops_maintenance.sweep_expired(rt_maintenance.quick_send_ttl_secs(), now_s)
+                    };
+                    if swept > 0 {
+                        rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
+                    }
+                    rt_maintenance.release_closed_memory();
+                    next_periodic = std::time::Instant::now() + PERIODIC_INTERVAL;
                 }
-                runtime::trim_memory();
-                let wait = Duration::from_secs(60);
+                let idle_wait = rt_maintenance.poll_idle_release(std::time::Instant::now());
+                let mut wait = next_periodic.saturating_duration_since(std::time::Instant::now());
+                if let Some(idle_wait) = idle_wait {
+                    wait = wait.min(idle_wait);
+                }
                 if !rt_maintenance.wait_or_shutdown(wait) {
                     break;
                 }
             }
         })?;
+
+    drop(startup_guard);
 
     let mut maintenance_handle = Some(maintenance_handle);
     if opts.no_tray {

@@ -64,7 +64,6 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
         .with_tooltip("Slipstream")
         .with_icon(icon)
         .build()?;
-    crate::runtime::trim_memory();
 
     let rt_menu = runtime.clone();
     #[cfg(feature = "shelf")]

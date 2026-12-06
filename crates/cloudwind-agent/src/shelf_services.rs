@@ -17,7 +17,7 @@
 //! Dropping [`ShelfServices`] stops the thread and every service it owns.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -38,7 +38,10 @@ use cloudwind_shelf_core::{
     CapturePolicy, Item, ItemId, ItemStore, Payload, Query, ShelfEvent, DEFAULT_PAUSE_HOTKEY,
 };
 
-use crate::{runtime::Runtime, wake::Wake};
+use crate::{
+    runtime::{BackgroundWorkGuard, Runtime},
+    wake::Wake,
+};
 
 const MAX_THUMB_BACKLOG: usize = 64;
 const MAX_THUMB_BACKLOG_BYTES: usize = 4 * 1024 * 1024;
@@ -126,6 +129,7 @@ struct Shared {
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
     thumbs: Option<ThumbCache>,
+    thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>>,
     previewer: Mutex<Option<LinkPreviewer>>,
     link_config: LinkPreviewConfig,
 }
@@ -166,12 +170,36 @@ impl ShelfServices {
         store: Arc<SqliteStore>,
         options: ServiceOptions,
     ) -> Self {
+        let thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>> = Arc::new(Mutex::new(Vec::new()));
         let thumbs = {
             let store = Arc::downgrade(&store);
+            let mut inner_thumbnailer = options.thumbnailer;
+            let worker_guards = Arc::clone(&thumb_guards);
+            let worker_rt = Arc::clone(&runtime);
+            let ready_rt = Arc::clone(&runtime);
+            let thumbnailer = move |path: &Path, max: u32| {
+                struct ReleaseOnDrop(Option<BackgroundWorkGuard>, Arc<Runtime>);
+                impl Drop for ReleaseOnDrop {
+                    fn drop(&mut self) {
+                        self.0.take();
+                        self.1.note_background_activity();
+                    }
+                }
+                let guard = worker_guards
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop();
+                let _release = ReleaseOnDrop(guard, Arc::clone(&worker_rt));
+                inner_thumbnailer(path, max)
+            };
             ThumbCache::new(
                 store_thumbs_dir(&store),
-                options.thumbnailer,
-                move |id, path| store.upgrade().is_some_and(|s| set_thumb(&s, id, path)),
+                thumbnailer,
+                move |id, path| {
+                    let ok = store.upgrade().is_some_and(|s| set_thumb(&s, id, path));
+                    ready_rt.note_background_activity();
+                    ok
+                },
             )
         };
         let thumbs = match thumbs {
@@ -186,6 +214,7 @@ impl ShelfServices {
             store,
             capture_paused: AtomicBool::new(false),
             thumbs,
+            thumb_guards,
             previewer: Mutex::new(None),
             link_config: options.link_config,
         });
@@ -200,6 +229,7 @@ impl ShelfServices {
         });
         shared.runtime.watch_settings(wake.hook());
         let stop = Arc::new(AtomicBool::new(false));
+        let startup_guard = shared.runtime.begin_background_work();
         let worker = {
             let shared = shared.clone();
             let stop = stop.clone();
@@ -207,7 +237,7 @@ impl ShelfServices {
             let os_clipboard = options.os_clipboard;
             thread::Builder::new()
                 .name("shelf-services".into())
-                .spawn(move || run(shared, events, overflow, &wake, stop, os_clipboard))
+                .spawn(move || run(shared, events, overflow, &wake, stop, os_clipboard, startup_guard))
         };
         let worker = match worker {
             Ok(worker) => Some(worker),
@@ -279,9 +309,12 @@ fn run(
     wake: &Wake,
     stop: Arc<AtomicBool>,
     os_clipboard: bool,
+    startup_guard: BackgroundWorkGuard,
 ) {
     let mut backlog = ThumbBacklog::default();
     let mut recovery = shared.thumbs.as_ref().map(|_| 0);
+    let mut startup_guard = Some(startup_guard);
+    let mut backlog_guard: Option<BackgroundWorkGuard> = None;
     let mut capture_on = false;
     let mut previews_on = false;
     #[cfg(windows)]
@@ -340,6 +373,13 @@ fn run(
             recovery = Some(0);
         }
 
+        if backlog.jobs.is_empty() && recovery.is_none() {
+            backlog_guard = None;
+            startup_guard.take();
+        } else if backlog_guard.is_none() {
+            backlog_guard = Some(shared.runtime.begin_background_work());
+        }
+
         if stop.load(Ordering::SeqCst) {
             break;
         }
@@ -390,6 +430,7 @@ impl Shared {
     /// Store a clipboard update and retry missing previews when History reuses a row.
     /// Never logs content; errors are reported without details.
     fn capture(&self, input: CaptureInput, policy: &CapturePolicy) -> Option<CaptureOutcome> {
+        let _work = self.runtime.begin_background_work();
         match execute_owned_capture(&*self.store, &*self.store, input, policy, now_secs()) {
             Ok(outcome) => {
                 match &outcome {
@@ -464,7 +505,13 @@ impl Shared {
             return;
         };
         while let Some((id, path, kind)) = backlog.pop() {
-            match thumbs.request(id.clone(), path.clone(), kind) {
+            let mut guards = self.thumb_guards.lock().unwrap_or_else(|e| e.into_inner());
+            let status = thumbs.request(id.clone(), path.clone(), kind);
+            if status == RequestStatus::Queued {
+                guards.push(self.runtime.begin_background_work());
+            }
+            drop(guards);
+            match status {
                 RequestStatus::Full => {
                     backlog.push((id, path, kind), true);
                     return;
@@ -491,7 +538,7 @@ impl Shared {
                     true,
                     self.link_config.clone(),
                     sqlite_image_writer(self.store.clone()),
-                    link_event_handler(Arc::downgrade(&self.store)),
+                    link_event_handler(Arc::downgrade(&self.store), Arc::downgrade(&self.runtime)),
                 ));
             }
             None => {}
@@ -510,37 +557,52 @@ impl Shared {
     }
 }
 
-fn link_event_handler(store: Weak<SqliteStore>) -> Arc<dyn Fn(LinkEvent) + Send + Sync> {
-    Arc::new(move |event| {
-        let LinkEvent::Done {
+fn link_event_handler(
+    store: Weak<SqliteStore>,
+    runtime: Weak<Runtime>,
+) -> Arc<dyn Fn(LinkEvent) + Send + Sync> {
+    let active: Mutex<HashMap<ItemId, BackgroundWorkGuard>> = Mutex::new(HashMap::new());
+    Arc::new(move |event| match event {
+        LinkEvent::Fetching(item) => {
+            if let Some(rt) = runtime.upgrade() {
+                active
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(item, rt.begin_background_work());
+            }
+        }
+        LinkEvent::Cancelled(item) => {
+            let guard = active.lock().unwrap_or_else(|e| e.into_inner()).remove(&item);
+            drop(guard);
+        }
+        LinkEvent::Done {
             item,
             result,
             image_error,
-        } = event
-        else {
-            return;
-        };
-        let Some(store) = store.upgrade() else {
-            return;
-        };
-        let host = || match store.get(&item).map(|i| i.payload) {
-            Some(Payload::Url(url)) => log_host(&url),
-            _ => "?".into(),
-        };
-        match result {
-            Ok(meta) => {
-                if let Some(err) = image_error {
-                    debug_log(|| format!("link preview image for {} skipped: {err}", host()));
-                }
-                let image = meta.image.clone();
-                if store.set_link_meta(&item, Some(meta)).is_err() {
-                    // The item was deleted while fetching: do not leave its image behind.
-                    if let Some(image) = image {
-                        store.discard_blob(&image);
+        } => {
+            if let Some(store) = store.upgrade() {
+                let host = || match store.get(&item).map(|i| i.payload) {
+                    Some(Payload::Url(url)) => log_host(&url),
+                    _ => "?".into(),
+                };
+                match result {
+                    Ok(meta) => {
+                        if let Some(err) = image_error {
+                            debug_log(|| format!("link preview image for {} skipped: {err}", host()));
+                        }
+                        let image = meta.image.clone();
+                        if store.set_link_meta(&item, Some(meta)).is_err() {
+                            // The item was deleted while fetching: do not leave its image behind.
+                            if let Some(image) = image {
+                                store.discard_blob(&image);
+                            }
+                        }
                     }
+                    Err(err) => debug_log(|| format!("link preview for {} failed: {err}", host())),
                 }
             }
-            Err(err) => debug_log(|| format!("link preview for {} failed: {err}", host())),
+            let guard = active.lock().unwrap_or_else(|e| e.into_inner()).remove(&item);
+            drop(guard);
         }
     })
 }

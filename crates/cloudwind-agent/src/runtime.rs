@@ -8,10 +8,12 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Arc, Condvar, Mutex, OnceLock,
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{bail, Result};
+#[cfg(feature = "shelf")]
+use cloudwind_shelf_core::ItemStore;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -28,6 +30,29 @@ use {
 };
 
 const MAX_RECENT: usize = 50;
+/// Quiet period after startup or a background burst finishes before releasing SQLite cache,
+/// free heap pages, and cold working set while the shelf is closed.
+pub(crate) const IDLE_RELEASE_QUIET: Duration = Duration::from_millis(2500);
+
+#[derive(Default)]
+struct IdleReleaseState {
+    busy: usize,
+    shelf_open: bool,
+    deadline: Option<Instant>,
+}
+
+/// RAII guard for a background operation (startup, capture, thumbnailing, link preview, LAN
+/// transfer, retention sweep, status notch). Dropping the last guard while the shelf is closed
+/// schedules the closed-state memory release after [`IDLE_RELEASE_QUIET`].
+pub(crate) struct BackgroundWorkGuard {
+    runtime: Arc<Runtime>,
+}
+
+impl Drop for BackgroundWorkGuard {
+    fn drop(&mut self) {
+        self.runtime.finish_background_work();
+    }
+}
 
 #[cfg(feature = "shelf")]
 type SettingsWatcher = Box<dyn Fn() -> bool + Send + Sync>;
@@ -223,6 +248,7 @@ pub struct Runtime {
     tray_autostart_dirty: AtomicBool,
     wake_lock: Mutex<bool>,
     wake_cv: Condvar,
+    idle_release: Mutex<IdleReleaseState>,
     shutdown: AtomicBool,
     pub(crate) paired_devices: OnceLock<Arc<crate::paired_devices::PairedDevices>>,
     pairing_source: OnceLock<PairingSource>,
@@ -297,6 +323,7 @@ impl Runtime {
             tray_autostart_dirty: AtomicBool::new(false),
             wake_lock: Mutex::new(false),
             wake_cv: Condvar::new(),
+            idle_release: Mutex::new(IdleReleaseState::default()),
             shutdown: AtomicBool::new(false),
             paired_devices: OnceLock::new(),
             pairing_source: OnceLock::new(),
@@ -648,7 +675,115 @@ impl Runtime {
         Ok(self.settings_snapshot())
     }
 
-    /// Wait up to `dur` for shutdown.
+    /// Mark a background operation in progress so idle memory release waits until it finishes
+    /// and the agent stays quiet for [`IDLE_RELEASE_QUIET`].
+    pub(crate) fn begin_background_work(self: &Arc<Self>) -> BackgroundWorkGuard {
+        let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+        state.busy += 1;
+        state.deadline = None;
+        drop(state);
+        BackgroundWorkGuard {
+            runtime: Arc::clone(self),
+        }
+    }
+
+    fn finish_background_work(&self) {
+        let should_wake = {
+            let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            state.busy = state.busy.saturating_sub(1);
+            if state.busy == 0 && !state.shelf_open {
+                state.deadline = Some(Instant::now() + IDLE_RELEASE_QUIET);
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
+            self.wake_maintenance();
+        }
+    }
+
+    /// Track whether the desktop shelf window is opening, visible, or animating closed.
+    /// Opening cancels any pending idle release so background trims never touch an open shelf.
+    #[cfg_attr(not(all(windows, feature = "shelf")), allow(dead_code))]
+    pub(crate) fn set_shelf_open(&self, open: bool) {
+        let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+        state.shelf_open = open;
+        if open {
+            state.deadline = None;
+        }
+    }
+
+    /// Record a short background event (e.g. a completed thumbnail write or transfer) so idle
+    /// memory release runs once work stays quiet for [`IDLE_RELEASE_QUIET`].
+    pub(crate) fn note_background_activity(&self) {
+        let should_wake = {
+            let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            if state.busy == 0 && !state.shelf_open {
+                state.deadline = Some(Instant::now() + IDLE_RELEASE_QUIET);
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
+            self.wake_maintenance();
+        }
+    }
+
+    /// Run the closed-state memory release path (SQLite page cache + free heap pages + cold WS)
+    /// only when the shelf is closed and no background work is active.
+    pub(crate) fn release_closed_memory(&self) -> bool {
+        {
+            let state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            if state.busy > 0 || state.shelf_open {
+                return false;
+            }
+        }
+        #[cfg(feature = "shelf")]
+        if let Some(bridge) = self.shelf_bridge.get() {
+            bridge.store().release_memory();
+        }
+        {
+            let state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            if state.busy > 0 || state.shelf_open {
+                return false;
+            }
+        }
+        trim_memory();
+        true
+    }
+
+    /// Check the debounced idle-release deadline. Runs [`Self::release_closed_memory`] if due;
+    /// otherwise returns the remaining wait duration if one is armed.
+    pub(crate) fn poll_idle_release(&self, now: Instant) -> Option<Duration> {
+        let due = {
+            let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            if state.busy > 0 || state.shelf_open {
+                state.deadline = None;
+                return None;
+            }
+            let deadline = state.deadline?;
+            if now >= deadline {
+                state.deadline = None;
+                true
+            } else {
+                return Some(deadline.saturating_duration_since(now));
+            }
+        };
+        if due {
+            self.release_closed_memory();
+        }
+        None
+    }
+
+    fn wake_maintenance(&self) {
+        let mut w = self.wake_lock.lock().unwrap_or_else(|e| e.into_inner());
+        *w = true;
+        self.wake_cv.notify_all();
+    }
+
+    /// Wait up to `dur` for a wake or shutdown.
     /// Returns `false` if shutdown was requested.
     pub fn wait_or_shutdown(&self, dur: Duration) -> bool {
         if self.is_shutdown() {
@@ -778,5 +913,66 @@ pub fn reveal_in_folder(path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_runtime() -> Arc<Runtime> {
+        Arc::new(Runtime::new(
+            None,
+            std::env::temp_dir(),
+            3600,
+            0,
+            0,
+            String::new(),
+            None,
+            String::new(),
+        ))
+    }
+
+    #[test]
+    fn idle_release_waits_for_all_guards_and_quiet_window() {
+        let rt = test_runtime();
+        let g1 = rt.begin_background_work();
+        let g2 = rt.begin_background_work();
+        assert!(!rt.release_closed_memory());
+        assert_eq!(rt.poll_idle_release(Instant::now()), None);
+
+        drop(g1);
+        assert!(!rt.release_closed_memory());
+        assert_eq!(rt.poll_idle_release(Instant::now()), None);
+
+        drop(g2);
+        let remaining = rt
+            .poll_idle_release(Instant::now())
+            .expect("dropping last guard should arm idle release");
+        assert!(remaining <= IDLE_RELEASE_QUIET);
+
+        // Once the quiet period passes, poll runs and disarms the deadline.
+        let after = Instant::now() + IDLE_RELEASE_QUIET + Duration::from_millis(10);
+        assert_eq!(rt.poll_idle_release(after), None);
+        assert_eq!(rt.poll_idle_release(after), None);
+    }
+
+    #[test]
+    fn idle_release_skips_and_cancels_while_shelf_open() {
+        let rt = test_runtime();
+        rt.note_background_activity();
+        assert!(rt.poll_idle_release(Instant::now()).is_some());
+
+        rt.set_shelf_open(true);
+        assert!(!rt.release_closed_memory());
+        assert_eq!(rt.poll_idle_release(Instant::now() + IDLE_RELEASE_QUIET), None);
+
+        // Activity while open does not arm a release.
+        let g = rt.begin_background_work();
+        drop(g);
+        assert_eq!(rt.poll_idle_release(Instant::now()), None);
+
+        rt.set_shelf_open(false);
+        assert!(rt.release_closed_memory());
     }
 }

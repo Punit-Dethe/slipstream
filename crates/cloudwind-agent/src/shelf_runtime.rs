@@ -18,7 +18,10 @@ use cloudwind_shelf_core::{
 };
 
 use crate::{
-    drops::DropStore, runtime::Runtime, shelf_api::AgentShelfApi, shelf_bridge::ShelfBridge,
+    drops::DropStore,
+    runtime::{BackgroundWorkGuard, Runtime},
+    shelf_api::AgentShelfApi,
+    shelf_bridge::ShelfBridge,
     wake::Wake,
 };
 
@@ -233,6 +236,7 @@ impl ShelfRuntime {
         // WP-M2b: clipboard capture, thumbnails, link previews; stopped with this worker.
         let services =
             crate::shelf_services::ShelfServices::start(runtime.clone(), bridge.store().clone());
+        let mut startup_guard = Some(runtime.begin_background_work());
         let worker = thread::Builder::new()
             .name("shelf-runtime".into())
             .spawn(move || {
@@ -240,6 +244,7 @@ impl ShelfRuntime {
                 let mut phone_presence: Vec<(String, bool)> = Vec::new();
                 let mut idle_sweep = Instant::now();
                 let mut burst_start = None;
+                let mut burst_guard: Option<BackgroundWorkGuard> = None;
                 let mut quiet_until = Instant::now();
                 let mut retention = worker_rt.with_shelf_settings(|s| s.retention);
                 let mut was_enabled = worker_rt.with_shelf_settings(|s| s.enabled);
@@ -274,6 +279,7 @@ impl ShelfRuntime {
                     for event in events.try_iter() {
                         if matches!(event, ShelfEvent::Added(_) | ShelfEvent::Changed(_)) {
                             burst_start.get_or_insert_with(Instant::now);
+                            burst_guard.get_or_insert_with(|| worker_rt.begin_background_work());
                             quiet_until = Instant::now() + RETENTION_DEBOUNCE;
                         }
                         let ShelfEvent::Added(id) = event else {
@@ -297,6 +303,7 @@ impl ShelfRuntime {
                             now >= quiet_until || now.duration_since(start) >= RETENTION_MAX_DELAY
                         })
                     {
+                        let _sweep_guard = worker_rt.begin_background_work();
                         if store.health().is_ok() {
                             store.sweep(cloudwind_shelf_core::now_secs(), &policy);
                             if idle_due {
@@ -326,6 +333,8 @@ impl ShelfRuntime {
                         }
                         retention = policy;
                         burst_start = None;
+                        burst_guard = None;
+                        startup_guard.take();
                     }
                     if !worker_stop.load(Ordering::Relaxed) {
                         let mut next_check = idle_sweep.max(quiet_until);
