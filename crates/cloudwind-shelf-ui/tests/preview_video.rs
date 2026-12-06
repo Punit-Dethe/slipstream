@@ -237,6 +237,46 @@ fn video_player_lifecycle() {
     assert_eq!(log.borrow().dropped, 5);
     assert_eq!(ctrl.preview_video_state(), "");
 
+    // Double-clicking a video thumbnail never opens the external player or hides the shelf;
+    // it opens the inline preview once and ignores the rapid second click. The preview's own
+    // Open button still opens the external player.
+    ctrl.resume();
+    w.window().set_size(LogicalSize::new(
+        w.get_shelf_canvas_width(),
+        w.get_shelf_canvas_height(),
+    ));
+    let picked = Rc::new(std::cell::Cell::new(0usize));
+    {
+        let picked = picked.clone();
+        w.on_item_picked(move || picked.set(picked.get() + 1));
+    }
+    ctrl.set_preview_double_click_interval(Duration::from_secs(5));
+    let calls_before = api.calls().len();
+    let card0_point = slint::LogicalPosition::new(
+        (w.get_shelf_canvas_width() - w.get_shelf_along()) / 2.0 + 12.0 + w.get_card_width() / 2.0,
+        w.get_tab_row_y() + w.get_tab_row_height() + 20.0 + w.get_card_height() / 2.0,
+    );
+    for _ in 0..2 {
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerPressed {
+            position: card0_point,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased {
+            position: card0_point,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    }
+    assert!(ctrl.preview_open(), "inline video preview opens cleanly");
+    assert_eq!(log.borrow().opened.len(), 6, "inline player prepared once");
+    assert_eq!(api.calls().len(), calls_before, "double-click must not open external video player");
+    assert_eq!(picked.get(), 0, "double-click must not pick/hide");
+    w.invoke_preview_open();
+    assert!(matches!(
+        api.calls().last(),
+        Some(cloudwind_shelf_core::fake::FakeCall::Open(_))
+    ));
+    assert_eq!(picked.get(), 1);
+
     cloudwind_shelf_ui::set_player_factory(None);
     let _ = std::fs::remove_dir_all(&dir);
 }

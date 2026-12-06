@@ -2788,11 +2788,11 @@ impl ShelfController {
             });
         }
 
-        // Card double-click -> open file/link, or copy text/color
+        // Open action (context menu "Open" and preview header "Open")
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_card_double_clicked(move |id| {
+            window.on_card_open(move |id| {
                 if let Some(w) = weak.upgrade() {
                     let s = st.borrow();
                     let item_id = ItemId(id.to_string());
@@ -3130,7 +3130,7 @@ impl ShelfController {
             });
         }
         // Preview panel: Space toggles it for the focused card; its header reuses the card
-        // actions (Copy = the card's copy and paste-back path, Open = double-click).
+        // actions (Copy = the card's copy and paste-back path, Open = card-open).
         {
             let st = Rc::clone(state);
             window.on_key_preview_toggle(move || {
@@ -3205,7 +3205,7 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let id = w.get_preview().id;
                     if !id.is_empty() {
-                        w.invoke_card_double_clicked(id);
+                        w.invoke_card_open(id);
                     }
                 }
             });

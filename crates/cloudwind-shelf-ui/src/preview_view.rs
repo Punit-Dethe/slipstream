@@ -127,7 +127,7 @@ impl PreviewView {
                 zoom_load: None,
                 last_tick: None,
                 last_click: None,
-                double_click: Duration::from_millis(500),
+                double_click: cloudwind_platform::double_click_time(),
                 panel: PanelSize {
                     width: 0.0,
                     height: 0.0,
@@ -228,8 +228,9 @@ impl PreviewView {
     }
 
     /// A card was clicked: show its preview, switch to it, or (clicking the previewed card
-    /// again) close. Cards without a preview close an open panel. The second click of a
-    /// double-click is ignored here; the double-click itself opens or copies.
+    /// again) close. Cards without a preview close an open panel. A rapid second click on the
+    /// same card is ignored so an accidental double-click does not immediately close the preview
+    /// (double-clicking a card no longer opens external apps or copies).
     pub(crate) fn click(&self, item: &Item) {
         let now = Instant::now();
         let (enabled, second_click, same) = {

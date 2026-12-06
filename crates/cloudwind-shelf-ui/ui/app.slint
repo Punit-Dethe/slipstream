@@ -784,7 +784,7 @@ export component ShelfWindow inherits Window {
     callback category-delete(category-id: string);
     callback visible-range-changed(first-index: int, visible-count: int);
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
-    callback card-double-clicked(id: string);
+    callback card-open(id: string);
     callback card-copy(id: string);
     callback card-favorite(id: string);
     callback card-delete(id: string);
@@ -2051,9 +2051,6 @@ export component ShelfWindow inherits Window {
                                     key-scope.focus();
                                     root.card-clicked(id, idx, ctrl, shift);
                                 }
-                                card-double-clicked(id) => {
-                                    root.card-double-clicked(id);
-                                }
                                 copy-clicked(id) => {
                                     root.card-copy(id);
                                 }
@@ -2597,7 +2594,7 @@ export component ShelfWindow inherits Window {
                             text: "Open";
                             clicked => {
                                 root.close-card-menu();
-                                root.card-double-clicked(root.menu-card.id);
+                                root.card-open(root.menu-card.id);
                             }
                             OpenIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
