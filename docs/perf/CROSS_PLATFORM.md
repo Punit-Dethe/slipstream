@@ -155,5 +155,24 @@ and a `build.rs` condition that's true for every Windows target. Checked:
 
 - `cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast`: all pass, including
   the new `os_memory` and `hover` tests.
-- The release `cloudwind-app.exe` still embeds the segment-heap manifest.
-- Harness A/B (release, `shelf_perf`): see the numbers below.
+- The release `cloudwind-app.exe` still embeds the segment-heap manifest. Binary size:
+  16,990,208 → 16,990,720 bytes (+512).
+- Harness A/B (release `shelf_perf`, before = `46c34c1`, after = this branch). There were 3 rounds:
+  0 and 500 items × 3 runs, then two more rounds at 0 items × 3 runs in reverse order (after
+  first). Medians, MiB:
+
+  | State | Items | Private bytes before → after | Private WS before → after |
+  | --- | ---: | ---: | ---: |
+  | open, cold | 500 | 6.23 → 6.21 | 4.45 → 4.42 |
+  | searched | 500 | 10.31 → 10.08 | 7.96 → 7.75 |
+  | preview open | 500 | 13.42 → 13.39 | 11.09 → 11.08 |
+  | closed after 20 cycles | 0 | 6.46 / 6.46 / 6.43 → 6.45 / 6.45 / 6.45 | 0.92 / 0.90 / 0.90 → 0.91 / 0.91 / 0.91 |
+  | closed after 20 cycles | 500 | 7.14 → 7.12 | 1.09 → 1.08 |
+
+  Timings didn't move outside noise. Warm open → first frame p50 at 0 items: 3.26 / 1.59 / 2.33
+  → 2.23 / 1.82 / 2.41 ms. Scroll frame p95 at 500 items: 3.44 → 3.02 ms. Hide → hidden: 219 → 218 ms.
+  `search_key_to_frame` falls in two clusters, ~4 and ~8 ms (the 120 ms search refresh
+  timer's phase). The first round happened to sample different clusters (0 items: 4.10 → 8.59).
+  Over all 9 runs per build the ranges cover both clusters for both builds (before 2.1–9.3,
+  after 3.6–8.5), with medians 4.0 / 4.0 / 4.1 (before) and 8.1 / 4.1 / 8.6 (after). None of
+  this session's Windows changes touch the search path.
