@@ -33,6 +33,15 @@ windows = { version = "0.62", default-features = false, features = [
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    # Video playback (src/windows/video.rs; runs only in the helper process). Interfaces only:
+    # the flat MF/D3D entry points are resolved at run time, so no DLL enters the import table.
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_System_Com",
@@ -59,5 +68,11 @@ tempfile = "3"
 # examples/video_fixtures.rs: procedural test clips through Media Foundation's sink writer.
 windows = { version = "0.62", default-features = false, features = [
     "Win32_Media_MediaFoundation",
+    "Win32_Security",
     "Win32_System_Com",
+    # examples/video_bench.rs: process memory, threads and modules.
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
 ] }
