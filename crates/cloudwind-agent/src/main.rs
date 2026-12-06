@@ -1,4 +1,9 @@
 fn main() -> anyhow::Result<()> {
+    // The CLI's run command can also host the shelf. Set before starting threads.
+    #[cfg(all(target_os = "macos", feature = "shelf"))]
+    unsafe {
+        std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+    }
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]
     cloudwind_platform::video::run_video_helper_if_requested();

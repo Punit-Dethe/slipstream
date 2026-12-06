@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["third-party/softbuffer"]
 members = [
     "crates/cloudwind-core",
     "crates/cloudwind-agent",
@@ -37,3 +38,7 @@ opt-level = 3
 inherits = "release"
 debug = "line-tables-only"
 strip = false
+
+[patch.crates-io]
+# Preserve premultiplied alpha and retain the software render buffer on AppKit.
+softbuffer = { path = "third-party/softbuffer" }

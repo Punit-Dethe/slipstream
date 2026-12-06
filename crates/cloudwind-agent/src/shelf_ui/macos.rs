@@ -59,8 +59,7 @@ pub(crate) fn select_backend() -> Result<()> {
         .with_activate_ignoring_other_apps(false);
     slint::BackendSelector::new()
         .backend_name("winit".into())
-        // softbuffer's CoreGraphics backend discards the alpha channel.
-        .renderer_name("femtovg".into())
+        .renderer_name("software".into())
         .with_winit_event_loop_builder(builder)
         .with_winit_window_attributes_hook(|attrs| {
             attrs
