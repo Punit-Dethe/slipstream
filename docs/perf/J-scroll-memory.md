@@ -179,7 +179,9 @@ open).
 - "Closed after 20 s" depends on whether the 60 s maintenance trim has fired yet in that run
   (single run each; base-cold and fix-ready caught it before, the other two after). Closed right
   after hide is 9.0–9.6 MiB in all four.
-- Frame times are the same within noise (one run, the machine ran other sessions' benches).
+- Frame times are the same within noise (one run, the machine ran other sessions' benches). The
+  fix runs' higher warm-open first frame (p95 5.1/7.7 vs 3.0/3.7 ms) did not reproduce in a
+  dedicated check (500 items, 20 cycles, base/fix alternated twice: 6.69/6.52 and 2.51/2.73 ms).
 
 ### Per content type, 500 items (my harness, one scroll pass each way)
 
