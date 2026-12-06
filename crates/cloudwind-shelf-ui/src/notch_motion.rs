@@ -303,6 +303,8 @@ impl CardSendMotion {
         }
     }
 
+    // Read by the Windows platform's compositor frame loop.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_running(&self) -> bool {
         self.state.borrow().running
     }
