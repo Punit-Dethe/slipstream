@@ -102,3 +102,7 @@ required-features = ["shelf"]
 [[example]]
 name = "stress_library"
 required-features = ["shelf"]
+
+[[example]]
+name = "macos_memory_seed"
+required-features = ["shelf"]
