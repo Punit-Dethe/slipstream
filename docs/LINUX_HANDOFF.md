@@ -127,7 +127,20 @@ Launch one generated `"$bench/library-N/config.json"` at a time and record unlik
    ```
 3. Use a high-frame-rate recording with the trigger and output visible to estimate hotkey-to-first-visible-frame and hover-dwell-end-to-first-visible-frame. For finer timing, instrument the Linux software present path with monotonic timestamps at the host trigger and the return from buffer presentation. Report the measurement method and median/p95 from at least 20 warm opens plus several cold launches. Time from end of hover dwell to first present separately from the configured dwell itself.
 4. Compare RSS to Windows total working set and private resident (`Private_Clean + Private_Dirty`) to Windows private working set. Keep PSS as its own metric. Windows private bytes track committed memory and cannot be inferred from Linux PSS. Use the [closed-state Windows measurements](perf/K-closed-state.md), [scroll-memory results](perf/J-scroll-memory.md) and [timing definitions](perf/HARNESS.md).
-5. If hidden memory grows, test with `SLINT_DESTROY_WINDOW_ON_HIDE=1` on X11 and inspect SQLite cache release and glibc trim after idle. Check event wakeups with `pidstat -t -w -p "$agent_pid" 1` or `strace -f -e poll,ppoll,epoll_wait -p "$agent_pid"` on the scratch process. Input and clipboard workers should block until an OS event or shutdown. Shared periodic maintenance still runs at its own deadlines.
+5. The CI memory pass and attribution live in [docs/perf/N-linux-memory.md](perf/N-linux-memory.md), using the reusable benchmark harness:
+
+   ```sh
+   cargo run --release -p cloudwind-agent --features shelf --example linux_mem_bench -- \
+     --session x11 --items 0,500,5000 --cycles 20 --idle-watch-secs 60 --out "$bench/mem-x11"
+   ```
+
+   Repeat with `--session wayland` under a Wayland session. On the real Ubuntu 24.04 desktop, verify:
+   - [ ] Launch `cloudwind-app` **without** `SLINT_DESTROY_WINDOW_ON_HIDE=1` (matching `packaging/app.slipstream.agent.desktop`) and confirm `/proc/$agent_pid/smaps` shows `0 KiB` of `memfd`/`SYSV` pixel buffers 10 s after hide on both X11 and Wayland.
+   - [ ] Check `Private_Dirty`, `Private_Clean`, `PSS`, and `RSS` with the full Ubuntu Desktop font set (`Noto`, `Ubuntu`, emoji) compared to CI's minimal `fonts-dejavu-core` baseline in [N-linux-memory.md](perf/N-linux-memory.md).
+   - [ ] Confirm closed-state idle wakeups stay near `~2/min` (`0.03 ctx/s`, only `maintenance` and `shelf-services`) with a real D-Bus session bus and GlobalShortcuts portal active (`blocking-*` threads should exit rather than polling at 500 ms).
+   - [ ] Focus the Search field and type with IBus/Fcitx active, then hide and sample `smaps_rollup` and `Threads` to measure the Linux IME first-focus cost.
+   - [ ] Repeat with `clipboard_capture = true` while closed (copy text + PNGs on X11 XFixes and KDE/wlroots data-control) and confirm memory re-settles within ~5 s and the clipboard worker has zero idle wakeups.
+   - [ ] Confirm open-shelf scrolling (500–5,000 items), previews, and Wayland frame-callback smoothness with `M_ARENA_MAX = 2`, including during concurrent LAN transfers or thumbnail backlogs.
 
 ## Verify first and extend next
 
