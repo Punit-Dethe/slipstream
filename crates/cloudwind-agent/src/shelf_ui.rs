@@ -701,6 +701,7 @@ impl DesktopWindow {
         self.controller.set_reduced_motion(reduced);
         self.motion.open(reduced);
         if !self.mapped.replace(true) {
+            SHELF_MAPPED.store(true, std::sync::atomic::Ordering::Relaxed);
             with_host(Host::refresh_inputs);
             // The backend installs the alpha mask before showing the HWND.
             if let Err(error) = self.ui().show() {
@@ -883,6 +884,7 @@ impl DesktopWindow {
         if !self.mapped.replace(false) {
             return;
         }
+        SHELF_MAPPED.store(false, std::sync::atomic::Ordering::Relaxed);
         if let Err(error) = self.ui().hide() {
             with_host(|host| {
                 host.runtime
@@ -1459,4 +1461,13 @@ mod tests {
         assert!(!can_retry_hover_activation(false, previous, previous));
         assert!(!can_retry_hover_activation(true, ptr::null_mut(), ptr::null_mut()));
     }
+}
+
+/// Whether the shelf window is on screen. The periodic maintenance trim skips the working-set
+/// trim while it is: emptying the working set of an open shelf only makes every next scroll or
+/// hover frame fault its pages back in (docs/perf/J-scroll-memory.md). Hiding trims anyway.
+static SHELF_MAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn shelf_mapped() -> bool {
+    SHELF_MAPPED.load(std::sync::atomic::Ordering::Relaxed)
 }

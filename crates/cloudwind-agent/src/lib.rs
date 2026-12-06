@@ -741,7 +741,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 if swept > 0 {
                     rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
                 }
-                runtime::trim_memory();
+                #[cfg(all(windows, feature = "shelf"))]
+                let shelf_open = shelf_ui::shelf_mapped();
+                #[cfg(not(all(windows, feature = "shelf")))]
+                let shelf_open = false;
+                if !shelf_open {
+                    runtime::trim_memory();
+                }
                 let wait = Duration::from_secs(60);
                 if !rt_maintenance.wait_or_shutdown(wait) {
                     break;
