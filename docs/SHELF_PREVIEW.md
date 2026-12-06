@@ -6,7 +6,7 @@ SVG and text. It costs nothing while closed and a few MB while open.
 Code: `crates/cloudwind-shelf-ui/src/preview.rs` (pure logic: classification, colour formats,
 geometry, motion, loading), `src/preview_view.rs` (the controller glue and the loader),
 `ui/preview.slint` (the panel), with a small hook-up in `ui/app.slint` and `src/lib.rs`. Tests:
-`src/preview.rs` unit tests and `tests/preview_panel.rs`. Screenshots: `docs/screenshots/shelf/5*_preview_*.png`.
+`src/preview.rs` unit tests, `tests/preview_panel.rs` and `tests/preview_video.rs` (video player lifecycle). Screenshots: `docs/screenshots/shelf/5*_preview_*.png`.
 
 ## Interaction
 
@@ -18,11 +18,11 @@ geometry, motion, loading), `src/preview_view.rs` (the controller glue and the l
 | Double-click | Open file/link, or copy text/colour, then hide | Unchanged. Its second click does not toggle the preview off (system double-click time, 500 ms here) |
 | Enter | Copy and paste back the focused card | Unchanged |
 | Ctrl+1..9 | Copy the Nth card | Unchanged |
-| Space (cards focused, not typing in search) | — | Toggle the focused card's preview |
+| Space (cards focused, not typing in search) | — | Toggle the focused card's preview. On an open **video** preview: play / pause |
 | Arrows, Home, End | Move focus | Move focus; an open preview follows the focused card |
 | Esc | Close menus, filter mode, then the Shelf | With focus, close menus and the add-category field first, then the **preview**, then the Shelf. Without focus, close the Shelf and preview together |
 | Header buttons | — | **Copy** (same copy/paste-back path as Enter), **Show in folder** and **Open with default app** (files), **Open in browser** (links), **Close** |
-| Video **Play** | — | Opens the default player |
+| Video **Play** | — | Plays inline at panel size (docs/perf/VIDEO_PLAYBACK.md). Control bar on hover or pause: play/pause, elapsed, seek bar (click or drag to scrub), total, mute. Sound on by default. Formats Windows can't decode show **Open in player** (the default app) |
 | Drag a zoomed image | — | Pans the image within the panel. Drag cards from the shelf grid to start a native drag. |
 | Wheel over an image | — | Zooms between 1× and 4× around the pointer |
 
@@ -39,7 +39,8 @@ card already shows what there is (type icon, name) and double-click opens them.
 
 - **Image**: decoded at the panel's body size. Header: type, pixel size, file size. File name below.
 - **Video**: the Shell poster frame at panel size, frame size and duration from the Shell property
-  store (`System.Video.FrameWidth/Height`, `System.Media.Duration`), file size, and a Play button.
+  store (`System.Video.FrameWidth/Height`, `System.Media.Duration`), file size, and a Play button. The video plays inline in the panel; its player starts (paused, first frame
+  decoded) when a click opens the preview, so Play starts at once. See [VIDEO_PLAYBACK](perf/VIDEO_PLAYBACK.md).
 - **Colour**: swatch, then HEX, RGB, CMYK and HSL (RGBA/HSLA when the hex has alpha).
 - **SVG**: render on a light plate (most icons draw in `currentColor` = black), then the markup,
   scrollable. Rendered with `resvg` without text support (no system font scan); SVG over 2 MiB is not
@@ -117,7 +118,9 @@ decode is in flight.
   and a generation counter drops stale results. The old raster is released before the new one is
   installed.
 - Text is capped at 20,000 characters for display; SVG input at 2 MiB.
-- No video decoder ever exists: posters come from the Shell, playback is the default player.
+- No video decoder runs in the agent: posters come from the Shell; inline playback runs in a helper
+  process that exists only while a video preview is open and exits when it closes
+  ([VIDEO_PLAYBACK](perf/VIDEO_PLAYBACK.md)).
 - Close, Shelf hide, drag mode, edge change and turning previews off free the raster and shrink the
   canvas (and with it the layered window's DIB) back to the Shelf alone.
 
@@ -142,18 +145,14 @@ panel lower. Closed, the preview holds nothing and runs no timer or thread.
 The running agent could not be measured with the panel open without injecting input (clicks need
 the mouse), which this work must not do; the agent uses the same controller, renderer and buffers.
 
-## Video: why poster + default player
+## Video playback
 
-Inline playback would mean a Media Foundation source reader (or `IMFMediaEngine`) inside the agent.
-Estimate for one playing video (not measured here): the H.264 decoder's picture buffers at native
-resolution (up to ~16 NV12 frames, ≈ 3 MiB each at 1080p, ≈ 12 MiB at 4K), the pipeline's sample
-queues, the converted RGBA frame for Slint, and the Media Foundation DLLs mapped into the process —
-roughly 30–80 MiB private for 1080p, more for 4K or HEVC, and a decode thread plus a 30–60 fps
-render loop on the software renderer. That is 10–20× the whole preview budget, so it is out. A
-bounded "few MiB" inline mode is not realistic for arbitrary videos.
-
-What ships: the poster frame (the Shell's thumbnail provider, scaled to the panel), frame size and
-duration, and Play/Open, which hand the file to the user's player.
+Superseded (round 4, V1): the earlier estimate of 30–80 MiB for an in-process Media Foundation
+player was right (measured: +92 MiB commit and 43 DLLs left loaded after stopping), so playback runs
+in a separate helper process instead, which returns all of it to the system when the preview closes.
+Design, measurements and lifecycle: [docs/perf/VIDEO_PLAYBACK.md](perf/VIDEO_PLAYBACK.md).
+Screenshots: `55_preview_video.png` (pre-rolled, Play), `55b` playing with the control bar, `55c`
+paused, `55d` unsupported.
 
 ## Settings
 

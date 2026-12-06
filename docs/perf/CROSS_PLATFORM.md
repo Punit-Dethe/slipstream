@@ -147,6 +147,38 @@ What the Windows platform taught us, in the order it paid off:
    first open, open at 0/500/5,000 items, closed after 20 cycles), trigger → first present, and
    frame intervals against the clock. The headless `render_bench` already runs anywhere.
 
+## Video playback (round 4, V1)
+
+Shared: the `VideoPlayer` trait, `open_video`, the frame ring and command protocol
+(`cloudwind-platform/src/video.rs`) and the whole shelf side (`cloudwind-shelf-ui/src/video_view.rs`,
+the controls in `preview.slint`). Windows: a helper process running the Media Foundation Media Engine
+(`cloudwind-platform/src/windows/video.rs`). Elsewhere `stub.rs` returns `Unsupported`, so the panel
+shows "This video can't play here" with **Open in player** (the default app) and nothing else
+changes. Details: [VIDEO_PLAYBACK.md](VIDEO_PLAYBACK.md).
+
+A native backend keeps the same shape: the helper is this executable started with
+`--slipstream-video-helper <ring> <w> <h> <file>`, the ring is a named shared-memory mapping
+(`shm_open` + `mmap` on both), control is lines on stdin, and stdin EOF ends the helper, so it can
+never outlive the shelf. Only the decode-and-scale part is per OS:
+
+- **macOS: AVFoundation.** `AVPlayer` + `AVPlayerItemVideoOutput` with
+  `kCVPixelFormatType_32BGRA` and the box size in `AVVideoWidthKey`/`HeightKey` (VideoToolbox scales
+  on the GPU), pulled with `copyPixelBufferForItemTime` on a `CVDisplayLink`/`CADisplayLink` tick;
+  `preroll(atRate:)` for the paused first frame, `seek(to:toleranceBefore:toleranceAfter:)` with
+  zero tolerance on scrub release and `.positiveInfinity` while scrubbing; `isMuted` for mute.
+  Unsupported = `AVPlayerItem.status == .failed` or no video track. Audio goes through AVPlayer.
+- **Linux: GStreamer.** `playbin3` with an `appsink` video sink behind `videoconvertscale`
+  (caps `video/x-raw,format=BGRx,width=W,height=H`, `pixel-aspect-ratio=1/1`), `max-buffers=2
+  drop=true`; paused pipeline = pre-roll (`PAUSED` state delivers the first frame via `preroll`
+  sample); seeks with `KEY_UNIT` while scrubbing and `ACCURATE` on release; `mute` property.
+  Load `libgstreamer-1.0` with `dlopen` in the helper only, so the shelf never links it; a
+  missing plugin (`missing-plugin` message) = Unsupported. Hardware decode comes from `va`/`nvcodec`
+  plugins when present.
+
+What to measure on each, as on Windows: agent memory with a video preview open and after closing
+(must return to the non-video numbers), helper memory pre-rolled and playing, click → pre-rolled,
+play → first moving frame, and frame intervals against the display clock.
+
 ## Windows check
 
 The Windows changes are refactors that make the same calls (`os_memory.rs`, `hover.rs`), a
