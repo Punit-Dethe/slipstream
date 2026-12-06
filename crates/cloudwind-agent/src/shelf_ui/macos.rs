@@ -537,7 +537,8 @@ impl Host {
         let handle = native_handle(ui)?;
         apply_shelf_window_style(&handle, StyleOpts::default())?;
         self.fit_canvas()?;
-        macos::order_front(&handle)
+        macos::order_front(&handle)?;
+        Ok(())
     }
 
     fn fit_canvas(&self) -> Result<()> {
