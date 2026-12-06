@@ -8,6 +8,12 @@ export global TitleBarState {
     // (enabling the native Windows 11 Snap Layouts flyout on hover).
     in-out property <bool> max-hovered: false;
     in-out property <bool> max-pressed: false;
+    // Custom right-aligned Windows caption buttons (Minimize/Maximize/Close).
+    // Enabled on Windows; hidden on macOS (native traffic lights) and Linux (WM decorations).
+    in-out property <bool> show-caption-buttons: true;
+    // Height of the top title-bar / traffic-light inset strip inside the window.
+    // 36px on Windows and macOS; 0px on Linux where the compositor draws the title bar.
+    in-out property <length> bar-height: 36px;
 
     callback minimize();
     callback toggle-maximize();
@@ -103,7 +109,8 @@ component CaptionButton inherits Rectangle {
 // Top drag strip and right-aligned Windows caption controls (46x36 each).
 // Keep the height (36px) and button width (46px) in sync with `src/titlebar.rs`.
 export component CustomTitleBar inherits Rectangle {
-    height: 36px;
+    height: TitleBarState.bar-height;
+    visible: TitleBarState.bar-height > 0px;
     background: transparent;
 
     private property <color> glyph-color: TitleBarState.window-active ? #ffffffc8 : #ffffff59;
@@ -114,7 +121,7 @@ export component CustomTitleBar inherits Rectangle {
         spacing: 0px;
 
         // Drag region (on Windows, WM_NCHITTEST returns HTCAPTION across this strip;
-        // the TouchArea provides double-click/drag fallback on non-Windows).
+        // the TouchArea provides double-click/drag on macOS).
         Rectangle {
             horizontal-stretch: 1;
             background: transparent;
@@ -129,7 +136,7 @@ export component CustomTitleBar inherits Rectangle {
         }
 
         // Minimize
-        min-btn := CaptionButton {
+        if TitleBarState.show-caption-buttons: min-btn := CaptionButton {
             label: "Minimize";
             clicked => { TitleBarState.minimize(); }
             MinimizeGlyph {
@@ -140,7 +147,7 @@ export component CustomTitleBar inherits Rectangle {
         }
 
         // Maximize / Restore (Windows 11 Snap Layouts target via HTMAXBUTTON)
-        max-btn := CaptionButton {
+        if TitleBarState.show-caption-buttons: max-btn := CaptionButton {
             label: TitleBarState.maximized ? "Restore" : "Maximize";
             external-hover: TitleBarState.max-hovered;
             external-pressed: TitleBarState.max-pressed;
@@ -158,7 +165,7 @@ export component CustomTitleBar inherits Rectangle {
         }
 
         // Close (Windows red hover convention)
-        close-btn := CaptionButton {
+        if TitleBarState.show-caption-buttons: close-btn := CaptionButton {
             label: "Close";
             is-close: true;
             clicked => { TitleBarState.close(); }

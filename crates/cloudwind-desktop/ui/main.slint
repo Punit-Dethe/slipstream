@@ -114,9 +114,11 @@ export component MainWindow inherits Window {
                 spacing: 0px;
                 alignment: start;
 
-                // Continue the 36px title-bar drag region across the sidebar.
+                // Continue the title-bar drag region across the sidebar (and leave room
+                // for native macOS traffic lights when full-size content view is active).
                 Rectangle {
-                    height: 36px;
+                    height: TitleBarState.bar-height;
+                    visible: TitleBarState.bar-height > 0px;
                     background: transparent;
 
                     TouchArea {

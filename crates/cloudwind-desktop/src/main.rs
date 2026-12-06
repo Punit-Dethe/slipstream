@@ -46,6 +46,36 @@ fn main() -> anyhow::Result<()> {
             .select()?;
     }
 
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::winit::{
+            platform::macos::WindowAttributesExtMacOS, window::Theme,
+        };
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .with_winit_window_attributes_hook(|attrs| {
+                attrs
+                    .with_theme(Some(Theme::Dark))
+                    .with_titlebar_transparent(true)
+                    .with_fullsize_content_view(true)
+                    .with_title_hidden(true)
+            })
+            .select()?;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::winit::window::Theme;
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .with_winit_window_attributes_hook(|attrs| {
+                attrs
+                    .with_decorations(true)
+                    .with_theme(Some(Theme::Dark))
+            })
+            .select()?;
+    }
+
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
     let api = api::Api::new(api_base);
     let window = MainWindow::new()?;
@@ -126,6 +156,18 @@ fn main() -> anyhow::Result<()> {
         });
         slot
     };
+
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+
+        let win_bg = window.clone_strong();
+        let _ = slint::spawn_local(async move {
+            if let Ok(winit) = win_bg.window().winit_window().await {
+                titlebar::install_macos_chrome(winit.as_ref());
+            }
+        });
+    }
 
     window.run()?;
     Ok(())

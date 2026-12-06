@@ -27,15 +27,25 @@ slint = { version = "1.19.1", default-features = false, features = [
     "compat-1-18",
     "backend-winit",
     "renderer-software",
-    "raw-window-handle-06",
-] }
-
-[target.'cfg(windows)'.dependencies]
-cloudwind-platform = { path = "../cloudwind-platform" }
-slint = { version = "1.19.1", default-features = false, features = [
     "unstable-winit-030",
     "raw-window-handle-06",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSAppearance",
+    "NSColor",
+    "NSResponder",
+    "NSView",
+    "NSWindow",
+] }
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+cloudwind-platform = { path = "../cloudwind-platform" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

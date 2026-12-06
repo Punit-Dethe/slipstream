@@ -93,10 +93,28 @@ pub fn adjust_nccalcsize_top(original_top: i32, frame_y: i32, maximized: bool) -
     }
 }
 
-/// Attach non-Windows fallback callbacks (or initial callbacks before the Win32 HWND attaches).
+/// Attach platform-appropriate titlebar state and callbacks.
+///
+/// - Windows: custom 36px frameless chrome with right-aligned caption buttons (driven by Win32
+///   HWND subclassing once installed).
+/// - macOS: native traffic lights over a transparent, full-size-content dark titlebar; custom
+///   caption buttons are hidden and the 36px strip reserves space for traffic lights and dragging.
+/// - Linux: compositor server-side decorations (no duplicate in-window titlebar).
 pub fn attach(window: &MainWindow) {
     let weak = window.as_weak();
     let state = window.global::<TitleBarState>();
+
+    #[cfg(target_os = "macos")]
+    {
+        state.set_show_caption_buttons(false);
+        state.set_bar_height(TITLEBAR_HEIGHT_LOGICAL);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        state.set_show_caption_buttons(false);
+        state.set_bar_height(0.0);
+    }
 
     {
         let weak = weak.clone();
@@ -140,9 +158,58 @@ pub fn attach(window: &MainWindow) {
     }
 
     {
+        #[cfg(target_os = "macos")]
+        let weak = weak.clone();
         state.on_start_drag(move || {
             // On Windows, WM_NCHITTEST returns HTCAPTION so native dragging works without this.
+            #[cfg(target_os = "macos")]
+            if let Some(w) = weak.upgrade() {
+                use slint::winit_030::WinitWindowAccessor;
+                w.window().with_winit_window(|ww| {
+                    let _ = ww.drag_window();
+                });
+            }
         });
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_macos_chrome(window: &slint::winit_030::winit::window::Window) {
+    macos::install(window);
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor,
+        NSView, NSWindowStyleMask, NSWindowTitleVisibility,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub fn install(winit_window: &slint::winit_030::winit::window::Window) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Ok(handle) = winit_window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return;
+        };
+        // Safety: winit owns the live NSView on the main AppKit thread.
+        let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+        let Some(ns_window) = view.window() else {
+            return;
+        };
+        if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
+            NSApplication::sharedApplication(mtm).setAppearance(Some(&dark));
+            ns_window.setAppearance(Some(&dark));
+        }
+        ns_window.setTitlebarAppearsTransparent(true);
+        ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        ns_window.setStyleMask(ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView);
+        ns_window.setBackgroundColor(Some(&NSColor::blackColor()));
     }
 }
 
