@@ -81,9 +81,14 @@ mod harness {
     const DROP_WINDOW: u32 = BASE + 15;
     const QUERY_UNIT: u32 = BASE + 17;
     const ACTIVATE: u32 = BASE + 18;
-    const SCROLL_INFO: u32 = BASE + 19;
-    const HEAP_STAT: u32 = BASE + 20;
-    const KEY_NAV: u32 = BASE + 21;
+    const PAGE_SCROLL: u32 = BASE + 19;
+    const SCROLL_OFFSET: u32 = BASE + 20;
+    const CARD_COUNT: u32 = BASE + 21;
+    const CARD_STRIDE: u32 = BASE + 22;
+    const VIEWPORT_EXTENT: u32 = BASE + 23;
+    const SCROLL_INFO: u32 = BASE + 24;
+    const HEAP_STAT: u32 = BASE + 25;
+    const KEY_NAV: u32 = BASE + 26;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -115,6 +120,9 @@ mod harness {
         scroll_pages: usize,
         scroll_keys: bool,
         scroll_rest_every: usize,
+        stress_profile: Option<PathBuf>,
+        cold_thumbs: bool,
+        ready_thumbs: bool,
     }
 
     fn parse_args() -> Result<Args> {
@@ -136,6 +144,9 @@ mod harness {
             hover_open: false,
             activate: false,
             idle_context: false,
+            stress_profile: None,
+            cold_thumbs: false,
+            ready_thumbs: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
             mix: "default".into(),
             scroll: 0,
@@ -168,6 +179,9 @@ mod harness {
                 "--hover-open" => args.hover_open = true,
                 "--activate" => args.activate = true,
                 "--idle-context" => args.idle_context = true,
+                "--cold-thumbs" => args.cold_thumbs = true,
+                "--ready-thumbs" => args.ready_thumbs = true,
+                "--stress-profile" => args.stress_profile = Some(value()?.into()),
                 "--port-base" => args.port_base = value()?.parse()?,
                 "--mix" => args.mix = value()?,
                 "--scroll" => args.scroll = value()?.parse()?,
@@ -180,6 +194,26 @@ mod harness {
         }
         if !(49_000..49_990).contains(&args.port_base) {
             bail!("--port-base must be in 49000..49990");
+        }
+        if (args.cold_thumbs || args.ready_thumbs) && args.stress_profile.is_none() {
+            bail!("thumbnail mode requires --stress-profile");
+        }
+        if args.cold_thumbs && args.ready_thumbs {
+            bail!("choose one thumbnail mode");
+        }
+        if let Some(profile) = &args.stress_profile {
+            let profile = profile.canonicalize()?;
+            if profile.parent() != Some(Path::new(r"\\?\D:\SlipstreamBench")) {
+                bail!(r"stress profile must live directly under D:\SlipstreamBench");
+            }
+            let marker = fs::read_to_string(profile.join("stress-profile.txt"))?;
+            let n = marker.lines().next().and_then(|s| s.strip_prefix("items="))
+                .context("stress profile item count missing")?.parse()?;
+            args.items = vec![n];
+            args.skip.push("search".into());
+            if args.skip.iter().any(|s| s == "preview") {
+                bail!("stress runs include the high-resolution preview");
+            }
         }
         Ok(args)
     }
@@ -634,7 +668,8 @@ mod harness {
             probe,
             probe_dir: probe_dir.to_owned(),
         };
-        if agent.send(PING, 0)? != 1 {
+        if !matches!(agent.send(PING, 0), Ok(1)) {
+            stop(&agent);
             bail!("probe did not answer");
         }
         Ok(agent)
@@ -811,6 +846,8 @@ mod harness {
         activate: bool,
         idle_context: bool,
         ablate: bool,
+        stress_items: Option<usize>,
+        pages: Vec<(usize, bool, usize, isize, isize, isize)>,
     }
 
     impl Run<'_> {
@@ -924,20 +961,25 @@ mod harness {
             self.sample("open_cold");
             self.flags("open_cold")?;
 
-            self.idle("open_idle", 3)?;
+            let idle_seconds = if self.stress_items.is_some() { 10 } else { 3 };
+            self.idle("open_idle", idle_seconds)?;
             let t = self.trace()?;
             self.time("open_idle_frames", Some(t.frames.len() as f64));
-            self.sample("open_idle_3s");
+            self.sample(&format!("open_idle_{idle_seconds}s"));
 
-            // Scroll the card row: 12 notches right then back, 40 ms apart.
-            for i in 0..24 {
-                a.send(WHEEL, if i < 12 { (-120i32) as u32 as usize } else { 120 })?;
-                std::thread::sleep(Duration::from_millis(40));
+            if let Some(items) = self.stress_items {
+                self.scroll_stress(items)?;
+            } else {
+                // Scroll the card row: 12 notches right then back, 40 ms apart.
+                for i in 0..24 {
+                    a.send(WHEEL, if i < 12 { (-120i32) as u32 as usize } else { 120 })?;
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                a.wait(300, quiet, |_| true)?;
+                let t = self.trace()?;
+                self.frame_stats("scroll", &t);
+                self.sample("scrolled");
             }
-            a.wait(300, quiet, |_| true)?;
-            let t = self.trace()?;
-            self.frame_stats("scroll", &t);
-            self.sample("scrolled");
 
             // Search: type a word into the focused search field, 120 ms per key.
             if !self.skip_search {
@@ -1078,6 +1120,62 @@ mod harness {
             Ok(())
         }
 
+        fn scroll_stress(&mut self, items: usize) -> Result<()> {
+            let a = self.agent;
+            let count = a.send(CARD_COUNT, 0)?;
+            if count != items as isize {
+                bail!("expected {items} History cards; shelf reports {count}");
+            }
+            let stride = a.send(CARD_STRIDE, 0)?;
+            let extent = a.send(VIEWPORT_EXTENT, 0)?;
+            if stride <= 0 || extent <= 0 {
+                bail!("invalid card geometry: stride {stride}, viewport {extent}");
+            }
+            let mut trace = Trace::default();
+            for pass in 1..=3 {
+                for forward in [true, false] {
+                    let mut page = 0;
+                    let mut previous = a.send(SCROLL_OFFSET, 0)?;
+                    loop {
+                        let target = a.send(PAGE_SCROLL, usize::from(forward))?;
+                        if target == previous {
+                            break;
+                        }
+                        if target < 0 || page > items || (target > previous) != forward {
+                            bail!("invalid scroll step from {previous} to {target}");
+                        }
+                        let start = Instant::now();
+                        loop {
+                            let offset = a.send(SCROLL_OFFSET, 0)?;
+                            if offset == target {
+                                break;
+                            }
+                            if start.elapsed() > Duration::from_secs(5) {
+                                bail!("page did not reach {target}; last offset {offset}");
+                            }
+                            std::thread::sleep(Duration::from_millis(12));
+                        }
+                        previous = target;
+                        page += 1;
+                        let direction = if forward { "out" } else { "back" };
+                        self.sample(&format!("page_{pass}_{direction}_{page:04}"));
+                        self.pages.push((pass, forward, page, target, stride, extent));
+                        // Keep the agent's diagnostic trace buffer from growing with the library.
+                        if page % 32 == 0 {
+                            trace.frames.extend(self.trace()?.frames);
+                        }
+                    }
+                    let end = if forward { "end" } else { "start" };
+                    self.sample(&format!("scroll_{pass}_{end}"));
+                    let leg = self.trace()?;
+                    trace.frames.extend(leg.frames);
+                    eprintln!("scroll pass {pass} reached {end} in {page} pages");
+                }
+            }
+            self.frame_stats("scroll", &trace);
+            Ok(())
+        }
+
         fn rest(&mut self, cycles: usize) -> Result<()> {
             let a = self.agent;
             let quiet = Duration::from_secs(10);
@@ -1086,7 +1184,11 @@ mod harness {
             if !self.skip_preview {
                 a.send(PREVIEW, 0)?;
             }
-            if !self.skip_preview && a.wait(400, Duration::from_secs(2), |s| s & S_PREVIEW != 0).is_ok() {
+            if self.stress_items.is_some() {
+                // The preview can become quiet before the high-resolution decode publishes.
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            if !self.skip_preview && a.wait(400, Duration::from_secs(5), |s| s & S_PREVIEW != 0).is_ok() {
                 let t = self.trace()?;
                 let at = t.event("preview").unwrap_or(0.0);
                 self.time("preview_first_frame", t.first_frame_after(at).map(|f| f - at));
@@ -1097,6 +1199,9 @@ mod harness {
                     "preview_pixels_first_frame",
                     t.event("preview_pixels").and_then(|p| t.first_frame_after(p)).map(|f| f - at),
                 );
+                if self.stress_items.is_some() && t.event("preview_pixels").is_none() {
+                    bail!("high-resolution preview did not publish pixels");
+                }
                 self.frame_stats("preview", &t);
                 self.sample("preview_open");
                 a.send(PREVIEW_CLOSE, 0)?;
@@ -1110,6 +1215,9 @@ mod harness {
                 }
                 self.sample("preview_closed");
             } else {
+                if self.stress_items.is_some() {
+                    bail!("high-resolution preview did not open");
+                }
                 self.trace()?;
             }
 
@@ -1233,7 +1341,7 @@ mod harness {
 
     pub fn main() -> Result<()> {
         let args = parse_args()?;
-        if !args.exe.exists() || !args.init_exe.exists() {
+        if !args.exe.exists() || (args.stress_profile.is_none() && !args.init_exe.exists()) {
             bail!("build first: cargo build --release -p cloudwind-agent --features shelf ({} missing)", args.exe.display());
         }
         let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
@@ -1243,6 +1351,7 @@ mod harness {
             bail!("refusing to use the real config directory");
         }
         fs::create_dir_all(&args.out)?;
+        fs::create_dir(&root)?;
         let desktop_name = format!("SlipstreamPerf{}", std::process::id());
         let name_w = wide(&desktop_name);
         // DESKTOP_* rights: everything the agent needs to create windows and hooks there.
@@ -1257,6 +1366,7 @@ mod harness {
         }
 
         let mut samples_csv = String::from("label,items,run,state,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,peak_commit_mib,threads,handles,gdi,user,cpu_ms\n");
+        let mut pages_csv = String::from("run,state,pass,direction,page,offset_px,first_card,last_card\n");
         let mut timings_csv = String::from("label,items,run,metric,value\n");
         let mut scroll_csv = String::from("label,items,mix,run,pass,phase,page,first,total,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,heap_busy_mib,heap_committed_mib,cpu_ms\n");
 
@@ -1264,7 +1374,8 @@ mod harness {
             let template = root.join(format!("template-{}-{n}", args.mix));
             let media = root.join(format!("media-{}", args.mix));
             let started = Instant::now();
-            if args.mix == "default" {
+            if args.stress_profile.is_some() {
+            } else if args.mix == "default" {
                 seed(&template.join("state"), &media, n)?;
             } else {
                 seed_mix(&template.join("state"), &media, n, &args.mix)?;
@@ -1272,10 +1383,50 @@ mod harness {
             eprintln!("seeded {n} items in {:.1} s", started.elapsed().as_secs_f64());
             for run in 0..args.runs {
                 let profile = root.join(format!("p{n}-r{run}"));
-                copy_dir(&template, &profile)?;
                 let port = args.port_base + (set * args.runs + run) as u16 * 2 % 400;
                 let ports = (port, port + 1);
-                let config = write_config(&args, &profile, ports)?;
+                let config = if let Some(source) = &args.stress_profile {
+                    let state = profile.join("state");
+                    fs::create_dir_all(&state)?;
+                    // Copy only the closed SQLite store. Originals and pre-generated artwork
+                    // keep their absolute paths and are read from the bench library.
+                    for name in ["shelf.db-wal", "shelf.db-shm"] {
+                        if source.join("state").join(name).exists() {
+                            bail!("close the bench library before starting a measurement");
+                        }
+                    }
+                    fs::copy(source.join("state/shelf.db"), state.join("shelf.db"))?;
+                    let store = SqliteStore::open_in_state_dir(&state)?;
+                    let mut ready = 0;
+                    let mut images = 0;
+                    for item in store.try_list(&cloudwind_shelf_core::Query::All, n, 0)? {
+                        if item.kind == Kind::Image {
+                            images += 1;
+                            if args.cold_thumbs {
+                                store.set_thumb(&item.id, None)?;
+                            } else if item.thumb.is_some_and(|p| p.is_file()) {
+                                ready += 1;
+                            }
+                        }
+                    }
+                    if args.ready_thumbs && ready != images {
+                        bail!("only {ready}/{images} image thumbnails exist; run stress_library --pregen-thumbs");
+                    }
+                    eprintln!("image thumbnails before launch: {ready}/{images}");
+                    drop(store);
+                    let config = profile.join("config.json");
+                    let mut json: serde_json::Value =
+                        serde_json::from_slice(&fs::read(source.join("config.json"))?)?;
+                    json["shelf"]["keep_grain_out_of_all"] = false.into();
+                    json["lan_port"] = ports.0.into();
+                    json["ui_port"] = ports.1.into();
+                    json["receive_dir"] = profile.join("receive").to_string_lossy().as_ref().into();
+                    fs::write(&config, serde_json::to_vec_pretty(&json)?)?;
+                    config
+                } else {
+                    copy_dir(&template, &profile)?;
+                    write_config(&args, &profile, ports)?
+                };
                 let probe_dir = profile.join("probe");
                 fs::create_dir_all(&probe_dir)?;
                 let agent = launch(&args, &config, &desktop_name, &probe_dir, ports)?;
@@ -1293,6 +1444,8 @@ mod harness {
                     activate: args.activate,
                     idle_context: args.idle_context,
                     ablate: args.ablate,
+                    stress_items: args.stress_profile.as_ref().map(|_| n),
+                    pages: Vec::new(),
                 };
                 let result = if args.scroll > 0 {
                     let opts = ScrollOpts { passes: args.scroll, notches: args.scroll_notches, max_pages: args.scroll_pages, keys: args.scroll_keys, rest_every: args.scroll_rest_every };
@@ -1319,6 +1472,12 @@ mod harness {
                         args.label, s.private_bytes, s.private_ws, s.ws, s.peak_ws, s.peak_commit, s.threads, s.handles, s.gdi, s.user, s.cpu_ms
                     );
                 }
+                for &(pass, forward, page, offset, stride, extent) in &r.pages {
+                    let direction = if forward { "out" } else { "back" };
+                    let first = offset / stride;
+                    let last = ((offset + extent - 1) / stride).min(n as isize - 1);
+                    let _ = writeln!(pages_csv, "{run},page_{pass}_{direction}_{page:04},{pass},{direction},{page},{:.1},{first},{last}", offset as f64 / 10.0);
+                }
                 for (metric, v) in &r.timings {
                     let _ = writeln!(timings_csv, "{},{n},{run},{metric},{v:.3}", args.label);
                 }
@@ -1341,6 +1500,9 @@ mod harness {
 
         fs::write(args.out.join("samples.csv"), samples_csv)?;
         fs::write(args.out.join("timings.csv"), timings_csv)?;
+        if args.stress_profile.is_some() {
+            fs::write(args.out.join("pages.csv"), pages_csv)?;
+        }
         if args.scroll > 0 {
             fs::write(args.out.join("scroll.csv"), scroll_csv)?;
             eprintln!("wrote {}", args.out.join("scroll.csv").display());
@@ -1356,7 +1518,8 @@ mod harness {
     // Reports from the CSVs (also `--summarize <dir>` and `--compare <before> <after>`).
 
     const STATE_ORDER: &[&str] = &[
-        "startup", "idle_closed_5s", "open_cold", "open_idle_3s", "scrolled", "searched",
+        "startup", "idle_closed_5s", "open_cold", "open_idle_3s", "open_idle_10s", "scrolled",
+        "scroll_1_end", "scroll_1_start", "scroll_2_end", "scroll_2_start", "scroll_3_end", "scroll_3_start", "searched",
         "preview_open", "preview_closed", "closed", "closed_after_", "closed_idle_5s",
         "notch_shown", "notch_gone",
     ];
@@ -1424,6 +1587,9 @@ mod harness {
             }
             let _ = writeln!(md, "\n| --- |{}", " ---: |".repeat(COLUMNS.len()));
             for state in ordered(&samples, n, STATE_ORDER) {
+                if state.starts_with("page_") {
+                    continue;
+                }
                 let rows = &samples[&(n, state.clone())];
                 let _ = write!(md, "| {state} |");
                 for (c, (_, digits)) in COLUMNS.iter().enumerate() {

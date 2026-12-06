@@ -26,6 +26,11 @@ slint = { version = "1.19.1", default-features = false, features = [
     "renderer-software",
     "raw-window-handle-06",
 ] }
+# The shelf item-tree flush on hide (all OSes) and, on Windows, the native platform's mouse-cursor
+# and input-method hooks (Slint's public platform API has none; its own winit backend implements
+# `WindowAdapterInternal` from i-slint-core for both). Pinned to the exact Slint release (slint
+# itself depends on `=1.19.1`), so a Slint upgrade must bump both together.
+i-slint-core = { version = "=1.19.1", default-features = false }
 
 [build-dependencies]
 slint-build = { version = "1.19.1", default-features = false, features = ["compat-1-18"] }
@@ -41,10 +46,6 @@ slint = { version = "1.19.1", default-features = false, features = ["backend-win
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-# Slint's public platform API has no mouse-cursor or input-method hooks; its own winit backend
-# implements `WindowAdapterInternal` from i-slint-core for both. Pin it to the exact Slint release
-# (slint itself depends on `=1.19.1`), so a Slint upgrade must bump both together.
-i-slint-core = { version = "=1.19.1", default-features = false }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",

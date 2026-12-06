@@ -295,6 +295,36 @@ pub fn choose_poll_interval(
     }
 }
 
+/// When the running dwell (open) or exit grace (close) ends, on the machines' clock, if one is
+/// running. The dwell wins when both are (it can't be while the shelf is hover-open).
+pub fn hover_deadline(
+    trigger: HoverState,
+    auto_close: AutoCloseState,
+    open_delay: Duration,
+    close_delay: Duration,
+) -> Option<Duration> {
+    match (trigger, auto_close) {
+        (HoverState::Dwelling { entered_at, .. }, _) => Some(entered_at + open_delay),
+        (_, AutoCloseState::Leaving { left_at }) => Some(left_at + close_delay),
+        _ => None,
+    }
+}
+
+/// Shorten the next poll wait so it ends at `deadline` (`elapsed` is the current time on the same
+/// clock). The watcher still samples movement and clicks throughout the dwell; this only stops the
+/// last wait from adding up to a whole poll interval after the dwell or grace has ended
+/// (docs/perf/E-input-latency.md).
+pub fn cap_poll_at_deadline(
+    sleep_for: Duration,
+    deadline: Option<Duration>,
+    elapsed: Duration,
+) -> Duration {
+    match deadline {
+        Some(deadline) => sleep_for.min(deadline.saturating_sub(elapsed)),
+        None => sleep_for,
+    }
+}
+
 /// States of the top-center hover dwell trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HoverState {
@@ -1109,6 +1139,29 @@ mod tests {
             choose_poll_interval(true, false, true, ms(0), ms(100)),
             POLL_IDLE_FAR
         );
+    }
+
+    #[test]
+    fn poll_waits_end_at_the_dwell_or_grace_deadline() {
+        let monitor = Rect::new(0, 0, 1920, 1080);
+        let dwelling = HoverState::Dwelling { entered_at: ms(1000), monitor };
+        let leaving = AutoCloseState::Leaving { left_at: ms(2000) };
+        let (open, close) = (ms(220), ms(400));
+
+        assert_eq!(hover_deadline(dwelling, AutoCloseState::Disarmed, open, close), Some(ms(1220)));
+        assert_eq!(hover_deadline(HoverState::Idle, leaving, open, close), Some(ms(2400)));
+        assert_eq!(hover_deadline(dwelling, leaving, open, close), Some(ms(1220)));
+        assert_eq!(
+            hover_deadline(HoverState::TriggeredUntilExit, AutoCloseState::Watching, open, close),
+            None
+        );
+
+        // 10 ms before the dwell ends, a 16 ms poll is cut to 10 ms; past it, to zero.
+        assert_eq!(cap_poll_at_deadline(POLL_ACTIVE, Some(ms(1220)), ms(1210)), ms(10));
+        assert_eq!(cap_poll_at_deadline(POLL_ACTIVE, Some(ms(1220)), ms(1230)), ms(0));
+        // Far from the deadline, or none: the poll interval stands.
+        assert_eq!(cap_poll_at_deadline(POLL_ACTIVE, Some(ms(2400)), ms(2000)), POLL_ACTIVE);
+        assert_eq!(cap_poll_at_deadline(POLL_IDLE_FAR, None, ms(5000)), POLL_IDLE_FAR);
     }
 
     #[test]

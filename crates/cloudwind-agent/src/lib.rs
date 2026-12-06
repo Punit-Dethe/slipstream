@@ -7,6 +7,7 @@ mod files;
 mod install;
 mod lan;
 mod lan_http;
+mod os_memory;
 #[cfg(feature = "shelf")]
 mod outbox;
 mod paired_devices;
