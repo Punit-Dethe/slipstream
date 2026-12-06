@@ -716,40 +716,13 @@ pub fn trim_memory_when_idle() {
     }
 }
 
-/// Compact the heap and trim cold working-set pages back to the OS when idle.
-/// On Windows, this dramatically shrinks resident RAM (Working Set) between transfers
-/// with zero impact on correctness — hot pages fault back in sub-microseconds if needed.
+/// Give free heap memory back to the OS and trim cold working-set pages, after the shelf hides and
+/// when transfers go quiet. Hot pages fault back in quickly if needed. The OS calls are per
+/// platform in `os_memory.rs` (Windows: heap compact/decommit + working-set trim; glibc Linux:
+/// `malloc_trim`; macOS: malloc zone pressure relief).
 pub fn trim_memory() {
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::{
-            Memory::{GetProcessHeap, HeapCompact, SetProcessWorkingSetSizeEx},
-            Threading::GetCurrentProcess,
-        };
-        let heap = GetProcessHeap();
-        if !heap.is_null() {
-            HeapCompact(heap, 0);
-        }
-        // Decommit the free pages every heap in the process still holds (ours, SQLite's, the
-        // system DLLs'), not only compact the default one: 1.1-1.3 MiB less committed after
-        // the shelf closes (docs/perf/A-process-memory.md).
-        {
-            use windows_sys::Win32::System::Memory::{HeapOptimizeResources, HeapSetInformation};
-            #[repr(C)]
-            struct HeapOptimizeResourcesInformation {
-                version: u32,
-                flags: u32,
-            }
-            let info = HeapOptimizeResourcesInformation { version: 1, flags: 0 };
-            HeapSetInformation(
-                std::ptr::null_mut(),
-                HeapOptimizeResources,
-                (&raw const info).cast(),
-                std::mem::size_of::<HeapOptimizeResourcesInformation>(),
-            );
-        }
-        SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
-    }
+    crate::os_memory::release_free_heap();
+    crate::os_memory::trim_working_set();
 }
 
 /// Open a URL, folder, or file in the OS default handler without invoking a shell (`cmd.exe`),

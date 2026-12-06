@@ -47,11 +47,10 @@ use windows_sys::Win32::{
 
 use crate::{
     hover::{
-        choose_poll_interval, hover_activation_band_on, hover_approach_band_on,
-        hover_exit_band_on, should_suppress_hover, AutoCloseAction, AutoCloseSample, AutoCloseState,
-        HoverAction,
-        HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine, SuppressContext,
-        POLL_IDLE_FAR,
+        cap_poll_at_deadline, choose_poll_interval, hover_activation_band_on,
+        hover_approach_band_on, hover_deadline, hover_exit_band_on, should_suppress_hover,
+        AutoCloseAction, AutoCloseSample, AutoCloseState, HoverAction, HoverAutoCloseMachine,
+        HoverSample, HoverState, HoverTriggerMachine, SuppressContext, POLL_IDLE_FAR,
     },
     anchored_rect, Edge, HoverZoneConfig, HoverZoneHost, Point, Rect, Result, Size,
 };
@@ -298,33 +297,27 @@ fn run_loop(
             }
         }
 
-        let mut sleep_for = choose_poll_interval(
+        let sleep_for = choose_poll_interval(
             in_approach || trigger.is_dwelling(),
             hover_open,
             suppressed,
             last_cursor_move,
             now,
         );
+        match (trigger.state(), auto_close.state()) {
+            (HoverState::Dwelling { entered_at, .. }, _) if entered_at == now => {
+                crate::input_trace::mark("hover-entry-sampled", 0);
+            }
+            (HoverState::Dwelling { .. }, _) => {}
+            (_, AutoCloseState::Leaving { left_at }) if left_at == now => {
+                crate::input_trace::mark("hover-exit-sampled", 0);
+            }
+            _ => {}
+        }
         // Still sample movement and clicks throughout the dwell. End the last wait at
         // the deadline so it cannot add another full poll interval.
-        let deadline = match (trigger.state(), auto_close.state()) {
-            (HoverState::Dwelling { entered_at, .. }, _) => {
-                if entered_at == now {
-                    crate::input_trace::mark("hover-entry-sampled", 0);
-                }
-                Some(entered_at + open_delay)
-            }
-            (_, AutoCloseState::Leaving { left_at }) => {
-                if left_at == now {
-                    crate::input_trace::mark("hover-exit-sampled", 0);
-                }
-                Some(left_at + close_delay)
-            }
-            _ => None,
-        };
-        if let Some(deadline) = deadline {
-            sleep_for = sleep_for.min(deadline.saturating_sub(started.elapsed()));
-        }
+        let deadline = hover_deadline(trigger.state(), auto_close.state(), open_delay, close_delay);
+        let sleep_for = cap_poll_at_deadline(sleep_for, deadline, started.elapsed());
         wait_or_stop(&control, sleep_for);
     }
 }

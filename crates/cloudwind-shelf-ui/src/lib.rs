@@ -25,7 +25,6 @@ use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 pub mod adapter;
 pub mod format;
-#[cfg(windows)]
 pub mod perf;
 mod notch_motion;
 pub mod tab_drop;
@@ -1878,16 +1877,14 @@ fn storage_error_copy(health: &StorageHealth, fallback_err: Option<&str>) -> (St
     (title.to_owned(), body)
 }
 
-#[cfg(windows)]
+/// Backend-independent (Slint core), so the hidden shelf frees its dropped cards and overlays on
+/// every OS, not only with the Windows platform.
 fn flush_item_tree(window: &ShelfWindow) {
     let inner = i_slint_core::window::WindowInner::from_pub(window.window());
     if let Some(root) = inner.try_component() {
         i_slint_core::item_tree::ensure_item_tree_instantiated(&root);
     }
 }
-
-#[cfg(not(windows))]
-fn flush_item_tree(_window: &ShelfWindow) {}
 
 /// Drives a [`ShelfWindow`] against a [`ShelfApi`], keeping the UI synchronized with the store.
 pub struct ShelfController {

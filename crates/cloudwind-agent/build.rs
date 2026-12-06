@@ -1,6 +1,9 @@
 fn main() {
+    // `cfg(windows)` here is the host (winresource is a host build-dependency); the resource and
+    // manifest are only for Windows targets, so cross builds (e.g. `cargo check --target
+    // aarch64-apple-darwin` from Windows) skip them.
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         const ICON: &str = "../../assets/brand/slipstream.ico";
         println!("cargo:rerun-if-changed={ICON}");
         let mut res = winresource::WindowsResource::new();
