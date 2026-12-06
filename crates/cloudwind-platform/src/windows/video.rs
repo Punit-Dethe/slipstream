@@ -61,6 +61,7 @@ use windows::{
                 FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
             },
             Threading::{GetCurrentProcess, TerminateProcess},
+            Memory::{GetProcessHeaps, HeapCompact, SetProcessWorkingSetSizeEx, HEAP_FLAGS, SETPROCESSWORKINGSETSIZEEX_FLAGS},
         },
     },
 };
@@ -405,7 +406,7 @@ enum Ctl {
 /// Run one video until `Stop` (or the sender goes away). Publishes frames and status into
 /// `ring`. Waits on the compositor clock only while something can change on screen (loading,
 /// playing, settling a seek); paused, it sleeps on the command channel.
-unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl>) {
+unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl>, on_idle: &dyn Fn()) {
     let unsupported = |ring: &FrameRing| ring.set_status(VideoState::Unsupported, 0, 0, false);
     let mut engine = match Engine::open(path) {
         Ok(engine) => engine,
@@ -416,10 +417,15 @@ unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl
     // Ticks to keep polling after a seek or at start, until a frame shows up.
     let mut settle: u32 = u32::MAX;
     let mut have_frame = false;
+    let mut was_idle = false;
     let started = Instant::now();
     loop {
         // Commands: block while nothing can change on screen.
         let idle = have_frame && !want_play && settle == 0;
+        if idle && !was_idle {
+            on_idle();
+        }
+        was_idle = idle;
         let next = if idle {
             rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
@@ -574,7 +580,7 @@ pub(crate) fn run_video_helper(args: Vec<OsString>) -> ! {
             ring.set_status(VideoState::Unsupported, 0, 0, false);
             exit(4)
         }
-        serve(&ring, &path, (w, h), rx);
+        serve(&ring, &path, (w, h), rx, &trim_self);
         // Unsupported or failed: the status is in the ring; nothing else to do.
         exit(0)
     }
@@ -745,11 +751,27 @@ pub fn open_video_in_process(path: &Path, max_w: u32, max_h: u32) -> Result<Box<
         .name("video-inproc".into())
         .spawn(move || unsafe {
             if startup() {
-                serve(&ring_for_thread.1, &path, (max_w, max_h), rx);
+                serve(&ring_for_thread.1, &path, (max_w, max_h), rx, &|| {});
                 shutdown();
             } else {
                 ring_for_thread.1.set_status(VideoState::Unsupported, 0, 0, false);
             }
         })?;
     Ok(Box::new(InProcessPlayer { ring: shared, tx, thread: Some(thread) }))
+}
+
+/// The helper went idle (pre-rolled, or paused): give its working set back. Play faults the
+/// pages back from the standby list (measured in docs/perf/VIDEO_PLAYBACK.md).
+fn trim_self() {
+    if std::env::var_os("SLIPSTREAM_VIDEO_NO_TRIM").is_some() {
+        return;
+    }
+    unsafe {
+        let mut heaps = [HANDLE::default(); 64];
+        let n = GetProcessHeaps(&mut heaps) as usize;
+        for heap in &heaps[..n.min(heaps.len())] {
+            HeapCompact(*heap, HEAP_FLAGS(0));
+        }
+        let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, SETPROCESSWORKINGSETSIZEEX_FLAGS(0));
+    }
 }
