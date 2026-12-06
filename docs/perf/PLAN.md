@@ -176,3 +176,19 @@ Fix the actual culprits. Ideas to evaluate against the data (the owner's suggest
 - **Release when scrolling stops** (e.g. 500 ms–1 s idle): drop artwork outside the window and give memory back to the OS (heap trim), without causing a hitch or visible reload.
 - Watch the trade-off the owner raised: unloading and reloading can cost more than keeping things (decode CPU, allocator churn, fragmentation). Measure scroll-back smoothness and CPU, not just RAM.
 Target: after the first full scroll, private WS and private bytes stay within a small fixed band (state the band) for every content mix, at 500 and 5,000 items, with scroll frames as smooth as today. Before/after numbers go in the J report. Keep it platform-agnostic (shared code; OS calls only behind `cfg`).
+
+### Session K: the closed state (Gemini)
+The owner wants the closed shelf (the agent waiting in the background) as small as possible, and wants to know exactly what it holds. Known so far:
+- The closed shelf keeps no cards, thumbnails or SQLite cache (Sessions C, D and A free them on hide).
+- After use and a trim, the closed private WS is ~1–1.7 MiB (H table), but private bytes are ~6.5–7.2 MiB.
+- The stress bench (`tools/bench/run-bench.ps1`, library `D:\SlipstreamBench\library-2000`, report `docs/perf/STRESS_BENCH.md`) shows **5.42 MiB private WS never-opened** with thumbnails ready, and **7.65 MiB** while the thumbnail backlog runs. That's higher than after use, because nothing trims after startup.
+1. **Attribution:** for never-opened, closed-after-use and closed-after-a-capture-burst, break down private bytes and private WS by module/DLL (image data pages), heap (live vs committed per heap), thread stacks (per thread: purpose, reserve and commit), mapped files and Slint/font globals. Name every MiB. Use A's harness (`docs/perf/HARNESS.md`, `--memdump`/alloc trace) and the stress library.
+2. **Fixes**, measured before and after:
+   - trim after startup settles and after background bursts (capture, thumbnail backlog, LAN transfer, link previews) finish, not only on hide;
+   - start subsystems lazily and stop them when idle: e.g. the LAN/TLS server and rustls state only while a phone is paired or reachable, link-preview fetching, thumbnail workers that exit when their queue is empty, the status-notch window created on first use;
+   - fewer threads, or smaller stack reserves, where safe;
+   - DLLs that only some paths need, loaded on demand (delay-load) rather than at startup.
+   Hover-open must stay instant (measure warm and first-after-idle open latency), and capture, phone receive and the hotkey must keep working immediately.
+   Platform-agnostic: logic in shared code, OS calls only behind `cfg` (see `docs/perf/CROSS_PLATFORM.md`).
+3. Report `docs/perf/K-closed-state.md`: a table of what the closed state holds (before/after) and what was rejected and why.
+Session J (scroll memory, thumbnail decode peaks: `placeholder.rs`, the thumbnailer, `shelf-ui/src/lib.rs`) runs in parallel. Don't touch the thumbnail decode code; keep `shelf_ui.rs` edits small.
