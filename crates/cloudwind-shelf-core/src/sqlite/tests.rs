@@ -2137,3 +2137,19 @@ fn delete_category_preserves_items_as_uncategorized() {
     assert_eq!(loaded_f1.category, None);
     assert_eq!(fake.counts().clipboard, 1);
 }
+
+#[test]
+fn quick_send_promotion_preserves_expiry_and_library_favorite() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(&dir.path().join("shelf.db"), &dir.path().join("files")).unwrap();
+    let item = store.insert(NewItem::from_text(Lane::QuickSend, "note", Origin::device("Phone"), 100)
+        .expiring_at(Some(200))).unwrap();
+    store.save_quick_send(&item.id, None, 101).unwrap();
+    let copy = store.list(&Query::Lane(Lane::Clipboard), 10, 0).pop().unwrap();
+    assert!(!copy.favorite);
+    store.set_favorite(&copy.id, true).unwrap();
+    store.save_quick_send(&item.id, None, 102).unwrap();
+    assert!(store.get(&copy.id).unwrap().favorite);
+    assert_eq!(store.get(&item.id).unwrap().expires_at, Some(200));
+    assert!(store.has_library_copy(&item));
+}

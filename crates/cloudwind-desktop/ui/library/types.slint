@@ -28,8 +28,10 @@ export struct LibCard {
     has-icon: bool,
     icon: image,
     favorite: bool,
+    is-quick-send: bool,
     selected: bool,
     can-save: bool,
+    save-state: string,
 }
 
 export struct LibTab {
@@ -80,10 +82,12 @@ export struct LibDetail {
     file-status: string,
     category-name: string,
     favorite: bool,
+    is-quick-send: bool,
     ttl: string,
     can-open: bool,
     can-reveal: bool,
     can-save: bool,
+    save-state: string,
 }
 
 // State of the Library page. A global so Rust can drive it while the page is shown.
@@ -106,8 +110,6 @@ export global LibraryState {
     in property <[LibOption]> categories;
     in property <[LibOption]> devices;
 
-    in property <string> toast;
-    in property <int> toast-serial: 0;
 
     // Rust asks the grid to scroll: set `scroll-to` and bump `scroll-serial`.
     in property <length> scroll-to: 0px;

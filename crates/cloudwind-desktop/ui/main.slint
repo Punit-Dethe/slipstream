@@ -1,3 +1,4 @@
+import { NotificationToast, NotificationState } from "notification.slint";
 // Slipstream desktop app shell. Pages live in ui/pages/*.slint.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { GridIcon, SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
@@ -9,6 +10,8 @@ import { DevicesState, PairedPhoneView } from "pages/devices.slint";
 import { SettingsPage, SettingsState, ActivityView } from "pages/settings.slint";
 
 export {
+    NotificationState,
+    Theme,
     PathDisplay,
     TitleBarState,
     SendState,
@@ -199,6 +202,7 @@ export component MainWindow inherits Window {
                 if root.page == "library": LibraryPage { window-width: root.width; window-height: root.height; }
                 if root.page == "send": SendPage { }
                 if root.page == "settings": SettingsPage { }
+                NotificationToast { pane-width: parent.width; pane-height: parent.height; }
             }
         }
     }

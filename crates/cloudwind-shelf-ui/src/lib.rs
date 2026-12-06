@@ -5,7 +5,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -406,6 +406,7 @@ struct ControllerState {
     on_send_batch: Option<SendBatchHook>,
     timestamp_timer: Timer,
     open_events: Option<OpenShelfEvents>,
+    saving: HashSet<ItemId>,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -1174,6 +1175,7 @@ impl ControllerState {
                             .map_or(0, |row| row.select_order);
                         let card = Self::build_card_data(
                             &self.api,
+                            &self.saving,
                             &self.selection,
                             &mut self.thumbs,
                             self.total_items,
@@ -1252,6 +1254,7 @@ impl ControllerState {
 
     fn build_card_data(
         api: &Arc<dyn ShelfApi>,
+        saving: &HashSet<ItemId>,
         selection: &SelectionState,
         thumbs: &mut ThumbnailCache,
         total_items: usize,
@@ -1265,11 +1268,29 @@ impl ControllerState {
         let focused = model_index == selection.focused_index && total_items > 0;
         let mut card = item_to_card_data(item, model_index, now, selected, focused, bg_rgb, thumbs);
         card.can_save = api.can_save(item);
-        card.show_save_button = card.can_save
-            && item.lane == Lane::QuickSend
-            && item.origin.device != cloudwind_shelf_core::Origin::THIS_PC;
+        if card.can_save {
+            card.save_state = if saving.contains(&item.id) {
+                "saving"
+            } else if api.was_exported(&item.id) {
+                "saved"
+            } else {
+                ""
+            }.into();
+        }
+        card.has_library_copy = item.lane == Lane::QuickSend && item.expires_at.is_some()
+            && api.has_library_copy(item);
+        card.show_save_button = card.can_save;
         card.select_order = order;
         card
+    }
+
+    fn update_save_button(&self, id: &ItemId, status: &str) {
+        if let Some(slot) = self.visible_ids.iter().position(|visible| visible == id) {
+            if let Some(mut card) = self.visible_model.row_data(slot) {
+                card.save_state = status.into();
+                self.visible_model.set_row_data(slot, card);
+            }
+        }
     }
 
     fn drain_async_thumbs(&mut self) {
@@ -1306,6 +1327,7 @@ impl ControllerState {
                 let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
                 let card = Self::build_card_data(
                     &self.api,
+                    &self.saving,
                     &self.selection,
                     &mut self.thumbs,
                     self.total_items,
@@ -1427,6 +1449,7 @@ impl ControllerState {
                 for i in (0..new_pos).rev() {
                     let card = Self::build_card_data(
                         &self.api,
+                        &self.saving,
                         &self.selection,
                         &mut self.thumbs,
                         self.total_items,
@@ -1442,6 +1465,7 @@ impl ControllerState {
                 for i in (new_pos + len)..slice.len() {
                     let card = Self::build_card_data(
                         &self.api,
+                        &self.saving,
                         &self.selection,
                         &mut self.thumbs,
                         self.total_items,
@@ -1461,6 +1485,7 @@ impl ControllerState {
                 for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
                     cards.push(Self::build_card_data(
                         &self.api,
+                        &self.saving,
                         &self.selection,
                         &mut self.thumbs,
                         self.total_items,
@@ -1481,6 +1506,7 @@ impl ControllerState {
             for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
                 cards.push(Self::build_card_data(
                     &self.api,
+                    &self.saving,
                     &self.selection,
                     &mut self.thumbs,
                     self.total_items,
@@ -2136,6 +2162,7 @@ impl ShelfController {
             on_send_batch: None,
             timestamp_timer: Timer::default(),
             open_events: None,
+            saving: HashSet::new(),
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -2517,7 +2544,16 @@ impl ShelfController {
         };
         let id: slint::SharedString = item.as_str().into();
         match action {
-            Some(tab_drop::CardDrop::Promote) => self.window.invoke_card_save(id),
+            Some(tab_drop::CardDrop::Promote) => {
+                let mut state = self.state.borrow_mut();
+                match state.api.promote(item) {
+                    Ok(()) => {
+                        state.reload_all(&self.window);
+                        state.toast(&self.window, ToastKind::Success, "Saved to All");
+                    }
+                    Err(err) => state.show_error(&self.window, format!("Could not save item: {err}")),
+                }
+            }
             Some(tab_drop::CardDrop::Favorite) => self.window.invoke_card_favorite(id),
             Some(tab_drop::CardDrop::Category(category)) => self
                 .window
@@ -3043,12 +3079,37 @@ impl ShelfController {
             let st = Rc::clone(state);
             let weak = window.as_weak();
             window.on_card_save(move |id| {
-                if let Some(w) = weak.upgrade() {
-                    let mut state = st.borrow_mut();
-                    match state.api.promote(&ItemId(id.to_string())) {
-                        Ok(()) => state.reload_all(&w),
-                        Err(err) => state.show_error(&w, format!("Could not save item: {err}")),
-                    }
+                let mut state = st.borrow_mut();
+                let id = ItemId(id.to_string());
+                if state.api.was_exported(&id) || !state.saving.insert(id.clone()) {
+                    return;
+                }
+                state.update_save_button(&id, "saving");
+                let api = Arc::clone(&state.api);
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    let error = api.save_to_device(&id).err().map(|err| err.to_string());
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.invoke_card_save_finished(id.0.into(), error.unwrap_or_default().into());
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_save_finished(move |id, error| {
+                let Some(w) = weak.upgrade() else { return };
+                let mut state = st.borrow_mut();
+                let id = ItemId(id.to_string());
+                state.saving.remove(&id);
+                if error.is_empty() {
+                    state.update_save_button(&id, "saved");
+                } else {
+                    state.update_save_button(&id, "");
+                    state.show_error(&w, format!("Could not save file: {error}"));
                 }
             });
         }
@@ -3886,7 +3947,7 @@ fn discount_pending(counts: &mut Counts, pending: &[Item]) {
             Lane::QuickSend => counts.quick_send = counts.quick_send.saturating_sub(1),
             Lane::Clipboard => counts.clipboard = counts.clipboard.saturating_sub(1),
         }
-        if it.favorite {
+        if it.lane == Lane::Clipboard && it.favorite {
             counts.favorites = counts.favorites.saturating_sub(1);
         }
         if let Some(cat) = &it.category {
@@ -4130,6 +4191,94 @@ mod tests {
         assert_eq!(ui.get_reorder_source(), -1);
         assert_eq!(ui.get_tabs().row_data(0).unwrap().id.as_str(), "history");
         assert_eq!(api.store().categories()[2].id, categories[0].id);
+    }
+
+    #[test]
+    fn slow_export_leaves_event_loop_free_and_updates_save_control() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            EventLoopProxy, Platform, PlatformError, WindowAdapter,
+        };
+        use std::sync::{mpsc, Mutex};
+
+        type Job = Box<dyn FnOnce() + Send>;
+        struct Headless(mpsc::Sender<Job>);
+        impl EventLoopProxy for Headless {
+            fn quit_event_loop(&self) -> std::result::Result<(), slint::EventLoopError> {
+                Ok(())
+            }
+            fn invoke_from_event_loop(&self, job: Job) -> std::result::Result<(), slint::EventLoopError> {
+                self.0.send(job).map_err(|_| slint::EventLoopError::EventLoopTerminated)
+            }
+        }
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> std::result::Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+            fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+                Some(Box::new(Headless(self.0.clone())))
+            }
+        }
+
+        let (jobs, events) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless(jobs))).unwrap();
+        let (started, worker_started) = mpsc::channel();
+        let (release, worker_release) = mpsc::channel();
+        let worker_release = Mutex::new(worker_release);
+        let api = Arc::new(FakeShelfApi::with_store(
+            Arc::new(cloudwind_shelf_core::fake::FakeStore::new()), vec![],
+        ).with_exporter(move |_| {
+            started.send(()).unwrap();
+            if worker_release.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap_or(false) {
+                Ok(())
+            } else {
+                Err(cloudwind_shelf_core::ShelfError::InvalidInput("disk full".into()))
+            }
+        }));
+        let item = api.store().insert(NewItem::from_file(
+            Lane::QuickSend, "video.mp4", 3_000_000_000, "video/mp4", None,
+            Origin::device("Phone"), NOW,
+        ).expiring_at(Some(NOW + 3600))).unwrap();
+        let ui = ShelfWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(
+            ui.get_shelf_canvas_width(),
+            ui.get_shelf_canvas_height(),
+        ));
+        let ctrl = ShelfController::attach_deterministic(ui, api, NOW);
+        ctrl.set_reduced_motion(true);
+        ctrl.window().show().unwrap();
+        ctrl.select_tab("quick-send");
+        let ui = ctrl.window();
+        let status = || ui.get_visible_cards().row_data(0).unwrap().save_state;
+        let next_event = || events.recv_timeout(Duration::from_secs(3)).unwrap()();
+
+        assert_eq!(status(), "");
+        ui.invoke_card_save(item.id.0.clone().into());
+        worker_started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(status(), "saving");
+        ui.invoke_card_save(item.id.0.clone().into());
+        assert!(worker_started.try_recv().is_err());
+
+        let (heartbeat, alive) = mpsc::channel();
+        slint::invoke_from_event_loop(move || heartbeat.send(()).unwrap()).unwrap();
+        next_event();
+        assert!(alive.try_recv().is_ok());
+        assert_eq!(status(), "saving");
+
+        release.send(false).unwrap();
+        next_event();
+        assert_eq!(status(), "");
+        ui.invoke_card_save(item.id.0.clone().into());
+        worker_started.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(status(), "saving");
+        release.send(true).unwrap();
+        next_event();
+        assert_eq!(status(), "saved");
+        ctrl.suspend();
+        ctrl.resume();
+        assert_eq!(status(), "saved");
+        ui.invoke_card_save(item.id.0.into());
+        assert!(worker_started.try_recv().is_err());
     }
 
     #[test]

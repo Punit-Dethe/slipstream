@@ -13,8 +13,6 @@ import {
 export struct PairedPhoneView {
     id: string,
     name: string,
-    reported-name: string,
-    label: string,
     legacy: bool,
     online: bool,
     last-seen: string,
@@ -38,8 +36,6 @@ export global DevicesState {
     in-out property <string> phone-channel-note: "";
     in-out property <bool> unpair-supported: false;
     in-out property <[PairedPhoneView]> paired-phones: [];
-    in-out property <string> renaming-phone-id: "";
-    in-out property <string> renaming-phone-input: "";
     in-out property <string> confirm-unpair-id: "";
 
     // Pairing QR flow
@@ -49,8 +45,6 @@ export global DevicesState {
     in-out property <image> pair-qr;
     in-out property <string> pair-error: "";
 
-    in-out property <string> feedback: "";
-    in-out property <bool> feedback-error: false;
     in property <string> load-error;
 
     callback refresh();
@@ -58,9 +52,6 @@ export global DevicesState {
     callback toggle-pair-panel();
     callback regenerate-pair-qr();
     callback copy-pair-code();
-    callback start-rename-phone(string, string);
-    callback cancel-rename-phone();
-    callback save-phone-name(string, string);
     callback request-unpair-phone(string);
     callback cancel-unpair-phone();
     callback confirm-unpair-phone(string);
@@ -82,9 +73,9 @@ export component DevicesSection inherits VerticalLayout {
         badge-bg: DevicesState.phone-online ? Theme.green-tint : Theme.chip-bg;
     }
 
-    if DevicesState.feedback != "" || DevicesState.load-error != "": FeedbackBar {
-        message: DevicesState.load-error != "" ? DevicesState.load-error : DevicesState.feedback;
-        is-error: DevicesState.load-error != "" || DevicesState.feedback-error;
+    if root.identity-only && DevicesState.load-error != "": FeedbackBar {
+        message: DevicesState.load-error;
+        is-error: true;
     }
 
     if root.identity-only: SurfaceCard {
@@ -123,13 +114,8 @@ export component DevicesSection inherits VerticalLayout {
                         placeholder: "My PC";
                         enabled: !DevicesState.pc-name-saving;
                         edited(_) => { DevicesState.pc-name-dirty = true; }
-                        accepted(name) => { DevicesState.save-pc-name(name); }
-                    }
-                    PillButton {
-                        label: DevicesState.pc-name-saving ? "Saving…" : "Save";
-                        enabled: !DevicesState.pc-name-saving && DevicesState.pc-name-dirty;
-                        btn-height: 32px;
-                        clicked => { DevicesState.save-pc-name(DevicesState.pc-name); }
+                        accepted(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+                        blurred(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
                     }
                 }
             }
@@ -292,7 +278,6 @@ export component DevicesSection inherits VerticalLayout {
                                         }
                                         Text {
                                             text: "Last seen: " + phone.last-seen
-                                                + (phone.label != "" && phone.reported-name != "" ? (" · Phone: " + phone.reported-name) : "")
                                                 + (phone.legacy ? " · Shared-key pairing" : "");
                                             color: Theme.ink-2;
                                             font-family: Theme.font-sans;
@@ -302,47 +287,14 @@ export component DevicesSection inherits VerticalLayout {
                                     }
                                 }
 
-                                if DevicesState.renaming-phone-id != phone.id && DevicesState.confirm-unpair-id != phone.id: VerticalLayout {
+                                if DevicesState.confirm-unpair-id != phone.id: VerticalLayout {
                                     alignment: center;
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        PillButton {
-                                            label: "Rename";
-                                            variant: "default";
-                                            btn-height: 26px;
-                                            clicked => { DevicesState.start-rename-phone(phone.id, phone.label != "" ? phone.label : phone.name); }
-                                        }
-                                        PillButton {
-                                            label: "Unpair";
-                                            variant: "danger";
-                                            btn-height: 26px;
-                                            clicked => { DevicesState.request-unpair-phone(phone.id); }
-                                        }
+                                    PillButton {
+                                        label: "Unpair";
+                                        variant: "danger";
+                                        btn-height: 26px;
+                                        clicked => { DevicesState.request-unpair-phone(phone.id); }
                                     }
-                                }
-                            }
-
-                            // Inline rename override form
-                            if DevicesState.renaming-phone-id == phone.id: HorizontalLayout {
-                                spacing: 8px;
-                                alignment: space-between;
-                                DarkInput {
-                                    horizontal-stretch: 1;
-                                    text <=> DevicesState.renaming-phone-input;
-                                    placeholder: phone.reported-name != "" ? ("Leave blank to use \"" + phone.reported-name + "\"") : "Custom name for this PC…";
-                                    accepted(val) => { DevicesState.save-phone-name(phone.id, val); }
-                                }
-                                PillButton {
-                                    label: "Save";
-                                    variant: "primary";
-                                    btn-height: 32px;
-                                    clicked => { DevicesState.save-phone-name(phone.id, DevicesState.renaming-phone-input); }
-                                }
-                                PillButton {
-                                    label: "Cancel";
-                                    variant: "ghost";
-                                    btn-height: 32px;
-                                    clicked => { DevicesState.cancel-rename-phone(); }
                                 }
                             }
 

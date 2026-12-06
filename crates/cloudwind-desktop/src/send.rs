@@ -2,16 +2,19 @@
 //! OLE drag-and-drop, native file picker, and Paste & send).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
 };
+
+#[cfg(windows)]
+use std::time::Duration;
 
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, ModelRc, SharedString, VecModel, Weak};
 
+use crate::library::{self, backend::{get_json, Page, Summary}, Backend, HttpBackend};
 use crate::{api::Api, MainWindow, OutgoingItemView, ReceivedItemView, SendState, SendTarget};
 
 const ALL_PHONES_TARGET_ID: &str = "all-phones";
@@ -82,7 +85,9 @@ struct DropEntry {
     size: u64,
     source: String,
     received_at: u64,
-    remaining_secs: Option<u64>,
+    expires_at: Option<u64>,
+    #[serde(default)]
+    exported: bool,
 }
 
 type Thumbnail = SharedPixelBuffer<Rgba8Pixel>;
@@ -90,21 +95,30 @@ type Thumbnail = SharedPixelBuffer<Rgba8Pixel>;
 struct SendSnapshot {
     devices: DevicesPayload,
     outbox: Vec<OutboxSummary>,
-    drops: DropsPayload,
+    now: u64,
+    received: Vec<ReceivedEntry>,
 }
 
 #[derive(Default)]
 struct CachedDrops {
     now: u64,
-    quick: Vec<DropEntry>,
-    saved: Vec<DropEntry>,
-    thumbnails: HashMap<String, Option<Thumbnail>>,
+    received: Vec<ReceivedEntry>,
+    thumbnails: HashMap<String, Thumbnail>,
+    refreshing: bool,
+    saving: HashSet<String>,
+}
+
+struct ReceivedEntry {
+    item: Summary,
+    // File path is only used with agents built without the Shelf API.
+    fallback_path: Option<PathBuf>,
 }
 
 pub fn attach(window: &MainWindow, api: Api) {
     let weak = window.as_weak();
     let cached_drops = Arc::new(Mutex::new(CachedDrops::default()));
     let state = window.global::<SendState>();
+    state.on_note_is_blank(|text| text.trim().is_empty());
     state.set_paste_supported(cfg!(any(windows, target_os = "macos")));
     state.set_rich_drop(cfg!(windows));
     #[cfg(not(windows))]
@@ -114,7 +128,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let Some(w) = weak.upgrade() else { return };
             let state = w.global::<SendState>();
             if !state.get_has_selected_target() {
-                set_feedback(&weak, "Pair a phone first", true);
+                crate::notifications::show(&weak, "Pair a phone first", true);
                 return;
             }
             send_payload_async(
@@ -150,7 +164,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let weak = weak.clone();
         state.on_open_devices(move || {
             if let Some(w) = weak.upgrade() {
-                w.global::<crate::SettingsState>().set_category("Devices".into());
+                w.global::<crate::SettingsState>().set_category("General".into());
                 w.set_page("settings".into());
                 w.invoke_page_changed("settings".into());
             }
@@ -167,7 +181,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                set_feedback(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Select a device first", true);
                 return;
             }
             let api2 = api.clone();
@@ -178,7 +192,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                     Ok(files) => files,
                     Err(err) => {
                         let _ = slint::invoke_from_event_loop(move || {
-                            set_feedback(&weak2, &err.to_string(), true);
+                            crate::notifications::show(&weak2, &err.to_string(), true);
                         });
                         return;
                     }
@@ -197,10 +211,10 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let res: anyhow::Result<serde_json::Value> = api2.post("/api/send", &body);
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(_) => {
-                        set_feedback(&weak2, &format!("Sending to {target_name}…"), false);
+                        crate::notifications::show(&weak2, &format!("Sending to {target_name}…"), false);
                         refresh_with_cache(weak2.clone(), api2.clone(), drops_cache_ref);
                     }
-                    Err(err) => set_feedback(&weak2, &format!("Send failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Send failed: {err}"), true),
                 });
             });
         });
@@ -216,15 +230,15 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                set_feedback(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Select a device first", true);
                 return;
             }
             let Some(text) = read_clipboard_text() else {
-                set_feedback(&weak, "Clipboard has no text to send", true);
+                crate::notifications::show(&weak, "Clipboard has no text to send", true);
                 return;
             };
             if text.is_empty() {
-                set_feedback(&weak, "Clipboard is empty", true);
+                crate::notifications::show(&weak, "Clipboard is empty", true);
                 return;
             }
             send_payload_async(
@@ -254,7 +268,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let target_id = w.global::<SendState>().get_selected_target_id().to_string();
             let target_name = w.global::<SendState>().get_selected_target_name().to_string();
             if target_id.is_empty() {
-                set_feedback(&weak, "Select a device first", true);
+                crate::notifications::show(&weak, "Select a device first", true);
                 return;
             }
             let state = w.global::<SendState>();
@@ -289,10 +303,10 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let res = api2.post_empty(&format!("/api/outbox/{id}/cancel"));
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(()) => {
-                        set_feedback(&weak2, "Transfer cancelled", false);
+                        crate::notifications::show(&weak2, "Transfer cancelled", false);
                         refresh_with_cache(weak2.clone(), api2.clone(), drops_cache2);
                     }
-                    Err(err) => set_feedback(&weak2, &format!("Cancel failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Cancel failed: {err}"), true),
                 });
             });
         });
@@ -315,7 +329,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let api = api.clone();
         let drops_cache = cached_drops.clone();
         state.on_save_drop(move |id| {
-            drop_action(weak.clone(), api.clone(), drops_cache.clone(), "/api/drops/save", id.to_string(), "Saved permanently to Received folder");
+            save_received(weak.clone(), api.clone(), drops_cache.clone(), id.to_string());
         });
     }
     {
@@ -339,7 +353,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let api = api.clone();
         let drops_cache = cached_drops.clone();
         state.on_delete_drop(move |id| {
-            drop_action(weak.clone(), api.clone(), drops_cache.clone(), "/api/drops/delete", id.to_string(), "Deleted temporary file");
+            drop_action(weak.clone(), api.clone(), drops_cache.clone(), "/api/drops/delete", id.to_string(), "Deleted temporary item");
         });
     }
     {
@@ -353,7 +367,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                     api2.post("/api/open-received", &serde_json::json!({ "temp": false }));
                 if let Err(err) = res {
                     let _ = slint::invoke_from_event_loop(move || {
-                        set_feedback(&weak2, &format!("Could not open folder: {err}"), true);
+                        crate::notifications::show(&weak2, &format!("Could not open folder: {err}"), true);
                     });
                 }
             });
@@ -426,7 +440,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
             let target_id = s.get_selected_target_id().to_string();
             let target_name = s.get_selected_target_name().to_string();
             if target_id.is_empty() {
-                set_feedback(&weak, "Select a device before dropping", true);
+                crate::notifications::show(&weak, "Select a device before dropping", true);
                 return;
             }
 
@@ -448,7 +462,7 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
             }
 
             if files.is_empty() && text.as_deref().unwrap_or("").is_empty() {
-                set_feedback(&weak, "Nothing sendable in that drop", true);
+                crate::notifications::show(&weak, "Nothing sendable in that drop", true);
                 return;
             }
 
@@ -483,12 +497,12 @@ impl cloudwind_platform::DropSink for DesktopDropSink {
                 }
                 let _ = slint::invoke_from_event_loop(move || match res {
                     Ok(_) => {
-                        set_feedback(&weak2, &summary, false);
+                        crate::notifications::show(&weak2, &summary, false);
                         if let Some(w) = weak2.upgrade() {
                             w.global::<SendState>().invoke_refresh();
                         }
                     }
-                    Err(err) => set_feedback(&weak2, &format!("Send failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Send failed: {err}"), true),
                 });
             });
         });
@@ -547,20 +561,63 @@ fn send_payload_async(
         let _ = slint::invoke_from_event_loop(move || {
             if compose {
                 if let Some(w) = weak.upgrade() {
-                    let state = w.global::<SendState>();
-                    state.set_compose_sending(false);
-                    if res.is_ok() {
-                        state.set_compose_text(SharedString::new());
-                    }
+                    finish_compose(&w.global::<SendState>(), res.is_ok());
                 }
             }
             match res {
                 Ok(_) => {
-                    set_feedback(&weak, &format!("Sending to {target_name}…"), false);
+                    crate::notifications::show(&weak, &format!("Sending to {target_name}…"), false);
                     refresh_with_cache(weak.clone(), api.clone(), drops_cache);
                 }
-                Err(err) => set_feedback(&weak, &format!("Send failed: {err}"), true),
+                Err(err) => crate::notifications::show(&weak, &format!("Send failed: {err}"), true),
             }
+        });
+    });
+}
+
+fn finish_compose(state: &SendState, succeeded: bool) {
+    state.set_compose_sending(false);
+    if succeeded {
+        state.set_compose_text(SharedString::new());
+    }
+}
+
+fn save_received(weak: Weak<MainWindow>, api: Api, cache: Arc<Mutex<CachedDrops>>, id: String) {
+    let Some(w) = weak.upgrade() else { return };
+    let fallback = {
+        let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = cache.received.iter().find(|entry| entry.item.id == id) else { return };
+        if entry.item.exported {
+            return;
+        }
+        let fallback = entry.fallback_path.is_some();
+        if !cache.saving.insert(id.clone()) {
+            return;
+        }
+        apply_received_filter(&w, &cache);
+        fallback
+    };
+    thread::spawn(move || {
+        let backend = HttpBackend::new(api.base());
+        let (path, body) = if fallback {
+            ("/api/drops/save".to_owned(), serde_json::json!({ "id": id }))
+        } else {
+            (format!("/api/shelf/items/{id}/save"), serde_json::json!({}))
+        };
+        let result = backend.post_export(&path, &body);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.saving.remove(&id);
+            match result {
+                Ok(_) => {
+                    if let Some(entry) = cache.received.iter_mut().find(|entry| entry.item.id == id) {
+                        entry.item.exported = true;
+                    }
+                }
+                Err(err) => crate::notifications::show(&weak, &format!("Could not save file: {err}"), true),
+            }
+            apply_received_filter(&w, &cache);
         });
     });
 }
@@ -573,46 +630,65 @@ fn drop_action(
     id: String,
     ok_msg: &'static str,
 ) {
+    let shelf_item = drops_cache.lock().unwrap_or_else(|e| e.into_inner()).received
+        .iter().any(|entry| entry.item.id == id && entry.fallback_path.is_none());
     thread::spawn(move || {
-        let res: anyhow::Result<serde_json::Value> =
-            api.post(endpoint, &serde_json::json!({ "id": id }));
+        let res = if shelf_item {
+            let action = endpoint.rsplit('/').next().unwrap();
+            api.post_empty(&format!("/api/shelf/items/{id}/{action}"))
+        } else {
+            api.post::<_, serde_json::Value>(endpoint, &serde_json::json!({ "id": id })).map(|_| ())
+        };
         let _ = slint::invoke_from_event_loop(move || match res {
             Ok(_) => {
                 if !ok_msg.is_empty() {
-                    set_feedback(&weak, ok_msg, false);
+                    crate::notifications::show(&weak, ok_msg, false);
                 }
                 refresh_with_cache(weak.clone(), api.clone(), drops_cache);
             }
-            Err(err) => set_feedback(&weak, &format!("Action failed: {err}"), true),
+            Err(err) => crate::notifications::show(&weak, &format!("Action failed: {err}"), true),
         });
     });
 }
 
 fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<CachedDrops>>) {
+    {
+        let mut cache = drops_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.refreshing {
+            return;
+        }
+        cache.refreshing = true;
+    }
     thread::spawn(move || {
         let result = (|| -> anyhow::Result<SendSnapshot> {
             let devices = api.get("/api/devices")?;
             let outbox = api.get("/api/outbox")?;
             let drops: DropsPayload = api.get("/api/drops")?;
-            // Decode a small number of recent image drops on this worker, once per drop ID.
-            let mut cache = drops_cache.lock().unwrap_or_else(|e| e.into_inner());
-            let recent: Vec<_> = drops.quick.iter().chain(&drops.saved)
-                .filter(|drop| is_image(&drop.path))
-                .take(24)
-                .collect();
-            cache.thumbnails.retain(|id, _| recent.iter().any(|drop| &drop.id == id));
-            for drop in recent {
-                cache.thumbnails.entry(drop.id.clone()).or_insert_with(|| {
-                    if drop.size > 16 * 1024 * 1024 {
-                        return None;
-                    }
-                    let bytes = std::fs::read(&drop.path).ok()?;
-                    crate::library::decode_fit(&bytes, 300, 150, false).ok()
-                });
-            }
-            Ok(SendSnapshot { devices, outbox, drops })
+            let backend = HttpBackend::new(api.base());
+            let received = received_items(&backend).unwrap_or_else(|_| {
+                drops.quick.into_iter().chain(drops.saved).map(fallback_drop).collect()
+            });
+            // Keep the newest artwork bounded and retry pending previews on the next poll.
+            let recent: Vec<_> = received.iter().filter(|entry| entry.item.has_thumb).take(24).collect();
+            let missing = {
+                let mut cache = drops_cache.lock().unwrap_or_else(|e| e.into_inner());
+                cache.thumbnails.retain(|id, _| recent.iter().any(|entry| &entry.item.id == id));
+                recent.into_iter().filter(|entry| !cache.thumbnails.contains_key(&entry.item.id))
+                    .collect::<Vec<_>>()
+            };
+            let thumbnails: Vec<_> = missing.into_iter().filter_map(|entry| {
+                let result = match &entry.fallback_path {
+                    Some(path) => std::fs::read(path).ok()
+                        .and_then(|bytes| library::decode_fit(&bytes, 400, 284, true).ok()),
+                    None => library::load_card_thumbnail(&backend, &entry.item.id, 400, 284).ok(),
+                };
+                result.map(|pixels| (entry.item.id.clone(), pixels))
+            }).collect();
+            drops_cache.lock().unwrap_or_else(|e| e.into_inner()).thumbnails.extend(thumbnails);
+            Ok(SendSnapshot { devices, outbox, now: drops.now, received })
         })();
         let _ = slint::invoke_from_event_loop(move || {
+            drops_cache.lock().unwrap_or_else(|e| e.into_inner()).refreshing = false;
             if let Some(w) = weak.upgrade() {
                 let state = w.global::<SendState>();
                 match result {
@@ -757,9 +833,14 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
     // Cache & render received drops
     {
         let mut cache = drops_cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.now = snap.drops.now;
-        cache.quick = snap.drops.quick;
-        cache.saved = snap.drops.saved;
+        cache.now = snap.now;
+        let mut received = snap.received;
+        for entry in &mut received {
+            if cache.received.iter().any(|old| old.item.id == entry.item.id && old.item.exported) {
+                entry.item.exported = true;
+            }
+        }
+        cache.received = received;
         apply_received_filter(w, &cache);
     }
 }
@@ -789,81 +870,82 @@ fn select_target_ui(w: &MainWindow, id: &str) {
     s.set_has_selected_target(false);
 }
 
+fn received_items(backend: &HttpBackend) -> anyhow::Result<Vec<ReceivedEntry>> {
+    let mut offset = 0;
+    let mut received = Vec::new();
+    loop {
+        let page: Page = get_json(backend, &format!("/api/shelf/items?tab=quick_send&limit=500&offset={offset}"))?;
+        if page.items.is_empty() {
+            break;
+        }
+        offset += page.items.len();
+        received.extend(page.items.into_iter().filter(|item| item.source_device != "pc")
+            .map(|item| ReceivedEntry { item, fallback_path: None }));
+        if offset >= page.total {
+            break;
+        }
+    }
+    Ok(received)
+}
+
+fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
+    let extension = drop.name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+    let kind = match extension.as_deref() {
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico") => "image",
+        Some("mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi") => "video",
+        _ => "file",
+    };
+    ReceivedEntry {
+        item: Summary {
+            id: drop.id,
+            kind: kind.into(),
+            lane: "quick_send".into(),
+            created_at: drop.received_at,
+            expires_at: drop.expires_at,
+            favorite: false,
+            category: None,
+            text: drop.name,
+            size: drop.size,
+            link_title: None,
+            link_description: None,
+            link_image_kind: None,
+            exported: drop.exported,
+            has_thumb: kind == "image" && drop.size <= 16 * 1024 * 1024,
+            mime: Some("application/octet-stream".into()),
+            source_app: None,
+            icon_key: None,
+            has_icon: false,
+            source_device: if drop.source == "localsend" { "LAN" } else { "Phone" }.into(),
+        },
+        fallback_path: Some(drop.path),
+    }
+}
+
 fn apply_received_filter(w: &MainWindow, cache: &CachedDrops) {
     let s = w.global::<SendState>();
-    s.set_quick_count(cache.quick.len() as i32);
-    s.set_saved_count(cache.saved.len() as i32);
-    let filter = s.get_received_filter().to_string();
-    let mut rows = Vec::new();
-    if filter == "all" || filter == "quick" {
-        for item in &cache.quick {
-            rows.push(drop_to_row(item, true, &cache));
+    let quick = cache.received.iter().filter(|entry| entry.item.expires_at.is_some()).count();
+    s.set_quick_count(quick as i32);
+    s.set_saved_count((cache.received.len() - quick) as i32);
+    let filter = s.get_received_filter();
+    let rows: Vec<_> = cache.received.iter().filter_map(|entry| {
+        let item = &entry.item;
+        let is_quick = item.expires_at.is_some();
+        if (filter == "quick" && !is_quick) || (filter == "saved" && is_quick) {
+            return None;
         }
-    }
-    if filter == "all" || filter == "saved" {
-        for item in &cache.saved {
-            rows.push(drop_to_row(item, false, &cache));
+        let thumb = cache.thumbnails.get(&item.id).cloned().map(Image::from_rgba8);
+        let mut card = library::item_card(item, cache.now, thumb);
+        if cache.saving.contains(&item.id) {
+            card.save_state = "saving".into();
         }
-    }
+        Some(ReceivedItemView { card, is_quick })
+    }).collect();
     s.set_received(ModelRc::new(VecModel::from(rows)));
-}
-
-fn is_image(path: &std::path::Path) -> bool {
-    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
-        matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico")
-    )
-}
-
-fn drop_to_row(item: &DropEntry, is_quick: bool, cache: &CachedDrops) -> ReceivedItemView {
-    let source_label = match item.source.as_str() {
-        "direct" => "Direct Wi-Fi",
-        "cloud" => "Cloud inbox",
-        "localsend" => "LAN",
-        other => other,
-    };
-    let expiry_text = item
-        .remaining_secs
-        .map(fmt_remaining)
-        .unwrap_or_else(|| "Temporary".into());
-    let thumb = cache.thumbnails.get(&item.id).and_then(|image| image.clone());
-    ReceivedItemView {
-        id: item.id.clone().into(),
-        name: item.name.clone().into(),
-        size_text: fmt_bytes(item.size).into(),
-        source_label: source_label.into(),
-        is_quick,
-        expiry_text: expiry_text.into(),
-        age_text: fmt_ago(Some(item.received_at), cache.now).into(),
-        file_ext: std::path::Path::new(&item.name).extension().and_then(|ext| ext.to_str())
-            .unwrap_or("File").to_ascii_uppercase().into(),
-        has_thumb: thumb.is_some(),
-        thumb: thumb.map(Image::from_rgba8).unwrap_or_default(),
-    }
 }
 
 /// Show a one-line status above the page. Confirmations fade out on their own after a short
 /// moment; errors stay until the next action replaces them.
-fn set_feedback(weak: &Weak<MainWindow>, msg: &str, is_error: bool) {
-    if let Some(w) = weak.upgrade() {
-        let s = w.global::<SendState>();
-        let msg: SharedString = msg.into();
-        s.set_feedback(msg.clone());
-        s.set_feedback_error(is_error);
-        if !is_error && !msg.is_empty() {
-            let weak = weak.clone();
-            slint::Timer::single_shot(FEEDBACK_LINGER, move || {
-                if let Some(w) = weak.upgrade() {
-                    let s = w.global::<SendState>();
-                    if s.get_feedback() == msg && !s.get_feedback_error() {
-                        s.set_feedback(SharedString::new());
-                    }
-                }
-            });
-        }
-    }
-}
 
-const FEEDBACK_LINGER: Duration = Duration::from_millis(2500);
 
 pub fn fmt_bytes(b: u64) -> String {
     if b < 1024 {
@@ -874,35 +956,6 @@ pub fn fmt_bytes(b: u64) -> String {
         format!("{:.1} MB", b as f64 / 1_048_576.0)
     } else {
         format!("{:.2} GB", b as f64 / 1_073_741_824.0)
-    }
-}
-
-pub fn fmt_remaining(secs: u64) -> String {
-    if secs == 0 {
-        return "Expiring".into();
-    }
-    if secs < 60 {
-        return "<1m left".into();
-    }
-    if secs < 3600 {
-        return format!("{}m left", secs / 60);
-    }
-    let h = secs / 3600;
-    let m = (secs % 3600) / 60;
-    if h < 24 {
-        if m > 0 && h < 6 {
-            format!("{h}h {m}m left")
-        } else {
-            format!("{h}h left")
-        }
-    } else {
-        let d = h / 24;
-        let rh = h % 24;
-        if rh > 0 {
-            format!("{d}d {rh}h left")
-        } else {
-            format!("{d}d left")
-        }
     }
 }
 
@@ -1055,14 +1108,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_bytes_and_remaining_cleanly() {
+    fn composer_enter_sends_shift_enter_inserts_and_failure_keeps_draft() {
+        use std::{cell::RefCell, rc::Rc};
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            Key, Platform, PlatformError, WindowAdapter, WindowEvent,
+        };
+
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let ui = MainWindow::new().unwrap();
+        ui.window().set_size(slint::LogicalSize::new(1100.0, 760.0));
+        ui.set_page("send".into());
+        ui.global::<crate::Theme>().set_reduced_motion(true);
+        let state = ui.global::<SendState>();
+        state.set_targets(ModelRc::new(VecModel::from(vec![SendTarget {
+            id: "phone".into(), name: "Phone".into(), can_send: true, ..Default::default()
+        }])));
+        state.set_has_selected_target(true);
+        state.on_note_is_blank(|text| text.trim().is_empty());
+        let sent = Rc::new(RefCell::new(Vec::<SharedString>::new()));
+        let captured = sent.clone();
+        state.on_send_compose(move |text| captured.borrow_mut().push(text));
+        ui.show().unwrap();
+
+        let dispatch = |event| ui.window().dispatch_event(event);
+        dispatch(WindowEvent::WindowActiveChanged(true));
+        for _ in 0..20 {
+            dispatch(WindowEvent::KeyPressed { text: Key::Tab.into() });
+            dispatch(WindowEvent::KeyReleased { text: Key::Tab.into() });
+            dispatch(WindowEvent::KeyPressed { text: "a".into() });
+            if state.get_compose_text() == "a" {
+                break;
+            }
+        }
+        assert_eq!(state.get_compose_text(), "a", "the composer is keyboard reachable");
+        state.set_compose_text("".into());
+        dispatch(WindowEvent::KeyPressed { text: Key::Shift.into() });
+        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
+        dispatch(WindowEvent::KeyReleased { text: Key::Return.into() });
+        dispatch(WindowEvent::KeyReleased { text: Key::Shift.into() });
+        assert_eq!(state.get_compose_text(), "\n");
+
+        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
+        assert!(sent.borrow().is_empty(), "whitespace-only notes never send");
+        let draft = "First line\nSecond line";
+        state.set_compose_text(draft.into());
+        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
+        assert_eq!(sent.borrow().as_slice(), &[SharedString::from(draft)]);
+
+        state.set_compose_sending(true);
+        finish_compose(&state, false);
+        assert!(!state.get_compose_sending());
+        assert_eq!(state.get_compose_text(), draft);
+        state.set_compose_sending(true);
+        finish_compose(&state, true);
+        assert!(!state.get_compose_sending());
+        assert!(state.get_compose_text().is_empty());
+    }
+
+    #[test]
+    fn formats_bytes_and_age() {
         assert_eq!(fmt_bytes(512), "512 B");
         assert_eq!(fmt_bytes(2048), "2.0 KB");
         assert_eq!(fmt_bytes(3 * 1_048_576), "3.0 MB");
-        assert_eq!(fmt_remaining(0), "Expiring");
-        assert_eq!(fmt_remaining(45), "<1m left");
-        assert_eq!(fmt_remaining(90 * 60), "1h 30m left");
-        assert_eq!(fmt_remaining(26 * 3600), "1d 2h left");
         assert_eq!(fmt_ago(None, 1000), "Never connected");
         assert_eq!(fmt_ago(Some(980), 1000), "Just now");
         assert_eq!(fmt_ago(Some(700), 1000), "5 min ago");

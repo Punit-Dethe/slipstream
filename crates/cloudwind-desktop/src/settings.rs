@@ -202,9 +202,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                             if let Some(shelf) = snap.shelf {
                                 state.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
                             }
-                            set_feedback(&weak, "Shortcut saved", false);
+                            crate::notifications::show(&weak, "Shortcut saved", false);
                         }
-                        Err(err) => state.set_shortcut_error(err.to_string().into()),
+                        Err(err) => crate::notifications::show(&weak, err.to_string(), true),
                     }
                 });
             });
@@ -230,11 +230,8 @@ pub fn attach(window: &MainWindow, api: Api) {
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
-        s.on_save_hover_delay(move |raw| {
-            match raw.trim().parse::<u32>() {
-                Ok(ms) => patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hover_open_delay_ms": ms } }), "Hover delay updated"),
-                Err(_) => set_feedback(&weak, "Enter a whole number in milliseconds (80–1000)", true),
-            }
+        s.on_save_hover_delay(move |ms| {
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hover_open_delay_ms": ms } }), "Hover delay updated");
         });
     }
     {
@@ -291,19 +288,19 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_save_clipboard_retention(move |items_raw, days_raw| {
             let Ok(items) = items_raw.trim().parse::<usize>() else {
-                set_feedback(&weak, "Enter a valid number of items", true);
+                crate::notifications::show(&weak, "Enter a valid number of items", true);
                 return;
             };
             let Ok(days) = days_raw.trim().parse::<f64>() else {
-                set_feedback(&weak, "Enter a valid number of days", true);
+                crate::notifications::show(&weak, "Enter a valid number of days", true);
                 return;
             };
             if items < 1 {
-                set_feedback(&weak, "History must keep at least 1 item", true);
+                crate::notifications::show(&weak, "History must keep at least 1 item", true);
                 return;
             }
             if !days.is_finite() || days < 1.0 {
-                set_feedback(&weak, "History must keep items for at least 1 day", true);
+                crate::notifications::show(&weak, "History must keep items for at least 1 day", true);
                 return;
             }
             let secs = (days * 86_400.0).round() as u64;
@@ -370,11 +367,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                             apply_settings(&w, snap);
                         }
                         match warning {
-                            Some(message) => set_feedback(&weak2, &message, true),
-                            None => set_feedback(&weak2, "Installed Slipstream to Windows Apps", false),
+                            Some(message) => crate::notifications::show(&weak2, &message, true),
+                            None => crate::notifications::show(&weak2, "Installed Slipstream to Windows Apps", false),
                         }
                     }
-                    Err(err) => set_feedback(&weak2, &format!("Install failed: {err}"), true),
+                    Err(err) => crate::notifications::show(&weak2, &format!("Install failed: {err}"), true),
                 });
             });
         });
@@ -388,7 +385,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 serde_json::json!({ "ui_port": port }),
                 "Local API port saved (applies next restart)",
             ),
-            Err(_) => set_feedback(&weak, "Enter a port between 1024 and 65535", true),
+            Err(_) => crate::notifications::show(&weak, "Enter a port between 1024 and 65535", true),
         });
     }
 
@@ -456,11 +453,10 @@ pub fn handle_shortcut_event(
                     Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta) => {}
                     _ => match recorded_spec(&key, *modifiers) {
                         Ok(spec) => {
-                            state.set_shortcut_error("".into());
                             state.set_recording(false);
                             state.invoke_save_hotkey(spec.into());
                         }
-                        Err(message) => state.set_shortcut_error(message.into()),
+                        Err(message) => crate::notifications::show(&window.as_weak(), message, true),
                     },
                 }
             }
@@ -549,10 +545,10 @@ fn patch(weak: Weak<MainWindow>, api: Api, body: serde_json::Value, ok_msg: &'st
                 if let Some(w) = weak.upgrade() {
                     apply_settings(&w, snap);
                 }
-                set_feedback(&weak, ok_msg, false);
+                crate::notifications::show(&weak, ok_msg, false);
             }
             Err(err) => {
-                set_feedback(&weak, &format!("{err}"), true);
+                crate::notifications::show(&weak, &format!("{err}"), true);
                 fetch_all(weak.clone(), api.clone());
             }
         });
@@ -567,7 +563,7 @@ fn post_open(weak: Weak<MainWindow>, api: Api, endpoint: &'static str, body: Opt
         };
         if let Err(err) = res {
             let _ = slint::invoke_from_event_loop(move || {
-                set_feedback(&weak, &format!("Could not open folder: {err}"), true);
+                crate::notifications::show(&weak, &format!("Could not open folder: {err}"), true);
             });
         }
     });
@@ -640,7 +636,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_hot_zone_enabled(shelf.hot_zone_enabled);
             s.set_shelf_position(if shelf.position.is_empty() { "top".into() } else { shelf.position.into() });
             s.set_hover_open_enabled(shelf.hover_open_enabled);
-            s.set_hover_open_delay_ms(shelf.hover_open_delay_ms.to_string().into());
+            s.set_hover_open_delay_ms(shelf.hover_open_delay_ms as f32);
             s.set_auto_reveal(shelf.auto_reveal);
             s.set_link_previews(shelf.link_preview_opt_in);
             s.set_card_size(normalize_card_size(&shelf.card_size).into());
@@ -688,13 +684,6 @@ fn apply_status(w: &MainWindow, st: StatusPayload) {
     s.set_cert_fingerprint(st.cert_fingerprint.into());
 }
 
-fn set_feedback(weak: &Weak<MainWindow>, msg: &str, is_error: bool) {
-    if let Some(w) = weak.upgrade() {
-        let s = w.global::<SettingsState>();
-        s.set_feedback(msg.into());
-        s.set_feedback_error(is_error);
-    }
-}
 
 fn default_true() -> bool {
     true

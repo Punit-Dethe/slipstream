@@ -438,6 +438,8 @@ struct FakeSend {
 }
 
 /// [`ShelfApi`] backed by a [`FakeStore`] full of sample data.
+type FakeExporter = Box<dyn Fn(&ItemId) -> Result<()> + Send + Sync>;
+
 pub struct FakeShelfApi {
     store: Arc<FakeStore>,
     devices: Mutex<Vec<Device>>,
@@ -445,6 +447,8 @@ pub struct FakeShelfApi {
     settings: Mutex<ShelfSettings>,
     sends: Mutex<HashMap<String, FakeSend>>,
     calls: Mutex<Vec<FakeCall>>,
+    exporter: Option<FakeExporter>,
+    exported: Mutex<std::collections::HashSet<ItemId>>,
 }
 
 impl Default for FakeShelfApi {
@@ -478,7 +482,14 @@ impl FakeShelfApi {
             settings: Mutex::new(settings),
             sends: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
+            exporter: None,
+            exported: Mutex::default(),
         }
+    }
+
+    pub fn with_exporter(mut self, exporter: impl Fn(&ItemId) -> Result<()> + Send + Sync + 'static) -> Self {
+        self.exporter = Some(Box::new(exporter));
+        self
     }
 
     /// The concrete store (for test setup).
@@ -606,6 +617,18 @@ impl ShelfApi for FakeShelfApi {
             .ok_or_else(|| ShelfError::InvalidInput("No active transfer".into()))?;
         send.cancelled = true;
         Ok(())
+    }
+
+    fn save_to_device(&self, id: &ItemId) -> Result<()> {
+        if let Some(exporter) = &self.exporter {
+            exporter(id)?;
+        }
+        lock(&self.exported).insert(id.clone());
+        Ok(())
+    }
+
+    fn was_exported(&self, id: &ItemId) -> bool {
+        lock(&self.exported).contains(id)
     }
 
     fn promote(&self, id: &ItemId) -> Result<()> {
@@ -1091,7 +1114,10 @@ mod tests {
         assert_eq!(names, ["Prompts", "Colors", "Assets", "Inspirations"]);
         let counts = store.counts();
         assert_eq!(counts.all as usize, all.len());
-        assert!(counts.favorites >= 3);
+        let favorites = store.list(&Query::Favorites, usize::MAX, 0);
+        assert!(favorites.len() >= 2);
+        assert!(favorites.iter().all(|item| item.lane == Lane::Clipboard && item.favorite));
+        assert_eq!(counts.favorites as usize, favorites.len());
         assert!(counts.by_category.values().all(|n| *n >= 2));
         assert_eq!(api.devices().len(), 2);
         // Nothing in the sample set is already expired.

@@ -1050,16 +1050,12 @@ impl Lan {
             let decoded = percent_decode(raw);
             name_changed = pd.record_reported_name(&device_id, &decoded);
         }
-        // Only pass a per-request device display name if the device has an explicit label or reported name.
+        // Only pass a per-request device display name if the phone supplied a name.
         let explicit_device_name = self.paired_devices.as_ref().and_then(|pd| {
             pd.list()
                 .into_iter()
                 .find(|d| d.id == device_id)
-                .and_then(|d| {
-                    d.label
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| d.reported_name.filter(|s| !s.trim().is_empty()))
-                })
+                .and_then(|d| d.reported_name.filter(|s| !s.trim().is_empty()))
         });
         #[cfg(feature = "shelf")]
         {

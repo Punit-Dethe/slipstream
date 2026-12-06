@@ -9,7 +9,7 @@
 //! loop in the app, a manual queue in the screenshot example).
 
 #[path = "library/backend.rs"]
-mod backend;
+pub(crate) mod backend;
 #[path = "library/format.rs"]
 mod format;
 
@@ -175,13 +175,13 @@ struct State {
     detail: Option<String>,
 
     thumbs: HashMap<String, (Option<Image>, u64)>,
+    saving: HashSet<String>,
     icons: HashMap<String, Option<Image>>,
     icon_order: std::collections::VecDeque<String>,
     thumb_inflight: HashSet<String>,
     icon_inflight: HashSet<String>,
     tick: u64,
 
-    toast_serial: i32,
 }
 
 #[derive(Clone, Copy)]
@@ -228,7 +228,6 @@ pub struct Library {
     wanted: Arc<Mutex<HashSet<String>>>,
     st: RefCell<State>,
     search_timer: Timer,
-    toast_timer: Timer,
 }
 
 /// Hook the Library page up to `window`. Starts the initial load and the live-update poll.
@@ -247,7 +246,6 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
             ..Default::default()
         }),
         search_timer: Timer::default(),
-        toast_timer: Timer::default(),
     });
     LIB.with(|l| *l.borrow_mut() = Some(lib.clone()));
 
@@ -662,7 +660,7 @@ impl Library {
                 if !wanted.lock().unwrap_or_else(|e| e.into_inner()).contains(&id2) {
                     return None; // scrolled away before we got to it
                 }
-                Some(b.get(&format!("/api/shelf/items/{id2}/thumb")).and_then(|bytes| decode_fit(&bytes, w, h, true)))
+                Some(load_card_thumbnail(b, &id2, w, h))
             },
             move |l, res| l.thumb_ready(id, res),
         );
@@ -1106,24 +1104,11 @@ impl Library {
     // ---- actions ------------------------------------------------------------------------
 
     fn toast(&self, text: impl Into<SharedString>) {
-        let Some(ui) = self.ui() else { return };
-        let serial = {
-            let mut st = self.st.borrow_mut();
-            st.toast_serial = st.toast_serial.wrapping_add(1);
-            st.toast_serial
-        };
-        let state = ui.global::<LibraryState>();
-        state.set_toast(text.into());
-        state.set_toast_serial(serial);
-        self.toast_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(1600), move || {
-            with_lib(|l| {
-                if l.st.borrow().toast_serial == serial {
-                    if let Some(ui) = l.ui() {
-                        ui.global::<LibraryState>().set_toast(SharedString::new());
-                    }
-                }
-            })
-        });
+        crate::notifications::show(&self.window, text, false);
+    }
+
+    fn error_toast(&self, text: impl Into<SharedString>) {
+        crate::notifications::show(&self.window, text, true);
     }
 
     /// POST an item action; toast `ok_text` (or the error) and refresh the list on success.
@@ -1141,9 +1126,46 @@ impl Library {
                         l.reload(false);
                     }
                 }
-                Err(e) => l.toast(error_text(&e)),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
+    }
+
+    fn save_item(&self, id: &str) {
+        if self.summary(id).is_some_and(|item| item.exported)
+            || !self.st.borrow_mut().saving.insert(id.to_owned())
+        {
+            return;
+        }
+        self.render();
+        self.refresh_save_state(id, "saving");
+        let id = id.to_owned();
+        let path = format!("/api/shelf/items/{id}/save");
+        self.spawn(true, move |b| b.post_export(&path, &json!({})), move |lib, result| {
+            lib.st.borrow_mut().saving.remove(&id);
+            match result {
+                Ok(_) => {
+                    lib.set_local(&id, |item| item.exported = true);
+                    lib.refresh_save_state(&id, "saved");
+                }
+                Err(err) => {
+                    lib.error_toast(error_text(&err));
+                    lib.refresh_save_state(&id, "");
+                }
+            }
+            lib.render();
+        });
+    }
+
+    fn refresh_save_state(&self, id: &str, status: &str) {
+        if let Some(ui) = self.ui() {
+            let state = ui.global::<LibraryState>();
+            let mut detail = state.get_detail();
+            if detail.id == id {
+                detail.save_state = status.into();
+                state.set_detail(detail);
+            }
+        }
     }
 
     fn action(&self, name: &str, id: &str, arg: &str) {
@@ -1154,8 +1176,12 @@ impl Library {
             "copy" => self.post_item(id, "copy", json!({}), Some("Copied".into()), false),
             "open" => self.post_item(id, "open", json!({}), None, false),
             "reveal" => self.post_item(id, "reveal", json!({}), None, false),
-            "save" => self.post_item(id, "save", json!({}), Some("Kept. It won't expire.".into()), true),
+            "save" => self.save_item(id),
+            "promote" => self.post_item(id, "promote", json!({}), Some("Saved to All".into()), true),
             "favorite" | "unfavorite" => {
+                if self.summary(id).is_some_and(|item| item.lane == "quick_send") {
+                    return;
+                }
                 let on = name == "favorite";
                 self.set_local(id, |s| s.favorite = on);
                 self.post_item(id, "favorite", json!({ "favorite": on }), None, true);
@@ -1243,7 +1269,7 @@ impl Library {
                     l.toast(format!("Added {name}"));
                     l.load_overview();
                 }
-                Err(e) => l.toast(error_text(&e)),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
     }
@@ -1256,7 +1282,7 @@ impl Library {
             move |b| b.post(&format!("/api/shelf/categories/{}/rename", backend::encode(&id)), &body),
             |l, res| match res {
                 Ok(_) => l.load_overview(),
-                Err(e) => l.toast(error_text(&e)),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
     }
@@ -1272,7 +1298,7 @@ impl Library {
                     l.load_overview();
                     l.reload(false);
                 }
-                Err(e) => l.toast(error_text(&e)),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
     }
@@ -1289,7 +1315,7 @@ impl Library {
                     l.toast(if private { "Private: stays on this PC" } else { "Shared with your phone" });
                     l.load_overview();
                 }
-                Err(e) => l.toast(error_text(&e)),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
     }
@@ -1325,10 +1351,10 @@ impl Library {
         let payload = match detail {
             Ok(d) if matches!(s.kind.as_str(), "image" | "video" | "file") => match d.path {
                 Some(p) if d.file_exists => DragData::File(p.into()),
-                _ => return self.toast("The file is no longer there"),
+                _ => return self.error_toast("The file is no longer there"),
             },
             Ok(d) => DragData::Text(d.full_text),
-            Err(e) => return self.toast(error_text(&e)),
+            Err(e) => return self.error_toast(error_text(&e)),
         };
         self.start_drag(payload);
     }
@@ -1348,10 +1374,10 @@ impl Library {
             match ShelfWindowHandle::from_window(&handle) {
                 Ok(h) => {
                     if let Err(err) = start_drag(&h, payload, None) {
-                        with_lib(|l| l.toast(format!("Drag failed: {err}")));
+                        with_lib(|l| l.error_toast(format!("Drag failed: {err}")));
                     }
                 }
-                Err(_) => with_lib(|l| l.toast("Drag-out is unavailable")),
+                Err(_) => with_lib(|l| l.error_toast("Drag-out is unavailable")),
             }
             // DoDragDrop swallowed the button release.
             w.window().dispatch_event(slint::platform::WindowEvent::PointerReleased {
@@ -1419,6 +1445,9 @@ fn rgb((r, g, b): (u8, u8, u8)) -> Color {
 }
 
 fn resolve_tab_drop(tab_id: &str) -> Option<(&'static str, &str)> {
+    if tab_id == "all" {
+        return Some(("promote", ""));
+    }
     if tab_id == "favorites" {
         return Some(("favorite", ""));
     }
@@ -1458,12 +1487,30 @@ fn source_name(s: &Summary) -> String {
 }
 
 fn card_for(s: &Summary, idx: usize, st: &State, now: u64, selected: bool) -> LibCard {
-    let source = source_name(s);
-    let (mono, badge_rgb) = format::badge(&source);
     let icon = s.icon_cache_key().and_then(|a| st.icons.get(&a).cloned().flatten());
     let thumb = st.thumbs.get(&s.id).and_then(|(img, _)| img.clone());
+    let mut card = item_card(s, now, thumb);
+    card.index = idx as i32;
+    if st.saving.contains(&s.id) { card.save_state = "saving".into(); }
+    card.selected = selected;
+    card.has_icon = icon.is_some();
+    card.icon = icon.unwrap_or_default();
+    card
+}
+
+pub(crate) fn load_card_thumbnail(b: &dyn Backend, id: &str, w: u32, h: u32) -> anyhow::Result<Pixels> {
+    let bytes = b.get(&format!("/api/shelf/items/{id}/thumb"))?;
+    decode_fit(&bytes, w, h, true)
+}
+
+fn export_state(exported: bool) -> &'static str {
+    if exported { "saved" } else { "" }
+}
+
+pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard {
+    let source = source_name(s);
+    let (mono, badge_rgb) = format::badge(&source);
     let mut card = LibCard {
-        index: idx as i32,
         id: s.id.clone().into(),
         kind: s.kind.clone().into(),
         has_thumb: thumb.is_some(),
@@ -1476,11 +1523,10 @@ fn card_for(s: &Summary, idx: usize, st: &State, now: u64, selected: bool) -> Li
         source: source.into(),
         source_mono: mono.into(),
         source_color: rgb(badge_rgb),
-        has_icon: icon.is_some(),
-        icon: icon.unwrap_or_default(),
-        favorite: s.favorite,
-        selected,
-        can_save: s.lane == "quick_send" && s.expires_at.is_some(),
+        favorite: s.lane != "quick_send" && s.favorite,
+        is_quick_send: s.lane == "quick_send",
+        save_state: export_state(s.exported).into(),
+        can_save: s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
         ..Default::default()
     };
     match s.kind.as_str() {
@@ -1546,14 +1592,16 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         icon: icon.unwrap_or_default(),
         device: s.source_device.clone().into(),
         category_name: category_name.into(),
-        favorite: s.favorite,
+        favorite: s.lane != "quick_send" && s.favorite,
+        is_quick_send: s.lane == "quick_send",
+        save_state: if st.saving.contains(&s.id) { "saving" } else { export_state(s.exported) }.into(),
         ttl: match (s.lane.as_str(), s.expires_at) {
             ("quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
             _ => SharedString::new(),
         },
         can_open: matches!(s.kind.as_str(), "link") || file_like,
         can_reveal: file_like,
-        can_save: s.lane == "quick_send" && s.expires_at.is_some(),
+        can_save: s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
         ..Default::default()
     };
     match s.kind.as_str() {
@@ -1626,7 +1674,8 @@ mod tests {
     fn category_drop_targets() {
         assert_eq!(super::resolve_tab_drop("cat:work"), Some(("move", "work")));
         assert_eq!(super::resolve_tab_drop("favorites"), Some(("favorite", "")));
-        for tab in ["all", "history", "quick-send", "cat:", ""] {
+        assert_eq!(super::resolve_tab_drop("all"), Some(("promote", "")));
+        for tab in ["history", "quick-send", "cat:", ""] {
             assert_eq!(super::resolve_tab_drop(tab), None);
         }
     }

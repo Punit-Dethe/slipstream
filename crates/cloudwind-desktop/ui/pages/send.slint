@@ -1,7 +1,9 @@
 // Send page: refined minimal two-way phone <-> PC transfer aligned with Slipstream Shelf's dark aesthetic.
+import { LibCard } from "../library/types.slint";
 import { LibraryCard } from "../library/card.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
+    ExportIcon,
     FolderIcon,
     LinkIcon,
     PhoneIcon,
@@ -35,17 +37,8 @@ export struct OutgoingItemView {
 }
 
 export struct ReceivedItemView {
-    id: string,
-    name: string,
-    size-text: string,
-    source-label: string,
-    // true = Quick Send (temporary), false = Saved (permanent)
+    card: LibCard,
     is-quick: bool,
-    expiry-text: string,
-    age-text: string,
-    file-ext: string,
-    has-thumb: bool,
-    thumb: image,
 }
 
 export global SendState {
@@ -75,13 +68,12 @@ export global SendState {
     in-out property <int> quick-count: 0;
     in-out property <int> saved-count: 0;
 
-    in-out property <string> feedback: "";
-    in-out property <bool> feedback-error: false;
 
     callback select-target(string);
     callback choose-files();
     callback paste-and-send();
     callback send-compose(string);
+    pure callback note-is-blank(string) -> bool;
     callback refresh();
     callback open-devices();
 
@@ -160,6 +152,7 @@ component InboxGlyph inherits Rectangle {
 
 component ActionPill inherits Rectangle {
     in property <string> label;
+    in property <string> action-label: root.label;
     // "primary" (solid white, black text) | "secondary" (quiet charcoal) | "subtle" (low-profile dark) | "danger-hover" (calm at rest, red on hover)
     in property <string> tone: "secondary";
     in property <bool> enabled: true;
@@ -187,7 +180,7 @@ component ActionPill inherits Rectangle {
     animate background { duration: 110ms; }
 
     accessible-role: button;
-    accessible-label: root.label;
+    accessible-label: root.action-label;
     accessible-enabled: root.enabled;
 
     focus := ButtonFocus { enabled: root.enabled; activate => { root.clicked(); } }
@@ -279,7 +272,7 @@ component DevicePill inherits Rectangle {
             height: 6px;
             y: (parent.height - self.height) / 2;
             border-radius: 3px;
-            background: root.target.online ? Theme.green : Theme.orange;
+            background: root.target.online ? Theme.green : Theme.ink-3;
         }
 
         if root.target.subtitle != "": Text {
@@ -345,6 +338,88 @@ component FilterPill inherits Rectangle {
     }
 }
 
+component NoteComposer inherits Rectangle {
+    property <length> line-height: line-sample.preferred-height;
+    property <bool> can-send: SendState.has-selected-target && !SendState.compose-sending
+        && SendState.compose-text != "" && !SendState.note-is-blank(SendState.compose-text);
+    height: 22px + clamp(compose-input.preferred-height, 3 * root.line-height, 5 * root.line-height);
+    background: SendState.drag-active ? transparent : compose-input.has-focus ? #0f0f12 : #0b0b0d;
+    animate height { duration: Theme.anim-fast; easing: ease-out; }
+
+    line-sample := Text {
+        text: "M";
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        visible: false;
+    }
+
+    scroll := Flickable {
+        x: 14px;
+        y: 11px;
+        width: send-button.x - 24px;
+        height: parent.height - 22px;
+        content-width: self.width;
+        content-height: max(self.height, compose-input.preferred-height);
+        mouse-drag-pan-enabled: false;
+        changed content-height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+        changed height => { self.content-y = clamp(self.content-y, self.height - self.content-height, 0px); }
+
+        if SendState.compose-text == "" && compose-input.preedit-text == "": Text {
+            width: scroll.width;
+            text: "Send a note or link\u{2026}";
+            color: Theme.ink-3;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+        }
+
+        compose-input := TextInput {
+            width: scroll.width;
+            height: scroll.content-height;
+            text <=> SendState.compose-text;
+            enabled: SendState.has-selected-target;
+            read-only: SendState.compose-sending;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            color: Theme.ink;
+            selection-background-color: Theme.accent-tint;
+            selection-foreground-color: #ffffff;
+            single-line: false;
+            wrap: word-wrap;
+            page-height: scroll.height;
+            accessible-label: "Send a note or link";
+            key-pressed(event) => {
+                if event.text == Key.Return && !event.modifiers.shift && self.preedit-text == "" {
+                    if root.can-send { SendState.send-compose(self.text); }
+                    return accept;
+                }
+                return reject;
+            }
+            cursor-position-changed(position) => {
+                if position.y + scroll.content-y < 0px {
+                    scroll.content-y = max(scroll.height - scroll.content-height, -position.y);
+                } else if position.y + scroll.content-y + root.line-height > scroll.height {
+                    scroll.content-y = max(scroll.height - scroll.content-height,
+                        scroll.height - position.y - root.line-height);
+                }
+            }
+        }
+    }
+
+    send-button := ActionPill {
+        width: self.preferred-width;
+        x: parent.width - self.width - 10px;
+        y: parent.height - self.height - 9px;
+        label: SendState.compose-sending ? "Sending\u{2026}" : "Send";
+        tone: root.can-send ? "primary" : "secondary";
+        enabled: root.can-send;
+        pill-height: 30px;
+        hpad: 14px;
+        has-icon: true;
+        clicked => { SendState.send-compose(SendState.compose-text); }
+        SendIcon { width: 12px; height: 12px; icon-color: root.can-send ? #000000 : Theme.ink-2; }
+    }
+}
+
 export component SendPage inherits Rectangle {
     clip: true;
     background: transparent;
@@ -372,9 +447,9 @@ export component SendPage inherits Rectangle {
                 font-weight: 650;
             }
 
-            if SendState.load-error != "" || SendState.feedback != "": FeedbackBar {
-                message: SendState.load-error != "" ? SendState.load-error : SendState.feedback;
-                is-error: SendState.load-error != "" || SendState.feedback-error;
+            if SendState.load-error != "": FeedbackBar {
+                message: SendState.load-error;
+                is-error: true;
             }
 
             // 1. Target device picker + unified send composer
@@ -492,70 +567,7 @@ export component SendPage inherits Rectangle {
 
                         Hairline { }
 
-                        // Integrated quick text / URL bar
-                        Rectangle {
-                            height: 48px;
-                            background: SendState.drag-active ? transparent : (compose-ti.has-focus ? #0f0f12 : #0b0b0d);
-                            animate background { duration: 100ms; }
-
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 10px;
-                                spacing: 10px;
-
-                                Rectangle {
-                                    horizontal-stretch: 1;
-                                    height: 100%;
-                                    clip: true;
-
-                                    if SendState.compose-text == "": Text {
-                                        x: 0px;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text: "Send a note or link…";
-                                        color: Theme.ink-3;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-
-                                    compose-ti := TextInput {
-                                        x: 0px;
-                                        width: parent.width;
-                                        height: parent.height;
-                                        text <=> SendState.compose-text;
-                                        enabled: SendState.has-selected-target && !SendState.compose-sending;
-                                        color: Theme.ink;
-                                        selection-background-color: Theme.accent-tint;
-                                        selection-foreground-color: #ffffff;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                        single-line: true;
-                                        vertical-alignment: center;
-                                        accepted => { SendState.send-compose(self.text); }
-                                    }
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    ActionPill {
-                                        label: SendState.compose-sending ? "Sending…" : "Send";
-                                        tone: SendState.has-selected-target && SendState.compose-text != "" ? "primary" : "secondary";
-                                        enabled: SendState.has-selected-target && SendState.compose-text != "" && !SendState.compose-sending;
-                                        pill-height: 30px;
-                                        hpad: 14px;
-                                        has-icon: true;
-                                        clicked => { SendState.send-compose(SendState.compose-text); }
-                                        SendIcon {
-                                            width: 12px;
-                                            height: 12px;
-                                            icon-color: SendState.has-selected-target && SendState.compose-text != "" ? #000000 : Theme.ink-2;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        NoteComposer { }
                     }
                 }
             }
@@ -635,7 +647,7 @@ export component SendPage inherits Rectangle {
                                             }
                                             Text {
                                                 text: item.target-name + " · " + item.size-text + " · " + item.status-text;
-                                                color: item.sending ? Theme.ink-2 : Theme.orange;
+                                                color: Theme.ink-2;
                                                 font-family: Theme.font-sans;
                                                 font-size: 11.5px;
                                                 overflow: elide;
@@ -686,8 +698,6 @@ export component SendPage inherits Rectangle {
                     SectionHeader {
                         title: "Received";
                         badge: SendState.quick-count > 0 ? (SendState.quick-count + " expiring") : "";
-                        badge-fg: Theme.orange;
-                        badge-bg: #ff9f0a1c;
                     }
 
                     HorizontalLayout {
@@ -789,24 +799,17 @@ export component SendPage inherits Rectangle {
                         width: parent.cell-width;
                         height: 142px;
                         show-library-actions: false;
-                        data: {
-                            id: item.id, index: i, title: item.name, subtitle: item.source-label,
-                            kind: item.has-thumb ? "image" : "file",
-                            file-ext: item.file-ext, ext-color: Theme.ink-2,
-                            has-thumb: item.has-thumb, thumb: item.thumb,
-                            size: item.size-text, time: item.age-text,
-                            ttl: item.is-quick ? item.expiry-text : "",
-                            source-mono: "PH", source-color: #303035,
-                            selected: SendState.selected-received == item.id
-                        };
+                        save(id) => { SendState.save-drop(id); }
+                        data: item.card;
+                        selected: SendState.selected-received == item.card.id;
                         clicked(id, _) => { SendState.selected-received = id; SendState.confirm-delete = ""; }
-                        double-clicked(id) => { SendState.open-drop(id); }
+                        double-clicked(id) => { if item.card.kind != "text" && item.card.kind != "code" && item.card.kind != "color" { SendState.open-drop(id); } }
                     }
                 }
 
                 VerticalLayout {
                     for item in SendState.received: VerticalLayout {
-                        if SendState.selected-received == item.id: SurfaceCard {
+                        if SendState.selected-received == item.card.id: SurfaceCard {
                             HorizontalLayout {
                                 padding: 10px;
                                 spacing: 8px;
@@ -814,36 +817,38 @@ export component SendPage inherits Rectangle {
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                     overflow: elide;
-                                    text: SendState.confirm-delete == item.id ? "Delete this temporary file?" : item.name;
+                                    text: SendState.confirm-delete == item.card.id ? "Delete this item?" : item.card.title;
                                     color: Theme.ink;
                                     font-size: 13px;
                                 }
-                                if SendState.confirm-delete != item.id: ActionPill {
+                                if item.card.kind != "text" && item.card.kind != "code" && item.card.kind != "color" && SendState.confirm-delete != item.card.id: ActionPill {
                                     label: "Open";
-                                    clicked => { SendState.open-drop(item.id); }
+                                    clicked => { SendState.open-drop(item.card.id); }
                                 }
-                                if SendState.confirm-delete != item.id: ActionPill {
+                                if item.card.file-ext != "" && SendState.confirm-delete != item.card.id: ActionPill {
                                     label: "Show in folder";
-                                    clicked => { SendState.reveal-drop(item.id); }
+                                    clicked => { SendState.reveal-drop(item.card.id); }
                                 }
-                                if item.is-quick && SendState.confirm-delete != item.id: ActionPill {
-                                    label: "Save";
-                                    tone: "primary";
-                                    clicked => { SendState.save-drop(item.id); }
+                                if item.card.can-save && SendState.confirm-delete != item.card.id: ActionPill {
+                                    has-icon: true;
+                                    action-label: item.card.save-state == "saved" ? "Saved to device"
+                                        : item.card.save-state == "saving" ? "Saving" : "Save to device";
+                                    clicked => { if item.card.save-state == "" { SendState.save-drop(item.card.id); } }
+                                    ExportIcon { width: 13px; height: 13px; state: item.card.save-state; }
                                 }
                                 if item.is-quick: ActionPill {
                                     label: "Delete";
                                     tone: "danger-hover";
                                     clicked => {
-                                        if SendState.confirm-delete == item.id {
-                                            SendState.delete-drop(item.id);
+                                        if SendState.confirm-delete == item.card.id {
+                                            SendState.delete-drop(item.card.id);
                                             SendState.confirm-delete = "";
                                         } else {
-                                            SendState.confirm-delete = item.id;
+                                            SendState.confirm-delete = item.card.id;
                                         }
                                     }
                                 }
-                                if SendState.confirm-delete == item.id: ActionPill {
+                                if SendState.confirm-delete == item.card.id: ActionPill {
                                     label: "Cancel";
                                     clicked => { SendState.confirm-delete = ""; }
                                 }

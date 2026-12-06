@@ -1,0 +1,88 @@
+import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
+import { CloseIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
+import { ButtonFocus } from "settings/controls.slint";
+
+export global NotificationState {
+    in-out property <bool> open;
+    out property <bool> error;
+    out property <bool> second;
+    out property <string> first-text;
+    out property <string> second-text;
+    callback notify(string, bool);
+    callback hover-changed(bool);
+    callback dismiss();
+
+    public function present(message: string, is-error: bool) {
+        if !self.open || self.error != is-error || message != (self.second ? self.second-text : self.first-text) {
+            if self.second { self.first-text = message; }
+            else { self.second-text = message; }
+            self.second = !self.second;
+            self.error = is-error;
+            self.open = true;
+        }
+    }
+}
+
+export component NotificationToast inherits Rectangle {
+    in property <length> pane-width;
+    in property <length> pane-height;
+    width: min(root.pane-width - 48px, 350px);
+    height: max(42px, (NotificationState.second ? second.preferred-height : first.preferred-height) + 22px);
+    x: root.pane-width - self.width - 24px;
+    y: root.pane-height - self.height - (NotificationState.open ? 24px : 16px);
+    opacity: NotificationState.open ? 1 : 0;
+    visible: self.opacity > 0;
+    clip: true;
+    border-radius: 11px;
+    background: Theme.toast-bg;
+    border-width: 1px;
+    border-color: NotificationState.error ? #ff453a60 : Theme.popup-border;
+    animate opacity, y, height, border-color { duration: Theme.anim-fast; easing: ease-out; }
+    private property <bool> hovered: NotificationState.open && (hover.has-hover || close.has-hover);
+    changed hovered => { NotificationState.hover-changed(self.hovered); }
+
+    hover := TouchArea { }
+
+    first := Text {
+        x: 13px;
+        y: (parent.height - self.height) / 2;
+        width: parent.width - 51px;
+        text: NotificationState.first-text;
+        opacity: NotificationState.second ? 0 : 1;
+        animate opacity { duration: Theme.anim-fast; }
+        color: Theme.toast-ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    second := Text {
+        x: first.x;
+        y: (parent.height - self.height) / 2;
+        width: first.width;
+        text: NotificationState.second-text;
+        opacity: NotificationState.second ? 1 : 0;
+        animate opacity { duration: Theme.anim-fast; }
+        color: Theme.toast-ink;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+
+    Rectangle {
+        x: parent.width - self.width - 7px;
+        y: (parent.height - self.height) / 2;
+        width: 27px;
+        height: 27px;
+        border-radius: 13.5px;
+        background: close.has-hover || focus.has-focus ? Theme.overlay-button-hover : transparent;
+        accessible-role: button;
+        accessible-label: "Dismiss notification";
+        accessible-action-default => { NotificationState.dismiss(); }
+        focus := ButtonFocus { activate => { NotificationState.dismiss(); } }
+        close := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { NotificationState.dismiss(); }
+        }
+        CloseIcon { x: 7.5px; y: 7.5px; width: 12px; height: 12px; icon-color: Theme.ink-2; }
+    }
+}

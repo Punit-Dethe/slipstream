@@ -10,7 +10,7 @@
 //! - `GET  /api/shelf/items?tab=&type=&q=&offset=&limit=` -> one page of item summaries
 //! - `GET  /api/shelf/items/{id}` -> full detail (whole text, file path, link, colour)
 //! - `GET  /api/shelf/items/{id}/thumb` | `/preview` | `/icon` -> image bytes
-//! - `POST /api/shelf/items/{id}/copy` | `/open` | `/reveal` | `/delete` | `/save` (keep a Quick Send item)
+//! - `POST /api/shelf/items/{id}/copy` | `/open` | `/reveal` | `/delete` | `/save` (export a Quick Send file) | `/promote` (keep a library copy)
 //! - `POST /api/shelf/items/{id}/favorite` `{"favorite":bool}`
 //! - `POST /api/shelf/items/{id}/category` `{"category":id|null}`
 //! - `POST /api/shelf/items/{id}/send` `{"device":id}`
@@ -142,6 +142,7 @@ struct ItemSummary {
     link_description: Option<String>,
     link_image_kind: Option<cloudwind_shelf_core::LinkImageKind>,
     has_thumb: bool,
+    exported: bool,
     mime: Option<String>,
     source_app: Option<String>,
     has_icon: bool,
@@ -177,7 +178,7 @@ fn truncate_chars(s: &str, max: usize) -> (String, bool) {
     }
 }
 
-fn summary(item: &Item) -> ItemSummary {
+fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
     let (text, mime) = match &item.payload {
         Payload::Text(t) => (truncate_chars(t, PREVIEW_CHARS).0, None),
         Payload::Url(t) | Payload::Hex(t) => (truncate_chars(t, 2048).0, None),
@@ -200,6 +201,7 @@ fn summary(item: &Item) -> ItemSummary {
         link_title: link.and_then(|m| m.title.clone()),
         link_description: link.and_then(|m| m.description.clone()),
         link_image_kind: link.map(|m| m.image_kind),
+        exported: api.can_save(item) && api.was_exported(&item.id),
         has_thumb: item.thumb.is_some()
             || link.is_some_and(|m| m.image.is_some())
             || item.kind == Kind::Image,
@@ -352,7 +354,7 @@ pub(crate) fn handle(
             };
             write_response(&mut stream, status, JSON, b"");
         }
-        ("GET", ["items"]) => list(&mut stream, &store, query),
+        ("GET", ["items"]) => list(&mut stream, &api, &store, query),
         ("GET", ["events"]) => events(stream, &store, query),
         ("GET", ["devices"]) => {
             let devices: Vec<_> = api
@@ -420,6 +422,15 @@ pub(crate) fn handle(
                 Err(e) => send_shelf_error(&mut stream, e),
             }
         }
+        ("POST", ["items", id, "save"]) => {
+            let id = ItemId((*id).to_owned());
+            std::thread::spawn(move || {
+                match api.save_to_device(&id) {
+                    Ok(()) => ok(&mut stream),
+                    Err(err) => send_shelf_error(&mut stream, err),
+                }
+            });
+        }
         (_, ["items", id, rest @ ..]) => {
             let id = ItemId((*id).to_owned());
             let item = match store.try_get_item(&id) {
@@ -457,7 +468,7 @@ fn item_route(
             };
             let path = api.item_file_path(&id);
             let detail = ItemDetail {
-                summary: summary(&item),
+                summary: summary(&item, api),
                 full_text,
                 truncated,
                 file_exists: path.is_some(),
@@ -508,7 +519,7 @@ fn item_route(
             api.reveal(&id);
             ok(stream);
         }
-        ("POST", ["save"]) => match api.promote(&id) {
+        ("POST", ["promote"]) => match api.promote(&id) {
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),
         },
@@ -615,7 +626,7 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
     );
 }
 
-fn list(stream: &mut TcpStream, store: &Arc<SqliteStore>, query: &str) {
+fn list(stream: &mut TcpStream, api: &AgentShelfApi, store: &Arc<SqliteStore>, query: &str) {
     let rev = revision(store).get();
     let tab = query_param(query, "tab").unwrap_or_default();
     let Some(tab) = LibraryTab::parse(&tab) else {
@@ -640,7 +651,7 @@ fn list(stream: &mut TcpStream, store: &Arc<SqliteStore>, query: &str) {
         .min(MAX_PAGE);
     match store.library_page(&LibraryFilter { tab, kind, search }, limit, offset) {
         Ok(page) => {
-            let items: Vec<ItemSummary> = page.items.iter().map(summary).collect();
+            let items: Vec<ItemSummary> = page.items.iter().map(|item| summary(item, api)).collect();
             send_json(stream, &json!({ "rev": rev, "total": page.total, "offset": offset, "items": items }));
         }
         Err(e) => send_shelf_error(stream, e),

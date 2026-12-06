@@ -20,7 +20,7 @@ import { CardData, CardKind, LinkArtwork } from "types.slint";
 import { Theme, CardMetrics } from "theme.slint";
 import {
     CopyIcon,
-    SaveIcon,
+    ExportIcon,
     StarIcon,
     PlayIcon,
     TrashIcon,
@@ -454,7 +454,7 @@ export component ShelfCard inherits Rectangle {
             horizontal-stretch: 1;
             height: root.footer-h;
             text: data.ttl-text == "" ? data.relative-time
-                : data.can-save ? data.ttl-text : "Saved · " + data.ttl-text;
+                : data.has-library-copy ? "Saved · " + data.ttl-text : data.ttl-text;
             color: data.ttl-text != "" && data.ttl-urgent && !root.is-color ? Theme.card-meta-urgent : root.meta-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.meta-size;
@@ -638,19 +638,6 @@ export component ShelfCard inherits Rectangle {
                 }
             }
 
-            if data.show-save-button : OverlayButton {
-                x: root.copy-x - root.action-step;
-                y: 6px;
-                label: "Save to device";
-                clicked => { root.save-clicked(data.id); }
-                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-                SaveIcon {
-                    width: CardMetrics.button-icon;
-                    height: CardMetrics.button-icon;
-                    icon-color: #ffffff;
-                }
-            }
-
             OverlayButton {
                 x: root.copy-x;
                 y: 6px;
@@ -667,8 +654,23 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
+        if data.show-save-button && (root.show-actions || data.save-state != "") : OverlayButton {
+            x: root.copy-x - root.action-step;
+            y: 6px;
+            label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to device" : "Save to device";
+            clicked => { if data.save-state == "" { root.save-clicked(data.id); } }
+            right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
+            ExportIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: CardMetrics.button-icon;
+                height: CardMetrics.button-icon;
+                state: data.save-state;
+            }
+        }
+
         // The star keeps one spot: an outline on hover, filled in place once favorited.
-        if root.show-actions || data.favorite || root.star-op > 0 : Rectangle {
+        if !data.is-quick-send && (root.show-actions || data.favorite || root.star-op > 0) : Rectangle {
             x: root.star-x;
             y: 6px;
             width: CardMetrics.button;

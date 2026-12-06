@@ -56,7 +56,7 @@ impl Query {
         match self {
             Query::Lane(l) => item.lane == *l,
             Query::Category(c) => item.category.as_ref() == Some(c),
-            Query::Favorites => item.favorite,
+            Query::Favorites => item.lane == Lane::Clipboard && item.favorite,
             Query::All => true,
             Query::Search(needle) => search_matches(item, needle),
             Query::TypedSearch { kind, search } => kind.matches(item) && search_matches(item, search),
@@ -114,7 +114,7 @@ impl Counts {
                 Lane::QuickSend => c.quick_send += 1,
                 Lane::Clipboard => c.clipboard += 1,
             }
-            if it.favorite {
+            if it.lane == Lane::Clipboard && it.favorite {
                 c.favorites += 1;
             }
             if let Some(cat) = &it.category {
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(counts.all, 4);
         assert_eq!(counts.lane(Lane::Clipboard), 2);
         assert_eq!(counts.lane(Lane::QuickSend), 2);
-        assert_eq!(counts.favorites, 2);
+        assert_eq!(counts.favorites, 1);
         assert_eq!(counts.category(&"p".into()), 2);
         assert_eq!(counts.category(&"e".into()), 0);
         assert!(counts.by_category.contains_key(&CategoryId("e".into())));

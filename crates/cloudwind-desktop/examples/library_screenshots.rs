@@ -7,6 +7,8 @@
 #[allow(dead_code, unused_imports)]
 #[path = "../src/library.rs"]
 mod library;
+#[path = "../src/notifications.rs"]
+mod notifications;
 
 slint::include_modules!();
 
@@ -269,6 +271,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&out)?;
 
     let window = MainWindow::new()?;
+    notifications::attach(&window);
     window.window().set_size(LogicalSize::new(1180.0, 760.0));
     let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
     let queue: Queue = Arc::new(Mutex::new(tx));

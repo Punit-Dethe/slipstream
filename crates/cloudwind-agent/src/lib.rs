@@ -114,7 +114,7 @@ struct Config {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ui_port: Option<u16>,
     /// Folder where "Save to PC" files land (and its `Temp` subfolder holds Quick Send files).
-    /// Defaults to `<Downloads>/Cloudwind`.
+    /// Defaults to `<Downloads>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     receive_dir: Option<PathBuf>,
     /// How long Quick Send temporary files are kept before auto-deletion (seconds, default 24h).
@@ -786,6 +786,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
     drop(desktop_shelf);
     rt.request_shutdown();
+    drop_store.close_exports();
     #[cfg(feature = "shelf")]
     {
         if let Some(outbox) = rt.outbox.get() {
@@ -948,7 +949,7 @@ mod tests {
         let path = dir.path().join(".config/cloudwind/config.json");
         assert!(ensure_default_config(&path).unwrap());
         let (cfg, _key) = load(&path).unwrap();
-        assert_eq!(cfg.receive_dir, None, "defaults to Downloads\\Cloudwind");
+        assert_eq!(cfg.receive_dir, None, "defaults to Downloads");
         #[cfg(feature = "shelf")]
         assert!(cfg.shelf.enabled);
         // A second start keeps the key it made the first time.

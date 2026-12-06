@@ -662,6 +662,8 @@ pub fn item_to_card_data(
         kind,
         is_quick_send: item.lane == Lane::QuickSend,
         can_save: false,
+        has_library_copy: false,
+        save_state: Default::default(),
         show_save_button: false,
         title: title.into(),
         subtitle: subtitle.into(),
@@ -683,7 +685,7 @@ pub fn item_to_card_data(
         source_glyph: source_glyph_id.into(),
         has_source_icon,
         source_icon: source_icon.unwrap_or_default(),
-        favorite: item.favorite,
+        favorite: item.lane != Lane::QuickSend && item.favorite,
         category_id: item
             .category
             .as_ref()

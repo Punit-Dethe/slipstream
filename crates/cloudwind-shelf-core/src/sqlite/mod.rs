@@ -1465,7 +1465,7 @@ impl SqliteStore {
                 Query::All => ("", None),
                 Query::Lane(l) => ("WHERE lane = ?3", Some(Box::new(l.as_str()))),
                 Query::Category(c) => ("WHERE category = ?3", Some(Box::new(c.0.clone()))),
-                Query::Favorites => ("WHERE favorite = 1", None),
+                Query::Favorites => ("WHERE favorite = 1 AND lane = 'clipboard'", None),
                 Query::TypedSearch { .. } => unreachable!("handled by library_page"),
                 Query::Search(needle) => {
                     let n = needle.trim().to_lowercase();
@@ -1506,7 +1506,7 @@ impl SqliteStore {
                 "SELECT COUNT(*) FILTER (WHERE ?1 OR grain_dictation_id IS NULL),
                         COUNT(*) FILTER (WHERE lane = 'quick_send'),
                         COUNT(*) FILTER (WHERE lane = 'clipboard' AND (?1 OR grain_dictation_id IS NULL)),
-                        COUNT(*) FILTER (WHERE favorite)
+                        COUNT(*) FILTER (WHERE favorite AND lane = 'clipboard')
                  FROM items",
                 [!self.hide_grain_in(&crate::LibraryTab::All)],
                 |r| {

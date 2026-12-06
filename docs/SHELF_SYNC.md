@@ -21,8 +21,7 @@ request (or the legacy shared-key HMAC token for pre-upgrade phones; `401 {"erro
 both sides ignore unknown fields. Errors are `{"error":"<code>"}`.
 
 The phone sends `X-Cloudwind-Device-Name: <URL-encoded name>` on **every** LAN request. The PC records the latest value
-(control characters removed, at most 64 characters) on that phone's pairing record (and `shelf.db`), applying any
-PC-side label override, and shows it on the Devices page, the shelf's phone chip, and as the source of phone-added items.
+(control characters removed, at most 64 characters) on that phone's pairing record (and `shelf.db`) and shows it in Settings, on the Shelf's phone chip, and as the source of phone-added items.
 Authenticated LAN responses include `X-Cloudwind-Pc-Name: <URL-encoded PC name>` so PC renames reach the phone without
 extra round trips.
 
@@ -126,7 +125,10 @@ tab, its badge, or the Quick Send arrival auto-reveal. Quick Send from the phone
 
 `{"favorite":true?,"category":"<id>"?}` → 200 item. 404 `not_found` if the item is not visible to the phone,
 404 `unknown_category` / 403 `private_category` for the target. Temporary Quick Send IDs are private to the PC.
-When the PC saves a Quick Send item to a shared collection, the saved library copy has its own ID and syncs
+On the PC, **Save to device** exports to the configured Received folder (Downloads by default).
+The export leaves the Quick Send timer intact and records a saved tick for that item. Dropping on All or a collection creates a library copy.
+Stars are available on library items. When the PC drops a Quick Send item on a shared collection,
+the library copy has its own ID and syncs
 like any other library item.
 
 ### `POST /lan/v1/shelf/items/{id}/delete`
