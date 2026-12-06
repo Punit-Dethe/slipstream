@@ -3432,7 +3432,8 @@ impl ShelfController {
         metrics.set_text_weight(match weight {
             ShelfTextWeight::Light => 300,
             ShelfTextWeight::Regular => 0,
-            ShelfTextWeight::Bold => 700,
+            // Semibold: the owner found 700 too heavy on cards.
+            ShelfTextWeight::Bold => 600,
         });
     }
 

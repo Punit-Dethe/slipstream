@@ -15,8 +15,9 @@ export global CardMetrics {
     in-out property <int> size: 2;
     in property <int> text-scale: 0;
     in property <int> text-weight: 0;
-    private property <length> text-delta: text-scale < 0 ? -1.5px : text-scale * 2px;
-    out property <length> line-growth: max(0, text-scale) * 3px;
+    // Large is a gentle step (+1px, line box +1.5px) so every card size still fits three lines.
+    private property <length> text-delta: text-scale < 0 ? -1.5px : text-scale * 1px;
+    out property <length> line-growth: max(0, text-scale) * 1.5px;
 
     public pure function weight(original: int) -> int {
         return text-weight == 0 ? original : text-weight;

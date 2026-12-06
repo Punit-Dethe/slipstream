@@ -113,7 +113,8 @@ export component ShelfCard inherits Rectangle {
     private property <length> content-bottom: root.footer-y - (CardMetrics.size == 0 ? 6px : CardMetrics.size == 1 ? 7px : 8px);
     private property <length> content-w: root.width - root.pad * 2;
     private property <length> line: CardMetrics.body-line;
-    private property <length> content-top: CardMetrics.text-scale > 0 ? CardMetrics.button + 8px : root.pad;
+    // Content bottom-aligns, so Large keeps the full area and still fits three lines.
+    private property <length> content-top: root.pad;
     private property <length> content-h: root.content-bottom - root.content-top;
 
     private property <length> link-logo: CardMetrics.size == 0 ? 17px : CardMetrics.size == 1 ? 18px : CardMetrics.size == 3 ? 24px : 20px;
