@@ -125,6 +125,10 @@ pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
 const CARD_WINDOW_SIZE: usize = 48;
 /// Margin kept ahead of/behind the viewport before fetching a new SQLite page.
 const CARD_WINDOW_MARGIN: usize = 16;
+/// Cards beyond the instantiated slice (visible + overscan) whose artwork is prefetched and kept.
+/// Artwork further away is released, so card rasters are bounded by the window, not by scrolling
+/// history (docs/perf/J-scroll-memory.md).
+const ARTWORK_MARGIN: usize = 2;
 
 static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -369,6 +373,8 @@ struct ControllerState {
     visible_count: usize,
     selection: SelectionState,
     thumbs: ThumbnailCache,
+    /// Absolute card range whose artwork is kept: the Slint slice plus [`ARTWORK_MARGIN`].
+    artwork_range: std::ops::Range<usize>,
     selected_device: Option<DeviceId>,
     send_queue: SendQueue,
     poll_timer: Timer,
@@ -1266,6 +1272,13 @@ impl ControllerState {
                 })
                 .collect();
             let Some(&(_, first)) = matches.first() else {
+                // A prefetched card just outside the slice: cache it for when it scrolls in.
+                let lo = self.artwork_range.start.saturating_sub(self.window_offset);
+                let hi = self.artwork_range.end.saturating_sub(self.window_offset);
+                let window = self.window_items.get(lo..hi.min(self.window_items.len())).unwrap_or(&[]);
+                if let Some(rel) = window.iter().position(|item| result.key.matches(item)) {
+                    self.thumbs.install_decoded(result, &self.window_items[lo + rel]);
+                }
                 continue;
             };
             self.thumbs.install_decoded(result, &self.window_items[first]);
@@ -1304,8 +1317,11 @@ impl ControllerState {
         let rel_end = end.saturating_sub(self.window_offset).min(self.window_items.len());
         let actual_end = self.window_offset + rel_end;
         let orders = self.select_orders_for_slice(start, actual_end);
+        let art_rel = rel_start.saturating_sub(ARTWORK_MARGIN)
+            ..(rel_end + ARTWORK_MARGIN).min(self.window_items.len());
+        self.artwork_range = self.window_offset + art_rel.start..self.window_offset + art_rel.end;
         let slice = &self.window_items[rel_start..rel_end];
-        self.thumbs.retain_queued(slice);
+        self.thumbs.retain_queued(&self.window_items[art_rel.clone()]);
 
         if !self.visible_bound {
             window.set_visible_cards(ModelRc::from(Rc::clone(&self.visible_model)));
@@ -1459,6 +1475,9 @@ impl ControllerState {
             self.visible_ids.clear();
             self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
         }
+        let artwork_cards = &self.window_items[art_rel];
+        self.thumbs.retain_window(artwork_cards);
+        self.thumbs.prefetch(artwork_cards);
 
         self.visible_dirty = false;
         self.visible_time_minute = minute;
@@ -1968,6 +1987,7 @@ impl ShelfController {
             visible_count: 8,
             selection: SelectionState::default(),
             thumbs: ThumbnailCache::new(),
+            artwork_range: 0..0,
             selected_device: None,
             send_queue: SendQueue::default(),
             poll_timer: Timer::default(),
