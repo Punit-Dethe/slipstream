@@ -477,8 +477,14 @@ fn decode_thumb_buffer(
             return Some(buf);
         }
     }
-    let thumb =
-        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()?;
+    let thumb = if preview.is_none() {
+        // No thumbnail yet: the original stands in. Use the bounded decoder the capture
+        // thumbnailer uses (reduced-size JPEG IDCT, streaming PNG scaler); a full decode of a
+        // 24 MP original peaked at +77 MiB (docs/perf/J-scroll-memory.md).
+        cloudwind_shelf_core::thumbs::decode_preview_image(path, max_side).ok()?
+    } else {
+        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()?
+    };
     Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         thumb.as_raw(),
         thumb.width(),
