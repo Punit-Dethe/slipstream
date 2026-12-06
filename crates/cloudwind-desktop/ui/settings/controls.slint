@@ -229,6 +229,7 @@ export component DarkInput inherits Rectangle {
     in property <bool> enabled: true;
     callback accepted(string);
     callback edited(string);
+    callback blurred(string);
 
     height: 32px;
     opacity: root.enabled ? 1 : 0.45;
@@ -270,6 +271,7 @@ export component DarkInput inherits Rectangle {
             vertical-alignment: center;
             width: parent.width;
             height: parent.height;
+            changed has-focus => { if !self.has-focus { root.blurred(self.text); } }
             accepted => { root.accepted(self.text); }
             edited => { root.edited(self.text); }
         }

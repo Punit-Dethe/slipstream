@@ -1,15 +1,16 @@
 //! Send-to-PC ("Save to PC" + "Quick Send") storage, promotion, and auto-expiry.
 //!
 //! Files received from a paired phone use the configured Received folder.
-//!   - **Save to PC** (`DropMode::Save`) lands permanently in `<receive_dir>` (default `Downloads/Cloudwind`).
+//!   - **Save to PC** (`DropMode::Save`) lands permanently in `<receive_dir>` (default `Downloads`).
 //!   - **Quick Send** (`DropMode::Quick`) lands in `<receive_dir>/Temp` so users can see and drag/drop
-//!     files directly in File Explorer, and auto-deletes after the configured TTL unless promoted via **Save**.
+//!     files directly in File Explorer, and auto-deletes after the configured TTL even after exporting a copy.
 
 use std::{
+    collections::HashSet,
     fs::{self, File},
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, RwLock},
+    sync::{atomic::{AtomicBool, Ordering}, Arc, Condvar, Mutex, RwLock},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,7 +18,7 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    files::{move_file, random_id, safe_name, unique_path},
+    files::{export_file, recover_exports, move_file, random_id, safe_name, unique_path},
 };
 
 pub const DEFAULT_QUICK_TTL_SECS: u64 = 24 * 3600;
@@ -69,6 +70,8 @@ pub struct DropItem {
     favorite_keep: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     favorite_only_save: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exported_to: Option<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -91,6 +94,7 @@ pub struct DropView {
     pub saved_at: Option<u64>,
     pub expires_at: Option<u64>,
     pub remaining_secs: Option<u64>,
+    pub exported: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -106,7 +110,7 @@ pub struct DropsSnapshot {
 /// Default received-files directory: `<Downloads>/Cloudwind`.
 pub fn default_receive_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        return PathBuf::from(home).join("Downloads").join("Cloudwind");
+        return PathBuf::from(home).join("Downloads");
     }
     PathBuf::from("Cloudwind-Received")
 }
@@ -139,6 +143,7 @@ pub trait DropObserver: Send + Sync {
     fn placed(&self, item: &DropItem);
     /// A Quick Send file was promoted to Save (new path and name, `mode == Save`).
     fn promoted(&self, item: &DropItem);
+    fn exported(&self, _id: &str) {}
     /// An item left the index: deleted, expired, found missing on disk, or pruned from the
     /// saved history (the file itself may still exist in that last case).
     fn removed(&self, id: &str);
@@ -148,7 +153,22 @@ pub trait DropObserver: Send + Sync {
 enum DropEvent {
     Placed(DropItem),
     Promoted(DropItem),
+    Exported(String),
     Removed(String),
+}
+
+struct ExportSource<'a> {
+    file: &'a mut File,
+    cancelled: &'a AtomicBool,
+}
+
+impl Read for ExportSource<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::other("File export cancelled during shutdown"));
+        }
+        self.file.read(buffer)
+    }
 }
 
 pub struct DropStore {
@@ -156,6 +176,10 @@ pub struct DropStore {
     items: Mutex<Vec<DropItem>>,
     mutation: Mutex<()>,
     observer: RwLock<Option<Arc<dyn DropObserver>>>,
+    exporting: Mutex<HashSet<String>>,
+    export_done: Condvar,
+    export_cancelled: AtomicBool,
+    export_journal: PathBuf,
 }
 
 impl DropStore {
@@ -165,11 +189,19 @@ impl DropStore {
         let mut items: Vec<DropItem> = read_json(&manifest_path)?.unwrap_or_default();
         let pending_path = manifest_path.with_extension("pending");
         Self::recover_move(&manifest_path, &pending_path, &mut items)?;
+        let export_journal = state_dir.join("exports-in-progress");
+        if let Err(err) = recover_exports(&export_journal) {
+            eprintln!("warning: could not clean up an interrupted file export: {err:#}");
+        }
         Ok(Self {
             manifest_path,
             items: Mutex::new(items),
             mutation: Mutex::new(()),
             observer: RwLock::new(None),
+            exporting: Mutex::default(),
+            export_done: Condvar::new(),
+            export_cancelled: AtomicBool::new(false),
+            export_journal,
         })
     }
 
@@ -208,6 +240,7 @@ impl DropStore {
             match ev {
                 DropEvent::Placed(it) => obs.placed(&it),
                 DropEvent::Promoted(it) => obs.promoted(&it),
+                DropEvent::Exported(id) => obs.exported(&id),
                 DropEvent::Removed(id) => obs.removed(&id),
             }
         }
@@ -400,6 +433,7 @@ impl DropStore {
             kept: Some(false),
             favorite_keep: false,
             favorite_only_save: false,
+            exported_to: None,
         };
         let pruned = self.commit_move(&mut items, tmp, &entry, modified)?;
         events.push(DropEvent::Placed(entry.clone()));
@@ -408,6 +442,103 @@ impl DropStore {
     }
 
     /// Promote a Quick Send file out of `Temp` into the permanent `receive_dir`.
+    pub fn was_exported(&self, id: &str) -> bool {
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .any(|item| item.id == id && item.exported_to.is_some())
+    }
+
+    /// Serialize exports of the same source across desktop and Shelf callers.
+    pub fn with_export<T, E>(
+        &self, key: &str, export: impl FnOnce() -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E>
+    where
+        E: From<io::Error>,
+    {
+        let active = self.exporting.lock().unwrap_or_else(|e| e.into_inner());
+        let mut active = self.export_done.wait_while(active, |active| {
+            active.contains(key) && !self.export_cancelled.load(Ordering::Acquire)
+        })
+            .unwrap_or_else(|e| e.into_inner());
+        if self.export_cancelled.load(Ordering::Acquire) {
+            return Err(io::Error::other("File export cancelled during shutdown").into());
+        }
+        active.insert(key.to_owned());
+        drop(active);
+        let result = export();
+        self.exporting.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+        self.export_done.notify_all();
+        result
+    }
+
+    fn export_copy(
+        &self, source: &mut File, dir: &Path, name: &str,
+        copy: impl FnOnce(&mut File, &mut File) -> io::Result<()>,
+    ) -> Result<PathBuf> {
+        export_file(dir, name, &self.export_journal, |dest| copy(source, dest))
+    }
+
+    pub fn copy_export_bytes(&self, source: &mut File, dest: &mut File) -> io::Result<()> {
+        let mut source = ExportSource { file: source, cancelled: &self.export_cancelled };
+        io::copy(&mut source, dest).map(|_| ())
+    }
+
+    #[cfg(feature = "shelf")]
+    pub fn export_shelf_file(&self, source: &mut File, dir: &Path, name: &str) -> Result<PathBuf> {
+        self.export_copy(source, dir, name, |from, to| self.copy_export_bytes(from, to))
+    }
+
+    /// Cancel open exports and let their temporary files be released before process exit.
+    pub fn close_exports(&self) {
+        let mut active = self.exporting.lock().unwrap_or_else(|e| e.into_inner());
+        self.export_cancelled.store(true, Ordering::Release);
+        self.export_done.notify_all();
+        while !active.is_empty() {
+            active = self.export_done.wait(active).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Export a temporary receive without changing its expiry.
+    pub fn export_quick(&self, id: &str, receive_dir: &Path, ttl_secs: u64) -> Result<PathBuf> {
+        self.export_quick_with(id, receive_dir, ttl_secs, |from, to| self.copy_export_bytes(from, to))
+    }
+
+    fn export_quick_with(
+        &self, id: &str, receive_dir: &Path, ttl_secs: u64,
+        copy: impl FnOnce(&mut File, &mut File) -> io::Result<()>,
+    ) -> Result<PathBuf> {
+        self.with_export(id, || {
+            let (source, name) = {
+                let items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+                let item = items.iter().find(|item| item.id == id
+                    && item.mode == DropMode::Quick
+                    && now_secs() < item.received_at.saturating_add(ttl_secs))
+                    .context("Temporary file is unavailable")?;
+                if let Some(path) = &item.exported_to {
+                    return Ok(path.clone());
+                }
+                (item.path.clone(), item.name.clone())
+            };
+            // An open handle keeps the bytes available if the original expires mid-copy.
+            let mut source = File::open(source)?;
+            let path = self.export_copy(&mut source, receive_dir, &name, copy)?;
+            let _mutation = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+            let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(idx) = items.iter().position(|item| item.id == id) {
+                let mut next = items.clone();
+                next[idx].exported_to = Some(path.clone());
+                if let Err(err) = Self::persist(&self.manifest_path, &next) {
+                    let _ = fs::remove_file(&path);
+                    return Err(err);
+                }
+                *items = next;
+                drop(items);
+                drop(_mutation);
+                self.notify(vec![DropEvent::Exported(id.to_owned())]);
+            }
+            Ok(path)
+        })
+    }
+
     pub fn promote(&self, id: &str, receive_dir: &Path) -> Result<DropItem> {
         self.promote_at(id, receive_dir, now_secs())
     }
@@ -497,20 +628,7 @@ impl DropStore {
     }
 
     #[cfg(feature = "shelf")]
-    pub fn was_saved_only_for_favorite(&self, id: &str) -> bool {
-        let items = self.items.lock().unwrap_or_else(|e| e.into_inner());
-        items.iter().any(|it| {
-            it.id == id
-                && it.mode == DropMode::Save
-                && it.kept == Some(false)
-                // Older favorite promotions recorded the save time, but had no separate flag.
-                && (it.favorite_only_save || it.saved_at != Some(it.received_at))
-        })
-    }
-
-    /// Unstarring returns a favorite-only save to the receive-activity limit.
-    /// The file remains in the user's receive folder.
-    #[cfg(feature = "shelf")]
+    #[cfg(test)]
     pub fn release_favorite(&self, id: &str) -> Result<()> {
         let _mutation = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
@@ -704,6 +822,7 @@ impl DropStore {
                         saved_at: it.saved_at,
                         expires_at: Some(expires_at),
                         remaining_secs: Some(remaining_secs),
+                        exported: it.exported_to.is_some(),
                     });
                 }
                 DropMode::Save => {
@@ -718,6 +837,7 @@ impl DropStore {
                         saved_at: it.saved_at,
                         expires_at: None,
                         remaining_secs: None,
+                        exported: false,
                     });
                 }
             }
@@ -786,6 +906,67 @@ fn prune_saved_history(items: &mut Vec<DropItem>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_is_atomic_even_if_quick_send_expires_during_the_copy() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = DropStore::load(scratch.path()).unwrap();
+        let recv = scratch.path().join("received");
+        let source = scratch.path().join("source");
+        fs::write(&source, b"transfer").unwrap();
+        let item = store.place(&recv, &source, "video.mp4", DropMode::Quick, "direct", None, "").unwrap();
+        fs::write(recv.join("video.mp4"), b"existing").unwrap();
+
+        let output = store.export_quick_with(&item.id, &recv, 3600, |source, dest| {
+            dest.write_all(b"prefix ")?;
+            assert!(!recv.join("video (1).mp4").exists());
+            assert_eq!(store.sweep_expired(3600, item.received_at + 3600), 1);
+            assert!(!item.path.exists());
+            io::copy(source, dest)?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(output, recv.join("video (1).mp4"));
+        assert_eq!(fs::read(output).unwrap(), b"prefix transfer");
+        assert_eq!(fs::read(recv.join("video.mp4")).unwrap(), b"existing");
+        assert_eq!(fs::read_dir(&store.export_journal).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn startup_removes_staging_file_from_an_interrupted_export() {
+        let scratch = tempfile::tempdir().unwrap();
+        let journal = scratch.path().join("exports-in-progress");
+        fs::create_dir_all(&journal).unwrap();
+        let staging = scratch.path().join(".slipstream-export-interrupted");
+        fs::write(&staging, b"partial").unwrap();
+        fs::write(journal.join("interrupted"), serde_json::to_vec(&staging).unwrap()).unwrap();
+
+        DropStore::load(scratch.path()).unwrap();
+        assert!(!staging.exists());
+        assert_eq!(fs::read_dir(journal).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn failed_export_cleans_up_and_can_be_retried() {
+        let scratch = tempfile::tempdir().unwrap();
+        let store = DropStore::load(scratch.path()).unwrap();
+        let recv = scratch.path().join("received");
+        let source = scratch.path().join("source");
+        fs::write(&source, b"transfer").unwrap();
+        let item = store.place(&recv, &source, "video.mp4", DropMode::Quick, "direct", None, "").unwrap();
+
+        let failure = store.export_quick_with(&item.id, &recv, 3600, |_, dest| {
+            dest.write_all(b"incomplete")?;
+            Err(io::Error::other("disk full"))
+        });
+        assert!(failure.is_err());
+        assert!(!store.was_exported(&item.id));
+        assert_eq!(fs::read_dir(&recv).unwrap().count(), 1); // Temp only
+        assert_eq!(fs::read_dir(&store.export_journal).unwrap().count(), 0);
+        let saved = store.export_quick(&item.id, &recv, 3600).unwrap();
+        assert_eq!(store.export_quick(&item.id, &recv, 3600).unwrap(), saved);
+        assert_eq!(fs::read(saved).unwrap(), b"transfer");
+    }
+
 
     fn write_tmp(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
         let p = dir.join(name);
@@ -904,7 +1085,7 @@ mod tests {
     #[test]
     fn places_save_in_root_and_quick_in_temp_subfolder() {
         let d = tempfile::tempdir().unwrap();
-        let recv = d.path().join("Downloads").join("Cloudwind");
+        let recv = d.path().join("Downloads");
         let store = DropStore::load(&d.path().join("state")).unwrap();
 
         let t1 = write_tmp(d.path(), "t1", b"permanent doc");

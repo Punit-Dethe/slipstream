@@ -123,7 +123,6 @@ struct PairedPhoneRecordView {
     id: String,
     name: String,
     reported_name: Option<String>,
-    label: Option<String>,
     legacy: bool,
     paired_at: u64,
     last_seen: Option<u64>,
@@ -136,12 +135,6 @@ struct DevicesResponse {
     phone: PairedPhoneInfo,
     paired_phones: Vec<PairedPhoneRecordView>,
     shelf_available: bool,
-}
-
-#[derive(serde::Deserialize)]
-struct RenamePhoneReq {
-    #[serde(default)]
-    label: Option<String>,
 }
 
 #[cfg(feature = "shelf")]
@@ -202,7 +195,6 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
             id: d.id.clone(),
             name: d.display_name(),
             reported_name: d.reported_name.clone(),
-            label: d.label.clone(),
             legacy: d.legacy,
             paired_at: d.paired_at,
             last_seen: d.last_seen,
@@ -268,7 +260,7 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
 }
 
 
-fn handle_conn(mut stream: TcpStream, runtime: &Runtime, drops: &DropStore) {
+fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropStore>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
@@ -369,19 +361,24 @@ fn handle_conn(mut stream: TcpStream, runtime: &Runtime, drops: &DropStore) {
                 write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
                 return;
             };
-            let recv = runtime.receive_dir();
-            match drops.promote(&req.id, &recv) {
-                Ok(item) => {
-                    runtime.record_info(format!("Saved {} to Received folder", item.name));
-                    let snap = drops.snapshot(&recv, runtime.quick_send_ttl_secs());
-                    let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+            let runtime = Arc::clone(runtime);
+            let drops = Arc::clone(drops);
+            std::thread::spawn(move || {
+                let _work = runtime.begin_background_work();
+                let recv = runtime.receive_dir();
+                let ttl = runtime.quick_send_ttl_secs();
+                match drops.export_quick(&req.id, &recv, ttl) {
+                    Ok(_) => {
+                        let snap = drops.snapshot(&recv, ttl);
+                        let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
+                        write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
+                    }
+                    Err(e) => {
+                        let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
+                        write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
+                    }
                 }
-                Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
-                }
-            }
+            });
         }
         ("POST", "/api/drops/delete") => {
             let Ok(req) = serde_json::from_slice::<DropIdReq>(&body) else {
@@ -518,42 +515,6 @@ fn handle_conn(mut stream: TcpStream, runtime: &Runtime, drops: &DropStore) {
             let resp = build_devices_response(runtime);
             let body = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
             write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
-        }
-        ("POST", p) if p.starts_with("/api/devices/phones/") && p.ends_with("/rename") => {
-            let Some(id) = p
-                .strip_prefix("/api/devices/phones/")
-                .and_then(|s| s.strip_suffix("/rename"))
-                .filter(|id| !id.is_empty() && !id.contains('/'))
-            else {
-                write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"not_found"}"#);
-                return;
-            };
-            let Some(pd) = runtime.paired_devices() else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"pairing_store_unavailable"}"#);
-                return;
-            };
-            let Ok(req) = serde_json::from_slice::<RenamePhoneReq>(&body) else {
-                write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"invalid_json"}"#);
-                return;
-            };
-            match pd.rename(id, req.label.as_deref()) {
-                Ok(Some(_)) => {
-                    #[cfg(feature = "shelf")]
-                    if let Some(api) = runtime.shelf_api() {
-                        api.notify_devices();
-                    }
-                    let resp = build_devices_response(runtime);
-                    let out = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
-                    write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
-                }
-                Ok(None) => {
-                    write_response(&mut stream, "404 Not Found", "application/json; charset=utf-8", br#"{"error":"device_not_found"}"#);
-                }
-                Err(e) => {
-                    let err = serde_json::json!({ "error": format!("{e:#}") }).to_string();
-                    write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", err.as_bytes());
-                }
-            }
         }
         ("POST", p) if p.starts_with("/api/devices/phones/") && p.ends_with("/unpair") => {
             let Some(id) = p
@@ -925,7 +886,7 @@ mod tests {
         assert_eq!(status["quick_send_count"], 1);
         assert_eq!(status["recent"][0]["message"], "Quick Send / IMG_0001.jpg");
 
-        // Drops API: list -> save -> moves out of Temp into permanent folder.
+        // Drops API: list -> save -> exports a copy and keeps the temporary receive.
         let listed: serde_json::Value = ureq::get(&format!("{base}/api/drops")).call().unwrap().into_json().unwrap();
         assert_eq!(listed["quick"].as_array().unwrap().len(), 1);
         assert_eq!(listed["saved"].as_array().unwrap().len(), 0);
@@ -935,10 +896,10 @@ mod tests {
             .unwrap()
             .into_json()
             .unwrap();
-        assert_eq!(after_save["quick"].as_array().unwrap().len(), 0);
-        assert_eq!(after_save["saved"].as_array().unwrap().len(), 1);
+        assert_eq!(after_save["quick"].as_array().unwrap().len(), 1);
+        assert_eq!(after_save["saved"].as_array().unwrap().len(), 0);
         assert!(recv.join("invoice.pdf").exists());
-        assert!(!recv.join("Temp").join("invoice.pdf").exists());
+        assert!(recv.join("Temp").join("invoice.pdf").exists());
 
         let settings: serde_json::Value = ureq::get(&format!("{base}/api/settings")).call().unwrap().into_json().unwrap();
         assert_eq!(settings["quick_send_ttl_secs"], 86_400);
@@ -1031,7 +992,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
         assert!(saved.get("theme").is_none());
 
-        // Attach paired_devices store and test rename + unpair endpoints + origin guards
+        // Attach paired_devices store and test unpair endpoints + origin guards
         let pd = Arc::new(crate::paired_devices::PairedDevices::load(d.path(), None).unwrap());
         let offer = pd.create_offer(crate::paired_devices::now_secs()).unwrap();
         let (dev, tok) = pd.redeem_offer(&offer, Some("Pixel 9"), crate::paired_devices::now_secs()).unwrap().unwrap();
@@ -1046,17 +1007,6 @@ mod tests {
         assert_eq!(with_phone["paired_phones"].as_array().unwrap().len(), 1);
         assert_eq!(with_phone["paired_phones"][0]["name"], "Pixel 9");
 
-        let bad_rename_origin = ureq::post(&format!("{base}/api/devices/phones/{}/rename", dev.id))
-            .set("Origin", "https://evil.example")
-            .send_json(serde_json::json!({ "label": "Nope" }));
-        assert!(matches!(bad_rename_origin, Err(ureq::Error::Status(403, _))));
-
-        let renamed: serde_json::Value = ureq::post(&format!("{base}/api/devices/phones/{}/rename", dev.id))
-            .send_json(serde_json::json!({ "label": "My Pixel" }))
-            .unwrap()
-            .into_json()
-            .unwrap();
-        assert_eq!(renamed["paired_phones"][0]["name"], "My Pixel");
 
         let bad_unpair_origin = ureq::post(&format!("{base}/api/devices/phones/{}/unpair", dev.id))
             .set("Origin", "https://evil.example")

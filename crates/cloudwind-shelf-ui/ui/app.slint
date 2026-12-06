@@ -28,7 +28,7 @@ import {
     TrashIcon,
     FolderIcon,
     OpenIcon,
-    SaveIcon,
+    ExportIcon,
     ChevronRightIcon,
     ChevronLeftIcon,
     LockIcon,
@@ -794,6 +794,7 @@ export component ShelfWindow inherits Window {
     callback card-favorite(id: string);
     callback card-delete(id: string);
     callback card-save(id: string);
+    callback card-save-finished(id: string, error: string);
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
@@ -2631,12 +2632,13 @@ export component ShelfWindow inherits Window {
                         }
 
                         if root.menu-card.can-save : MenuRow {
-                            text: "Save to device";
+                            text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
+                            enabled: root.menu-card.save-state == "";
                             clicked => {
                                 root.close-card-menu();
                                 root.card-save(root.menu-card.id);
                             }
-                            SaveIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                            ExportIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
                         }
 
                         MenuRow {

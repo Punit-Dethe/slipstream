@@ -6,6 +6,24 @@ use super::{check_category, dedupe_key, insert_row, query_one, DbResult, SqliteS
 use crate::{CategoryId, Item, ItemId, Lane, NewItem, Payload, Result, ShelfError, ShelfEvent};
 
 impl SqliteStore {
+    pub fn was_exported(&self, id: &ItemId) -> bool {
+        self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM quick_send_exports WHERE item_id = ?1)",
+            [&id.0],
+            |row| row.get(0),
+        ).unwrap_or(false)
+    }
+
+    pub fn mark_exported(&self, id: &ItemId) -> Result<()> {
+        self.lock().execute(
+            "INSERT OR IGNORE INTO quick_send_exports (item_id)
+             SELECT id FROM items WHERE id = ?1",
+            [&id.0],
+        ).db()?;
+        self.emit([ShelfEvent::Changed(id.clone())]);
+        Ok(())
+    }
+
     pub fn has_library_copy(&self, item: &Item) -> bool {
         self.ensure_healthy().is_ok()
             && find_copy(&self.lock(), item).is_ok_and(|copy| copy.is_some())
@@ -16,7 +34,6 @@ impl SqliteStore {
         &self,
         id: &ItemId,
         category: Option<CategoryId>,
-        favorite: bool,
         now: u64,
     ) -> Result<()> {
         self.ensure_healthy()?;
@@ -44,13 +61,12 @@ impl SqliteStore {
             };
             if let Some(copy) = reuse {
                 let category = category.or(copy.category.clone());
-                let favorite = favorite || copy.favorite;
-                if already_permanent && category == copy.category && favorite == copy.favorite {
+                if already_permanent && category == copy.category {
                     return Ok(());
                 }
                 tx.execute(
-                    "UPDATE items SET category = ?1, favorite = ?2, saved_from = COALESCE(saved_from, ?4) WHERE id = ?3",
-                    params![category.as_ref().map(CategoryId::as_str), favorite, copy.id.0, id.0],
+                    "UPDATE items SET category = ?1, saved_from = COALESCE(saved_from, ?3) WHERE id = ?2",
+                    params![category.as_ref().map(CategoryId::as_str), copy.id.0, id.0],
                 ).db()?;
                 tx.commit().db()?;
                 self.emit([ShelfEvent::Changed(copy.id), ShelfEvent::CountsChanged]);
@@ -64,7 +80,7 @@ impl SqliteStore {
                 origin: original.origin,
                 created_at: now,
                 expires_at: None,
-                favorite,
+                favorite: false,
                 category,
                 thumb: None,
             };

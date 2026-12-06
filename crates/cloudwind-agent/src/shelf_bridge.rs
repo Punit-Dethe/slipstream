@@ -287,6 +287,12 @@ impl DropObserver for ShelfBridge {
         }
     }
 
+    fn exported(&self, drop_id: &str) {
+        if let Some(item) = self.store.find_external(&external_id(drop_id)) {
+            let _ = self.store.mark_exported(&item.id);
+        }
+    }
+
     fn promoted(&self, item: &DropItem) {
         if let Err(e) = self.upsert(item) {
             self.observer_failed.store(true, Ordering::Release);

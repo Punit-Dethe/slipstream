@@ -22,7 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -41,9 +41,6 @@ pub struct PairedDevice {
     /// Phone-reported display name (from `X-Cloudwind-Device-Name` or pairing request).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_name: Option<String>,
-    /// Optional PC-side label override set by the user on the Devices page.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
     /// SHA-256 lowercase hex of the phone's per-device LAN bearer token (`None` for the legacy record).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_hash: Option<String>,
@@ -57,9 +54,6 @@ pub struct PairedDevice {
 
 impl PairedDevice {
     pub fn display_name(&self) -> String {
-        if let Some(label) = self.label.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            return label.to_string();
-        }
         if let Some(name) = self
             .reported_name
             .as_deref()
@@ -168,17 +162,6 @@ pub fn clean_device_name(raw: &str) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-pub fn clean_label(raw: &str) -> Result<Option<String>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    if trimmed.chars().count() > MAX_NAME_CHARS || trimmed.chars().any(char::is_control) {
-        bail!("phone name must be at most {MAX_NAME_CHARS} characters with no control characters");
-    }
-    Ok(Some(trimmed.to_owned()))
-}
-
 fn sha256_hex(bytes: &[u8]) -> String {
     let digest = Sha256::digest(bytes);
     hex_lower(&digest)
@@ -271,7 +254,6 @@ impl PairedDevices {
                 file.devices.push(PairedDevice {
                     id: LEGACY_DEVICE_ID.to_string(),
                     reported_name: clean_hint,
-                    label: None,
                     token_hash: None,
                     legacy: true,
                     paired_at: last_seen.unwrap_or(now),
@@ -430,7 +412,6 @@ impl PairedDevices {
         let device = PairedDevice {
             id: device_id,
             reported_name: reported_name.and_then(clean_device_name),
-            label: None,
             token_hash: Some(token_hash),
             legacy: false,
             paired_at: now,
@@ -496,7 +477,6 @@ impl PairedDevices {
                     g.file.devices.push(PairedDevice {
                         id: LEGACY_DEVICE_ID.to_string(),
                         reported_name: None,
-                        label: None,
                         token_hash: None,
                         legacy: true,
                         paired_at: now,
@@ -547,7 +527,7 @@ impl PairedDevices {
         true
     }
 
-    /// Effective display name of a specific paired device (PC label override > reported name > default).
+    /// Effective display name of a specific paired device (reported name > default).
     #[cfg(test)]
     pub fn display_name(&self, device_id: &str) -> Option<String> {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -556,22 +536,6 @@ impl PairedDevices {
             .iter()
             .find(|d| d.id == device_id)
             .map(PairedDevice::display_name)
-    }
-
-    /// Set or clear the optional PC-side label override for a paired phone.
-    pub fn rename(&self, device_id: &str, raw_label: Option<&str>) -> Result<Option<PairedDevice>> {
-        let label = match raw_label {
-            Some(s) => clean_label(s)?,
-            None => None,
-        };
-        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(idx) = g.file.devices.iter().position(|d| d.id == device_id) else {
-            return Ok(None);
-        };
-        g.file.devices[idx].label = label;
-        let updated = g.file.devices[idx].clone();
-        self.persist_locked(&mut g)?;
-        Ok(Some(updated))
     }
 
     /// Register a callback invoked immediately after a device is revoked (used to purge queues
@@ -669,7 +633,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn persists_paired_devices_rename_and_revocation() {
+    fn persists_phone_reported_name_and_revocation() {
         let d = tempfile::tempdir().unwrap();
         let store = PairedDevices::load(d.path(), None).unwrap();
         let offer = store.create_offer(1000).unwrap();
@@ -696,23 +660,16 @@ mod tests {
             AuthOutcome::Unauthorized
         );
 
-        // PC-side rename overrides reported name, clearing reverts to reported name
-        let renamed = store.rename(&dev.id, Some("Work Pixel")).unwrap().unwrap();
-        assert_eq!(renamed.display_name(), "Work Pixel");
-        assert_eq!(renamed.reported_name.as_deref(), Some("Pixel 8 Pro"));
-
         // Reload from disk preserves records
         let reloaded = PairedDevices::load(d.path(), None).unwrap();
         assert_eq!(reloaded.list().len(), 1);
-        assert_eq!(reloaded.list()[0].display_name(), "Work Pixel");
+        assert_eq!(reloaded.list()[0].display_name(), "Pixel 8 Pro");
         // Plaintext token must not appear on disk
         let raw = fs::read_to_string(d.path().join("paired_devices.json")).unwrap();
         assert!(!raw.contains(&tok));
 
-        // Phone updates its reported name; PC label still takes precedence until cleared
+        // The phone updates its reported name
         assert!(reloaded.record_reported_name(&dev.id, "Pixel 9 Pro"));
-        assert_eq!(reloaded.display_name(&dev.id).as_deref(), Some("Work Pixel"));
-        reloaded.rename(&dev.id, Some("")).unwrap();
         assert_eq!(reloaded.display_name(&dev.id).as_deref(), Some("Pixel 9 Pro"));
 
         // Revoke rejects this phone with Revoked

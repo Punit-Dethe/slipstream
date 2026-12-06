@@ -113,7 +113,7 @@ pub fn resolve(tab_id: &str, item: &Item, categories: &[CategoryId]) -> Option<C
         return None;
     }
     if tab_id == FAVORITES_TAB {
-        return (!item.favorite).then_some(CardDrop::Favorite);
+        return (item.lane != Lane::QuickSend && !item.favorite).then_some(CardDrop::Favorite);
     }
     if item.category.as_ref().is_some_and(|c| c.as_str() == tab_id) {
         return None;
@@ -232,6 +232,16 @@ mod tests {
         assert_eq!(tab_at(&row, &pills, &cats, 328.0, 40.0), Some("cat-a"));
         // Right edge of a pill is exclusive (228 + 60 = 288 -> window 388).
         assert_eq!(tab_at(&row, &pills, &cats, 388.0, 50.0), None);
+    }
+
+    #[test]
+    fn quick_send_can_be_promoted_but_cannot_be_starred() {
+        let mut item = item(false, None);
+        item.lane = Lane::QuickSend;
+        item.expires_at = Some(100);
+        assert_eq!(resolve("favorites", &item, &cats()), None);
+        assert_eq!(resolve("history", &item, &cats()), Some(CardDrop::Promote));
+        assert_eq!(resolve("cat-a", &item, &cats()), Some(CardDrop::Category("cat-a".into())));
     }
 
     #[test]

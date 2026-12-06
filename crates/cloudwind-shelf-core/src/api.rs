@@ -254,13 +254,31 @@ pub trait ShelfApi: Send + Sync {
     /// Save a Quick Send item permanently.
     fn promote(&self, id: &ItemId) -> Result<()>;
 
-    /// Whether the item can still be explicitly saved.
-    fn can_save(&self, item: &crate::Item) -> bool {
-        item.lane == crate::Lane::QuickSend && item.expires_at.is_some()
+    /// Export a temporary file to the configured receive folder.
+    fn save_to_device(&self, _id: &ItemId) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("file export".into()))
     }
+
+    fn was_exported(&self, _id: &ItemId) -> bool {
+        false
+    }
+
+    fn can_save(&self, item: &crate::Item) -> bool {
+        item.lane == crate::Lane::QuickSend
+            && item.expires_at.is_some()
+            && matches!(item.payload, crate::Payload::File { .. })
+    }
+
+    fn has_library_copy(&self, _item: &crate::Item) -> bool {
+        false
+    }
+
     /// Remove an item through the backend that owns its payload.
     fn delete(&self, id: &ItemId) -> Result<()>;
     fn set_favorite(&self, id: &ItemId, favorite: bool) -> Result<()> {
+        if favorite && self.store().get(id).is_some_and(|item| item.lane == crate::Lane::QuickSend) {
+            return Err(crate::ShelfError::InvalidInput("Only library items can be starred".into()));
+        }
         self.store().set_favorite(id, favorite)
     }
 

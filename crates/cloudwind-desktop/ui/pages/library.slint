@@ -2,8 +2,8 @@
 // src/library.rs through the `LibraryState` global.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
-    SearchIcon, PlusIcon, CloseIcon, CopyIcon, OpenIcon, FolderIcon, SendIcon, SaveIcon, StarIcon,
-    TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon,
+    SearchIcon, PlusIcon, CloseIcon, CopyIcon, OpenIcon, FolderIcon, SendIcon, StarIcon,
+    ExportIcon, TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibraryState, LibCard, LibTab, LibOption } from "../library/types.slint";
 import { LibraryCard } from "../library/card.slint";
@@ -216,6 +216,8 @@ export component LibraryPage inherits Rectangle {
     in property <length> window-height;
 
     private property <string> drag-id;
+    private property <bool> drag-quick;
+    private property <bool> drag-can-promote;
     private property <string> external-drag-id;
     private property <length> drag-x;
     private property <length> drag-y;
@@ -400,7 +402,7 @@ export component LibraryPage inherits Rectangle {
                         for tab in LibraryState.tabs : HorizontalLayout {
                             if root.renaming-id != tab.id : pill := TabPill {
                                 tab: tab;
-                                property <bool> accepts-drop: tab.is-category || tab.id == "favorites";
+                                property <bool> accepts-drop: tab.is-category || (tab.id == "all" && root.drag-can-promote) || (tab.id == "favorites" && !root.drag-quick);
                                 function contains(x: length, y: length) -> bool {
                                     return root.in-tab-strip(x, y)
                                         && x >= self.absolute-position.x && x < self.absolute-position.x + self.width;
@@ -534,6 +536,7 @@ export component LibraryPage inherits Rectangle {
                             select(id) => { fs.focus(); LibraryState.card-selected(id); }
                             double-clicked(id) => { LibraryState.action("copy", id, ""); }
                             copy(id) => { LibraryState.action("copy", id, ""); }
+                            save(id) => { LibraryState.action("save", id, ""); }
                             favorite(id, on) => { LibraryState.action(on ? "favorite" : "unfavorite", id, ""); }
                             drag(id, x, y) => {
                                 if root.external-drag-id == "" {
@@ -542,6 +545,8 @@ export component LibraryPage inherits Rectangle {
                                         root.external-drag-id = id;
                                         LibraryState.card-drag(id);
                                     } else {
+                                        root.drag-quick = card.is-quick-send;
+                                        root.drag-can-promote = card.is-quick-send && card.ttl != "";
                                         root.drag-id = id;
                                         root.drag-x = x;
                                         root.drag-y = y;
@@ -702,11 +707,11 @@ export component LibraryPage inherits Rectangle {
                         SendIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
                     }
                     if root.menu-card.can-save : MenuRow {
-                        text: "Keep (stop expiry)";
-                        clicked => { root.act("save", ""); }
-                        SaveIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
+                        clicked => { if root.menu-card.save-state == "" { root.act("save", ""); } }
+                        ExportIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
                     }
-                    MenuRow {
+                    if !root.menu-card.is-quick-send: MenuRow {
                         text: root.menu-card.favorite ? "Unstar" : "Star";
                         clicked => { root.act(root.menu-card.favorite ? "unfavorite" : "favorite", ""); }
                         StarIcon { y: 7.5px; width: 13px; height: 13px; filled: root.menu-card.favorite; icon-color: Theme.star-gold; }
@@ -805,25 +810,4 @@ export component LibraryPage inherits Rectangle {
         }
     }
 
-    // Toast
-    Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: parent.height - self.height - 22px;
-        width: toast-text.preferred-width + 32px;
-        height: 34px;
-        border-radius: 17px;
-        background: Theme.toast-bg;
-        border-width: 1px;
-        border-color: Theme.popup-border;
-        opacity: LibraryState.toast != "" ? 1 : 0;
-        visible: self.opacity > 0;
-        animate opacity { duration: Theme.anim-med; }
-        toast-text := Text {
-            text: LibraryState.toast;
-            color: Theme.toast-ink;
-            font-size: 12.5px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
 }

@@ -84,7 +84,7 @@ impl SqliteStore {
         match tab {
             LibraryTab::History => clauses.push("lane = 'clipboard'".into()),
             LibraryTab::QuickSend => clauses.push("lane = 'quick_send'".into()),
-            LibraryTab::Favorites => clauses.push("favorite = 1".into()),
+            LibraryTab::Favorites => clauses.push("favorite = 1 AND lane = 'clipboard'".into()),
             LibraryTab::All => {}
             LibraryTab::Category(c) => {
                 args.push(Value::Text(c.0.clone()));

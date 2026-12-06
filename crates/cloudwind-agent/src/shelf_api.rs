@@ -173,38 +173,10 @@ impl AgentShelfApi {
             self.bridge.store().file_provenance(path)
         }
     }
-    /// Commit payload protection before changing the corresponding Shelf flags.
-    fn protect_received(&self, drop_id: &str, favorite: bool) -> Result<()> {
-        if self.drops.retry_pending_move()? {
-            self.bridge.reconcile(&self.drops)?;
-        }
-        let receive_dir = self.runtime.receive_dir();
-        let saved = if favorite {
-            self.drops.promote_for_favorite(drop_id, &receive_dir)?
-        } else {
-            self.drops.promote(drop_id, &receive_dir)?
-        };
-        self.bridge.upsert(&saved)?;
-        Ok(())
-    }
-
-    fn promote_quick_send(&self, id: &ItemId) -> Result<()> {
-        let store = self.bridge.store();
-        let item = store.try_get_item(id)?
-            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if item.lane == Lane::QuickSend && item.expires_at.is_none() {
-            if let Some(drop_id) = self.bridge.drop_id_for(id) {
-                return self.protect_received(&drop_id, false);
-            }
-            return Ok(());
-        }
-        store.save_quick_send(id, None, false, cloudwind_shelf_core::now_secs())
-    }
-
     fn categorize(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
         let store = self.bridge.store();
         if category.is_some() && self.is_temporary_quick_send(id)? {
-            return store.save_quick_send(id, category, false, cloudwind_shelf_core::now_secs());
+            return store.save_quick_send(id, category, cloudwind_shelf_core::now_secs());
         }
         store.set_category(id, category)
     }
@@ -277,37 +249,43 @@ impl ShelfApi for AgentShelfApi {
 
     fn promote(&self, id: &ItemId) -> Result<()> {
         let _settings = self.runtime.lock_settings();
-        self.promote_quick_send(id)
+        self.bridge.store().save_quick_send(id, None, cloudwind_shelf_core::now_secs())
     }
 
-    fn can_save(&self, item: &cloudwind_shelf_core::Item) -> bool {
-        if item.lane != Lane::QuickSend {
-            return false;
-        }
-        if item.expires_at.is_some() {
-            return !self.bridge.store().has_library_copy(item);
-        }
-        !item.favorite
-            && item.category.is_none()
-            && item.origin.device != cloudwind_shelf_core::Origin::THIS_PC
-            && self
-                .bridge
-                .drop_id_for(&item.id)
-                .is_some_and(|id| self.drops.was_saved_only_for_favorite(&id))
+    fn has_library_copy(&self, item: &cloudwind_shelf_core::Item) -> bool {
+        self.bridge.store().has_library_copy(item)
     }
 
-    fn set_favorite(&self, id: &ItemId, favorite: bool) -> Result<()> {
-        let _settings = self.runtime.lock_settings();
-        if favorite && self.is_temporary_quick_send(id)? {
-            return self.bridge.store().save_quick_send(id, None, true, cloudwind_shelf_core::now_secs());
+    fn was_exported(&self, id: &ItemId) -> bool {
+        match self.bridge.drop_id_for(id) {
+            Some(drop_id) => self.drops.was_exported(&drop_id),
+            None => self.bridge.store().was_exported(id),
         }
-        let drop_id = self.bridge.drop_id_for(id);
-        if let Some(drop_id) = drop_id.as_deref().filter(|_| favorite) {
-            self.protect_received(drop_id, true)?;
+    }
+
+    fn save_to_device(&self, id: &ItemId) -> Result<()> {
+        let item = self.bridge.store().try_get_item(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if !self.can_save(&item) || item.expires_at.is_some_and(|at| at <= cloudwind_shelf_core::now_secs()) {
+            return Err(ShelfError::InvalidInput("Temporary file is unavailable".into()));
         }
-        self.bridge.store().set_favorite(id, favorite)?;
-        if let Some(drop_id) = drop_id.as_deref().filter(|_| !favorite) {
-            self.drops.release_favorite(drop_id)?;
+        let receive_dir = self.runtime.receive_dir();
+        if let Some(drop_id) = self.bridge.drop_id_for(id) {
+            self.drops.export_quick(&drop_id, &receive_dir, self.runtime.quick_send_ttl_secs())?;
+        } else if let Payload::File { path, name, .. } = item.payload {
+            self.drops.with_export(&format!("shelf:{}", id.0), || -> Result<()> {
+                let store = self.bridge.store();
+                if store.was_exported(id) {
+                    return Ok(());
+                }
+                let mut source = std::fs::File::open(path)?;
+                let output = self.drops.export_shelf_file(&mut source, &receive_dir, &name)?;
+                if let Err(err) = store.mark_exported(id) {
+                    let _ = std::fs::remove_file(output);
+                    return Err(err);
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -583,7 +561,8 @@ mod tests {
             assert_ne!(original.id, saved.id);
             assert_eq!(saved.category, category);
             assert_eq!(store.get(&original.id).unwrap(), original);
-            assert!(!api.can_save(&original));
+            assert!(api.can_save(&original));
+            assert!(api.has_library_copy(&original));
             let path = api.item_file_path(&saved.id).unwrap();
             assert!(path.starts_with(store.shelf_dir()));
             assert!(drop.path.exists());
@@ -647,13 +626,24 @@ mod tests {
             .place(&recv, &source, "star.txt", DropMode::Quick, "direct", None, "")
             .unwrap();
         let id = bridge.item_for_drop(&starred.id).unwrap().id;
-        api.set_favorite(&id, true).unwrap();
+        assert!(api.set_favorite(&id, true).is_err());
+        std::fs::write(recv.join("save.txt"), b"existing").unwrap();
+        api.save_to_device(&saved_item.id).unwrap();
+        assert!(api.was_exported(&saved_item.id));
+        api.save_to_device(&saved_item.id).unwrap();
+        assert_eq!(api.store().get(&saved_item.id).unwrap().expires_at, saved_item.expires_at);
+        assert!(!api.has_library_copy(saved_item));
+        assert_eq!(std::fs::read(recv.join("save.txt")).unwrap(), b"existing");
+        assert_eq!(std::fs::read(recv.join("save (1).txt")).unwrap(), b"save.txt");
+        assert!(!recv.join("save (2).txt").exists());
+        assert!(DropStore::load(dir.path()).unwrap().was_exported(&saved.id));
         assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 2);
         assert!(!saved.path.exists());
         assert!(api.store().get(&id).is_none());
         let favorite = api.store().list(&cloudwind_shelf_core::Query::Favorites, 10, 0);
-        assert_eq!(favorite.len(), 1);
-        assert_eq!(std::fs::read(api.item_file_path(&favorite[0].id).unwrap()).unwrap(), b"starred");
+        assert!(favorite.is_empty());
+        assert!(recv.join("save.txt").exists());
+        assert!(recv.join("save (1).txt").exists());
 
         let now = now_secs();
         let missing = api

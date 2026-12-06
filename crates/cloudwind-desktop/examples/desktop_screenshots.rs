@@ -172,8 +172,6 @@ fn populate_send_fake(w: &MainWindow) {
     s.set_has_selected_target(true);
     s.set_drag_active(false);
     s.set_drag_label("".into());
-    s.set_feedback("".into());
-    s.set_feedback_error(false);
 
     s.set_outgoing(ModelRc::new(VecModel::from(vec![
         OutgoingItemView {
@@ -203,39 +201,56 @@ fn populate_send_fake(w: &MainWindow) {
     s.set_received_filter("all".into());
     s.set_received(ModelRc::new(VecModel::from(vec![
         ReceivedItemView {
-            id: "drop-1".into(),
-            name: "boarding-pass-SFO.pdf".into(),
-            size_text: "428.0 KB".into(),
-            source_label: "Direct Wi-Fi".into(),
+            card: LibCard {
+                id: "drop-1".into(), kind: "file".into(), title: "boarding-pass-SFO.pdf".into(),
+                size: "428 KB".into(), file_ext: "PDF".into(), ttl: "22h left".into(),
+                ext_color: slint::Color::from_rgb_u8(218, 100, 92),
+                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                is_quick_send: true, can_save: true, ..Default::default()
+            },
             is_quick: true,
-            expiry_text: "22h left".into(),
-            age_text: "2 min ago".into(),
-            file_ext: "PDF".into(),
-            ..Default::default()
         },
         ReceivedItemView {
-            id: "drop-2".into(),
-            name: "IMG_4821.jpg".into(),
-            size_text: "4.6 MB".into(),
-            source_label: "Direct Wi-Fi".into(),
+            card: LibCard {
+                id: "drop-2".into(), kind: "image".into(), title: "Coastal trail.jpg".into(),
+                size: "4.6 MB".into(), file_ext: "JPG".into(), ttl: "18h left".into(),
+                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                has_thumb: true, thumb: received_artwork(),
+                is_quick_send: true, can_save: true, save_state: "saved".into(), ..Default::default()
+            },
             is_quick: true,
-            expiry_text: "18h left".into(),
-            age_text: "1 h ago".into(),
-            file_ext: "JPG".into(),
-            ..Default::default()
         },
         ReceivedItemView {
-            id: "drop-3".into(),
-            name: "tax-receipt-2026.pdf".into(),
-            size_text: "1.1 MB".into(),
-            source_label: "Direct Wi-Fi".into(),
+            card: LibCard {
+                id: "drop-3".into(), kind: "video".into(), title: "Evening walk.mp4".into(),
+                size: "12 MB".into(), file_ext: "MP4".into(), time: "Yesterday".into(),
+                source_mono: "PH".into(), source_color: slint::Color::from_rgb_u8(48, 48, 53),
+                has_thumb: true, thumb: received_artwork(),
+                is_quick_send: true, ..Default::default()
+            },
             is_quick: false,
-            expiry_text: "".into(),
-            age_text: "Yesterday".into(),
-            file_ext: "PDF".into(),
-            ..Default::default()
         },
     ])));
+}
+
+// Synthetic landscape fixture shared by the image and video poster.
+fn received_artwork() -> Image {
+    let mut pixels = SharedPixelBuffer::<Rgba8Pixel>::new(520, 280);
+    for (y, row) in pixels.make_mut_slice().chunks_mut(520).enumerate() {
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let ridge = 155.0 + (x as f32 * 0.013).sin() * 34.0
+                + (x as f32 * 0.029).cos() * 15.0;
+            let shade = (y / 5) as u8;
+            *pixel = if y < 106 {
+                Rgba8Pixel::new(128 + shade, 157 + shade, 174 + shade, 255)
+            } else if (y as f32) < ridge {
+                Rgba8Pixel::new(65 - shade / 2, 117 - shade / 2, 133 - shade / 2, 255)
+            } else {
+                Rgba8Pixel::new(126 - shade / 2, 137 - shade / 2, 96 - shade / 2, 255)
+            };
+        }
+    }
+    Image::from_rgba8(pixels)
 }
 
 fn populate_send_empty(w: &MainWindow) {
@@ -254,8 +269,6 @@ fn populate_send_empty(w: &MainWindow) {
     s.set_saved_count(0);
     s.set_received_filter("all".into());
     s.set_received(ModelRc::new(VecModel::<ReceivedItemView>::default()));
-    s.set_feedback("".into());
-    s.set_feedback_error(false);
 }
 
 fn populate_devices_fake(w: &MainWindow) {
@@ -274,8 +287,6 @@ fn populate_devices_fake(w: &MainWindow) {
     d.set_paired_phones(ModelRc::new(VecModel::from(vec![PairedPhoneView {
         id: "dev-demo1234".into(),
         name: "Pixel 9 Pro".into(),
-        reported_name: "Pixel 9 Pro".into(),
-        label: "".into(),
         legacy: false,
         online: true,
         last_seen: "Just now".into(),
@@ -317,7 +328,7 @@ fn populate_settings_fake(w: &MainWindow) {
     s.set_hot_zone_enabled(true);
     s.set_shelf_position("top".into());
     s.set_hover_open_enabled(true);
-    s.set_hover_open_delay_ms("220".into());
+    s.set_hover_open_delay_ms(220.0);
     s.set_auto_reveal(true);
     s.set_link_previews(false);
     s.set_card_size("default".into());
@@ -376,6 +387,7 @@ fn main() -> anyhow::Result<()> {
         let send = window.global::<SendState>();
         send.set_drag_active(true);
         send.set_drag_label("Release to send 2 files".into());
+        send.set_compose_text("Meet by the station.\nThe trail starts across the bridge.\nBring a jacket.\nSee you there!".into());
         render_window_to_png(&window, 1100.0, 760.0, &out.join("02_send_drag_hover.png"))?;
         send.set_drag_active(false);
 
@@ -388,11 +400,9 @@ fn main() -> anyhow::Result<()> {
     window.set_page("settings".into());
     let settings = window.global::<SettingsState>();
     for (category, name, width, height) in [
-        ("General", "04_settings_general.png", 1100.0, 760.0),
+        ("General", "04_settings_general.png", 1100.0, 980.0),
         ("Shelf", "05_settings_shelf.png", 1100.0, 1040.0),
         ("Clipboard", "06_settings_clipboard.png", 1100.0, 760.0),
-        ("Devices", "08_settings_devices.png", 1100.0, 760.0),
-        ("Files", "09_settings_files.png", 820.0, 640.0),
         ("About", "10_settings_about.png", 1100.0, 640.0),
     ] {
         settings.set_category(category.into());

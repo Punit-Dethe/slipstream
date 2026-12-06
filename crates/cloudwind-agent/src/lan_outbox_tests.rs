@@ -618,14 +618,7 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
     assert_eq!(phone_a["name"], "Pixel 8 Renamed");
     assert_eq!(phone_a["online"], true);
 
-    // Origin guard on rename & unpair
-    assert!(matches!(
-        local
-            .post(&format!("{local_api}/api/devices/phones/{id_a}/rename"))
-            .set("Origin", "https://evil.example")
-            .send_json(json!({ "label": "Hacked" })),
-        Err(ureq::Error::Status(403, _))
-    ));
+    // Origin guard on unpair
     assert!(matches!(
         local
             .post(&format!("{local_api}/api/devices/phones/{id_a}/unpair"))
@@ -633,22 +626,6 @@ fn per_phone_pairing_rename_and_revocation_across_all_lan_routes() {
             .call(),
         Err(ureq::Error::Status(403, _))
     ));
-
-    // Rename Phone A on the PC (override), then clear override
-    let renamed: Value = local
-        .post(&format!("{local_api}/api/devices/phones/{id_a}/rename"))
-        .send_json(json!({ "label": "Work Phone" }))
-        .unwrap()
-        .into_json()
-        .unwrap();
-    let phone_a_after = renamed["paired_phones"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["id"] == id_a)
-        .unwrap();
-    assert_eq!(phone_a_after["name"], "Work Phone");
-    assert_eq!(phone_a_after["reported_name"], "Pixel 8 Renamed");
 
     // Unpair / revoke Phone A via agent API — must purge Phone A's pending outbox items and staged files
     // while keeping Phone B's pending items intact!

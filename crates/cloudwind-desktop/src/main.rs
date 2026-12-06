@@ -6,6 +6,7 @@
 mod api;
 mod devices;
 mod library;
+mod notifications;
 mod send;
 mod settings;
 mod single_instance;
@@ -80,6 +81,8 @@ fn main() -> anyhow::Result<()> {
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
     let api = api::Api::new(api_base);
     let window = MainWindow::new()?;
+    notifications::attach(&window);
+    apply_motion_preference(&window);
     window.set_page(page.into());
 
     let _library = library::install(&window, library_backend, library::event_loop_poster());
@@ -218,4 +221,29 @@ fn main() -> anyhow::Result<()> {
 
     window.run()?;
     Ok(())
+}
+
+fn apply_motion_preference(window: &MainWindow) {
+    use slint::ComponentHandle;
+    #[cfg(windows)]
+    window.global::<Theme>().set_reduced_motion(!cloudwind_platform::client_area_animations());
+    #[cfg(target_os = "macos")]
+    window.global::<Theme>().set_reduced_motion(
+        objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+    );
+    #[cfg(target_os = "linux")]
+    {
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let reduced = std::process::Command::new("gsettings")
+                .args(["get", "org.gnome.desktop.interface", "enable-animations"])
+                .output().is_ok_and(|result| result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).trim() == "false");
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<Theme>().set_reduced_motion(reduced);
+                }
+            });
+        });
+    }
 }

@@ -28,10 +28,6 @@ struct PairedPhonePayload {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    reported_name: Option<String>,
-    #[serde(default)]
-    label: Option<String>,
-    #[serde(default)]
     legacy: bool,
     #[serde(default)]
     last_seen: Option<u64>,
@@ -118,9 +114,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                             state.set_pc_name_revision(state.get_pc_name_revision().wrapping_add(1));
                             state.set_pc_name(saved.device_name.into());
                             state.set_pc_name_dirty(false);
-                            set_feedback(&weak, "Device name saved", false);
+                            crate::notifications::show(&weak, "Device name saved", false);
                         }
-                        Err(err) => set_feedback(&weak, &format!("{err}"), true),
+                        Err(err) => crate::notifications::show(&weak, &format!("{err}"), true),
                     }
                 });
             });
@@ -152,63 +148,12 @@ pub fn attach(window: &MainWindow, api: Api) {
         });
     }
 
-    // Start / cancel / save PC-side label override for a paired phone
-    {
-        let weak = weak.clone();
-        state.on_start_rename_phone(move |id, current| {
-            let Some(w) = weak.upgrade() else { return };
-            let s = w.global::<DevicesState>();
-            s.set_confirm_unpair_id(SharedString::new());
-            s.set_renaming_phone_id(id);
-            s.set_renaming_phone_input(current);
-        });
-    }
-    {
-        let weak = weak.clone();
-        state.on_cancel_rename_phone(move || {
-            let Some(w) = weak.upgrade() else { return };
-            let s = w.global::<DevicesState>();
-            s.set_renaming_phone_id(SharedString::new());
-            s.set_renaming_phone_input(SharedString::new());
-        });
-    }
-    {
-        let weak = weak.clone();
-        let api = api.clone();
-        state.on_save_phone_name(move |id, label| {
-            let id_str = id.to_string();
-            let label_str = label.trim().to_string();
-            let api2 = api.clone();
-            let weak2 = weak.clone();
-            thread::spawn(move || {
-                let path = format!("/api/devices/phones/{id_str}/rename");
-                let res: anyhow::Result<DevicesPayload> =
-                    api2.post(&path, &serde_json::json!({ "label": label_str }));
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(w) = weak2.upgrade() else { return };
-                    match res {
-                        Ok(data) => {
-                            let s = w.global::<DevicesState>();
-                            s.set_renaming_phone_id(SharedString::new());
-                            s.set_renaming_phone_input(SharedString::new());
-                            apply_devices(&w, data);
-                            set_feedback(&weak2, "Phone name updated", false);
-                        }
-                        Err(err) => set_feedback(&weak2, &format!("{err}"), true),
-                    }
-                });
-            });
-        });
-    }
-
     // Request / cancel / confirm unpair for a paired phone
     {
         let weak = weak.clone();
         state.on_request_unpair_phone(move |id| {
             let Some(w) = weak.upgrade() else { return };
             let s = w.global::<DevicesState>();
-            s.set_renaming_phone_id(SharedString::new());
-            s.set_renaming_phone_input(SharedString::new());
             s.set_confirm_unpair_id(id);
         });
     }
@@ -238,9 +183,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                     match res {
                         Ok(data) => {
                             apply_devices(&w, data);
-                            set_feedback(&weak2, "Phone unpaired and LAN access revoked", false);
+                            crate::notifications::show(&weak2, "Phone unpaired and LAN access revoked", false);
                         }
-                        Err(err) => set_feedback(&weak2, &format!("{err}"), true),
+                        Err(err) => crate::notifications::show(&weak2, &format!("{err}"), true),
                     }
                 });
             });
@@ -257,9 +202,9 @@ pub fn attach(window: &MainWindow, api: Api) {
                 return;
             }
             if copy_text(&code) {
-                set_feedback(&weak, "Pairing code copied to clipboard", false);
+                crate::notifications::show(&weak, "Pairing code copied to clipboard", false);
             } else {
-                set_feedback(&weak, "Could not access clipboard", true);
+                crate::notifications::show(&weak, "Could not access clipboard", true);
             }
         });
     }
@@ -350,8 +295,6 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
             } else {
                 p.name.into()
             },
-            reported_name: p.reported_name.unwrap_or_default().into(),
-            label: p.label.unwrap_or_default().into(),
             legacy: p.legacy,
             online: p.online,
             last_seen: fmt_ago(p.last_seen, now).into(),
@@ -399,13 +342,6 @@ fn copy_text(text: &str) -> bool {
     cloudwind_platform::set_clipboard_mixed(Some(text), &[]).is_ok()
 }
 
-fn set_feedback(weak: &Weak<MainWindow>, msg: &str, is_error: bool) {
-    if let Some(w) = weak.upgrade() {
-        let s = w.global::<DevicesState>();
-        s.set_feedback(msg.into());
-        s.set_feedback_error(is_error);
-    }
-}
 
 fn fetch_pair_qr(weak: Weak<MainWindow>, api: Api) {
     if let Some(w) = weak.upgrade() {

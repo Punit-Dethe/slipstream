@@ -1,3 +1,4 @@
+import { Spinner } from "std-widgets.slint";
 // Clean original vector icons (24x24 viewbox) rendered via Slint Path.
 
 export component SearchIcon inherits Rectangle {
@@ -734,5 +735,25 @@ export component VolumeIcon inherits Rectangle {
         stroke-line-cap: round;
         commands: root.muted ? "M 16 9 L 21 15 M 21 9 L 16 15"
             : "M 15.5 8.5 Q 18 12 15.5 15.5 M 18 6 Q 22.5 12 18 18";
+    }
+}
+
+export component ExportIcon inherits Rectangle {
+    in property <string> state;
+    in property <color> icon-color: #ffffff;
+    if root.state == "saving": Spinner {
+        width: root.width;
+        height: root.height;
+        indeterminate: true;
+    }
+    if root.state == "saved": CheckIcon {
+        width: root.width;
+        height: root.height;
+        icon-color: root.icon-color;
+    }
+    if root.state != "saving" && root.state != "saved": SaveIcon {
+        width: root.width;
+        height: root.height;
+        icon-color: root.icon-color;
     }
 }

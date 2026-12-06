@@ -2,7 +2,7 @@
 // larger, variable size of the Library grid, with room for more text.
 
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
+import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibCard } from "types.slint";
 
 component HoverButton inherits Rectangle {
@@ -25,11 +25,13 @@ component HoverButton inherits Rectangle {
 export component LibraryCard inherits Rectangle {
     in property <LibCard> data;
     in property <bool> menu-open;
+    in property <bool> selected: data.selected;
     in property <bool> show-library-actions: true;
     callback clicked(id: string, index: int);
     callback select(id: string);
     callback double-clicked(id: string);
     callback copy(id: string);
+    callback save(id: string);
     callback favorite(id: string, on: bool);
     callback menu(id: string, x: length, y: length);
     callback drag(id: string, x: length, y: length);
@@ -285,10 +287,10 @@ export component LibraryCard inherits Rectangle {
             height: 14px;
             width: ttl-text.preferred-width + 12px;
             border-radius: 7px;
-            background: media || color-card ? #000000a0 : Theme.orange-tint;
+            background: media || color-card ? #000000a0 : Theme.chip-bg;
             ttl-text := Text {
                 text: data.ttl;
-                color: #ffd58a;
+                color: media || color-card ? #ffffff : Theme.ink-2;
                 font-size: 9px;
                 font-weight: 600;
                 horizontal-alignment: center;
@@ -323,8 +325,8 @@ export component LibraryCard inherits Rectangle {
         width: 100%;
         height: 100%;
         border-radius: root.border-radius;
-        border-width: data.selected ? 2px : 1px;
-        border-color: data.selected ? #ffffffb0 : (color-card && data.swatch-dark-text) ? #0000001a : Theme.card-border;
+        border-width: root.selected ? 2px : 1px;
+        border-color: root.selected ? #ffffffb0 : (color-card && data.swatch-dark-text) ? #0000001a : Theme.card-border;
         animate border-color { duration: Theme.anim-fast; }
     }
 
@@ -383,7 +385,7 @@ export component LibraryCard inherits Rectangle {
                     clicked => { root.copy(data.id); }
                     CopyIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #ffffff; }
                 }
-                HoverButton {
+                if !data.is-quick-send: HoverButton {
                     label: data.favorite ? "Unstar" : "Star";
                     clicked => { root.favorite(data.id, !data.favorite); }
                     StarIcon { x: 6px; y: 6px; width: 14px; height: 14px; filled: data.favorite; icon-color: data.favorite ? Theme.star-gold : #ffffff; }
@@ -397,4 +399,14 @@ export component LibraryCard inherits Rectangle {
             }
         }
     }
+    // The save control stays in place while working and after a successful export.
+    if data.can-save && (root.show-actions || data.save-state != "") : HoverButton {
+        x: root.width - self.width - (root.show-library-actions ? 64px : 8px);
+        y: 8px;
+        background: #161618b8;
+        label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to device" : "Save to device";
+        clicked => { if data.save-state == "" { root.save(data.id); } }
+        ExportIcon { x: 6px; y: 6px; width: 14px; height: 14px; state: data.save-state; }
+    }
+
 }

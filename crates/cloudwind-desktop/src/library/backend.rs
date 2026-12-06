@@ -10,6 +10,9 @@ use serde_json::Value;
 pub trait Backend: Send + Sync + 'static {
     fn get(&self, path: &str) -> Result<Vec<u8>>;
     fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>>;
+    fn post_export(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
+        self.post(path, body)
+    }
     /// Block until the shelf revision differs from `since` (or a timeout); returns the revision.
     fn wait_events(&self, since: u64) -> Result<u64> {
         #[derive(Deserialize)]
@@ -69,6 +72,15 @@ impl Backend for HttpBackend {
 
     fn post(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
         Self::read(self.agent.post(&format!("{}{path}", self.base)).send_json(body))
+    }
+
+    fn post_export(&self, path: &str, body: &Value) -> Result<Vec<u8>> {
+        // The agent reports completion after the streamed copy is published.
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(2))
+            .timeout_write(Duration::from_secs(5))
+            .build();
+        Self::read(agent.post(&format!("{}{path}", self.base)).send_json(body))
     }
 }
 
@@ -137,6 +149,8 @@ pub struct Summary {
     pub link_description: Option<String>,
     pub link_image_kind: Option<String>,
     pub has_thumb: bool,
+    #[serde(default)]
+    pub exported: bool,
     pub mime: Option<String>,
     pub source_app: Option<String>,
     #[serde(default)]

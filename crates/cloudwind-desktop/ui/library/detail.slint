@@ -2,7 +2,7 @@
 
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
-    CopyIcon, StarIcon, TrashIcon, CloseIcon, LinkIcon, FolderIcon, OpenIcon, SendIcon, SaveIcon,
+    CopyIcon, StarIcon, TrashIcon, CloseIcon, LinkIcon, FolderIcon, OpenIcon, SendIcon, ExportIcon,
     PlayIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibDetail } from "types.slint";
@@ -144,7 +144,7 @@ export component DetailPanel inherits Rectangle {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconButton {
+                if !d.is-quick-send: IconButton {
                     label: d.favorite ? "Unstar" : "Star";
                     clicked => { root.action(d.favorite ? "unfavorite" : "favorite", d.id, ""); }
                     StarIcon { x: 8px; y: 8px; width: 14px; height: 14px; filled: d.favorite; icon-color: d.favorite ? Theme.star-gold : Theme.ink-2; }
@@ -409,9 +409,9 @@ export component DetailPanel inherits Rectangle {
                 }
                 if d.can-save : SecondaryButton {
                     horizontal-stretch: 1;
-                    text: "Keep";
-                    clicked => { root.action("save", d.id, ""); }
-                    SaveIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    text: d.save-state == "saved" ? "Saved to device" : d.save-state == "saving" ? "Saving" : "Save to device";
+                    clicked => { if d.save-state == "" { root.action("save", d.id, ""); } }
+                    ExportIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: d.save-state; }
                 }
                 if !d.can-reveal || !d.can-save : SecondaryButton {
                     horizontal-stretch: 1;

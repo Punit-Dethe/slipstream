@@ -43,6 +43,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 httparse = "1"
 sha2 = "0.10"
+tempfile = "3"
 rcgen = "0.14.10"
 if-addrs = "0.15.0"
 rand = { version = "0.8", optional = true }
@@ -57,7 +58,6 @@ tray-icon = { version = "0.27", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, features = ["backend-winit"] }
 raw-window-handle = { version = "0.6", optional = true }
-tempfile = "3"
 async-channel = { version = "2", optional = true }
 futures-lite = { version = "2", optional = true }
 zbus = { version = "5", optional = true }
