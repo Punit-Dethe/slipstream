@@ -27,9 +27,12 @@ use windows_sys::Win32::{
             GetProcessHeap, GetProcessHeaps, HeapLock, HeapUnlock, HeapWalk, VirtualQuery,
             MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_IMAGE, MEM_MAPPED, MEM_PRIVATE, PAGE_GUARD,
             PROCESS_HEAP_ENTRY,
-
         },
-        Threading::{GetCurrentProcessId, GetThreadDescription, OpenThread, THREAD_QUERY_INFORMATION},
+        ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION},
+        Threading::{
+            GetCurrentProcess, GetCurrentProcessId, GetThreadDescription, OpenThread,
+            THREAD_QUERY_INFORMATION,
+        },
     },
     UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus},
     UI::WindowsAndMessaging::{
@@ -77,7 +80,10 @@ const SCROLL_OFFSET: u32 = BASE + 20;
 const CARD_COUNT: u32 = BASE + 21;
 const CARD_STRIDE: u32 = BASE + 22;
 const VIEWPORT_EXTENT: u32 = BASE + 23;
-const LAST: u32 = VIEWPORT_EXTENT;
+/// Inject a realistic closed-state capture burst (text, links, images) through the production
+/// capture pipeline into the shelf store (`wparam` = item count, default 20).
+const CAPTURE_BURST: u32 = BASE + 24;
+const LAST: u32 = CAPTURE_BURST;
 
 struct Probe {
     dir: PathBuf,
@@ -269,6 +275,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             event("mark", wparam as i64);
             1
         }
+        CAPTURE_BURST => {
+            event("capture_burst", wparam as i64);
+            inject_capture_burst(wparam) as LRESULT
+        }
         QUIT => {
             event("quit", 0);
             PROBE.with_borrow(|probe| {
@@ -402,10 +412,164 @@ fn bucket(size: usize) -> usize {
         .unwrap_or(8)
 }
 
-/// Write a heap walk, a VirtualQuery breakdown of committed memory and per-thread stacks to
-/// `<dir>/mem-<tag>.txt`. Slow (walks every heap entry); never use it in timing runs.
+/// Inject a realistic burst of clipboard captures (text, links, images) through the production
+/// capture path while the shelf is closed, exercising SQLite writes, retention sweep, and thumbnail
+/// generation.
+fn inject_capture_burst(count: usize) -> usize {
+    use cloudwind_shelf_core::{
+        capture::{execute_owned_capture, CaptureImage, CaptureInput},
+        now_secs, CapturePolicy,
+    };
+
+    let count = if count == 0 { 20 } else { count };
+    let (runtime, store) = match PROBE.with_borrow(|probe| {
+        let probe = probe.as_ref()?;
+        let store = probe.runtime.shelf_bridge.get()?.store().clone();
+        Some((Arc::clone(&probe.runtime), store))
+    }) {
+        Some(pair) => pair,
+        None => return 0,
+    };
+    let _work = runtime.begin_background_work();
+    let policy = CapturePolicy {
+        enabled: true,
+        paused: false,
+        ..CapturePolicy::default()
+    };
+    let now = now_secs();
+    let mut stored = 0usize;
+    for i in 0..count {
+        let mut input = CaptureInput {
+            sequence: 100_000 + i as u32,
+            grain_dictation_id: None,
+            text: None,
+            html: None,
+            files: Vec::new(),
+            image: None,
+            source: None,
+            excluded: false,
+        };
+        match i % 4 {
+            0 => {
+                // 640x400 RGBA clipboard image -> writes PNG + triggers thumbnail worker.
+                let (w, h) = (640u32, 400u32);
+                let mut rgba = vec![255u8; (w * h * 4) as usize];
+                for y in 0..h {
+                    for x in 0..w {
+                        let idx = ((y * w + x) * 4) as usize;
+                        rgba[idx] = ((x + i as u32 * 37) % 256) as u8;
+                        rgba[idx + 1] = ((y + i as u32 * 71) % 256) as u8;
+                        rgba[idx + 2] = (((x ^ y) + i as u32 * 13) % 256) as u8;
+                    }
+                }
+                input.image = Some(CaptureImage {
+                    width: w,
+                    height: h,
+                    rgba,
+                });
+            }
+            1 => {
+                input.text = Some(format!("https://example.com/burst/item-{i}"));
+            }
+            _ => {
+                let repeat = if i == 10 { 200 } else { 4 };
+                input.text = Some(format!("capture burst note {i} ").repeat(repeat));
+            }
+        }
+        if execute_owned_capture(&*store, &*store, input, &policy, now + i as u64).is_ok() {
+            stored += 1;
+        }
+    }
+    stored
+}
+
+/// Query resident `(private_ws_bytes, total_ws_bytes)` for a committed virtual memory range
+/// without touching any pages in that range.
+fn query_range_ws(base: usize, size: usize, ws_buf: &mut Vec<PSAPI_WORKING_SET_EX_INFORMATION>) -> (usize, usize) {
+    const PAGE: usize = 4096;
+    const CHUNK: usize = 4096;
+    const VALID_BIT: usize = 0x1;
+    const SHARED_BIT: usize = 1 << 15;
+    let process = unsafe { GetCurrentProcess() };
+    let pages = (size + PAGE - 1) / PAGE;
+    let mut private_ws = 0usize;
+    let mut total_ws = 0usize;
+    let mut offset = 0usize;
+    while offset < pages {
+        let n = (pages - offset).min(CHUNK);
+        ws_buf.clear();
+        for p in 0..n {
+            ws_buf.push(PSAPI_WORKING_SET_EX_INFORMATION {
+                VirtualAddress: (base + (offset + p) * PAGE) as *mut _,
+                VirtualAttributes: unsafe { std::mem::zeroed() },
+            });
+        }
+        let cb = (ws_buf.len() * std::mem::size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()) as u32;
+        if unsafe { K32QueryWorkingSetEx(process, ws_buf.as_mut_ptr().cast(), cb) } != 0 {
+            for entry in ws_buf.iter() {
+                let flags = unsafe { entry.VirtualAttributes.Flags };
+                if flags & VALID_BIT != 0 {
+                    total_ws += PAGE;
+                    if flags & SHARED_BIT == 0 {
+                        private_ws += PAGE;
+                    }
+                }
+            }
+        }
+        offset += n;
+    }
+    (private_ws, total_ws)
+}
+
+/// Write a heap walk, a VirtualQuery + QueryWorkingSetEx breakdown of committed and resident
+/// memory, and per-thread stacks to `<dir>/mem-<tag>.txt`. Slow; never use it in timing runs.
 fn write_memdump(tag: usize) -> usize {
-    let mut out = String::with_capacity(16 * 1024);
+    struct Region {
+        base: usize,
+        size: usize,
+        alloc: usize,
+        kind: u32,
+        protect: u32,
+        pws: usize,
+        ws: usize,
+    }
+
+    // 1. Snapshot VirtualQuery + QueryWorkingSetEx BEFORE HeapWalk so walking heaps does not
+    //    fault trimmed heap pages back into the working set.
+    let mut regions: Vec<Region> = Vec::with_capacity(2048);
+    let mut ws_buf: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = Vec::with_capacity(4096);
+    let mut at = 0usize;
+    loop {
+        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe {
+            VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
+        } == 0
+        {
+            break;
+        }
+        let base = mbi.BaseAddress as usize;
+        let size = mbi.RegionSize;
+        if mbi.State == MEM_COMMIT {
+            let (pws, ws) = query_range_ws(base, size, &mut ws_buf);
+            regions.push(Region {
+                base,
+                size,
+                alloc: mbi.AllocationBase as usize,
+                kind: mbi.Type,
+                protect: mbi.Protect,
+                pws,
+                ws,
+            });
+        }
+        let next = base.wrapping_add(size);
+        if next <= at {
+            break;
+        }
+        at = next;
+    }
+    drop(ws_buf);
+
+    let mut out = String::with_capacity(24 * 1024);
     let mut heaps = [ptr::null_mut(); 64];
     let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize };
     let process_heap = unsafe { GetProcessHeap() };
@@ -475,7 +639,7 @@ fn write_memdump(tag: usize) -> usize {
         let _ = writeln!(out, "{line}");
     }
 
-    // Per-thread stacks (reserve and commit), by name.
+    // Per-thread stacks (reserve, commit, and resident Private WS), by name.
     let mut stacks: Vec<(usize, usize)> = Vec::new();
     let _ = writeln!(out, "# threads");
     unsafe {
@@ -494,6 +658,7 @@ fn write_memdump(tag: usize) -> usize {
                 let mut name = String::new();
                 let mut reserve = 0usize;
                 let mut commit = 0usize;
+                let mut stack_pws = 0usize;
                 let mut module = String::new();
                 if !thread.is_null() {
                     let mut description = ptr::null_mut();
@@ -520,16 +685,11 @@ fn write_memdump(tag: usize) -> usize {
                             let base = *((info.teb + 0x8) as *const usize);
                             let dealloc = *((info.teb + 0x1478) as *const usize);
                             reserve = base.saturating_sub(dealloc);
-                            let mut at = dealloc;
-                            while at < base {
-                                let mut mbi: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
-                                if VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>()) == 0 {
-                                    break;
+                            for r in &regions {
+                                if r.base >= dealloc && r.base < base {
+                                    commit += r.size;
+                                    stack_pws += r.pws;
                                 }
-                                if mbi.State == MEM_COMMIT {
-                                    commit += mbi.RegionSize;
-                                }
-                                at = mbi.BaseAddress as usize + mbi.RegionSize;
                             }
                             stacks.push((dealloc, base));
                         }
@@ -545,11 +705,12 @@ fn write_memdump(tag: usize) -> usize {
                 }
                 let _ = writeln!(
                     out,
-                    "thread {} name={:?} start={module} stack_reserve_kib={:.0} stack_commit_kib={:.0}",
+                    "thread {} name={:?} start={module} stack_reserve_kib={:.0} stack_commit_kib={:.0} stack_pws_kib={:.0}",
                     entry.th32ThreadID,
                     name,
                     kib(reserve),
-                    kib(commit)
+                    kib(commit),
+                    kib(stack_pws)
                 );
             }
             ok = Thread32Next(snapshot, &mut entry) != 0;
@@ -557,105 +718,132 @@ fn write_memdump(tag: usize) -> usize {
         CloseHandle(snapshot);
     }
 
-    // Committed memory by kind.
+    // Committed and resident memory by kind (from the pre-HeapWalk snapshot).
     let mut image_private = 0usize;
+    let mut image_wc = 0usize;
     let mut image_total = 0usize;
+    let mut image_pws = 0usize;
+    let mut image_ws = 0usize;
     let mut mapped = 0usize;
+    let mut mapped_pws = 0usize;
+    let mut mapped_ws = 0usize;
     let mut private_heap = 0usize;
+    let mut private_heap_pws = 0usize;
     let mut private_stack = 0usize;
+    let mut private_stack_pws = 0usize;
     let mut private_other = 0usize;
-    let mut others: Vec<(usize, usize, u32, usize)> = Vec::new();
-    // (image base, committed bytes, read-write bytes)
-    let mut modules: Vec<(usize, usize, usize)> = Vec::new();
-    let mut at = 0usize;
-    loop {
-        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe {
-            VirtualQuery(at as *const _, &mut mbi, std::mem::size_of::<MEMORY_BASIC_INFORMATION>())
-        } == 0
-        {
-            break;
-        }
-        let base = mbi.BaseAddress as usize;
-        let size = mbi.RegionSize;
-        if mbi.State == MEM_COMMIT {
-            match mbi.Type {
-                MEM_IMAGE => {
-                    image_total += size;
-                    let alloc = mbi.AllocationBase as usize;
-                    let module = match modules.iter_mut().find(|m| m.0 == alloc) {
-                        Some(m) => m,
-                        None => {
-                            modules.push((alloc, 0, 0));
-                            modules.last_mut().unwrap()
-                        }
-                    };
-                    module.1 += size;
-                    // Written copy-on-write pages are private (charged commit).
-                    if mbi.Protect & 0x04 != 0 || mbi.Protect & 0x40 != 0 {
-                        image_private += size;
-                        module.2 += size;
+    let mut private_other_pws = 0usize;
+    let mut others: Vec<(usize, usize, u32, usize, usize)> = Vec::new();
+    // (image base, committed bytes, read-write bytes, private_ws, total_ws)
+    let mut modules: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
+    for r in &regions {
+        match r.kind {
+            MEM_IMAGE => {
+                image_total += r.size;
+                image_pws += r.pws;
+                image_ws += r.ws;
+                let module = match modules.iter_mut().find(|m| m.0 == r.alloc) {
+                    Some(m) => m,
+                    None => {
+                        modules.push((r.alloc, 0, 0, 0, 0));
+                        modules.last_mut().unwrap()
                     }
+                };
+                module.1 += r.size;
+                module.3 += r.pws;
+                module.4 += r.ws;
+                // Written copy-on-write pages are private (charged commit); WRITECOPY sections
+                // (0x08 / 0x80) are also charged to PrivateUsage commit even before first write.
+                if r.protect & 0x04 != 0 || r.protect & 0x40 != 0 {
+                    image_private += r.size;
+                    module.2 += r.size;
+                } else if r.protect & 0x08 != 0 || r.protect & 0x80 != 0 {
+                    image_wc += r.size;
+                    module.2 += r.size;
                 }
-                MEM_MAPPED => mapped += size,
-                MEM_PRIVATE => {
-                    let alloc = mbi.AllocationBase as usize;
-                    if stacks.iter().any(|&(lo, hi)| base >= lo && base < hi)
-                        || mbi.Protect & PAGE_GUARD != 0
-                    {
-                        private_stack += size;
-                    } else if heap_ranges
-                        .iter()
-                        .any(|&(lo, hi)| (base <= hi && base + size > lo) || alloc == lo)
-                    {
-                        private_heap += size;
-                    } else {
-                        private_other += size;
-                        others.push((base, size, mbi.Protect, alloc));
-                    }
-                }
-                _ => {}
             }
+            MEM_MAPPED => {
+                mapped += r.size;
+                mapped_pws += r.pws;
+                mapped_ws += r.ws;
+            }
+            MEM_PRIVATE => {
+                if stacks.iter().any(|&(lo, hi)| r.base >= lo && r.base < hi)
+                    || r.protect & PAGE_GUARD != 0
+                {
+                    private_stack += r.size;
+                    private_stack_pws += r.pws;
+                } else if heap_ranges
+                    .iter()
+                    .any(|&(lo, hi)| (r.base <= hi && r.base + r.size > lo) || r.alloc == lo)
+                {
+                    private_heap += r.size;
+                    private_heap_pws += r.pws;
+                } else {
+                    private_other += r.size;
+                    private_other_pws += r.pws;
+                    others.push((r.base, r.size, r.protect, r.alloc, r.pws));
+                }
+            }
+            _ => {}
         }
-        let next = base.wrapping_add(size);
-        if next <= at {
-            break;
-        }
-        at = next;
     }
     let _ = writeln!(out, "# committed");
     let _ = writeln!(
         out,
-        "private_heap_kib={:.0} private_stack_kib={:.0} private_other_kib={:.0} image_rw_kib={:.0} image_total_kib={:.0} mapped_kib={:.0}",
+        "private_heap_kib={:.0} private_stack_kib={:.0} private_other_kib={:.0} image_rw_kib={:.0} image_wc_kib={:.0} image_total_kib={:.0} mapped_kib={:.0}",
         kib(private_heap),
         kib(private_stack),
         kib(private_other),
         kib(image_private),
+        kib(image_wc),
         kib(image_total),
         kib(mapped)
     );
+    let _ = writeln!(
+        out,
+        "pws_heap_kib={:.0} pws_stack_kib={:.0} pws_other_kib={:.0} pws_image_kib={:.0} pws_mapped_kib={:.0} pws_total_kib={:.0} ws_image_kib={:.0} ws_mapped_kib={:.0}",
+        kib(private_heap_pws),
+        kib(private_stack_pws),
+        kib(private_other_pws),
+        kib(image_pws),
+        kib(mapped_pws),
+        kib(private_heap_pws + private_stack_pws + private_other_pws + image_pws + mapped_pws),
+        kib(image_ws),
+        kib(mapped_ws),
+    );
     // Group "other private" by allocation base (non-heap allocators, renderer buffers, ...).
-    others.sort_by_key(|&(_, _, _, alloc)| alloc);
-    let mut grouped: Vec<(usize, usize, u32)> = Vec::new();
-    for (_, size, protect, alloc) in others {
+    others.sort_by_key(|&(_, _, _, alloc, _)| alloc);
+    let mut grouped: Vec<(usize, usize, u32, usize)> = Vec::new();
+    for (_, size, protect, alloc, pws) in others {
         match grouped.last_mut() {
-            Some(last) if last.0 == alloc => last.1 += size,
-            _ => grouped.push((alloc, size, protect)),
+            Some(last) if last.0 == alloc => {
+                last.1 += size;
+                last.3 += pws;
+            }
+            _ => grouped.push((alloc, size, protect, pws)),
         }
     }
     grouped.sort_by(|a, b| b.1.cmp(&a.1));
-    for (alloc, size, protect) in grouped.iter().take(24) {
-        let _ = writeln!(out, "other {alloc:#x} kib={:.0} protect={protect:#x}", kib(*size));
-    }
-    let _ = writeln!(out, "# modules ({})", modules.len());
-    modules.sort_by(|a, b| b.1.cmp(&a.1));
-    for (base, size, rw) in &modules {
+    for (alloc, size, protect, pws) in grouped.iter().take(24) {
         let _ = writeln!(
             out,
-            "module {} committed_kib={:.0} rw_kib={:.0}",
+            "other {alloc:#x} kib={:.0} pws_kib={:.0} protect={protect:#x}",
+            kib(*size),
+            kib(*pws)
+        );
+    }
+    let _ = writeln!(out, "# modules ({})", modules.len());
+    modules.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.3.cmp(&a.3)).then_with(|| b.1.cmp(&a.1)));
+    for (base, size, rw, pws, ws) in &modules {
+        let _ = writeln!(
+            out,
+            "module {} committed_kib={:.0} rw_kib={:.0} pws_kib={:.0} ws_kib={:.0}",
             module_of(*base),
             kib(*size),
-            kib(*rw)
+            kib(*rw),
+            kib(*pws),
+            kib(*ws)
         );
     }
     #[cfg(feature = "exp-alloc-trace")]

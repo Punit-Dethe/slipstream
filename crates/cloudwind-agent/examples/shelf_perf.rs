@@ -86,6 +86,7 @@ mod harness {
     const CARD_COUNT: u32 = BASE + 21;
     const CARD_STRIDE: u32 = BASE + 22;
     const VIEWPORT_EXTENT: u32 = BASE + 23;
+    const CAPTURE_BURST: u32 = BASE + 24;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -114,6 +115,8 @@ mod harness {
         stress_profile: Option<PathBuf>,
         cold_thumbs: bool,
         ready_thumbs: bool,
+        capture_burst: bool,
+        idle_watch_secs: u64,
     }
 
     fn parse_args() -> Result<Args> {
@@ -138,6 +141,8 @@ mod harness {
             stress_profile: None,
             cold_thumbs: false,
             ready_thumbs: false,
+            capture_burst: false,
+            idle_watch_secs: 0,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
         };
         let mut it = std::env::args().skip(1);
@@ -166,6 +171,8 @@ mod harness {
                 "--idle-context" => args.idle_context = true,
                 "--cold-thumbs" => args.cold_thumbs = true,
                 "--ready-thumbs" => args.ready_thumbs = true,
+                "--capture-burst" => args.capture_burst = true,
+                "--idle-watch" => args.idle_watch_secs = value()?.parse()?,
                 "--stress-profile" => args.stress_profile = Some(value()?.into()),
                 "--port-base" => args.port_base = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
@@ -190,7 +197,7 @@ mod harness {
                 .context("stress profile item count missing")?.parse()?;
             args.items = vec![n];
             args.skip.push("search".into());
-            if args.skip.iter().any(|s| s == "preview") {
+            if args.skip.iter().any(|s| s == "preview") && !args.skip.iter().any(|s| s == "scroll") {
                 bail!("stress runs include the high-resolution preview");
             }
         }
@@ -661,12 +668,16 @@ mod harness {
         cpu_mark: f64,
         tag: usize,
         memdump: bool,
+        skip_scroll: bool,
         skip_search: bool,
         skip_preview: bool,
         hover_open: bool,
         activate: bool,
         idle_context: bool,
         ablate: bool,
+        capture_burst: bool,
+        idle_watch_secs: u64,
+        idle_timeline: Vec<(u64, Sample)>,
         stress_items: Option<usize>,
         pages: Vec<(usize, bool, usize, isize, isize, isize)>,
     }
@@ -778,18 +789,20 @@ mod harness {
             self.time("open_idle_frames", Some(t.frames.len() as f64));
             self.sample(&format!("open_idle_{idle_seconds}s"));
 
-            if let Some(items) = self.stress_items {
-                self.scroll_stress(items)?;
-            } else {
-                // Scroll the card row: 12 notches right then back, 40 ms apart.
-                for i in 0..24 {
-                    a.send(WHEEL, if i < 12 { (-120i32) as u32 as usize } else { 120 })?;
-                    std::thread::sleep(Duration::from_millis(40));
+            if !self.skip_scroll {
+                if let Some(items) = self.stress_items {
+                    self.scroll_stress(items)?;
+                } else {
+                    // Scroll the card row: 12 notches right then back, 40 ms apart.
+                    for i in 0..24 {
+                        a.send(WHEEL, if i < 12 { (-120i32) as u32 as usize } else { 120 })?;
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    a.wait(300, quiet, |_| true)?;
+                    let t = self.trace()?;
+                    self.frame_stats("scroll", &t);
+                    self.sample("scrolled");
                 }
-                a.wait(300, quiet, |_| true)?;
-                let t = self.trace()?;
-                self.frame_stats("scroll", &t);
-                self.sample("scrolled");
             }
 
             // Search: type a word into the focused search field, 120 ms per key.
@@ -901,10 +914,10 @@ mod harness {
             // Preview of the first card (if there is one), then close it.
             if !self.skip_preview {
                 a.send(PREVIEW, 0)?;
-            }
-            if self.stress_items.is_some() {
-                // The preview can become quiet before the high-resolution decode publishes.
-                std::thread::sleep(Duration::from_secs(2));
+                if self.stress_items.is_some() {
+                    // The preview can become quiet before the high-resolution decode publishes.
+                    std::thread::sleep(Duration::from_secs(2));
+                }
             }
             if !self.skip_preview && a.wait(400, Duration::from_secs(5), |s| s & S_PREVIEW != 0).is_ok() {
                 let t = self.trace()?;
@@ -933,7 +946,7 @@ mod harness {
                 }
                 self.sample("preview_closed");
             } else {
-                if self.stress_items.is_some() {
+                if self.stress_items.is_some() && !self.skip_preview {
                     bail!("high-resolution preview did not open");
                 }
                 self.trace()?;
@@ -990,6 +1003,29 @@ mod harness {
             let t = self.trace()?;
             self.time("closed_idle_frames", Some(t.frames.len() as f64));
             self.sample("closed_idle_5s");
+
+            if self.capture_burst {
+                let stored = a.send(CAPTURE_BURST, 20)?;
+                self.time("capture_burst_stored", Some(stored as f64));
+                std::thread::sleep(Duration::from_millis(400));
+                self.sample("capture_burst_raw");
+                // Wait for thumbnail worker, 500 ms retention debounce, and 2.5 s quiet settle.
+                std::thread::sleep(Duration::from_secs(5));
+                self.sample("capture_burst_settled");
+            }
+
+            if self.idle_watch_secs > 0 {
+                let mut watch_cpu = cpu_ms(a.process);
+                for sec in 0..=self.idle_watch_secs {
+                    if sec > 0 {
+                        std::thread::sleep(Duration::from_secs(1));
+                    }
+                    let s = sample(a, watch_cpu);
+                    watch_cpu = cpu_ms(a.process);
+                    self.idle_timeline.push((sec, s));
+                }
+                self.sample("closed_after_watch");
+            }
 
             // Status notch: drop, hold, retract, idle trim.
             a.send(NOTCH, 0)?;
@@ -1066,6 +1102,7 @@ mod harness {
 
         let mut samples_csv = String::from("label,items,run,state,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,peak_commit_mib,threads,handles,gdi,user,cpu_ms\n");
         let mut pages_csv = String::from("run,state,pass,direction,page,offset_px,first_card,last_card\n");
+        let mut idle_csv = String::from("label,items,run,sec,private_bytes_mib,private_ws_mib,ws_mib,threads,handles,cpu_ms\n");
         let mut timings_csv = String::from("label,items,run,metric,value\n");
 
         for (set, &n) in args.items.iter().enumerate() {
@@ -1133,12 +1170,16 @@ mod harness {
                     cpu_mark: 0.0,
                     tag: run * 1000,
                     memdump: args.memdump,
+                    skip_scroll: args.skip.iter().any(|s| s == "scroll"),
                     skip_search: args.skip.iter().any(|s| s == "search"),
                     skip_preview: args.skip.iter().any(|s| s == "preview"),
                     hover_open: args.hover_open,
                     activate: args.activate,
                     idle_context: args.idle_context,
                     ablate: args.ablate,
+                    capture_burst: args.capture_burst,
+                    idle_watch_secs: args.idle_watch_secs,
+                    idle_timeline: Vec::new(),
                     stress_items: args.stress_profile.as_ref().map(|_| n),
                     pages: Vec::new(),
                 };
@@ -1157,6 +1198,13 @@ mod harness {
                     let first = offset / stride;
                     let last = ((offset + extent - 1) / stride).min(n as isize - 1);
                     let _ = writeln!(pages_csv, "{run},page_{pass}_{direction}_{page:04},{pass},{direction},{page},{:.1},{first},{last}", offset as f64 / 10.0);
+                }
+                for &(sec, s) in &r.idle_timeline {
+                    let _ = writeln!(
+                        idle_csv,
+                        "{},{n},{run},{sec},{:.3},{:.3},{:.3},{},{},{:.1}",
+                        args.label, s.private_bytes, s.private_ws, s.ws, s.threads, s.handles, s.cpu_ms
+                    );
                 }
                 for (metric, v) in &r.timings {
                     let _ = writeln!(timings_csv, "{},{n},{run},{metric},{v:.3}", args.label);
@@ -1183,6 +1231,9 @@ mod harness {
         if args.stress_profile.is_some() {
             fs::write(args.out.join("pages.csv"), pages_csv)?;
         }
+        if args.idle_watch_secs > 0 {
+            fs::write(args.out.join("idle_timeline.csv"), idle_csv)?;
+        }
         let md = summarize(&args.out)?;
         println!("{md}");
         eprintln!("wrote {}", args.out.display());
@@ -1196,6 +1247,7 @@ mod harness {
         "startup", "idle_closed_5s", "open_cold", "open_idle_3s", "open_idle_10s", "scrolled",
         "scroll_1_end", "scroll_1_start", "scroll_2_end", "scroll_2_start", "scroll_3_end", "scroll_3_start", "searched",
         "preview_open", "preview_closed", "closed", "closed_after_", "closed_idle_5s",
+        "capture_burst_raw", "capture_burst_settled", "closed_after_watch",
         "notch_shown", "notch_gone",
     ];
     const METRIC_ORDER: &[&str] = &[
