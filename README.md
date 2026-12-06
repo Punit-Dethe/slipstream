@@ -7,7 +7,7 @@
 **AirDrop meets clipboard manager for Windows and Android — fast two-way transfer and a screen-edge Shelf over your home Wi-Fi.**
 
 <p>
-  <img src="docs/screenshots/shelf/01_history_dark.png" width="796" alt="Slipstream pure-black screen-edge Shelf with Search, Favorites, Quick Send, History, and custom categories holding code, image, colour, text, and link cards">
+  <img src="docs/screenshots/shelf/01_history_dark.png" width="796" alt="Slipstream pure-black screen-edge Shelf with Search, Favorites, Quick Send, All, and custom collections holding code, image, colour, text, and link cards">
 </p>
 
 Slipstream pairs your Windows PC and Android phone once over your local network — no cloud account required — so your clipboard, organized categories, and Quick Send transfers stay fast, private, and one gesture away. Dark UI only.
@@ -20,28 +20,39 @@ Slipstream pairs your Windows PC and Android phone once over your local network 
 
 A pure-black panel that anchors to the **top, bottom, left, or right** edge of your monitor. Hover at the screen edge, press `Ctrl+Shift+V` (customizable), or drag any file, image, text, or link straight to the edge to open it. Start typing to search right away; when the Shelf closes, your keyboard goes back to the app you were in.
 
-- **Clipboard history & categories:** Opt-in local clipboard history, Favorites, Quick Send arrivals, and custom categories you can mark **shared** (synced with your phone) or **private** (PC-only).
-- **Search & type filters:** Instant search plus filter pills for Text, Code, Links, Images, Files, and Colours.
-- **Four card sizes & edge mounts:** Pick Small, Medium, Default, or Large cards, and mount the Shelf on any screen edge.
-- **Drag anywhere:** Drag any card directly out into another app — images, videos, and files drop as real files; text, links, and colours drop as plain text.
+- **Clipboard history & collections:** Opt-in local clipboard history, Favorites, Quick Send arrivals, and custom collections — drag pills to reorder, right-click to pick a colour (6 muted or vivid shades), mark **private** (PC-only), or delete, with **+** pinned at the end.
+- **Search & type filters:** Instant search plus filter pills for Text, Code, Links, Images, **Videos**, Files, and Colours.
+- **Card sizes, typography & edge mounts:** Four card sizes (Small, Medium, Default, Large), live **Small / Medium / Large** text size and **Light / Regular / Bold** weight controls, and top/bottom/left/right edge mounts (left/right Shelves use a tidy two-row pill bar).
+- **Multi-select & drag anywhere:** Ctrl+click or Shift+click multiple cards to copy (`Enter` / `Ctrl+C`) or drag them out together in on-screen order — images, videos, and files drop as real files; text, links, and colours drop as plain text.
+- **Lightweight & instant:** Reopens in ~4 ms, keeps memory flat however far you scroll, and sits at ~0.2–0.4 MB when closed.
+- **Grain integration:** Dictations from Grain land in a built-in **Grain** collection (kept out of **All** by default; configurable in Settings).
 
 <details>
-  <summary>See side-edge mount (right edge)</summary>
+  <summary>More Shelf views — Side-edge mount, Multi-select &amp; Collection colours</summary>
   <p>
-    <img src="docs/screenshots/shelf/33_position_right.png" width="260" alt="Slipstream Shelf mounted vertically on the right edge of the monitor">
+    <img src="docs/screenshots/shelf/33_position_right.png" width="260" alt="Slipstream Shelf mounted vertically on the right edge with two-row pills">
+  </p>
+  <p>
+    <img src="docs/screenshots/shelf/15g_multi_select_copy_pill.png" width="796" alt="Slipstream Shelf multi-select mode with numbered selection badges and Copy 3 action pill">
+  </p>
+  <p>
+    <img src="docs/screenshots/shelf/46e2_category_pill_menu_color_expanded.png" width="796" alt="Slipstream collection pill right-click menu showing muted and vivid colour palette, Private toggle, and Delete">
   </p>
 </details>
 
 ### Instant Preview Panel
 
-Inspect any card right inside the Shelf without opening another app — images, SVGs, videos, multi-line text, link previews, and colour swatches with one-click copy in **HEX, RGB, CMYK, and HSL**.
+Inspect any card right inside the Shelf without opening another app — **inline video playback** (play/pause with `Space`, scrubbing, time, and mute in an on-demand helper process that exits when closed), **zoomable/pannable images** (wheel or pinch to zoom, drag to pan), SVGs, multi-line text, link previews, and colour swatches with one-click copy in **HEX, RGB, CMYK, and HSL**.
 
 <p>
   <img src="docs/screenshots/shelf/50_preview_image_landscape.png" width="796" alt="Slipstream Shelf Preview Panel showing a landscape image with dimensions, file size, Copy, Open, and folder actions">
 </p>
 
 <details>
-  <summary>More preview panels — Colour formats &amp; Link preview</summary>
+  <summary>More preview panels — Inline video playback, Colour formats &amp; Link preview</summary>
+  <p>
+    <img src="docs/screenshots/shelf/55b_preview_video_playing.png" width="796" alt="Slipstream inline video player inside the Shelf preview panel with scrub bar, time, mute, Copy, and Open">
+  </p>
   <p>
     <img src="docs/screenshots/shelf/52_preview_color.png" width="796" alt="Slipstream colour preview panel showing swatch and HEX, RGB, CMYK, and HSL values">
   </p>
@@ -52,10 +63,10 @@ Inspect any card right inside the Shelf without opening another app — images, 
 
 ### Rich Colour & Link Cards
 
-Copied hex/RGB/HSL colours become visual colour swatches automatically, and copied URLs can optionally display page titles, favicons, and preview thumbnails.
+Copied hex/RGB/HSL colours become clean visual colour swatches showing their HEX code (with full HEX/RGB/CMYK/HSL copy in the preview panel), and copied URLs can optionally display page titles, favicons, and preview thumbnails.
 
 <p>
-  <img src="docs/screenshots/shelf/31_color_cards.png" width="796" alt="Slipstream Shelf showing colour cards with HEX and RGB values">
+  <img src="docs/screenshots/shelf/31_color_cards.png" width="796" alt="Slipstream Shelf showing colour cards with HEX values">
 </p>
 
 <p>
@@ -66,16 +77,24 @@ Copied hex/RGB/HSL colours become visual colour swatches automatically, and copi
 
 Drag files, photos, text, or links to the screen edge and drop them onto the **Quick Send** tile to send straight to your paired phone over Wi-Fi — or share from any Android app directly to **Quick Send to PC** or **Add to category**.
 
+- **Drag a card to send:** Start dragging any card in the Shelf and the **Quick Send** box slides in on the opposite side — drop to send straight to your phone.
+- **Send and walk away:** Queue multiple sends and close the Shelf while transfers finish in the background. Subtle **Received / Sent / Added to queue / Couldn't send** notches slide in at the top without stealing keyboard focus.
 - **Automatic between paired devices:** Pair once with a QR code; transfers between paired devices are accepted automatically over pinned TLS on your LAN.
 - **Offline queueing & resume:** If your phone is offline, sends queue on your PC (up to 7 days) and download automatically when it reconnects.
-- **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the Quick Send tab with countdown badges (`1h` to `7d`, default `24h`) and a one-click **Save** button to keep permanently.
+- **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the Quick Send tab with countdown badges (`1h` to `7d`, default `24h`) and a hover **Save to device** button to keep permanently.
 
 <p>
   <img src="docs/screenshots/shelf/15_drag_mode_devices.png" width="796" alt="Slipstream Shelf Drag Mode with drop zone for collections and Quick Send target to your paired phone">
 </p>
 
 <details>
-  <summary>Quick Send arrivals with expiry timers</summary>
+  <summary>More Quick Send views — Drag card to send, Status notch &amp; Expiry timers</summary>
+  <p>
+    <img src="docs/screenshots/shelf/15h_card_drag_send_right.png" width="796" alt="Dragging a Shelf card reveals the Quick Send drop box on the opposite side">
+  </p>
+  <p>
+    <img src="docs/screenshots/shelf/60_notch_received.png" width="480" alt="Compact non-focus-stealing Received from Pixel 8 status notch at the top of the screen">
+  </p>
   <p>
     <img src="docs/screenshots/shelf/02_quick_send_ttl.png" width="796" alt="Slipstream Quick Send tab showing items received from your phone with 23h expiry countdowns">
   </p>
@@ -101,13 +120,13 @@ Open Slipstream from the system tray whenever you want a full window for **Libra
 
 ### Android Companion App
 
-An OLED dark-mode Android app that mirrors your shared Shelf categories two ways over home Wi-Fi, shows **From your PC** arrivals, and plugs directly into the Android **Share sheet** with **Quick Send to PC** and **Add to category**.
+An OLED dark-mode Android app that mirrors your shared Shelf collections two ways over home Wi-Fi, shows **From your PC** arrivals with clean clip cards, adds a **Send** button to pick files straight to your PC (plus **+** inside any collection), includes a dedicated **Video** filter, and plugs directly into the Android **Share sheet** with **Quick Send to PC** and **Add to category**.
 
 <p>
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_home_dark.png" width="195" alt="Slipstream Android Home screen showing All Clips, Favorites, From your PC, shared Collections, and Types">
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_clips_grid_dark.png" width="195" alt="Slipstream Android All Clips 2-column grid with type filters and text, code, image, colour, link, and file cards">
+  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_home_dark.png" width="195" alt="Slipstream Android Home screen showing All Clips, Favorites, From your PC, shared Collections, Types including Video, and bottom-right Send button">
+  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_clips_grid_dark.png" width="195" alt="Slipstream Android All Clips 2-column grid with type filters and text, code, image, colour, link, video, and file cards">
   <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_clip_detail_dark.png" width="195" alt="Slipstream Android Clip Detail view with Copy to clipboard, Open, and Share actions">
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_settings_dark.png" width="195" alt="Slipstream Android Settings showing Device Name, PC Pairing, Sync Clips Now, Instant receive, and Dark OLED Theme">
+  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_settings_dark.png" width="195" alt="Slipstream Android Settings showing Device Name, PC Pairing, Sync Clips Now, Instant receive, and Theme">
 </p>
 
 ---
@@ -119,14 +138,14 @@ Grab the latest installers from **[GitHub Releases](https://github.com/Punit-Det
 ### Windows
 
 1. Download **`slipstream-0.1.1-windows-x64-setup.exe`** (recommended) and run it.
-   - Installs per-user into `%LOCALAPPDATA%\Programs\Slipstream` — **no administrator privileges required**.
+   - Installs per-user into `%LOCALAPPDATA%\Programs\Slipstream` — **no administrator privileges required** — and updates 0.1.0 in place while keeping your library and settings.
    - Prefer a portable folder? Download **`slipstream-0.1.1-windows-x64-portable.zip`**, extract it anywhere, and double-click `cloudwind-app.exe`.
 2. **Windows SmartScreen notice:** Slipstream is not yet code-signed, so Windows Defender SmartScreen may display *"Windows protected your PC"*. Click **More info** → **Run anyway** to run the installer. You can verify the download against `SHA256SUMS.txt` on the release page first.
 3. Launch Slipstream at the end of setup. If Windows Firewall asks for permission, allow it on **Private networks** so your phone can reach your PC over Wi-Fi.
 
 ### Android
 
-1. Download **`slipstream-0.1.1-android.apk`** on your phone from [GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest) and open it.
+1. Download **`slipstream-0.1.1-android.apk`** on your phone from [GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest) and open it. It updates 0.1.0 in place and keeps your pairing.
 2. When prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
 3. Make sure your phone and PC are on the **same Wi-Fi network**.
 4. On your PC, open the Slipstream tray icon → **Settings** to display the pairing QR code.
