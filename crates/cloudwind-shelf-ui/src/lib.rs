@@ -2184,12 +2184,18 @@ impl ShelfController {
             return None;
         }
         let (row, pills) = self.tab_row_geometry();
+        let favorites_row = self.favorites_row_geometry();
         let over_send_box = self.window.invoke_card_send_target_at(x, y);
         let state = self.state.borrow();
         let categories: Vec<CategoryId> = state.categories.iter().map(|c| c.id.clone()).collect();
         let item = state.drag_item.as_ref()?;
         if let Some(tab) = tab_drop::drop_target_at(&row, &pills, &categories, item, x, y) {
             return Some(tab.to_owned());
+        }
+        if let Some((row, pills)) = &favorites_row {
+            if let Some(tab) = tab_drop::drop_target_at(row, pills, &categories, item, x, y) {
+                return Some(tab.to_owned());
+            }
         }
         (over_send_box && self.window.get_has_sendable_device())
             .then(|| tab_drop::CARD_SEND_TARGET.to_owned())
@@ -2228,11 +2234,15 @@ impl ShelfController {
                 .max(w.get_tab_clip_x()),
         };
         let tabs = w.get_tabs();
-        let mut pills = vec![tab_drop::PillRect {
-            id: tab_drop::FAVORITES_TAB.to_owned(),
-            x: w.get_fav_pill_x(),
-            width: w.get_fav_pill_width(),
-        }];
+        // Left/right shelves keep Favorites on the fixed upper row (`favorites_row_geometry`).
+        let mut pills = Vec::with_capacity(tabs.row_count() + 1);
+        if !w.get_vertical() {
+            pills.push(tab_drop::PillRect {
+                id: tab_drop::FAVORITES_TAB.to_owned(),
+                x: w.get_fav_pill_x(),
+                width: w.get_fav_pill_width(),
+            });
+        }
         let geometry = self.pill_geometry.borrow().clone();
         pills.extend(
             tabs.iter()
@@ -2247,6 +2257,25 @@ impl ShelfController {
                 }),
         );
         (row, pills)
+    }
+
+    /// Left/right shelves: the upper pill row, which doesn't scroll, as a one-pill row holding
+    /// Favorites. `None` on top/bottom shelves, where Favorites is part of the scrolling row.
+    fn favorites_row_geometry(&self) -> Option<(tab_drop::RowGeometry, Vec<tab_drop::PillRect>)> {
+        let w = &self.window;
+        if !w.get_vertical() {
+            return None;
+        }
+        let (x, width) = (w.get_fav_pill_window_x(), w.get_fav_pill_width());
+        let row = tab_drop::RowGeometry {
+            origin_x: x,
+            origin_y: w.get_fav_pill_window_y(),
+            height: w.get_tab_row_height(),
+            clip_left: x,
+            clip_right: x + width,
+        };
+        let pill = tab_drop::PillRect { id: tab_drop::FAVORITES_TAB.to_owned(), x: 0.0, width };
+        Some((row, vec![pill]))
     }
 
     /// Track a card drag over the shelf window. Returns true when the highlighted pill changed

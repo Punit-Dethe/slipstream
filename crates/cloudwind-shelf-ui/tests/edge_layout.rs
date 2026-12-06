@@ -228,6 +228,26 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
             );
         }
         ctrl.set_mode(ShelfMode::Normal);
+
+        // Two pill rows: type filters, Quick Send and Favorites on top with "+" at the right
+        // end; All and the collections (the scrolling row) below.
+        surface.present(w.window()).expect("present normal mode");
+        let row_h = w.get_tab_row_height();
+        let fav_y = w.get_fav_pill_window_y();
+        assert!(fav_y + row_h <= w.get_tab_row_y(), "{edge:?}: Favorites above the collections row");
+        assert!(w.get_add_input_pinned(), "{edge:?}: + pinned");
+        let plus_right = w.get_add_pill_x() + w.get_add_pill_width();
+        let clip_right = w.get_tab_clip_x() + w.get_tab_clip_width();
+        assert!((plus_right - clip_right).abs() < 0.5, "{edge:?}: + at the right end ({plus_right} vs {clip_right})");
+        assert_eq!(w.get_tab_pinned_cover(), 0.0, "{edge:?}: nothing covers the collections row");
+        // A card dragged onto Favorites (upper row) stars it; the row below is not Favorites.
+        let card = w.get_visible_cards().iter().find(|c| !c.favorite).expect("an unstarred card");
+        let id = cloudwind_shelf_core::ItemId(card.id.to_string());
+        ctrl.set_dragged_card_for_test(Some(&id));
+        let fav_x = w.get_fav_pill_window_x() + w.get_fav_pill_width() / 2.0;
+        assert_eq!(ctrl.card_drop_tab_at(fav_x, fav_y + row_h / 2.0).as_deref(), Some("favorites"), "{edge:?}");
+        assert_ne!(ctrl.card_drop_tab_at(fav_x, w.get_tab_row_y() + 4.0).as_deref(), Some("favorites"), "{edge:?}");
+        ctrl.set_dragged_card_for_test(None);
     }
 
     // 4. Card sizes (Small / Medium / Default / Large) visibly scale column width, card width,

@@ -604,33 +604,43 @@ export component ShelfWindow inherits Window {
     // from the geometry below) and `pulse-tab` briefly marks the pill that just took a card.
     in-out property <string> card-drop-tab: "";
     in-out property <string> pulse-tab: "";
+    // Left/right shelves split the pills over two rows: Favorites, the type-filter toggle and
+    // Quick Send with "+" at the far end on top, and All plus the collections (the only part
+    // that scrolls) below. Top/bottom shelves keep one row. `tab-row-*` is the scrolling row.
+    private property <length> tab-row-gap: 6px;
+    private property <length> tab-row-b-y: root.vertical ? Theme.tab-height + root.tab-row-gap : 0px;
     // Tab row geometry in window coordinates; pill x/width relative to the row.
     out property <length> tab-row-x: tab-viewport.absolute-position.x - root.tab-scroll-x;
-    out property <length> tab-row-y: tab-viewport.absolute-position.y;
+    out property <length> tab-row-y: tab-viewport.absolute-position.y + root.tab-row-b-y;
     out property <length> tab-clip-x: tab-viewport.absolute-position.x;
     out property <length> tab-clip-width: tab-viewport.width;
-    out property <length> tab-row-height: tab-viewport.height;
+    out property <length> tab-row-height: Theme.tab-height;
+    // Favorites: x relative to the scrolling row (top/bottom shelves), and its window position
+    // (left/right shelves, where it sits on the fixed upper row).
     out property <length> fav-pill-x: fav-chip.x;
     out property <length> fav-pill-width: fav-chip.width;
+    out property <length> fav-pill-window-x: fav-chip.absolute-position.x;
+    out property <length> fav-pill-window-y: fav-chip.absolute-position.y;
     // Reported by each History/category pill (index into `tabs`) whenever it moves or resizes.
     callback tab-pill-geometry(index: int, x: length, width: length);
 
     // Inline / pinned "+" add-category flow (S6)
     in-out property <bool> adding-category: false;
     in-out property <string> new-category-name: "";
-    private property <length> tab-pills-end:
-        (root.favorites-count > 0 ? fav-chip.preferred-width : Theme.tab-height)
-        + Theme.tab-gap + Theme.tab-height + Theme.tab-gap + tab-group.preferred-width;
+    private property <length> tab-pills-end: lead.preferred-width + Theme.tab-gap + tab-group.preferred-width;
     private property <length> add-input-width: min(168px, max(120px, tab-viewport.width - 28px));
     out property <bool> tab-plus-overflows: !root.show-filter-row
+        && !root.vertical
         && tab-viewport.width > 0px
         && (root.tab-pills-end + Theme.tab-gap + Theme.tab-height > tab-viewport.width);
+    // Left/right shelves: "+" always sits at the right end of the upper row.
     out property <bool> add-input-pinned: !root.show-filter-row
         && tab-viewport.width > 0px
-        && (root.tab-plus-overflows
+        && (root.vertical || root.tab-plus-overflows
             || (root.adding-category && (root.tab-pills-end + Theme.tab-gap + root.add-input-width > tab-viewport.width)));
-    // Width of the right-edge opaque black cover when "+" (or its input) is pinned.
-    out property <length> tab-pinned-cover: root.add-input-pinned
+    // Width of the right-edge opaque black cover over the scrolling row when "+" (or its
+    // input) is pinned there.
+    out property <length> tab-pinned-cover: root.add-input-pinned && !root.vertical
         ? (root.adding-category ? root.add-input-width + 6px : Theme.tab-height + 6px)
         : 0px;
     // Geometry of the "+" button / add-category input in window coordinates (for layout tests).
@@ -946,7 +956,8 @@ export component ShelfWindow inherits Window {
     }
 
     function scroll-tabs(dx: length, dy: length) -> bool {
-        let d = abs(dx) > abs(dy) ? dx : dy;
+        // The collections row of a left/right shelf is narrow: a gentler wheel there.
+        let d = (abs(dx) > abs(dy) ? dx : dy) * (root.vertical ? 0.45 : 1);
         if d == 0px || root.tab-max-scroll <= 0px {
             return false;
         }
@@ -1432,13 +1443,16 @@ export component ShelfWindow inherits Window {
                 Rectangle { height: 8px; }
 
                 // ROW 2: Tab pills. Wheel scrolls them horizontally; press-drag never pans.
+                // Left/right shelves: two rows (see `tab-row-b-y`); the lead pills sit on the
+                // upper row and only the lower one scrolls.
                 tab-viewport := Rectangle {
-                    height: Theme.tab-height;
+                    height: root.tab-row-b-y + Theme.tab-height;
                     clip: true;
 
                     TouchArea {
+                        y: root.tab-row-b-y;
                         width: 100%;
-                        height: 100%;
+                        height: Theme.tab-height;
                         scroll-event(ev) => {
                             root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
@@ -1451,64 +1465,26 @@ export component ShelfWindow inherits Window {
                             spacing: Theme.tab-gap;
                             alignment: start;
 
-                            // Star (Favorites) icon chip
-                            fav-chip := IconChip {
-                                active: root.active-tab-id == "favorites";
-                                icon-only: true;
-                                count: root.favorites-count > 0 ? root.favorites-count : -1;
-                                accessible-name: "Favorites";
-                                drop-hover: root.card-drop-tab == "favorites";
-                                pulse: root.pulse-tab == "favorites";
-                                clicked => {
-                                    root.cancel-add-category();
-                                    root.tab-selected("favorites");
-                                }
-
-                                StarIcon {
-                                    y: (Theme.tab-height - 13px) / 2;
-                                    width: 13px;
-                                    height: 13px;
-                                    filled: root.active-tab-id == "favorites";
-                                    icon-color: root.active-tab-id == "favorites"
-                                        ? Theme.tab-active-fg
-                                        : Theme.tab-ink;
-                                }
+                            // Room for the lead pills, which scroll with this row on top/bottom
+                            // shelves (drawn by `lead-layer` below).
+                            if !root.vertical : Rectangle {
+                                width: lead.preferred-width;
+                                height: Theme.tab-height;
                             }
 
-                            // Grid (Type-Filter toggle) icon chip
-                            filter-toggle-chip := IconChip {
-                                active: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging;
-                                icon-only: true;
-                                enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
-                                accessible-name: root.filter-mode ? "Close type filters" : "Filter by type";
-                                clicked => {
-                                    root.cancel-add-category();
-                                    root.close-pill-menu();
-                                    root.filter-toggle-clicked();
-                                }
-
-                                GridIcon {
-                                    y: (Theme.tab-height - 13px) / 2;
-                                    width: 13px;
-                                    height: 13px;
-                                    icon-color: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging
-                                        ? Theme.tab-active-fg
-                                        : Theme.tab-ink;
-                                }
-                            }
-
-                            // Swappable slot: either the tab pills (Quick Send, All, user categories)
+                            // Swappable slot: either the tab pills (All, user categories)
                             // or the present type filters. Keeping both mounted inside one slot avoids
                             // conditional scoping so the pinned "+" overlay can read `tab-group`'s
                             // exact width reactively without any layout lag.
                             swappable-group := Rectangle {
                                 private property <length> end-reserve:
-                                    root.adding-category && !root.add-input-pinned ? root.add-input-width :
-                                    root.tab-plus-overflows ? Theme.tab-height + 4px :
-                                    Theme.tab-height;
+                                    root.vertical ? 0px :
+                                    root.adding-category && !root.add-input-pinned ? root.add-input-width + Theme.tab-gap :
+                                    root.tab-plus-overflows ? Theme.tab-height + 4px + Theme.tab-gap :
+                                    Theme.tab-height + Theme.tab-gap;
                                 width: root.show-filter-row
                                     ? filter-group.preferred-width
-                                    : tab-group.preferred-width + Theme.tab-gap + self.end-reserve;
+                                    : tab-group.preferred-width + self.end-reserve;
                                 height: Theme.tab-height;
 
                                 tab-group := HorizontalLayout {
@@ -1519,41 +1495,6 @@ export component ShelfWindow inherits Window {
                                     height: Theme.tab-height;
                                     spacing: Theme.tab-gap;
                                     alignment: start;
-
-                                    // Quick Send lane chip: icon-only circle in left/right side layouts.
-                                    IconChip {
-                                        active: root.active-tab-id == "quick-send";
-                                        icon-only: root.vertical;
-                                        count: root.vertical ? -1 : root.quick-send-count;
-                                        enabled: !root.show-filter-row
-                                            && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
-                                        opacity: root.pill-stagger-opacity(0);
-                                        accessible-name: "Quick Send";
-                                        clicked => {
-                                            root.cancel-add-category();
-                                            root.tab-selected("quick-send");
-                                        }
-
-                                        SendIcon {
-                                            y: (Theme.tab-height - (root.vertical ? 13px : 12px)) / 2;
-                                            width: root.vertical ? 13px : 12px;
-                                            height: root.vertical ? 13px : 12px;
-                                            icon-color: root.active-tab-id == "quick-send"
-                                                ? Theme.tab-active-fg
-                                                : Theme.tab-ink;
-                                        }
-
-                                        if !root.vertical : Text {
-                                            text: "Quick Send";
-                                            color: root.active-tab-id == "quick-send"
-                                                ? Theme.tab-active-fg
-                                                : Theme.tab-ink;
-                                            font-family: Theme.font-sans;
-                                            font-size: Theme.tab-font-size;
-                                            font-weight: Theme.tab-font-weight;
-                                            vertical-alignment: center;
-                                        }
-                                    }
 
                                     // All (History lane) + user collection chips
                                     for tab[i] in root.tabs : Rectangle {
@@ -1636,15 +1577,127 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
+                    // Lead pills: Favorites, the type-filter toggle and Quick Send. On top/bottom
+                    // shelves they start the scrolling row; on left/right ones they stay put on
+                    // the upper row. Wheel over them scrolls the row like the rest of it.
+                    lead-layer := TouchArea {
+                        x: root.vertical ? 0px : -root.tab-scroll-x;
+                        y: 0px;
+                        width: lead.preferred-width;
+                        height: Theme.tab-height;
+                        scroll-event(ev) => {
+                            !root.vertical && root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
+                        }
+
+                        lead := HorizontalLayout {
+                            x: 0px;
+                            y: 0px;
+                            width: self.preferred-width;
+                            height: Theme.tab-height;
+                            spacing: Theme.tab-gap;
+
+                            // Favorites' slot (the chip itself is drawn below, outside the layout).
+                            if !root.vertical : Rectangle { width: fav-chip.width; height: Theme.tab-height; }
+
+                            // Grid (Type-Filter toggle) icon chip
+                            filter-toggle-chip := IconChip {
+                                active: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging;
+                                icon-only: true;
+                                enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
+                                accessible-name: root.filter-mode ? "Close type filters" : "Filter by type";
+                                clicked => {
+                                    root.cancel-add-category();
+                                    root.close-pill-menu();
+                                    root.filter-toggle-clicked();
+                                }
+
+                                GridIcon {
+                                    y: (Theme.tab-height - 13px) / 2;
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-color: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging
+                                        ? Theme.tab-active-fg
+                                        : Theme.tab-ink;
+                                }
+                            }
+
+                            // Quick Send lane chip: icon-only circle in left/right side layouts. Hidden with the type filters.
+                            if !root.show-filter-row : IconChip {
+                                active: root.active-tab-id == "quick-send";
+                                icon-only: root.vertical;
+                                count: root.vertical ? -1 : root.quick-send-count;
+                                enabled: !root.show-filter-row
+                                    && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
+                                opacity: root.pill-stagger-opacity(0);
+                                accessible-name: "Quick Send";
+                                clicked => {
+                                    root.cancel-add-category();
+                                    root.tab-selected("quick-send");
+                                }
+
+                                SendIcon {
+                                    y: (Theme.tab-height - (root.vertical ? 13px : 12px)) / 2;
+                                    width: root.vertical ? 13px : 12px;
+                                    height: root.vertical ? 13px : 12px;
+                                    icon-color: root.active-tab-id == "quick-send"
+                                        ? Theme.tab-active-fg
+                                        : Theme.tab-ink;
+                                }
+
+                                if !root.vertical : Text {
+                                    text: "Quick Send";
+                                    color: root.active-tab-id == "quick-send"
+                                        ? Theme.tab-active-fg
+                                        : Theme.tab-ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.tab-font-size;
+                                    font-weight: Theme.tab-font-weight;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.vertical : Rectangle { width: fav-chip.width; height: Theme.tab-height; }
+                        }
+
+                        // Star (Favorites) icon chip, outside the layout so it can sit first on top/bottom
+                        // shelves and third (after the type filters and Quick Send) on left/right ones.
+                        fav-chip := IconChip {
+                            x: root.vertical ? lead.preferred-width - self.width : 0px;
+                            y: 0px;
+                            active: root.active-tab-id == "favorites";
+                            icon-only: true;
+                            count: root.favorites-count > 0 ? root.favorites-count : -1;
+                            accessible-name: "Favorites";
+                            drop-hover: root.card-drop-tab == "favorites";
+                            pulse: root.pulse-tab == "favorites";
+                            clicked => {
+                                root.cancel-add-category();
+                                root.tab-selected("favorites");
+                            }
+
+                            StarIcon {
+                                y: (Theme.tab-height - 13px) / 2;
+                                width: 13px;
+                                height: 13px;
+                                filled: root.active-tab-id == "favorites";
+                                icon-color: root.active-tab-id == "favorites"
+                                    ? Theme.tab-active-fg
+                                    : Theme.tab-ink;
+                            }
+                        }
+                    }
+
                     // S6: "+" button and in-place new-category input.
                     // When the row doesn't overflow, this sits inline right after the last pill.
                     // Once pills reach the right edge, it stays pinned at the right edge over a
                     // black backing with a smooth left-side fade gradient; pressing "+" expands
                     // that same black area leftward into the text input in place (no scrolling).
+                    // Left/right shelves: always pinned at the right end of the upper row.
                     add-cat-overlay := Rectangle {
                         visible: !root.show-filter-row;
+                        y: 0px;
                         width: 100%;
-                        height: 100%;
+                        height: Theme.tab-height;
 
                         out property <length> pill-w: root.adding-category ? root.add-input-width : Theme.tab-height;
                         animate pill-w { duration: Theme.anim-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
@@ -1654,7 +1707,7 @@ export component ShelfWindow inherits Window {
                             : root.tab-pills-end + Theme.tab-gap - root.tab-scroll-x;
 
                         // Smooth left-side fade gradient when pinned and covering pills underneath.
-                        if root.add-input-pinned && (root.adding-category || root.tab-scroll-x < root.tab-max-scroll - 2px) : Rectangle {
+                        if root.add-input-pinned && (root.adding-category || (!root.vertical && root.tab-scroll-x < root.tab-max-scroll - 2px)) : Rectangle {
                             x: parent.pill-x - 6px - self.width;
                             y: 0px;
                             width: 28px;
@@ -1679,7 +1732,7 @@ export component ShelfWindow inherits Window {
                             // Shield hidden pills underneath from clicks while still forwarding wheel scroll.
                             TouchArea {
                                 scroll-event(ev) => {
-                                    root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
+                                    !root.vertical && root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                                 }
                             }
                         }
@@ -1820,9 +1873,9 @@ export component ShelfWindow inherits Window {
 
                     if root.tab-scroll-x > 2px : Rectangle {
                         x: 0px;
-                        y: 0px;
+                        y: root.tab-row-b-y;
                         width: 24px;
-                        height: 100%;
+                        height: Theme.tab-height;
                         background: @linear-gradient(
                             90deg,
                             Theme.fade-solid 0%,
@@ -1831,12 +1884,13 @@ export component ShelfWindow inherits Window {
                         );
                     }
 
-                    // Right-edge fade for overflowing filter pills (the tab row uses the pinned "+" fade).
-                    if root.show-filter-row && root.tab-scroll-x < root.tab-max-scroll - 2px : Rectangle {
+                    // Right-edge fade for overflowing filter pills, and for the collections row of a left/right
+                    // shelf (a top/bottom tab row uses the pinned "+" fade).
+                    if (root.show-filter-row || root.vertical) && root.tab-scroll-x < root.tab-max-scroll - 2px : Rectangle {
                         x: parent.width - self.width;
-                        y: 0px;
+                        y: root.tab-row-b-y;
                         width: 26px;
-                        height: 100%;
+                        height: Theme.tab-height;
                         background: @linear-gradient(
                             90deg,
                             Theme.fade-clear 0%,
