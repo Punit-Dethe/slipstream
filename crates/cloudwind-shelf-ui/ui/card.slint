@@ -185,7 +185,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Link with a preview: title (up to two lines) above the footer.
+    // Link with a preview: the title on one line above the footer.
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -200,9 +200,8 @@ export component ShelfCard inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.weight(600);
-            wrap: word-wrap;
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.content-h, 2));
             vertical-alignment: top;
         }
 
@@ -250,17 +249,15 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // The path as breadcrumbs (capped at 2 lines so host + path stays within 3 lines);
-        // a bare host reads "Home page".
+        // The path as breadcrumbs on one line; a bare host reads "Home page".
         Text {
             text: data.subtitle != "" ? data.subtitle : "Home page";
             color: data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.weight(400);
-            wrap: word-wrap;
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.content-h - root.link-logo - parent.spacing, 2));
             vertical-alignment: top;
         }
     }
