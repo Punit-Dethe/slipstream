@@ -51,6 +51,9 @@ const SCRUB_INTERVAL: Duration = Duration::from_millis(40);
 
 #[derive(Default)]
 struct Inner {
+    /// Monotonic token bumped on every `prepare` and `stop` so a cancelled debounce timer can
+    /// never open a player for a later or already-dismissed target.
+    generation: u64,
     /// What should play: the previewed item, its file and the frame box (physical px).
     target: Option<(ItemId, PathBuf, (u32, u32))>,
     player: Option<Box<dyn VideoPlayer>>,
@@ -105,17 +108,33 @@ impl VideoView {
     /// The preview now shows the video `id` at `path`: start its player now, or after `delay`.
     pub(crate) fn prepare(&self, id: &ItemId, path: PathBuf, frame_box: (u32, u32), delay: Option<Duration>) {
         if self.inner.borrow().target.as_ref().is_some_and(|(t, p, _)| t == id && *p == path) {
+            if delay.is_none() {
+                let needs_start = {
+                    let inner = self.inner.borrow();
+                    inner.player.is_none() && !inner.failed
+                };
+                if needs_start {
+                    self.start(false);
+                }
+            }
             return;
         }
         self.stop();
-        self.inner.borrow_mut().target = Some((id.clone(), path, frame_box));
+        let generation = {
+            let mut inner = self.inner.borrow_mut();
+            inner.generation = inner.generation.wrapping_add(1);
+            inner.target = Some((id.clone(), path, frame_box));
+            inner.generation
+        };
         self.publish();
         match delay {
             Some(delay) => {
                 let this = self.this.clone();
                 self.start_timer.start(TimerMode::SingleShot, delay, move || {
                     if let Some(view) = this.upgrade() {
-                        view.start(false);
+                        if view.inner.borrow().generation == generation {
+                            view.start(false);
+                        }
                     }
                 });
             }
@@ -134,8 +153,12 @@ impl VideoView {
         self.fallback_timer.stop();
         let player = {
             let mut inner = self.inner.borrow_mut();
+            let generation = inner.generation.wrapping_add(1);
             let player = inner.player.take();
-            *inner = Inner::default();
+            *inner = Inner {
+                generation,
+                ..Inner::default()
+            };
             player
         };
         // Dropping the player ends the helper process (never waits on it).

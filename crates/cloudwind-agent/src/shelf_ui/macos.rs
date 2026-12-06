@@ -9,8 +9,9 @@ use anyhow::{Context, Result};
 use cloudwind_platform::{
     apply_shelf_window_style, edge_rect,
     hover::{
-        hover_deadline, AutoCloseAction, AutoCloseSample, AutoCloseState, HoverAction,
-        HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine,
+        hover_activation_band_on, hover_deadline, top_overlay_hover_config, AutoCloseAction,
+        AutoCloseSample, AutoCloseState, HoverAction, HoverAutoCloseMachine, HoverBandConfig,
+        HoverSample, HoverState, HoverTriggerMachine,
     },
     macos, register_drop_target, register_global_hotkey, DropGuard, DropSink, Edge, HotkeyGuard,
     HoverWindowState, IncomingDrag, Point, Rect, ShelfWindowHandle, Size, StyleOpts,
@@ -262,19 +263,31 @@ impl Host {
         let Some(edge) = screen.edges.resolve(edge) else {
             return;
         };
-        let work = screen.layout(edge).0;
+        let (work, _) = screen.layout(edge);
+        let band_cfg = if edge == Edge::Top {
+            top_overlay_hover_config(HoverBandConfig::default(), screen.frame, screen.cutout)
+        } else {
+            HoverBandConfig::default()
+        };
         let mut hover = self.hover.borrow_mut();
+        hover.set_config(band_cfg);
+        let suppressed = edge == Edge::Top
+            && (hover.is_dwelling()
+                || hover_activation_band_on(screen.frame, work, edge, 1.0, band_cfg)
+                    .contains(point))
+            && macos::menu_open();
         let now = self.started.elapsed();
         let action = hover.step(
             HoverSample {
                 cursor: point,
-                // Mount below the top system strip. Apply the same band to that safe boundary.
-                monitor: work,
+                // Top overlays the menu bar from the physical screen top (narrow top-center /
+                // notch activation band); other edges anchor inside the visible work area.
+                monitor: screen.frame,
                 work,
                 edge,
                 scale: 1.0,
                 button_active: macos::mouse_button_down(),
-                suppressed: false,
+                suppressed,
                 shelf_visible: false,
             },
             now,
@@ -410,7 +423,7 @@ impl Host {
             .edges
             .resolve(platform_edge(settings.position))
             .context("no shelf edge")?;
-        let (work, search_width) = screen.layout(edge);
+        let (work, top_inset) = screen.layout(edge);
         let controller = self.controller()?;
         let ui = controller.window();
         let (along, depth) = if edge.is_vertical() {
@@ -425,7 +438,8 @@ impl Host {
             Edge::Right => ShelfEdge::Right,
         };
         controller.set_position(shelf_edge, along as f32, depth as f32);
-        ui.set_safe_search_width(search_width.map_or(16_777_216.0, |width| width as f32));
+        ui.set_top_inset(top_inset as f32);
+        ui.set_safe_search_width(16_777_216.0);
         controller.set_card_size(settings.card_size);
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
@@ -444,8 +458,23 @@ impl Host {
         self.visibility.open();
         self.runtime.set_shelf_open(true);
         let result = (|| {
-            let size = LogicalSize::new(ui.get_shelf_canvas_width(), ui.get_shelf_canvas_height());
+            let canvas_w = ui.get_shelf_canvas_width();
+            let canvas_h = ui.get_shelf_canvas_height();
+            let size = LogicalSize::new(canvas_w, canvas_h);
             ui.window().set_size(size);
+            let initial_bounds = edge_rect(
+                work,
+                Size {
+                    width: canvas_w.ceil() as u32,
+                    height: canvas_h.ceil() as u32,
+                },
+                1.0,
+                edge,
+            );
+            ui.window().set_position(slint::LogicalPosition::new(
+                initial_bounds.x as f32,
+                (initial_bounds.y - macos::primary_top(mtm)) as f32,
+            ));
             if native_handle(ui).is_ok() {
                 self.style_and_place(ui)?;
             }
@@ -469,6 +498,7 @@ impl Host {
                 })
                 .context("schedule AppKit shelf setup")?;
                 *self.pending_window.borrow_mut() = Some(task);
+                let _ = slint::invoke_from_event_loop(|| {});
             }
             Ok(())
         })();
@@ -504,8 +534,11 @@ impl Host {
     }
 
     fn style_and_place(&self, ui: &ShelfWindow) -> Result<()> {
-        apply_shelf_window_style(&native_handle(ui)?, StyleOpts::default())?;
-        self.fit_canvas()
+        let handle = native_handle(ui)?;
+        apply_shelf_window_style(&handle, StyleOpts::default())?;
+        self.fit_canvas()?;
+        macos::order_front(&handle)?;
+        Ok(())
     }
 
     fn fit_canvas(&self) -> Result<()> {

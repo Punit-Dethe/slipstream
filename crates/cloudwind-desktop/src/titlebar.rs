@@ -93,10 +93,49 @@ pub fn adjust_nccalcsize_top(original_top: i32, frame_y: i32, maximized: bool) -
     }
 }
 
-/// Attach non-Windows fallback callbacks (or initial callbacks before the Win32 HWND attaches).
+/// Map Slint resize-border handle tags (`"n"`, `"ne"`, …) to winit's `ResizeDirection`.
+pub fn parse_resize_direction(dir: &str) -> Option<slint::winit_030::winit::window::ResizeDirection> {
+    use slint::winit_030::winit::window::ResizeDirection;
+    match dir {
+        "n" => Some(ResizeDirection::North),
+        "s" => Some(ResizeDirection::South),
+        "e" => Some(ResizeDirection::East),
+        "w" => Some(ResizeDirection::West),
+        "nw" => Some(ResizeDirection::NorthWest),
+        "ne" => Some(ResizeDirection::NorthEast),
+        "sw" => Some(ResizeDirection::SouthWest),
+        "se" => Some(ResizeDirection::SouthEast),
+        _ => None,
+    }
+}
+
+/// Attach platform-appropriate titlebar state and callbacks.
+///
+/// - Windows: custom 36px frameless chrome with right-aligned caption buttons (driven by Win32
+///   HWND subclassing once installed).
+/// - macOS: native traffic lights over a transparent, full-size-content dark titlebar; custom
+///   caption buttons are hidden and the 36px strip reserves space for traffic lights and dragging.
+/// - Linux: frameless dark window matching Windows (custom 36px dark titlebar with min/max/close,
+///   winit `drag_window`, double-click maximize/restore, and invisible 8-direction resize handles
+///   using winit `drag_resize_window`).
 pub fn attach(window: &MainWindow) {
     let weak = window.as_weak();
     let state = window.global::<TitleBarState>();
+
+    #[cfg(target_os = "macos")]
+    {
+        state.set_show_caption_buttons(false);
+        state.set_bar_height(TITLEBAR_HEIGHT_LOGICAL);
+        state.set_show_resize_handles(false);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        state.set_no_frame(true);
+        state.set_show_caption_buttons(true);
+        state.set_bar_height(TITLEBAR_HEIGHT_LOGICAL);
+        state.set_show_resize_handles(true);
+    }
 
     {
         let weak = weak.clone();
@@ -140,9 +179,76 @@ pub fn attach(window: &MainWindow) {
     }
 
     {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let weak = weak.clone();
         state.on_start_drag(move || {
             // On Windows, WM_NCHITTEST returns HTCAPTION so native dragging works without this.
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            if let Some(w) = weak.upgrade() {
+                use slint::winit_030::WinitWindowAccessor;
+                w.window().with_winit_window(|ww| {
+                    let _ = ww.drag_window();
+                });
+            }
         });
+    }
+
+    {
+        #[cfg(target_os = "linux")]
+        let weak = weak.clone();
+        state.on_start_resize(move |dir| {
+            #[cfg(not(target_os = "linux"))]
+            let _ = dir;
+            #[cfg(target_os = "linux")]
+            if let Some(direction) = parse_resize_direction(dir.as_str()) {
+                if let Some(w) = weak.upgrade() {
+                    use slint::winit_030::WinitWindowAccessor;
+                    w.window().with_winit_window(|ww| {
+                        let _ = ww.drag_resize_window(direction);
+                    });
+                }
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn install_macos_chrome(window: &slint::winit_030::winit::window::Window) {
+    macos::install(window);
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor,
+        NSView, NSWindowStyleMask, NSWindowTitleVisibility,
+    };
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    pub fn install(winit_window: &slint::winit_030::winit::window::Window) {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        let Ok(handle) = winit_window.window_handle() else {
+            return;
+        };
+        let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+            return;
+        };
+        // Safety: winit owns the live NSView on the main AppKit thread.
+        let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
+        let Some(ns_window) = view.window() else {
+            return;
+        };
+        if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
+            NSApplication::sharedApplication(mtm).setAppearance(Some(&dark));
+            ns_window.setAppearance(Some(&dark));
+        }
+        ns_window.setTitlebarAppearsTransparent(true);
+        ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        ns_window.setStyleMask(ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView);
+        ns_window.setBackgroundColor(Some(&NSColor::blackColor()));
     }
 }
 
@@ -582,5 +688,20 @@ mod tests {
         assert_eq!(adjust_nccalcsize_top(100, 8, false), 100);
         assert_eq!(adjust_nccalcsize_top(-8, 8, true), 0);
         assert_eq!(adjust_nccalcsize_top(-12, 12, true), 0);
+    }
+
+    #[test]
+    fn resize_direction_parser_maps_all_eight_edges_and_corners() {
+        use slint::winit_030::winit::window::ResizeDirection;
+        assert_eq!(parse_resize_direction("n"), Some(ResizeDirection::North));
+        assert_eq!(parse_resize_direction("s"), Some(ResizeDirection::South));
+        assert_eq!(parse_resize_direction("e"), Some(ResizeDirection::East));
+        assert_eq!(parse_resize_direction("w"), Some(ResizeDirection::West));
+        assert_eq!(parse_resize_direction("nw"), Some(ResizeDirection::NorthWest));
+        assert_eq!(parse_resize_direction("ne"), Some(ResizeDirection::NorthEast));
+        assert_eq!(parse_resize_direction("sw"), Some(ResizeDirection::SouthWest));
+        assert_eq!(parse_resize_direction("se"), Some(ResizeDirection::SouthEast));
+        assert_eq!(parse_resize_direction(""), None);
+        assert_eq!(parse_resize_direction("center"), None);
     }
 }

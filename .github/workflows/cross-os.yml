@@ -52,21 +52,131 @@ jobs:
         run: |
           set -x
           scratch="$RUNNER_TEMP/slipstream-smoke"
-          mkdir -p "$scratch" shots
+          rm -rf "$scratch" shots
+          mkdir -p "$scratch/receive" shots
           cfg="$scratch/config.json"
           cargo build --release -p cloudwind-agent --features shelf --bin cloudwind
           target/release/cloudwind --config "$cfg" init
+          # Enable clipboard capture and isolate receive_dir inside scratch.
+          python3 - "$cfg" "$scratch/receive" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          d = json.loads(p.read_text())
+          d["receive_dir"] = sys.argv[2]
+          d.setdefault("shelf", {})
+          d["shelf"]["enabled"] = True
+          d["shelf"]["clipboard_capture"] = True
+          p.write_text(json.dumps(d, indent=2))
+          PY
+          # Create a synthetic 320x200 PNG fixture (color gradient + geometric shapes) in scratch.
+          python3 - "$scratch/sample.png" <<'PY'
+          import struct, sys, zlib
+          w, h = 320, 200
+          rows = []
+          for y in range(h):
+              row = bytearray([0])
+              for x in range(w):
+                  r = int(28 + (x / w) * 180)
+                  g = int(42 + (y / h) * 160)
+                  b = int(190 - (x / w) * 120)
+                  if 90 <= x <= 230 and 50 <= y <= 150:
+                      r, g, b = 240, 195, 75
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+          png = (
+              b"\x89PNG\r\n\x1a\n"
+              + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+              + chunk(b"IDAT", zlib.compress(raw, 6))
+              + chunk(b"IEND", b"")
+          )
+          open(sys.argv[1], "wb").write(png)
+          PY
+
+          sample_rss() {
+            label="$1"
+            {
+              echo "=== $label ==="
+              ps -o pid,rss,vsz,comm -p "$pid" || true
+            } | tee -a shots/memory.txt
+          }
+
           app=target/Slipstream.app/Contents/MacOS/cloudwind-app
-          SLINT_DESTROY_WINDOW_ON_HIDE=1 "$app" --config "$cfg" --open > "$scratch/agent.log" 2>&1 &
+          desktop=target/Slipstream.app/Contents/MacOS/cloudwind-desktop
+          SLINT_DESTROY_WINDOW_ON_HIDE=1 "$app" --config "$cfg" > "$scratch/agent.log" 2>&1 &
           pid=$!
-          sleep 12
-          screencapture -x shots/01-started-desktop-open.png || true
-          # Default shelf hotkey (Ctrl+Shift+V). Needs Accessibility for System Events; the
-          # runner may or may not grant it, so a missing shelf here is not a failure.
+          sleep 6
+          sample_rss "started (desktop closed)"
+
+          # Seed clipboard items through the real macOS pasteboard (poll interval is 500ms).
+          printf '%s' 'Slipstream smoke note: multi-line clipboard capture test.' | pbcopy
+          sleep 1.5
+          printf '%s' 'https://example.com/slipstream-macos-smoke' | pbcopy
+          sleep 1.5
+          osascript -e "set the clipboard to (read (POSIX file \"$scratch/sample.png\") as «class PNGf»)" || true
+          sleep 1.5
+          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json || true
+          echo "" >> shots/overview.json
+
+          # Open top shelf via default hotkey (Ctrl+Shift+V) — should overlay the menu bar.
           osascript -e 'tell application "System Events" to keystroke "v" using {control down, shift down}' || true
           sleep 3
-          screencapture -x shots/02-after-hotkey.png || true
-          ps -o pid,rss,vsz,command -p "$pid" | tee shots/process.txt || true
+          screencapture -x shots/01-macos-shelf-over-menubar.png || true
+          sample_rss "shelf open"
+
+          # Click card 0 (the newest item = PNG image) via Quartz CGEvent to verify image preview.
+          python3 - <<'PY' || true
+          import ctypes, time
+          try:
+              cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+              class CGPoint(ctypes.Structure):
+                  _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+              cg.CGMainDisplayID.restype = ctypes.c_uint32
+              cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+              cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+              cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+              cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+              did = cg.CGMainDisplayID()
+              w = cg.CGDisplayPixelsWide(did)
+              h = cg.CGDisplayPixelsHigh(did)
+              print(f"main display: {w}x{h}")
+              # Card 0 center inside the 812px centered top shelf (below search + tab rows).
+              pt = CGPoint(max(120.0, w / 2.0 - 300.0), 152.0)
+              cg.CGEventCreateMouseEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint32, CGPoint, ctypes.c_uint32]
+              cg.CGEventCreateMouseEvent.restype = ctypes.c_void_p
+              cg.CGEventPost.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+              for ev_type in (1, 2): # LeftMouseDown, LeftMouseUp
+                  ev = cg.CGEventCreateMouseEvent(None, ev_type, pt, 0)
+                  cg.CGEventPost(0, ev)
+                  time.sleep(0.05)
+          except Exception as e:
+              print("click skipped:", e)
+          PY
+          sleep 1.5
+          screencapture -x shots/02-macos-shelf-preview.png || true
+
+          # Hide shelf (focus via hotkey then Escape twice to close preview + shelf).
+          osascript -e 'tell application "System Events" to keystroke "v" using {control down, shift down}' || true
+          sleep 0.4
+          osascript -e 'tell application "System Events" to key code 53' || true
+          sleep 0.4
+          osascript -e 'tell application "System Events" to key code 53' || true
+          sleep 10
+          sample_rss "10s after shelf hide"
+          screencapture -x shots/03-macos-after-hide.png || true
+
+          # Launch desktop app pages to verify native dark macOS chrome (transparent titlebar, traffic lights, no Windows buttons).
+          for page in library settings send; do
+            "$desktop" --api http://127.0.0.1:47616 --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
+            dpid=$!
+            sleep 4
+            screencapture -x "shots/04-macos-desktop-${page}.png" || true
+            kill "$dpid" || true
+            wait "$dpid" 2>/dev/null || true
+          done
+
           kill -0 "$pid" && echo "agent alive"
           kill "$pid" || true
           sleep 2
@@ -94,7 +204,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev \
             libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libxcursor-dev libxrandr-dev libxi-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            libgl1-mesa-dev libegl1-mesa-dev libudev-dev
+            libgl1-mesa-dev libegl1-mesa-dev libudev-dev \
+            xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston x11-xserver-utils
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -102,4 +213,155 @@ jobs:
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
       - name: Release build
-        run: cargo build --release -p cloudwind-agent --features shelf
+        run: |
+          cargo build --release -p cloudwind-agent --features shelf --bins
+          cargo build --release -p cloudwind-desktop
+      - name: Smoke run (X11 + headless Wayland)
+        continue-on-error: true
+        run: |
+          set -x
+          scratch="$RUNNER_TEMP/slipstream-linux-smoke"
+          rm -rf "$scratch" shots
+          mkdir -p "$scratch/receive" "$scratch/xdg" "$scratch/wayland-rt" shots
+          chmod 700 "$scratch/wayland-rt"
+          cfg="$scratch/config.json"
+          target/release/cloudwind --config "$cfg" init
+          python3 - "$cfg" "$scratch/receive" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          d = json.loads(p.read_text())
+          d["receive_dir"] = sys.argv[2]
+          d.setdefault("shelf", {})
+          d["shelf"]["enabled"] = True
+          d["shelf"]["clipboard_capture"] = True
+          p.write_text(json.dumps(d, indent=2))
+          PY
+          # Synthetic PNG fixture in scratch.
+          python3 - "$scratch/sample.png" <<'PY'
+          import struct, sys, zlib
+          w, h = 320, 200
+          rows = []
+          for y in range(h):
+              row = bytearray([0])
+              for x in range(w):
+                  r = int(28 + (x / w) * 180)
+                  g = int(42 + (y / h) * 160)
+                  b = int(190 - (x / w) * 120)
+                  if 90 <= x <= 230 and 50 <= y <= 150:
+                      r, g, b = 240, 195, 75
+                  row.extend((r, g, b, 255))
+              rows.append(bytes(row))
+          raw = b"".join(rows)
+          def chunk(tag, data):
+              return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+          png = (
+              b"\x89PNG\r\n\x1a\n"
+              + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+              + chunk(b"IDAT", zlib.compress(raw, 6))
+              + chunk(b"IEND", b"")
+          )
+          open(sys.argv[1], "wb").write(png)
+          PY
+
+          sample_mem() {
+            label="$1"
+            target_pid="$2"
+            {
+              echo "=== $label ==="
+              ps -o pid,rss,vsz,comm -p "$target_pid" || true
+              awk '/^(Rss|Pss|Private_Clean|Private_Dirty|Swap):/ {print}' "/proc/$target_pid/smaps_rollup" 2>/dev/null || true
+            } | tee -a shots/memory.txt
+          }
+
+          # --- 1. X11 session under Xvfb + openbox ---
+          Xvfb :99 -screen 0 1280x800x24 -ac > "$scratch/xvfb.log" 2>&1 &
+          xvfb_pid=$!
+          sleep 1
+          export DISPLAY=:99
+          xsetroot -solid '#1e2430' || true
+          openbox > "$scratch/openbox.log" 2>&1 &
+          ob_pid=$!
+          sleep 1
+
+          XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
+            target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11.log" 2>&1 &
+          agent_pid=$!
+          sleep 4
+          sample_mem "x11 started (desktop closed)" "$agent_pid"
+
+          # Seed clipboard via X11 selection.
+          printf '%s' 'Slipstream Linux X11 smoke test note.' | xclip -selection clipboard
+          sleep 1
+          printf '%s' 'https://example.com/slipstream-linux-smoke' | xclip -selection clipboard
+          sleep 1
+          xclip -selection clipboard -t image/png -i "$scratch/sample.png"
+          sleep 1.5
+          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview-x11.json || true
+          echo "" >> shots/overview-x11.json
+
+          # Open shelf with default hotkey via xdotool.
+          xdotool key --clearmodifiers ctrl+shift+v || true
+          sleep 2.5
+          import -window root shots/01-linux-x11-shelf.png || true
+          sample_mem "x11 shelf open" "$agent_pid"
+
+          # Hide shelf via local toggle endpoint and sample memory after 10s.
+          curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+          sleep 10
+          sample_mem "x11 10s after shelf hide" "$agent_pid"
+
+          # Screenshot desktop app pages on X11 (frameless dark window matching Windows, zero WM border).
+          for page in library settings send; do
+            XDG_CONFIG_HOME="$scratch/xdg" target/release/cloudwind-desktop \
+              --api http://127.0.0.1:47616 --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
+            dpid=$!
+            sleep 3
+            import -window root "shots/02-linux-x11-desktop-${page}.png" || true
+            kill "$dpid" || true
+            wait "$dpid" 2>/dev/null || true
+          done
+
+          kill -0 "$agent_pid" && echo "x11 agent alive"
+          kill "$agent_pid" || true
+          wait "$agent_pid" 2>/dev/null || true
+          kill "$ob_pid" "$xvfb_pid" || true
+          wait "$ob_pid" "$xvfb_pid" 2>/dev/null || true
+
+          # --- 2. Headless Wayland (weston --backend=headless) floating-shelf check ---
+          unset DISPLAY
+          export XDG_RUNTIME_DIR="$scratch/wayland-rt"
+          export XDG_SESSION_TYPE=wayland
+          weston --backend=headless --width=1280 --height=800 --socket=wayland-1 --no-config --idle-time=0 \
+            > "$scratch/weston.log" 2>&1 &
+          weston_pid=$!
+          sleep 2
+          if [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; then
+            export WAYLAND_DISPLAY=wayland-1
+            XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
+              target/release/cloudwind-app --config "$cfg" > "$scratch/agent-wayland.log" 2>&1 &
+            wl_pid=$!
+            sleep 4
+            sample_mem "wayland started (desktop closed)" "$wl_pid"
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 2.5
+            sample_mem "wayland floating shelf open" "$wl_pid"
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 10
+            sample_mem "wayland 10s after shelf hide" "$wl_pid"
+            kill -0 "$wl_pid" && echo "wayland agent alive"
+            kill "$wl_pid" || true
+            wait "$wl_pid" 2>/dev/null || true
+          else
+            echo "weston headless socket did not appear" | tee -a shots/memory.txt
+          fi
+          kill "$weston_pid" || true
+          wait "$weston_pid" 2>/dev/null || true
+
+          cp "$scratch"/agent-*.log "$scratch"/weston.log shots/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: linux-screenshots
+          path: shots/
+          if-no-files-found: ignore
