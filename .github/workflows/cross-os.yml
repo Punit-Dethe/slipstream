@@ -112,9 +112,9 @@ jobs:
 
           # Seed clipboard items through the real macOS pasteboard (poll interval is 500ms).
           printf '%s' 'Slipstream smoke note: multi-line clipboard capture test.' | pbcopy
-          sleep 1.2
+          sleep 1.5
           printf '%s' 'https://example.com/slipstream-macos-smoke' | pbcopy
-          sleep 1.2
+          sleep 1.5
           osascript -e "set the clipboard to (read (POSIX file \"$scratch/sample.png\") as «class PNGf»)" || true
           sleep 1.5
           curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json || true
@@ -205,7 +205,7 @@ jobs:
             libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libxcursor-dev libxrandr-dev libxi-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libgl1-mesa-dev libegl1-mesa-dev libudev-dev \
-            xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston
+            xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston x11-xserver-utils
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -278,6 +278,7 @@ jobs:
           xvfb_pid=$!
           sleep 1
           export DISPLAY=:99
+          xsetroot -solid '#1e2430' || true
           openbox > "$scratch/openbox.log" 2>&1 &
           ob_pid=$!
           sleep 1
@@ -309,8 +310,8 @@ jobs:
           sleep 10
           sample_mem "x11 10s after shelf hide" "$agent_pid"
 
-          # Screenshot desktop app pages on X11 (should use openbox SSD, no duplicate titlebar).
-          for page in library settings; do
+          # Screenshot desktop app pages on X11 (frameless dark window matching Windows, zero WM border).
+          for page in library settings send; do
             XDG_CONFIG_HOME="$scratch/xdg" target/release/cloudwind-desktop \
               --api http://127.0.0.1:47616 --page "$page" > "$scratch/desktop-$page.log" 2>&1 &
             dpid=$!
