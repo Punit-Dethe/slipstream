@@ -94,7 +94,9 @@ export component ShelfCard inherits Rectangle {
     private property <float> star-op: root.show-actions || data.favorite ? 1 : 0;
     animate star-op { duration: Theme.anim-fast; easing: ease-out; }
     private property <length> action-step: CardMetrics.button + 2px;
-    private property <length> copy-x: root.width - 6px - CardMetrics.button;
+    // The star always owns the top-right corner; Copy (and Save, when shown) sit to its left.
+    private property <length> star-x: root.width - 6px - CardMetrics.button;
+    private property <length> copy-x: root.star-x - root.action-step;
 
     private property <bool> is-media-bg:
         data.kind == CardKind.image
@@ -613,8 +615,8 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // Hover band: a soft shade across the top that carries Delete (left) and Copy (right,
-        // beside the star). The full menu stays on right-click. Instantiated on demand while
+        // Hover band: a soft shade across the top that carries Delete (left) and Copy (left of
+        // the corner star, with Save to its left on received items). The full menu stays on right-click. Instantiated on demand while
         // hovered or fading out so resting cards don't carry 3 OverlayButtons/TouchAreas/Paths.
         if root.show-actions || root.overlay-op > 0 : Rectangle {
             x: 0px;
@@ -672,7 +674,7 @@ export component ShelfCard inherits Rectangle {
 
         // The star keeps one spot: an outline on hover, filled in place once favorited.
         if root.show-actions || data.favorite || root.star-op > 0 : Rectangle {
-            x: root.copy-x - root.action-step * (data.show-save-button ? 2 : 1);
+            x: root.star-x;
             y: 6px;
             width: CardMetrics.button;
             height: CardMetrics.button;
