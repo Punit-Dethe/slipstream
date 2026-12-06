@@ -74,6 +74,8 @@ struct Inner {
     shown_progress: f32,
     /// Trace mark for the pre-rolled player was written (perf harness).
     ready_marked: bool,
+    /// When the window last got the playback position (see `tick`).
+    published_at: Option<Instant>,
 }
 
 pub(crate) struct VideoView {
@@ -342,7 +344,7 @@ impl VideoView {
     /// One frame: read the player's status and newest frame, update the window.
     pub(crate) fn tick(&self) {
         let Some(window) = self.window.upgrade() else { return };
-        {
+        let publish = {
             let mut inner = self.inner.borrow_mut();
             let inner = &mut *inner;
             let Some(player) = inner.player.as_mut() else {
@@ -377,6 +379,7 @@ impl VideoView {
                 inner.ready_marked = true;
                 crate::perf::mark("video_ready");
             }
+            let mut frame_installed = false;
             // Frames: once started, or when there is no poster to show instead.
             let poster = window.get_preview().has_image;
             if inner.started || !poster || inner.has_frame {
@@ -394,6 +397,7 @@ impl VideoView {
                 }) {
                     inner.seq = seq;
                 }
+                frame_installed = installed.is_some();
                 if let Some(buffer) = installed {
                     window.set_preview_video_frame(Image::from_rgb8(buffer.clone()));
                     inner.buffers[slot] = Some(buffer);
@@ -402,8 +406,17 @@ impl VideoView {
                     crate::perf::mark("video_frame");
                 }
             }
+            // While playing, the position moves on every tick, but the window only needs it with a
+            // new frame: publishing between frames would re-render the seek bar at the display rate
+            // instead of the video's. State changes (ended, paused) and audio-only files (no frames)
+            // still publish, the latter at 4 Hz.
+            let changed = inner.status.state != predicted.state || inner.status.muted != predicted.muted;
+            let stale = inner.published_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(250));
+            changed || stale || frame_installed || inner.status.state != VideoState::Playing
+        };
+        if publish {
+            self.publish();
         }
-        self.publish();
         if !self.needs_frames() {
             self.fallback_timer.stop();
         }
@@ -413,6 +426,7 @@ impl VideoView {
     fn publish(&self) {
         let Some(window) = self.window.upgrade() else { return };
         let mut inner = self.inner.borrow_mut();
+        inner.published_at = Some(Instant::now());
         let st = inner.status;
         let state = if inner.target.is_none() {
             ""
