@@ -91,6 +91,8 @@ fn type_text(w: &ShelfWindow, text: &str) {
 fn category_pill_row_pinned_plus_context_menu_and_colors() {
     slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
 
+    quick_send_hits_all_on_every_edge();
+
     // -------------------------------------------------------------------------
     // S6a: Non-overflowing row keeps "+" and add-category input inline.
     // -------------------------------------------------------------------------
@@ -453,5 +455,32 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
             .get(&kept_item.id)
             .expect("deleting a category must NEVER delete its items");
         assert_eq!(survived.category, None);
+    }
+}
+
+
+fn quick_send_hits_all_on_every_edge() {
+    use cloudwind_shelf_core::ShelfEdge;
+
+    let store = Arc::new(FakeStore::new());
+    let item = store.insert(
+        NewItem::from_text(Lane::QuickSend, "received", Origin::device("Phone"), NOW)
+            .expiring_at(Some(NOW + 3600)),
+    ).unwrap();
+    let ctrl = new_window(Arc::new(FakeShelfApi::with_store(store, vec![])));
+    ctrl.select_tab("quick-send");
+    ctrl.set_dragged_card_for_test(Some(&item.id));
+    for edge in [ShelfEdge::Top, ShelfEdge::Bottom, ShelfEdge::Left, ShelfEdge::Right] {
+        ctrl.set_position(edge, 1000.0, 1000.0);
+        let w = ctrl.window();
+        w.window().set_size(LogicalSize::new(w.get_shelf_canvas_width(), w.get_shelf_canvas_height()));
+        layout(w);
+        let y = w.get_tab_row_y() + w.get_tab_row_height() / 2.0;
+        let left = w.get_tab_clip_x();
+        assert!(
+            (0..w.get_tab_clip_width() as u32)
+                .any(|x| ctrl.card_drop_tab_at(left + x as f32, y).as_deref() == Some("history")),
+            "All must accept a Quick Send card on the {edge:?} edge",
+        );
     }
 }

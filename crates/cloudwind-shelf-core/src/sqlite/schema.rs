@@ -12,7 +12,7 @@ use crate::{
 
 /// The schema version this build writes. Databases with a higher version are refused (a newer
 /// Cloudwind created them), lower versions are migrated step by step.
-pub const SCHEMA_VERSION: i32 = 11;
+pub const SCHEMA_VERSION: i32 = 12;
 
 /// `meta` key: `"1"` when the FTS5 index exists, `"0"` when this SQLite lacks FTS5 (search then
 /// uses the `instr()` fallback).
@@ -268,6 +268,16 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
                  id TEXT PRIMARY KEY NOT NULL,
                  captured_at INTEGER NOT NULL
              ) WITHOUT ROWID;",
+        ).db()?,
+        12 => tx.execute_batch(
+            "ALTER TABLE items ADD COLUMN saved_from TEXT;
+             CREATE INDEX items_saved_from ON items(saved_from) WHERE saved_from IS NOT NULL;
+             DROP INDEX items_history_retention;
+             CREATE INDEX items_history_retention ON items(created_at DESC, id DESC)
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL;
+             DROP INDEX items_history_bytes;
+             CREATE INDEX items_history_bytes ON items(created_at DESC, id DESC, payload_bytes)
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL;",
         ).db()?,
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(

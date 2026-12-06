@@ -69,7 +69,7 @@ pub(crate) fn move_file(from: &Path, to: &Path, sha256: &str) -> Result<()> {
         let _ = fs::remove_file(&staging);
         return Err(e.into());
     }
-    let _ = fs::remove_file(from);
+    fs::remove_file(from)?;
     Ok(())
 }
 

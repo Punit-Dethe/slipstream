@@ -8,7 +8,7 @@
 //! While something from another app is dragged over the shelf (drag mode), the same geometry
 //! answers [`import_target_at`] instead: History or a collection pill.
 
-use cloudwind_shelf_core::{CategoryId, Item};
+use cloudwind_shelf_core::{CategoryId, Item, Lane};
 
 /// Pseudo-tab id of the Favorites (star) pill.
 pub const FAVORITES_TAB: &str = "favorites";
@@ -36,8 +36,7 @@ pub struct RowGeometry {
     pub clip_right: f32,
 }
 
-/// Which tabs accept a dropped card. The type-filter toggle, Quick Send, and All (History)
-/// are not card-drop containers.
+/// Tabs that accept cards from any lane. All is checked separately for Quick Send.
 pub fn is_droppable(tab_id: &str, categories: &[CategoryId]) -> bool {
     tab_id == FAVORITES_TAB || categories.iter().any(|c| c.as_str() == tab_id)
 }
@@ -88,8 +87,7 @@ fn pill_at<'a>(
     let local = x - row.origin_x;
     pills
         .iter()
-        .filter(|p| p.width > 0.0 && accepts(&p.id))
-        .find(|p| local >= p.x && local < p.x + p.width)
+        .find(|p| p.width > 0.0 && local >= p.x && local < p.x + p.width && accepts(&p.id))
         .map(|p| p.id.as_str())
 }
 
@@ -98,6 +96,8 @@ fn pill_at<'a>(
 pub enum CardDrop {
     /// Star the item (it is not starred yet).
     Favorite,
+    /// Save a permanent library copy.
+    Promote,
     /// Move the item into this category (it is not in it yet).
     Category(CategoryId),
 }
@@ -105,6 +105,10 @@ pub enum CardDrop {
 /// Resolve a drop to an action, or `None` when the drop is a no-op (the item is already
 /// starred / already in that category, or the tab does not accept drops).
 pub fn resolve(tab_id: &str, item: &Item, categories: &[CategoryId]) -> Option<CardDrop> {
+    if tab_id == HISTORY_TAB {
+        return (item.lane == Lane::QuickSend && item.expires_at.is_some())
+            .then_some(CardDrop::Promote);
+    }
     if !is_droppable(tab_id, categories) {
         return None;
     }
@@ -127,7 +131,7 @@ pub fn drop_target_at<'a>(
     x: f32,
     y: f32,
 ) -> Option<&'a str> {
-    tab_at(row, pills, categories, x, y).filter(|tab| resolve(tab, item, categories).is_some())
+    pill_at(row, pills, x, y, |tab| resolve(tab, item, categories).is_some())
 }
 
 /// Drop target id of the Quick Send box that appears while a shelf card is dragged.
@@ -148,7 +152,7 @@ pub fn send_zone_at_start(card_start: f32, card_len: f32, viewport_len: f32) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cloudwind_shelf_core::{ItemId, Lane, NewItem, Origin};
+    use cloudwind_shelf_core::{ItemId, NewItem, Origin};
 
     #[test]
     fn send_zone_takes_the_side_farther_from_the_card() {

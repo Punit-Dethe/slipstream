@@ -453,7 +453,8 @@ export component ShelfCard inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             height: root.footer-h;
-            text: data.ttl-text != "" ? data.ttl-text : data.relative-time;
+            text: data.ttl-text == "" ? data.relative-time
+                : data.can-save ? data.ttl-text : "Saved · " + data.ttl-text;
             color: data.ttl-text != "" && data.ttl-urgent && !root.is-color ? Theme.card-meta-urgent : root.meta-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.meta-size;

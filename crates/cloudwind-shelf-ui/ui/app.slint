@@ -2640,7 +2640,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
-                            text: "Move to category";
+                            text: root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
                             submenu: true;
                             clicked => { root.category-menu-page = "categories"; }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -2671,7 +2671,7 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         MenuRow {
-                            text: "Move to category";
+                            text: root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
                             clicked => { root.category-menu-page = "main"; }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
