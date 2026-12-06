@@ -5,6 +5,15 @@
 //! where there is no equivalent. Measurements and the cross-platform table:
 //! docs/perf/A-process-memory.md, docs/perf/CROSS_PLATFORM.md.
 
+/// Configure process-wide allocator defaults before worker threads are spawned.
+///
+/// On glibc Linux, capping per-thread arenas (`M_ARENA_MAX = 2`) prevents the background agent's
+/// mostly-idle threads from each claiming a 64 MiB arena and fragmenting `Private_Dirty` across
+/// a dozen heaps. No-op on other platforms.
+pub(crate) fn init_allocator() {
+    imp::init_allocator();
+}
+
 /// Return free heap memory the allocator still holds to the OS (decommit / `madvise`), for every
 /// heap or arena in the process.
 pub(crate) fn release_free_heap() {
@@ -27,6 +36,8 @@ mod imp {
         },
         Threading::GetCurrentProcess,
     };
+
+    pub(super) fn init_allocator() {}
 
     pub(super) fn release_free_heap() {
         unsafe {
@@ -64,8 +75,20 @@ mod imp {
 /// including the middle of the heap (`MADV_DONTNEED`, glibc 2.8+).
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod imp {
+    const M_ARENA_MAX: std::ffi::c_int = -8;
+
     extern "C" {
+        fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+
+    pub(super) fn init_allocator() {
+        unsafe {
+            // Cap glibc per-thread arenas early in main before worker threads spawn. With default
+            // 8 * nproc arenas, a dozen mostly-idle agent threads each reserve a 64 MiB arena and
+            // pin fragmented Private_Dirty pages that outlive short-lived workers.
+            let _ = mallopt(M_ARENA_MAX, 2);
+        }
     }
 
     pub(super) fn release_free_heap() {
@@ -85,6 +108,8 @@ mod imp {
         fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
     }
 
+    pub(super) fn init_allocator() {}
+
     pub(super) fn release_free_heap() {
         unsafe {
             malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
@@ -96,6 +121,8 @@ mod imp {
 
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
 mod imp {
+    pub(super) fn init_allocator() {}
+
     pub(super) fn release_free_heap() {}
     pub(super) fn trim_working_set() {}
 }
@@ -104,6 +131,7 @@ mod imp {
 mod tests {
     #[test]
     fn release_calls_are_safe_to_repeat() {
+        super::init_allocator();
         let keep: Vec<Vec<u8>> = (0..64).map(|i| vec![i as u8; 64 * 1024]).collect();
         drop(keep);
         for _ in 0..3 {

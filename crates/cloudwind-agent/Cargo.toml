@@ -107,3 +107,7 @@ required-features = ["shelf"]
 [[example]]
 name = "macos_memory_seed"
 required-features = ["shelf"]
+
+[[example]]
+name = "linux_mem_bench"
+required-features = ["shelf"]

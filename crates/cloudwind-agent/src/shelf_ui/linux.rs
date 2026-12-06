@@ -143,7 +143,11 @@ impl DesktopShelf {
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
-        Timer::single_shot(Duration::ZERO, || with_host(Host::refresh_inputs));
+        let init_guard = runtime.begin_background_work();
+        Timer::single_shot(Duration::ZERO, move || {
+            let _guard = init_guard;
+            with_host(Host::refresh_inputs);
+        });
         let watching = Arc::new(());
         let alive = Arc::downgrade(&watching);
         runtime.watch_settings(move || {
@@ -673,9 +677,18 @@ impl Host {
                 },
                 || self.api.prune_device_subscribers(),
             );
+            // Drop the controller, ShelfWindow, WinitWindowAdapter and softbuffer surface/context
+            // before trimming glibc arenas so X11 (even without SLINT_DESTROY_WINDOW_ON_HIDE) and
+            // Wayland return all torn-down window/UI heap pages immediately.
+            drop(controller);
+            crate::runtime::trim_memory();
         }
         self.visibility.unmap();
         self.runtime.set_shelf_open(false);
+        // Schedule the existing event-driven 2.5 s quiet settle (and 65 s follow-up) in Runtime so
+        // pages freed asynchronously by the exiting card-thumbnail worker and display teardown are
+        // returned without any periodic timer.
+        self.runtime.note_background_activity();
         result
     }
 }
