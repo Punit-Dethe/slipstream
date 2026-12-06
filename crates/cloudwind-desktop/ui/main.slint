@@ -2,7 +2,7 @@
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { GridIcon, SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
 import { ButtonFocus, PathDisplay } from "settings/controls.slint";
-import { CustomTitleBar, TitleBarState } from "titlebar.slint";
+import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
 import { LibraryPage, LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
@@ -121,14 +121,7 @@ export component MainWindow inherits Window {
                     visible: TitleBarState.bar-height > 0px;
                     background: transparent;
 
-                    TouchArea {
-                        double-clicked => { TitleBarState.toggle-maximize(); }
-                        pointer-event(ev) => {
-                            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                                TitleBarState.start-drag();
-                            }
-                        }
-                    }
+                    TitleDragArea { }
                 }
 
                 HorizontalLayout {
@@ -207,5 +200,10 @@ export component MainWindow inherits Window {
                 if root.page == "settings": SettingsPage { }
             }
         }
+    }
+
+    if TitleBarState.show-resize-handles && !TitleBarState.maximized: ResizeHandles {
+        width: 100%;
+        height: 100%;
     }
 }

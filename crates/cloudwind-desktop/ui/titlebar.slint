@@ -8,17 +8,19 @@ export global TitleBarState {
     // (enabling the native Windows 11 Snap Layouts flyout on hover).
     in-out property <bool> max-hovered: false;
     in-out property <bool> max-pressed: false;
-    // Custom right-aligned Windows caption buttons (Minimize/Maximize/Close).
-    // Enabled on Windows; hidden on macOS (native traffic lights) and Linux (WM decorations).
+    // Custom right-aligned caption buttons (Minimize/Maximize/Close).
+    // Enabled on Windows and Linux; hidden on macOS (native traffic lights).
     in-out property <bool> show-caption-buttons: true;
-    // Height of the top title-bar / traffic-light inset strip inside the window.
-    // 36px on Windows and macOS; 0px on Linux where the compositor draws the title bar.
+    // Height of the top title-bar / traffic-light inset strip inside the window (36px).
     in-out property <length> bar-height: 36px;
+    // Invisible edge and corner resize handles for client-side frameless windows (Linux).
+    in-out property <bool> show-resize-handles: false;
 
     callback minimize();
     callback toggle-maximize();
     callback close();
     callback start-drag();
+    callback start-resize(string);
 }
 
 component MinimizeGlyph inherits Path {
@@ -106,7 +108,122 @@ component CaptionButton inherits Rectangle {
     @children
 }
 
-// Top drag strip and right-aligned Windows caption controls (46x36 each).
+// Drag-or-double-click title strip (requires a small pointer drag before invoking
+// `start-drag` so double-clicking to maximize/restore is never swallowed by an immediate move).
+export component TitleDragArea inherits TouchArea {
+    private property <bool> drag-armed: false;
+    private property <length> press-x: 0px;
+    private property <length> press-y: 0px;
+
+    double-clicked => {
+        self.drag-armed = false;
+        TitleBarState.toggle-maximize();
+    }
+    pointer-event(ev) => {
+        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+            self.drag-armed = true;
+            self.press-x = self.mouse-x;
+            self.press-y = self.mouse-y;
+        } else if ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel {
+            self.drag-armed = false;
+        }
+    }
+    moved => {
+        if self.pressed && self.drag-armed
+            && (abs(self.mouse-x - self.press-x) > 3px || abs(self.mouse-y - self.press-y) > 3px)
+        {
+            self.drag-armed = false;
+            TitleBarState.start-drag();
+        }
+    }
+}
+
+component ResizeStrip inherits TouchArea {
+    in property <string> dir;
+    pointer-event(ev) => {
+        if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+            TitleBarState.start-resize(root.dir);
+        }
+    }
+}
+
+// Invisible edge and corner resize borders for frameless client-side windows (Linux X11/Wayland).
+export component ResizeHandles inherits Rectangle {
+    background: transparent;
+
+    private property <length> edge: 5px;
+    private property <length> corner: 10px;
+
+    // Edges
+    ResizeStrip {
+        x: root.corner;
+        y: 0px;
+        width: max(0px, parent.width - 2 * root.corner);
+        height: root.edge;
+        mouse-cursor: ns-resize;
+        dir: "n";
+    }
+    ResizeStrip {
+        x: root.corner;
+        y: parent.height - root.edge;
+        width: max(0px, parent.width - 2 * root.corner);
+        height: root.edge;
+        mouse-cursor: ns-resize;
+        dir: "s";
+    }
+    ResizeStrip {
+        x: 0px;
+        y: root.corner;
+        width: root.edge;
+        height: max(0px, parent.height - 2 * root.corner);
+        mouse-cursor: ew-resize;
+        dir: "w";
+    }
+    ResizeStrip {
+        x: parent.width - root.edge;
+        y: root.corner;
+        width: root.edge;
+        height: max(0px, parent.height - 2 * root.corner);
+        mouse-cursor: ew-resize;
+        dir: "e";
+    }
+
+    // Corners
+    ResizeStrip {
+        x: 0px;
+        y: 0px;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+        dir: "nw";
+    }
+    ResizeStrip {
+        x: parent.width - root.corner;
+        y: 0px;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+        dir: "ne";
+    }
+    ResizeStrip {
+        x: 0px;
+        y: parent.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nesw-resize;
+        dir: "sw";
+    }
+    ResizeStrip {
+        x: parent.width - root.corner;
+        y: parent.height - root.corner;
+        width: root.corner;
+        height: root.corner;
+        mouse-cursor: nwse-resize;
+        dir: "se";
+    }
+}
+
+// Top drag strip and right-aligned caption controls (46x36 each).
 // Keep the height (36px) and button width (46px) in sync with `src/titlebar.rs`.
 export component CustomTitleBar inherits Rectangle {
     height: TitleBarState.bar-height;
@@ -121,18 +238,11 @@ export component CustomTitleBar inherits Rectangle {
         spacing: 0px;
 
         // Drag region (on Windows, WM_NCHITTEST returns HTCAPTION across this strip;
-        // the TouchArea provides double-click/drag on macOS).
+        // TitleDragArea handles drag and double-click maximize on Linux and macOS).
         Rectangle {
             horizontal-stretch: 1;
             background: transparent;
-            TouchArea {
-                double-clicked => { TitleBarState.toggle-maximize(); }
-                pointer-event(ev) => {
-                    if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
-                        TitleBarState.start-drag();
-                    }
-                }
-            }
+            TitleDragArea { }
         }
 
         // Minimize

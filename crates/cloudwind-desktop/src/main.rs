@@ -70,7 +70,8 @@ fn main() -> anyhow::Result<()> {
             .backend_name("winit".into())
             .with_winit_window_attributes_hook(|attrs| {
                 attrs
-                    .with_decorations(true)
+                    .with_decorations(false)
+                    .with_resizable(true)
                     .with_theme(Some(Theme::Dark))
             })
             .select()?;
@@ -166,6 +167,28 @@ fn main() -> anyhow::Result<()> {
             if let Ok(winit) = win_bg.window().winit_window().await {
                 titlebar::install_macos_chrome(winit.as_ref());
             }
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+
+        let weak = window.as_weak();
+        window.window().on_winit_window_event(move |_, event| {
+            if let Some(w) = weak.upgrade() {
+                match event {
+                    WindowEvent::Resized(_) => {
+                        let maximized = w.window().is_maximized();
+                        w.global::<TitleBarState>().set_maximized(maximized);
+                    }
+                    WindowEvent::Focused(active) => {
+                        w.global::<TitleBarState>().set_window_active(*active);
+                    }
+                    _ => {}
+                }
+            }
+            EventResult::Propagate
         });
     }
 
