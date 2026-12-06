@@ -155,6 +155,8 @@ the controls in `preview.slint`). Windows: a helper process running the Media Fo
 (`cloudwind-platform/src/windows/video.rs`). Elsewhere `stub.rs` returns `Unsupported`, so the panel
 shows "This video can't play here" with **Open in player** (the default app) and nothing else
 changes. Details: [VIDEO_PLAYBACK.md](VIDEO_PLAYBACK.md).
+Cross-checked with the recipe above: `cargo check --all-targets` passes for `x86_64-unknown-linux-gnu`
+and `aarch64-apple-darwin` with no new warnings.
 
 A native backend keeps the same shape: the helper is this executable started with
 `--slipstream-video-helper <ring> <w> <h> <file>`, the ring is a named shared-memory mapping
