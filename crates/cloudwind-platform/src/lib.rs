@@ -1,8 +1,7 @@
 //! Cloudwind shelf OS bindings (SHELF_PLAN 4.2).
 //!
-//! The public API is the same on every OS. Windows calls dispatch to `src/windows/`. Elsewhere,
-//! thumbnails use the portable decoder in `src/stub.rs` and other calls report
-//! [`PlatformError::Unsupported`].
+//! The public API is the same on every OS. Native calls dispatch to per-platform modules.
+//! Unsupported operations report [`PlatformError::Unsupported`].
 //!
 //! Pure, OS-free decision logic lives in [`geometry`] and [`hotkey`] so it can be unit-tested
 //! anywhere.
@@ -46,7 +45,10 @@ pub use hotkey::{parse_hotkey, HotkeySpec, Modifiers};
 
 /// The edges the installed shelf backend can offer in settings. A window host can refine
 /// these for the destination output before placing a window.
-pub const fn native_shelf_edges() -> EdgeCapabilities {
+pub fn native_shelf_edges() -> EdgeCapabilities {
+    #[cfg(target_os = "linux")]
+    return linux::shelf_edges();
+    #[cfg(not(target_os = "linux"))]
     if cfg!(any(windows, target_os = "macos")) {
         EdgeCapabilities::ALL
     } else {
@@ -81,6 +83,12 @@ use stub as imp;
 pub mod macos;
 #[cfg(target_os = "macos")]
 use macos as imp;
+#[cfg(target_os = "linux")]
+pub mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod linux_logic;
+#[cfg(any(windows, target_os = "linux"))]
+mod grain;
 
 /// Errors from the platform layer.
 #[derive(Debug, Error)]
@@ -359,6 +367,9 @@ pub struct HotkeyGuard {
 /// Keeps the clipboard listener alive; stops it on drop.
 #[must_use = "the clipboard watcher stops when the guard is dropped"]
 pub struct ClipGuard {
+    #[cfg(target_os = "linux")]
+    _inner: linux::Watch,
+    #[cfg(not(target_os = "linux"))]
     _inner: imp::ClipGuardInner,
 }
 
@@ -523,6 +534,9 @@ pub fn media_info(path: &Path) -> Option<MediaInfo> {
 
 /// Call `cb` on every clipboard change until the guard is dropped.
 pub fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Result<ClipGuard> {
+    #[cfg(target_os = "linux")]
+    return linux::watch_clipboard(cb).map(|_inner| ClipGuard { _inner });
+    #[cfg(not(target_os = "linux"))]
     imp::watch_clipboard(cb).map(|i| ClipGuard { _inner: i })
 }
 
@@ -531,19 +545,28 @@ pub fn foreground_app() -> Option<SourceApp> {
     imp::foreground_app()
 }
 
-/// Replace the clipboard with plain Unicode text. Windows only.
+/// Replace the clipboard with plain Unicode text.
 pub fn set_clipboard_text(text: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::set_clipboard_mixed(Some(text), &[]);
+    #[cfg(not(target_os = "linux"))]
     imp::set_clipboard_text(text)
 }
 
-/// Replace the clipboard with a file list that the Windows Shell pastes as copies.
+/// Replace the clipboard with a file list for copying.
 pub fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::set_clipboard_mixed(None, paths);
+    #[cfg(not(target_os = "linux"))]
     imp::set_clipboard_files(paths)
 }
 
 /// Replace the clipboard with text, a file list, or both in one write (several shelf items
-/// copied at once). The target app picks the format it understands. Windows only.
+/// copied at once). The target app picks the format it understands.
 pub fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::set_clipboard_mixed(text, paths);
+    #[cfg(not(target_os = "linux"))]
     imp::set_clipboard_mixed(text, paths)
 }
 

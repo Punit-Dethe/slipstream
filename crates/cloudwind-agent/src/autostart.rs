@@ -4,7 +4,7 @@
 //! Uses Win32 Registry APIs directly (zero subprocess spawns, zero extra RAM),
 //! and integrates natively with Windows Settings -> Apps -> Startup and Task Manager.
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::path::PathBuf;
 
 use anyhow::Result;
@@ -16,8 +16,9 @@ const RUN_VALUE_NAME: &str = "Cloudwind";
 /// 1. Installed `%LOCALAPPDATA%\Programs\Cloudwind\cloudwind-app.exe` if present
 /// 2. Sibling `cloudwind-app.exe` next to the current binary if present
 /// 3. Current executable itself (fallback)
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn preferred_app_exe() -> Result<PathBuf> {
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(installed) = crate::install::installed_app_exe() {
         if installed.exists() {
             return Ok(installed);
@@ -180,12 +181,88 @@ pub fn set_enabled(enable: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn desktop_entry() -> Result<PathBuf> {
+    let directory = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or_else(|| anyhow::anyhow!("no XDG configuration directory"))?;
+    Ok(directory.join("autostart/app.slipstream.agent.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_enabled() -> bool {
+    desktop_entry().is_ok_and(|path| path.is_file())
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()> {
+    use std::{fs, io::{ErrorKind, Write}};
+
+    let path = desktop_entry()?;
+    if !enable {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+    }
+    let executable = preferred_app_exe()?;
+    let value = executable.to_str().ok_or_else(|| anyhow::anyhow!("launch at login requires a Unicode executable path"))?;
+    let exec = desktop_exec(value)?;
+    let args = if executable.file_name().is_some_and(|name| name == "cloudwind") { " run" } else { "" };
+    let config = if let Some(config) = config {
+        let config = fs::canonicalize(config)?;
+        let config = config.to_str().ok_or_else(|| anyhow::anyhow!("launch at login requires a Unicode config path"))?;
+        format!(" --config {}", desktop_exec(config)?)
+    } else {
+        String::new()
+    };
+    let dir = path.parent().expect("autostart directory");
+    fs::create_dir_all(dir)?;
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    write!(pending, "[Desktop Entry]\nType=Application\nName=Slipstream\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTerminal=false\n")?;
+    pending.persist(path)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn desktop_exec(path: &str) -> Result<String> {
+    if path.contains(['\0', '\n', '\r']) {
+        anyhow::bail!("executable path contains a control character");
+    }
+    // Escape the quoted argument, then escape backslashes for the desktop value parser.
+    let mut quoted = String::from("\"");
+    for ch in path.chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\\\\\"),
+            '"' | '`' | '$' => { quoted.push_str("\\\\"); quoted.push(ch); }
+            '%' => quoted.push_str("%%"),
+            _ => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    Ok(quoted)
+}
+
+#[cfg(test)]
+mod linux_tests {
+    use super::desktop_exec;
+
+    #[test]
+    fn desktop_exec_escapes_both_desktop_value_and_argument_layers() {
+        assert_eq!(desktop_exec(r#"/tmp/%f $a"b\c"#).unwrap(), r#""/tmp/%%f \\$a\\"b\\\\c""#);
+        assert!(desktop_exec("/tmp/first\nExec=second").is_err());
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn is_enabled() -> bool {
     false
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn set_enabled(_enable: bool) -> Result<()> {
     anyhow::bail!("start-at-login is unavailable on this platform")
 }

@@ -782,11 +782,13 @@ name = "cloudwind-agent"
 version = "0.1.1"
 dependencies = [
  "anyhow",
+ "async-channel",
  "clap",
  "cloudwind-core",
  "cloudwind-platform",
  "cloudwind-shelf-core",
  "cloudwind-shelf-ui",
+ "futures-lite",
  "httparse",
  "if-addrs",
  "image",
@@ -794,6 +796,7 @@ dependencies = [
  "png",
  "qrcode",
  "rand",
+ "raw-window-handle",
  "rcgen",
  "rustls",
  "serde",
@@ -805,6 +808,7 @@ dependencies = [
  "ureq",
  "windows-sys 0.61.2",
  "winresource",
+ "zbus",
 ]
 
 [[package]]
@@ -846,6 +850,7 @@ dependencies = [
  "block2 0.6.2",
  "cloudwind-shelf-core",
  "image",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
@@ -855,9 +860,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
  "windows",
  "windows-core",
  "windows-sys 0.61.2",
+ "x11rb",
+ "xkeysym",
 ]
 
 [[package]]

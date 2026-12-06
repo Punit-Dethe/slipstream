@@ -21,6 +21,12 @@ use windows as native;
 mod macos;
 #[cfg(target_os = "macos")]
 use macos as native;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+mod linux_portal;
+#[cfg(target_os = "linux")]
+use linux as native;
 
 pub(crate) use native::{select_backend, DesktopShelf};
 

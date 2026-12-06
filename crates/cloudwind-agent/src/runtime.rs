@@ -281,7 +281,7 @@ pub struct Runtime {
     pub(crate) shelf_api: OnceLock<std::sync::Weak<crate::shelf_api::AgentShelfApi>>,
     #[cfg(feature = "shelf")]
     pub(crate) outbox: OnceLock<Arc<crate::outbox::Outbox>>,
-    #[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
+    #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
     pub(crate) shelf_ui: OnceLock<Arc<dyn crate::shelf_runtime::ShelfUiHandle>>,
 }
 
@@ -354,7 +354,7 @@ impl Runtime {
             shelf_api: OnceLock::new(),
             #[cfg(feature = "shelf")]
             outbox: OnceLock::new(),
-            #[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
+            #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
             shelf_ui: OnceLock::new(),
         }
     }
@@ -604,6 +604,9 @@ impl Runtime {
             None
         };
         if let Some(enable) = patch.start_on_login {
+            #[cfg(target_os = "linux")]
+            crate::autostart::set_enabled(enable, self.config_path.as_deref())?;
+            #[cfg(not(target_os = "linux"))]
             crate::autostart::set_enabled(enable)?;
             self.notify_tray_autostart_changed();
         }

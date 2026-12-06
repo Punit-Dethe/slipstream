@@ -1,5 +1,7 @@
 //! Event-driven clipboard acquisition and bounded FIFO capture.
 
+use crate::grain::parse_grain_marker;
+
 use std::{
     cell::Cell,
     collections::VecDeque,
@@ -55,7 +57,6 @@ use crate::{ClipboardSnapshot, Image, PlatformError, Result, SourceApp};
 
 const CLASS_NAME: PCWSTR = w!("CloudwindClipboardListener");
 const GRAIN_DICTATION_FORMAT: PCWSTR = w!("Grain.Dictation.v1");
-const MAX_GRAIN_MARKER_BYTES: usize = 1023;
 const MAX_GRAIN_ALLOCATION_BYTES: usize = 2048;
 const WM_STOP: u32 = WM_APP + 1;
 
@@ -542,32 +543,6 @@ fn handle_clipboard_update(hwnd: HWND, state: &WatcherState) {
         state.queue.drop_capture("clipboard file list incomplete");
     }
     state.queue.push(job);
-}
-
-fn parse_grain_marker(bytes: &[u8]) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Marker {
-        v: u32,
-        id: String,
-        #[serde(rename = "ts")]
-        _finished_at_ms: u64,
-    }
-
-    // GlobalSize can include zero padding beyond the producer's requested allocation.
-    let end = bytes.iter().rposition(|&byte| byte != 0)? + 1;
-    if end > MAX_GRAIN_MARKER_BYTES {
-        return None;
-    }
-    let mut marker: Marker = serde_json::from_slice(&bytes[..end]).ok()?;
-    let id = marker.id.as_bytes();
-    let valid_uuid = id.len() == 36 && id.iter().enumerate().all(|(i, byte)| {
-        if matches!(i, 8 | 13 | 18 | 23) { *byte == b'-' } else { byte.is_ascii_hexdigit() }
-    });
-    if marker.v != 1 || !valid_uuid {
-        return None;
-    }
-    marker.id.make_ascii_lowercase();
-    Some(marker.id)
 }
 
 fn available(format: u32) -> bool {

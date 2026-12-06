@@ -21,12 +21,14 @@ use cloudwind_shelf_core::{
 use image::{codecs::jpeg::JpegEncoder, DynamicImage, ImageFormat, RgbImage, RgbaImage};
 use rand::{rngs::StdRng, seq::SliceRandom, Rng, SeedableRng};
 
+#[cfg(not(target_os = "linux"))]
 const ROOT: &str = r"D:\SlipstreamBench";
+const MIN_ITEMS: i64 = if cfg!(target_os = "linux") { 0 } else { 5 };
 const EPOCH: u64 = 1_796_515_200;
 
 #[derive(Parser)]
 struct Args {
-    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u32).range(5..=5000))]
+    #[arg(long, default_value_t = 2000, value_parser = clap::value_parser!(u32).range(MIN_ITEMS..=5000))]
     items: u32,
     #[arg(long, default_value_t = 42)]
     seed: u64,
@@ -38,6 +40,10 @@ struct Args {
     suffix: String,
     #[arg(long)]
     init_exe: Option<PathBuf>,
+    /// Existing empty scratch directory for the generated benchmark profile.
+    #[cfg(target_os = "linux")]
+    #[arg(long)]
+    root: PathBuf,
 }
 
 #[derive(Clone, Copy)]
@@ -53,20 +59,27 @@ enum Content {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    ensure!(cfg!(windows), "the stress profile lives on Windows D:");
+    ensure!(cfg!(any(windows, target_os = "linux")), "the stress profile generator supports Windows and Linux");
     ensure!(
         args.suffix
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
         "suffix must contain only ASCII letters, digits or dashes"
     );
+    #[cfg(not(target_os = "linux"))]
     let root = Path::new(ROOT);
+    #[cfg(not(target_os = "linux"))]
     fs::create_dir_all(root)?;
+    #[cfg(not(target_os = "linux"))]
     ensure!(
         !fs::symlink_metadata(root)?.file_type().is_symlink()
             && root.canonicalize()? == Path::new(r"\\?\D:\SlipstreamBench"),
         "bench root must resolve to D:\\SlipstreamBench"
     );
+    #[cfg(target_os = "linux")]
+    let root = args.root.canonicalize()?;
+    #[cfg(target_os = "linux")]
+    ensure!(root.is_dir(), "benchmark root must be a scratch directory");
     let profile = root.join(format!("library-{}{}", args.items, args.suffix));
     let marker = format!("items={}\nseed={}\n", args.items, args.seed);
     if profile.exists() {
@@ -83,7 +96,7 @@ fn main() -> Result<()> {
                 .context("example directory")?
                 .parent()
                 .context("release directory")?
-                .join("cloudwind.exe"),
+                .join(if cfg!(windows) { "cloudwind.exe" } else { "cloudwind" }),
         );
         ensure!(exe.is_file(), "init executable missing: {}", exe.display());
         fs::create_dir(&profile)?;
