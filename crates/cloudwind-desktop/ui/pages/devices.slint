@@ -23,7 +23,9 @@ export struct PairedPhoneView {
 export global DevicesState {
     // This PC
     in-out property <string> pc-name: "";
-    in-out property <string> pc-default-name: "";
+    in-out property <bool> pc-name-dirty;
+    in-out property <bool> pc-name-saving;
+    in-out property <int> pc-name-revision;
     in-out property <string> pc-lan-info: "";
     in-out property <string> pc-fingerprint-short: "";
 
@@ -67,11 +69,12 @@ export global DevicesState {
 export component DevicesSection inherits VerticalLayout {
     in property <length> container-width: 800px;
 
+    in property <bool> identity-only;
     spacing: 10px;
     alignment: start;
 
-    SectionHeader {
-        title: "DEVICES";
+    if !root.identity-only: SectionHeader {
+        title: "Paired phones";
         badge: DevicesState.paired-phones.length > 0
             ? (DevicesState.paired-phones.length + (DevicesState.paired-phones.length == 1 ? " phone" : " phones"))
             : "";
@@ -84,11 +87,11 @@ export component DevicesSection inherits VerticalLayout {
         is-error: DevicesState.load-error != "" || DevicesState.feedback-error;
     }
 
-    SurfaceCard {
+    if root.identity-only: SurfaceCard {
         VerticalLayout {
             // 1. This PC name
-            HorizontalLayout {
-                padding: 15px;
+            if root.identity-only: HorizontalLayout {
+                padding: 18px;
                 spacing: 16px;
                 alignment: space-between;
 
@@ -97,7 +100,7 @@ export component DevicesSection inherits VerticalLayout {
                     horizontal-stretch: 1;
                     alignment: center;
                     Text {
-                        text: "This PC";
+                        text: "Device name";
                         color: Theme.ink;
                         font-family: Theme.font-sans;
                         font-size: 13.5px;
@@ -105,7 +108,7 @@ export component DevicesSection inherits VerticalLayout {
                     }
                     Text {
                         wrap: word-wrap;
-                        text: "Name shown on your paired phones.";
+                        text: "Shown on paired phones. Clear the field to use the computer name.";
                         color: Theme.ink-2;
                         font-family: Theme.font-sans;
                         font-size: 11.5px;
@@ -117,62 +120,25 @@ export component DevicesSection inherits VerticalLayout {
                     DarkInput {
                         width: root.container-width < 740px ? 170px : 220px;
                         text <=> DevicesState.pc-name;
-                        placeholder: DevicesState.pc-default-name;
+                        placeholder: "My PC";
+                        enabled: !DevicesState.pc-name-saving;
+                        edited(_) => { DevicesState.pc-name-dirty = true; }
                         accepted(name) => { DevicesState.save-pc-name(name); }
                     }
                     PillButton {
-                        label: "Save";
+                        label: DevicesState.pc-name-saving ? "Saving…" : "Save";
+                        enabled: !DevicesState.pc-name-saving && DevicesState.pc-name-dirty;
                         btn-height: 32px;
                         clicked => { DevicesState.save-pc-name(DevicesState.pc-name); }
                     }
                 }
             }
 
-            // Network & certificate summary
-            HorizontalLayout {
-                padding-left: 15px;
-                padding-right: 15px;
-                padding-bottom: 13px;
-                spacing: 24px;
-                alignment: start;
+        }
+    }
 
-                VerticalLayout {
-                    spacing: 2px;
-                    Text {
-                        text: "Home network";
-                        color: Theme.ink-3;
-                        font-family: Theme.font-sans;
-                        font-size: 11px;
-                    }
-                    Text {
-                        overflow: elide;
-                        text: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "—";
-                        color: Theme.ink-2;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                    }
-                }
-
-                VerticalLayout {
-                    spacing: 2px;
-                    Text {
-                        text: "TLS certificate";
-                        color: Theme.ink-3;
-                        font-family: Theme.font-sans;
-                        font-size: 11px;
-                    }
-                    Text {
-                        overflow: elide;
-                        text: DevicesState.pc-fingerprint-short != "" ? DevicesState.pc-fingerprint-short : "—";
-                        color: Theme.ink-2;
-                        font-family: Theme.font-mono;
-                        font-size: 11.5px;
-                    }
-                }
-            }
-
-            Hairline { }
-
+    if !root.identity-only: SurfaceCard {
+        VerticalLayout {
             // 2. Paired phones + Pair QR toggle
             VerticalLayout {
                 padding: 15px;
@@ -198,7 +164,7 @@ export component DevicesSection inherits VerticalLayout {
                         }
                         Text {
                             text: DevicesState.paired-phones.length > 0
-                                ? "Each phone gets its own LAN credential and can be renamed or unpaired individually."
+                                ? "Manage which phones can send and receive."
                                 : "Scan the pairing QR code from the Slipstream Android app to connect over Wi-Fi.";
                             color: Theme.ink-2;
                             font-family: Theme.font-sans;
@@ -460,30 +426,11 @@ export component DevicesSection inherits VerticalLayout {
                                 font-weight: 600;
                             }
                             Text {
-                                text: "Issues a single-use pairing credential for one phone plus your library encryption key. Do not share screenshots of this QR code.";
+                                text: "This code is private and works once.";
                                 color: Theme.orange;
                                 font-family: Theme.font-sans;
                                 font-size: 12px;
                                 wrap: word-wrap;
-                            }
-                            Rectangle {
-                                height: 32px;
-                                border-radius: 8px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff14;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    Text {
-                                        text: DevicesState.pair-code;
-                                        color: Theme.ink-2;
-                                        font-family: Theme.font-mono;
-                                        font-size: 11px;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
                             }
                             HorizontalLayout {
                                 spacing: 8px;

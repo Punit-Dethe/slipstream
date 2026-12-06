@@ -48,9 +48,9 @@ component NavItem inherits Rectangle {
     in property <bool> active;
     callback clicked();
 
-    height: 34px;
+    height: 38px;
     border-radius: 9px;
-    background: root.active ? #1c1c1f : ta.has-hover ? #ffffff0b : transparent;
+    background: root.active ? #232326 : ta.has-hover ? #ffffff0b : transparent;
     border-width: focus.has-focus ? 1px : 0px;
     border-color: Theme.accent;
     animate background { duration: 100ms; }
@@ -107,7 +107,7 @@ export component MainWindow inherits Window {
         // Sidebar with a drag strip above the brand and navigation.
         sidebar := Rectangle {
             width: root.width < 950px ? 148px : 200px;
-            background: #060607;
+            background: #0b0b0c;
 
             VerticalLayout {
                 width: 100%;

@@ -74,6 +74,12 @@ fn render_qr_image(payload: &str, scale: usize) -> Image {
 }
 
 fn render_window_to_png(window: &MainWindow, width: f32, height: f32, path: &Path) -> anyhow::Result<()> {
+    if let Ok(filter) = std::env::var("CLOUDWIND_SHOTS_FILTER") {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !filter.split(',').any(|selected| selected == name) {
+            return Ok(());
+        }
+    }
     window.window().set_size(LogicalSize::new(width, height));
     slint::platform::update_timers_and_animations();
 
@@ -204,6 +210,8 @@ fn populate_send_fake(w: &MainWindow) {
             is_quick: true,
             expiry_text: "22h left".into(),
             age_text: "2 min ago".into(),
+            file_ext: "PDF".into(),
+            ..Default::default()
         },
         ReceivedItemView {
             id: "drop-2".into(),
@@ -213,6 +221,8 @@ fn populate_send_fake(w: &MainWindow) {
             is_quick: true,
             expiry_text: "18h left".into(),
             age_text: "1 h ago".into(),
+            file_ext: "JPG".into(),
+            ..Default::default()
         },
         ReceivedItemView {
             id: "drop-3".into(),
@@ -222,6 +232,8 @@ fn populate_send_fake(w: &MainWindow) {
             is_quick: false,
             expiry_text: "".into(),
             age_text: "Yesterday".into(),
+            file_ext: "PDF".into(),
+            ..Default::default()
         },
     ])));
 }
@@ -248,8 +260,7 @@ fn populate_send_empty(w: &MainWindow) {
 
 fn populate_devices_fake(w: &MainWindow) {
     let d = w.global::<DevicesState>();
-    d.set_pc_name("Punit-Workstation".into());
-    d.set_pc_default_name("DESKTOP-SLIPSTREAM".into());
+    d.set_pc_name("Studio PC".into());
     d.set_pc_lan_info("192.168.1.42 : 47615".into());
     d.set_pc_fingerprint_short("a9f4c12e…83b70d41".into());
 
@@ -297,9 +308,12 @@ fn populate_settings_fake(w: &MainWindow) {
         out.into()
     });
     let s = w.global::<SettingsState>();
+    s.set_supports_install(true);
+    s.set_supports_drag_zone(true);
+    s.set_supports_hover(true);
     s.set_shelf_available(true);
     s.set_shelf_enabled(true);
-    s.set_hotkey("Ctrl+Shift+V".into());
+    s.set_hotkey_label("Ctrl+Shift+V".into());
     s.set_hot_zone_enabled(true);
     s.set_shelf_position("top".into());
     s.set_hover_open_enabled(true);
@@ -311,17 +325,16 @@ fn populate_settings_fake(w: &MainWindow) {
     s.set_clipboard_max_items("500".into());
     s.set_clipboard_max_days("15".into());
 
-    s.set_receive_dir("C:\\Users\\punit\\Downloads\\Cloudwind".into());
+    s.set_receive_dir("C:\\Users\\Sample\\Downloads\\Cloudwind".into());
     s.set_quick_send_ttl_secs(86400);
 
     s.set_start_on_login(true);
     s.set_installed(true);
-    s.set_install_note("Installed in C:\\Users\\punit\\AppData\\Local\\Programs\\Cloudwind and available in Start Menu.".into());
     s.set_ui_port("47616".into());
     s.set_version("0.1.1".into());
     s.set_lan_port("47615".into());
-    s.set_config_path("C:\\Users\\punit\\.config\\cloudwind\\config.json".into());
-    s.set_exe_path("C:\\Users\\punit\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into());
+    s.set_config_path("C:\\Users\\Sample\\.config\\cloudwind\\config.json".into());
+    s.set_exe_path("C:\\Users\\Sample\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into());
 
     let ev = |kind: &str, message: &str, ago: &str| ActivityView {
         kind: kind.into(),
@@ -372,21 +385,23 @@ fn main() -> anyhow::Result<()> {
         populate_send_fake(&window);
     }
 
-    // 4. Settings page — full capture (Devices, Shelf & Clipboard, Folders, Startup)
     window.set_page("settings".into());
-    render_window_to_png(&window, 1100.0, 2390.0, &out.join("04_settings_full.png"))?;
-
-    // 5. Settings page at standard desktop viewport size (1100x760) showing Devices section & normal title bar
-    render_window_to_png(&window, 1100.0, 820.0, &out.join("05_settings_viewport.png"))?;
-
-    // 6. Settings page at minimum window width (820 px): nothing may clip on the right
     let settings = window.global::<SettingsState>();
-    let long_root = r"C:\Users\someone\AppData\Local\Temp\a-rather-deep\scratch\folder\home";
-    settings.set_receive_dir(format!(r"{long_root}\Downloads\Cloudwind received files with a long folder name").into());
-    settings.set_config_path(format!(r"{long_root}\.config\cloudwind\config.json").into());
-    settings.set_exe_path(r"C:\Users\someone\source\worktrees\cloudwind\a-long-worktree-name\target\release\cloudwind.exe".into());
+    for (category, name, width, height) in [
+        ("General", "04_settings_general.png", 1100.0, 760.0),
+        ("Shelf", "05_settings_shelf.png", 1100.0, 1040.0),
+        ("Clipboard", "06_settings_clipboard.png", 1100.0, 760.0),
+        ("Devices", "08_settings_devices.png", 1100.0, 760.0),
+        ("Files", "09_settings_files.png", 820.0, 640.0),
+        ("About", "10_settings_about.png", 1100.0, 640.0),
+    ] {
+        settings.set_category(category.into());
+        render_window_to_png(&window, width, height, &out.join(name))?;
+    }
+
+    settings.set_advanced_open(true);
     settings.set_cert_fingerprint("f03b369bf92fb5bf9f9bfbd4415c2c9c077a2a5f975316ba50334b91408bcfff".into());
-    render_window_to_png(&window, 820.0, 2490.0, &out.join("06_settings_min_width.png"))?;
+    render_window_to_png(&window, 820.0, 760.0, &out.join("11_settings_advanced.png"))?;
 
     if settings_only {
         return Ok(());

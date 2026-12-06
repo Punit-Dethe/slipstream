@@ -28,7 +28,17 @@ export global SettingsState {
     in-out property <string> shelf-health-banner: "";
     in-out property <bool> shelf-health-error: false;
     in-out property <bool> shelf-enabled: true;
-    in-out property <string> hotkey: "Ctrl+Shift+V";
+    in-out property <string> hotkey-label: "Ctrl+Shift+V";
+    in-out property <bool> recording;
+    in-out property <bool> saving-shortcut;
+    in-out property <string> shortcut-error;
+    in-out property <string> category: "General";
+    in-out property <bool> advanced-open;
+    in property <bool> supports-install;
+    in property <bool> supports-drag-zone;
+    in property <bool> supports-hover;
+    in property <bool> paste-permission;
+    in property <bool> compositor-shortcuts;
     in-out property <bool> hot-zone-enabled: true;
     // Where the Shelf mounts: "top" | "bottom" | "left" | "right". The drag hot zone and the
     // hover trigger follow it.
@@ -58,7 +68,6 @@ export global SettingsState {
     // Startup & Windows / System
     in-out property <bool> start-on-login: false;
     in-out property <bool> installed: false;
-    in-out property <string> install-note: "";
     in-out property <string> ui-port: "47616";
     in-out property <string> version: "";
     in-out property <string> lan-port: "";
@@ -103,8 +112,9 @@ export global SettingsState {
 component SettingRow inherits HorizontalLayout {
     in property <string> title;
     in property <string> subtitle: "";
-    padding: 15px;
-    spacing: 16px;
+    padding: 18px;
+    spacing: 18px;
+    min-height: 68px;
     alignment: space-between;
 
     VerticalLayout {
@@ -116,14 +126,14 @@ component SettingRow inherits HorizontalLayout {
             overflow: elide;
             color: Theme.ink;
             font-family: Theme.font-sans;
-            font-size: 13.5px;
+            font-size: 14px;
             font-weight: 500;
         }
         if root.subtitle != "": Text {
             text: root.subtitle;
             color: Theme.ink-2;
             font-family: Theme.font-sans;
-            font-size: 11.5px;
+            font-size: 12px;
             wrap: word-wrap;
         }
     }
@@ -197,67 +207,56 @@ export component SettingsPage inherits Rectangle {
     clip: true;
     background: transparent;
 
-    Flickable {
-        width: 100%;
-        height: 100%;
-        content-width: self.width;
-        content-height: content.preferred-height;
+    VerticalLayout {
+        padding: 28px;
+        padding-top: 22px;
+        spacing: 18px;
 
-        content := VerticalLayout {
-            width: parent.width;
-            padding: 28px;
-            spacing: 22px;
+        Text {
+            text: "Settings";
+            color: Theme.ink;
+            font-family: Theme.font-sans;
+            font-size: 28px;
+            font-weight: 650;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
             alignment: start;
-
-            // Header
-            HorizontalLayout {
-                alignment: space-between;
-                VerticalLayout {
-                    spacing: 3px;
-                    Text {
-                        text: "Settings";
-                        color: Theme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 24px;
-                        font-weight: 600;
-                    }
-                    Text {
-                        text: "Devices, shelf, clipboard history, folders and startup";
-                        wrap: word-wrap;
-                        color: Theme.ink-2;
-                        font-family: Theme.font-sans;
-                        font-size: 12.5px;
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        if SettingsState.version != "": StatusPill {
-                            text: "v" + SettingsState.version;
-                            tone: "neutral";
-                            y: (parent.height - self.height) / 2;
-                        }
-                        PillButton {
-                            label: "Refresh";
-                            clicked => { SettingsState.refresh(); DevicesState.refresh(); }
-                        }
-                    }
+            for category in ["General", "Shelf", "Clipboard", "Devices", "Files", "About"]: SegChoice {
+                label: category;
+                height: 32px;
+                active: SettingsState.category == category;
+                clicked => {
+                    SettingsState.recording = false;
+                    SettingsState.category = category;
+                    scroll.content-y = 0px;
                 }
             }
+        }
 
-            if SettingsState.feedback != "" || SettingsState.load-error != "" : FeedbackBar {
-                message: SettingsState.load-error != "" ? SettingsState.load-error : SettingsState.feedback;
-                is-error: SettingsState.load-error != "" || SettingsState.feedback-error;
-            }
+        if SettingsState.feedback != "" || SettingsState.load-error != "": FeedbackBar {
+            message: SettingsState.load-error != "" ? SettingsState.load-error : SettingsState.feedback;
+            is-error: SettingsState.load-error != "" || SettingsState.feedback-error;
+        }
 
-            // 0. DEVICES (This PC, paired phones, and pairing QR)
-            DevicesSection { container-width: root.width; }
+        scroll := Flickable {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: content.preferred-height;
+            changed content-height => { if self.content-y < self.height - self.content-height { self.content-y = min(0px, self.height - self.content-height); } }
 
-            // 1. SHELF & CLIPBOARD
-            VerticalLayout {
+            content := VerticalLayout {
+                width: parent.width;
+                spacing: 16px;
+                alignment: start;
+
+            if SettingsState.category == "Devices": DevicesSection { container-width: root.width; }
+            if SettingsState.category == "General": DevicesSection { container-width: root.width; identity-only: true; }
+
+            if SettingsState.category == "Shelf": VerticalLayout {
                 spacing: 10px;
-                SectionHeader { title: "SHELF & CLIPBOARD"; }
+                SectionHeader { title: "Behavior and appearance"; }
 
                 if SettingsState.shelf-health-banner != "" : ProblemBar {
                     message: SettingsState.shelf-health-banner;
@@ -268,7 +267,7 @@ export component SettingsPage inherits Rectangle {
                     HorizontalLayout {
                         padding: 16px;
                         Text {
-                            text: "Shelf settings require the agent built with `--features shelf`.";
+                            text: "The Shelf is unavailable.";
                             color: Theme.ink-2;
                             font-family: Theme.font-sans;
                             font-size: 12.5px;
@@ -311,27 +310,29 @@ export component SettingsPage inherits Rectangle {
                         Hairline { }
 
                         SettingRow {
-                            title: "Global hotkey";
-                            subtitle: "Opens or hides the Shelf without stealing focus from your app.";
-                            HorizontalLayout {
-                                spacing: 8px;
-                                DarkInput {
-                                    width: 170px;
-                                    mono: true;
-                                    text <=> SettingsState.hotkey;
-                                    placeholder: "Ctrl+Shift+V";
-                                    accepted(h) => { SettingsState.save-hotkey(h); }
-                                }
-                                PillButton {
-                                    label: "Save";
-                                    btn-height: 32px;
-                                    clicked => { SettingsState.save-hotkey(SettingsState.hotkey); }
+                            title: "Open Shelf shortcut";
+                            subtitle: SettingsState.compositor-shortcuts
+                                ? "Your desktop manages this shortcut."
+                                : SettingsState.recording ? "Press your shortcut. Esc cancels."
+                                : "Open the Shelf from any app.";
+                            PillButton {
+                                label: SettingsState.recording ? "Listening…"
+                                    : SettingsState.saving-shortcut ? "Saving…"
+                                    : SettingsState.hotkey-label + "  ·  Record shortcut";
+                                btn-height: 32px;
+                                enabled: !SettingsState.saving-shortcut && !SettingsState.compositor-shortcuts;
+                                clicked => {
+                                    SettingsState.shortcut-error = "";
+                                    SettingsState.recording = !SettingsState.recording;
                                 }
                             }
                         }
+                        if SettingsState.shortcut-error != "": ProblemBar {
+                            message: SettingsState.shortcut-error;
+                        }
                         Hairline { }
 
-                        SettingRow {
+                        if SettingsState.supports-drag-zone: SettingRow {
                             title: "Drag hot zone";
                             subtitle: "Drag a file, text, or link to the Shelf's screen edge to drop into Shelf.";
                             ToggleSwitch {
@@ -340,10 +341,10 @@ export component SettingsPage inherits Rectangle {
                                 toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
                             }
                         }
-                        Hairline { }
+                        if SettingsState.supports-drag-zone: Hairline { }
 
-                        SettingRow {
-                            title: "Hover-open at the edge";
+                        if SettingsState.supports-hover: SettingRow {
+                            title: "Open on hover";
                             subtitle: "Rest the pointer at the center of the Shelf's edge (80–1000 ms) to open it.";
                             HorizontalLayout {
                                 spacing: 8px;
@@ -388,7 +389,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Card size";
-                            subtitle: "How large Shelf cards are. The Shelf re-lays out as soon as you change it.";
+                            subtitle: "Choose how much room each card takes.";
                             Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
@@ -409,7 +410,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Text size";
-                            subtitle: "Text size for titles, snippets and details on Shelf cards.";
+                            subtitle: "Choose the size of text on cards.";
                             Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
@@ -429,7 +430,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Text weight";
-                            subtitle: "Text weight for titles, snippets and details on Shelf cards.";
+                            subtitle: "Choose how light or bold card text appears.";
                             Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
@@ -449,7 +450,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Show previews";
-                            subtitle: "Click a card to preview images, videos, SVGs, text and colours under the Shelf. Uses a few MB while a preview is open.";
+                            subtitle: "Preview an item when you click its card.";
                             ToggleSwitch {
                                 checked: SettingsState.show-previews;
                                 y: (parent.height - self.height) / 2;
@@ -458,20 +459,18 @@ export component SettingsPage inherits Rectangle {
                         }
                         Hairline { }
 
-                        SettingRow {
-                            title: "Fetch link previews";
-                            subtitle: "Optional: makes outbound HTTP requests from this PC to read link titles and images.";
-                            ToggleSwitch {
-                                checked: SettingsState.link-previews;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-link-previews(v); }
-                            }
-                        }
-                        Hairline { }
+                    }
+                }
+            }
 
+            if SettingsState.category == "Clipboard" && SettingsState.shelf-available: VerticalLayout {
+                spacing: 12px;
+                SectionHeader { title: "Clipboard history"; }
+                SurfaceCard {
+                    VerticalLayout {
                         SettingRow {
                             title: "Clipboard capture";
-                            subtitle: "Keeps copied items on this PC only. Skips password managers and private clipboard formats.";
+                            subtitle: "Keep a local history of what you copy.";
                             ToggleSwitch {
                                 checked: SettingsState.clipboard-capture;
                                 y: (parent.height - self.height) / 2;
@@ -493,7 +492,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Clipboard retention";
-                            subtitle: "Keep newest items younger than max days. Favorites and categories never expire.";
+                            subtitle: "Limit history by age and count. Starred and organized items stay.";
                             HorizontalLayout {
                                 spacing: 8px;
                                 DarkInput {
@@ -533,12 +532,31 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
                 }
+
+                SectionHeader { title: "Privacy"; }
+                SurfaceCard {
+                    VerticalLayout {
+                        SettingRow {
+                            title: "Fetch link previews";
+                            subtitle: "Let Slipstream contact websites for link titles and images.";
+                            ToggleSwitch {
+                                checked: SettingsState.link-previews;
+                                y: (parent.height - self.height) / 2;
+                                toggled(v) => { SettingsState.set-link-previews(v); }
+                            }
+                        }
+                        if SettingsState.paste-permission: Hairline { }
+                        if SettingsState.paste-permission: SettingRow {
+                            title: "Paste into other apps";
+                            subtitle: "Allow Slipstream under Accessibility in System Settings.";
+                        }
+                    }
+                }
             }
 
-            // 2. FOLDERS & QUICK SEND
-            VerticalLayout {
+            if SettingsState.category == "Files": VerticalLayout {
                 spacing: 10px;
-                SectionHeader { title: "RECEIVED FILES & QUICK SEND"; }
+                SectionHeader { title: "Received files"; }
 
                 SurfaceCard {
                     VerticalLayout {
@@ -552,7 +570,7 @@ export component SettingsPage inherits Rectangle {
                                     path: true;
                                     mono: true;
                                     text <=> SettingsState.receive-dir;
-                                    placeholder: "C:\\Users\\You\\Downloads\\Cloudwind";
+                                    placeholder: "Folder path";
                                     accepted(p) => { SettingsState.save-receive-dir(p); }
                                 }
                                 PillButton { label: "Save"; btn-height: 32px; clicked => { SettingsState.save-receive-dir(SettingsState.receive-dir); } }
@@ -563,7 +581,7 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Keep Quick Send files";
-                            subtitle: "Auto-deletes unsaved temporary files after this duration.";
+                            subtitle: "Unsaved files are deleted after this time.";
                             Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
@@ -586,16 +604,15 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            // 3. WINDOWS & STARTUP
-            VerticalLayout {
+            if SettingsState.category == "General": VerticalLayout {
                 spacing: 10px;
-                SectionHeader { title: "STARTUP & SYSTEM"; }
+                SectionHeader { title: "Startup"; }
 
                 SurfaceCard {
                     VerticalLayout {
                         SettingRow {
-                            title: "Start with Windows";
-                            subtitle: "Runs the Slipstream background agent quietly in the system tray at login.";
+                            title: "Launch at login";
+                            subtitle: "Keep Slipstream ready for transfers and clipboard capture.";
                             ToggleSwitch {
                                 checked: SettingsState.start-on-login;
                                 y: (parent.height - self.height) / 2;
@@ -604,19 +621,46 @@ export component SettingsPage inherits Rectangle {
                         }
                         Hairline { }
 
-                        SettingRow {
+                        if SettingsState.supports-install: SettingRow {
                             title: "Windows Start Menu app";
-                            subtitle: SettingsState.install-note != ""
-                                ? SettingsState.install-note
-                                : "Install Slipstream into Start Menu and Installed Apps (no admin required).";
+                            subtitle: SettingsState.installed
+                                ? "Slipstream is available in your Start menu."
+                                : "Add Slipstream to your Start menu.";
                             PillButton {
                                 label: SettingsState.installed ? "Update App" : "Install App";
                                 btn-height: 30px;
                                 clicked => { SettingsState.install-app(); }
                             }
                         }
-                        Hairline { }
+                    }
+                }
+            }
 
+            if SettingsState.category == "About": SurfaceCard {
+                VerticalLayout {
+                    SettingRow {
+                        title: "Slipstream";
+                        subtitle: SettingsState.version == "" ? "" : "Version " + SettingsState.version;
+                    }
+                }
+            }
+
+            if SettingsState.category == "About": SurfaceCard {
+                VerticalLayout {
+                    SettingRow {
+                        title: "Advanced";
+                        PillButton {
+                            label: SettingsState.advanced-open ? "Hide" : "Show";
+                            clicked => { SettingsState.advanced-open = !SettingsState.advanced-open; }
+                        }
+                    }
+                }
+            }
+
+            if SettingsState.category == "About" && SettingsState.advanced-open: VerticalLayout {
+                spacing: 12px;
+                SurfaceCard {
+                    VerticalLayout {
                         SettingRow {
                             title: "Local API port";
                             subtitle: "Loopback-only port on 127.0.0.1. Applies on next agent restart.";
@@ -648,6 +692,11 @@ export component SettingsPage inherits Rectangle {
                             }
                             HorizontalLayout {
                                 spacing: 12px;
+                                Text { text: "Network addresses"; color: Theme.ink-3; font-size: 11.5px; }
+                                PathValue { full-path: DevicesState.pc-lan-info; }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
                                 Text { text: "Config file"; color: Theme.ink-3; font-size: 11.5px; }
                                 PathValue { full-path: SettingsState.config-path; }
                             }
@@ -666,10 +715,9 @@ export component SettingsPage inherits Rectangle {
                 }
             }
 
-            // 4. RECENT ACTIVITY (this agent session)
-            VerticalLayout {
+            if SettingsState.category == "About" && SettingsState.advanced-open: VerticalLayout {
                 spacing: 10px;
-                SectionHeader { title: "RECENT ACTIVITY"; }
+                SectionHeader { title: "Recent activity"; }
 
                 SurfaceCard {
                     VerticalLayout {
@@ -723,6 +771,7 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }

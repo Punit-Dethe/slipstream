@@ -92,6 +92,14 @@ pub(crate) fn select_backend() -> Result<()> {
     Ok(())
 }
 
+pub(super) fn update_hotkey(
+    patch: crate::runtime::SettingsPatch,
+) -> Result<crate::runtime::SettingsSnapshot> {
+    HOST.with_borrow(Clone::clone)
+        .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+        .update_hotkey(patch)
+}
+
 pub(super) fn dispatch(command: Command) {
     let _ = slint::invoke_from_event_loop(move || {
         with_host(|host| {
@@ -128,6 +136,7 @@ impl DesktopShelf {
             controller: RefCell::new(None),
             visibility: Visibility::default(),
             x11: RefCell::new(None),
+            x11_shortcut: RefCell::new(None),
             portal: RefCell::new(None),
             input_config: RefCell::new(None),
             placement: Cell::new(None),
@@ -185,6 +194,7 @@ struct Host {
     controller: RefCell<Option<Rc<ShelfController>>>,
     visibility: Visibility,
     x11: RefCell<Option<X11Inputs>>,
+    x11_shortcut: RefCell<Option<(cloudwind_platform::HotkeySpec, X11Inputs)>>,
     portal: RefCell<Option<Portal>>,
     input_config: RefCell<Option<InputConfig>>,
     placement: Cell<Option<(Rect, Edge)>>,
@@ -206,6 +216,42 @@ impl Host {
         }
     }
 
+    fn update_hotkey(&self, patch: crate::runtime::SettingsPatch) -> Result<crate::runtime::SettingsSnapshot> {
+        if linux::is_wayland() {
+            anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
+        }
+        let mut registration = None;
+        let snapshot = self.runtime.update_settings_checked(patch, |next| {
+            let spec = cloudwind_platform::parse_hotkey(&next.hotkey)?;
+            if !spec.modifiers.any() {
+                anyhow::bail!("Choose a shortcut with at least one modifier");
+            }
+            let active = self.input_config.borrow();
+            if active.as_ref().is_some_and(|config|
+                config.enabled && cloudwind_platform::parse_hotkey(&config.hotkey).ok().as_ref() == Some(&spec)
+            ) {
+                return Ok(());
+            }
+            let (guard, failures) = X11Inputs::start(Some(&spec), None, false, |event| {
+                if matches!(event, Input::Open) {
+                    SlintShelfUi.show(ShowReason::Hotkey);
+                }
+            })?;
+            if let Some(error) = failures.first() {
+                anyhow::bail!("Could not register {spec}. It may already be in use. ({error})");
+            }
+            if next.enabled {
+                registration = Some((spec, guard));
+            }
+            Ok(())
+        })?;
+        if registration.is_some() {
+            *self.x11_shortcut.borrow_mut() = registration;
+        }
+        self.refresh_inputs();
+        Ok(snapshot)
+    }
+
     fn refresh_inputs(&self) {
         let config = self.runtime.with_shelf_settings(|settings| InputConfig {
             enabled: settings.enabled,
@@ -220,6 +266,12 @@ impl Host {
             return;
         }
         self.x11.borrow_mut().take();
+        let keep_shortcut = config.enabled && self.x11_shortcut.borrow().as_ref().is_some_and(
+            |(spec, _)| cloudwind_platform::parse_hotkey(&config.hotkey).ok().as_ref() == Some(spec),
+        );
+        if !keep_shortcut {
+            self.x11_shortcut.borrow_mut().take();
+        }
         self.portal.borrow_mut().take();
         self.hover_timer.stop();
         self.hover.borrow_mut().reset();
@@ -268,7 +320,7 @@ impl Host {
         }
         let motion_queued = AtomicBool::new(false);
         let (guard, failures) = X11Inputs::start(
-            Some(&open),
+            self.x11_shortcut.borrow().is_none().then_some(&open),
             config.capture.then_some(&pause),
             config.hover,
             {

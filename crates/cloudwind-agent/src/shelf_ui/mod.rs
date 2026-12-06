@@ -30,6 +30,17 @@ use linux as native;
 
 pub(crate) use native::{select_backend, DesktopShelf};
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn update_hotkey(
+    patch: crate::runtime::SettingsPatch,
+) -> anyhow::Result<crate::runtime::SettingsSnapshot> {
+    let (send, receive) = std::sync::mpsc::channel();
+    cloudwind_shelf_ui::slint::invoke_from_event_loop(move || {
+        let _ = send.send(native::update_hotkey(patch));
+    })?;
+    receive.recv()?
+}
+
 enum Command {
     Show(ShowReason),
     Hide,

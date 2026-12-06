@@ -74,6 +74,13 @@ pub(crate) fn select_backend() -> Result<()> {
         .map_err(Into::into)
 }
 
+pub(super) fn update_hotkey(
+    patch: crate::runtime::SettingsPatch,
+) -> Result<crate::runtime::SettingsSnapshot> {
+    with_host(|host| host.hotkey.borrow_mut().update_settings(&host.runtime, patch))
+        .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+}
+
 pub(super) fn dispatch(command: Command) {
     let _ = slint::invoke_from_event_loop(move || {
         with_host(|host| {

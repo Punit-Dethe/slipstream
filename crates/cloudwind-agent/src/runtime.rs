@@ -123,6 +123,13 @@ pub struct SettingsPatch {
     pub shelf: Option<ShelfSettingsPatch>,
 }
 
+#[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+impl SettingsPatch {
+    pub(crate) fn changes_hotkey(&self) -> bool {
+        self.shelf.as_ref().is_some_and(|patch| patch.hotkey.is_some())
+    }
+}
+
 #[cfg(feature = "shelf")]
 #[derive(Deserialize, Default)]
 pub struct ShelfSettingsPatch {
@@ -286,20 +293,40 @@ pub struct Runtime {
 }
 
 pub fn default_device_name() -> String {
-    let raw = std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_default();
-    let cleaned: String = raw
-        .trim()
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(64)
-        .collect();
-    if cleaned.is_empty() {
-        "Cloudwind PC".to_string()
-    } else {
-        cleaned
-    }
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        #[cfg(windows)]
+        let raw = {
+            use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
+            let mut name = [0u16; 256];
+            let mut len = name.len() as u32;
+            if unsafe { GetComputerNameW(name.as_mut_ptr(), &mut len) } != 0 {
+                String::from_utf16_lossy(&name[..len as usize])
+            } else {
+                String::new()
+            }
+        };
+        #[cfg(unix)]
+        let raw = {
+            let mut bytes = [0u8; 256];
+            let result = unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) };
+            if result == 0 {
+                let len = bytes.iter().position(|byte| *byte == 0).unwrap_or(bytes.len());
+                String::from_utf8_lossy(&bytes[..len]).into_owned()
+            } else {
+                String::new()
+            }
+        };
+        #[cfg(not(any(windows, unix)))]
+        let raw = String::new();
+        clean_host_name(&raw)
+    }).clone()
+}
+
+fn clean_host_name(raw: &str) -> String {
+    let mut name: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    name.truncate(name.floor_char_boundary(64));
+    if name.is_empty() { "My PC".into() } else { name }
 }
 
 fn now_secs() -> u64 {
@@ -593,6 +620,14 @@ impl Runtime {
     }
 
     pub fn update_settings(&self, patch: SettingsPatch) -> Result<SettingsSnapshot> {
+        self.update_settings_checked(patch, #[cfg(feature = "shelf")] |_| Ok(()))
+    }
+
+    pub(crate) fn update_settings_checked(
+        &self,
+        patch: SettingsPatch,
+        #[cfg(feature = "shelf")] check_shelf: impl FnOnce(&ShelfSettings) -> Result<()>,
+    ) -> Result<SettingsSnapshot> {
         #[cfg(feature = "shelf")]
         let _settings = self.lock_settings();
         #[cfg(feature = "shelf")]
@@ -603,14 +638,6 @@ impl Runtime {
         } else {
             None
         };
-        if let Some(enable) = patch.start_on_login {
-            #[cfg(target_os = "linux")]
-            crate::autostart::set_enabled(enable, self.config_path.as_deref())?;
-            #[cfg(not(target_os = "linux"))]
-            crate::autostart::set_enabled(enable)?;
-            self.notify_tray_autostart_changed();
-        }
-
         let mut persist_cfg = false;
         #[cfg(feature = "shelf")]
         if new_shelf.is_some() {
@@ -661,6 +688,19 @@ impl Runtime {
                 Some(trimmed.to_string())
             });
             persist_cfg = true;
+        }
+
+        #[cfg(feature = "shelf")]
+        if let Some(shelf) = &new_shelf {
+            check_shelf(shelf)?;
+        }
+
+        if let Some(enable) = patch.start_on_login {
+            #[cfg(target_os = "linux")]
+            crate::autostart::set_enabled(enable, self.config_path.as_deref())?;
+            #[cfg(not(target_os = "linux"))]
+            crate::autostart::set_enabled(enable)?;
+            self.notify_tray_autostart_changed();
         }
 
         if persist_cfg {
@@ -1062,5 +1102,15 @@ mod tests {
         let after_settle = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
         assert_eq!(rt.poll_idle_release(after_settle), None);
         assert_eq!(rt.poll_idle_release(after_settle), None);
+    }
+}
+
+#[cfg(test)]
+mod desktop_settings_tests {
+    #[test]
+    fn default_device_name_uses_a_neutral_fallback_and_valid_utf8() {
+        assert_eq!(super::clean_host_name(" \t "), "My PC");
+        assert_eq!(super::clean_host_name("  Studio-PC  "), "Studio-PC");
+        assert_eq!(super::clean_host_name(&"開".repeat(30)).len(), 63);
     }
 }

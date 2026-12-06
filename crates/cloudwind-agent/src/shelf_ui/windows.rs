@@ -84,6 +84,13 @@ pub(crate) fn select_backend() -> Result<()> {
     select_notch_backend()
 }
 
+pub(super) fn update_hotkey(
+    patch: crate::runtime::SettingsPatch,
+) -> Result<crate::runtime::SettingsSnapshot> {
+    with_host(|host| host.inputs.borrow_mut().hotkey.update_settings(&host.runtime, patch))
+        .ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?
+}
+
 pub(super) fn dispatch(command: Command) {
     if matches!(command, Command::Drag) {
         if std::env::var_os("CLOUDWIND_SHELF_DRAG_TRACE").is_some() {

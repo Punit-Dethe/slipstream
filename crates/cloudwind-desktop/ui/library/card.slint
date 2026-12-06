@@ -25,6 +25,7 @@ component HoverButton inherits Rectangle {
 export component LibraryCard inherits Rectangle {
     in property <LibCard> data;
     in property <bool> menu-open;
+    in property <bool> show-library-actions: true;
     callback clicked(id: string, index: int);
     callback select(id: string);
     callback double-clicked(id: string);
@@ -360,7 +361,7 @@ export component LibraryCard inherits Rectangle {
         }
 
         // Hover actions: Copy, Star, More
-        Rectangle {
+        if root.show-library-actions: Rectangle {
             x: 0;
             y: 0;
             width: root.width;
