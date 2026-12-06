@@ -1767,14 +1767,20 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
     let (seq, id) = next_id(conn)?;
     let item = Item::from_new(id, n);
     let c = Cols::of(&item)?;
-    conn.execute(
+    let source_icon = source_icon_id(conn, item.origin.app.as_ref())?;
+    // An insert compiles the index and trigger programs too, even for an ordinary
+    // History capture that never enters the conditional sync triggers.
+    let mut insert = conn.prepare_cached(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
             external_id, is_code, app_key, grain_dictation_id)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
             ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25)",
-        params![
+    )
+    .db()?;
+    insert
+        .execute(params![
             seq,
             item.id.0,
             item.kind.as_str(),
@@ -1788,7 +1794,7 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
             c.sha256,
             item.origin.device,
             item.origin.app.as_ref().map(|a| &a.name),
-            source_icon_id(conn, item.origin.app.as_ref())?,
+            source_icon,
             to_db(item.created_at),
             item.expires_at.map(to_db),
             item.favorite,
@@ -1800,9 +1806,8 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
             library::payload_is_code(&item.payload),
             item.origin.app.as_ref().and_then(|a| a.key.as_deref()),
             item.origin.grain_dictation_id,
-        ],
-    )
-    .db()?;
+        ])
+        .db()?;
     Ok(item)
 }
 

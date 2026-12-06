@@ -754,11 +754,23 @@ mod harness {
                 let at = t.event("preview").unwrap_or(0.0);
                 self.time("preview_first_frame", t.first_frame_after(at).map(|f| f - at));
                 self.time("preview_settled", t.last_frame_end().map(|f| f - at));
+                // The panel can present before the worker's decode lands. This is the first
+                // frame that can show the decoded image.
+                self.time(
+                    "preview_pixels_first_frame",
+                    t.event("preview_pixels").and_then(|p| t.first_frame_after(p)).map(|f| f - at),
+                );
                 self.frame_stats("preview", &t);
                 self.sample("preview_open");
                 a.send(PREVIEW_CLOSE, 0)?;
+                // The open bit clears when closing starts. Give the motion time to
+                // present a frame before accepting quiescence from the previous trace.
+                std::thread::sleep(Duration::from_millis(200));
                 a.wait(400, quiet, |s| s & S_PREVIEW == 0)?;
-                self.trace()?;
+                let t = self.trace()?;
+                if let Some(at) = t.event("preview_close") {
+                    self.time("preview_close_settled", t.last_frame_end().map(|f| f - at));
+                }
                 self.sample("preview_closed");
             } else {
                 self.trace()?;

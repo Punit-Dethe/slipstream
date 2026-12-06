@@ -1219,22 +1219,27 @@ mod bench {
             );
         }
 
-        // Also benchmark direct decode_bounded on 4K PNG (fallback path when shell_thumbnail doesn't apply)
-        {
-            let am = alloc_mark();
-            let t0 = Instant::now();
-            let img = cloudwind_shelf_ui::preview::decode_bounded(&photo, 1200)?;
-            let dt = t0.elapsed().as_micros();
-            let ad = alloc_since(am);
-            println!(
-                "decode_bounded(4K, 1200): {}us | dims={}x{} | peakHeap=+{:.2} MiB | allocs={} churn={:.2} MiB",
-                dt,
-                img.width(),
-                img.height(),
-                mib(ad.peak_over_start),
-                ad.allocs,
-                mib(ad.bytes_churned),
-            );
+        // Pair the production preview and the former Shell path on the exact same file.
+        let mut decode_us = [Vec::with_capacity(runs), Vec::with_capacity(runs)];
+        let mut decode_peak = [Vec::with_capacity(runs), Vec::with_capacity(runs)];
+        for run in 0..runs {
+            for decoder in [run % 2, 1 - run % 2] {
+                let am = alloc_mark();
+                let started = Instant::now();
+                let bytes = if decoder == 0 {
+                    cloudwind_platform::shell_thumbnail(&photo, 1200)?.rgba
+                } else {
+                    cloudwind_shelf_ui::preview::decode_bounded(&photo, 1200)?.into_raw()
+                };
+                decode_us[decoder].push(started.elapsed().as_micros() as u64);
+                decode_peak[decoder].push(alloc_since(am).peak_over_start as u64);
+                std::hint::black_box(bytes);
+            }
+        }
+        for (decoder, name) in ["Shell", "Preview"].into_iter().enumerate() {
+            let (median, p95, min, max) = median_p95(std::mem::take(&mut decode_us[decoder]));
+            let (peak, _, _, _) = median_p95(std::mem::take(&mut decode_peak[decoder]));
+            println!("{name} 4K PNG → 1200 px: median {median} us, p95 {p95} us, range {min}–{max} us | median peak Rust heap +{:.2} MiB", mib(peak as usize));
         }
 
         Ok(())

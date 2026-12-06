@@ -614,6 +614,7 @@ impl PreviewView {
         if let Some(buffer) = loaded.buffer {
             pending.image = Image::from_rgba8(buffer);
             pending.has_image = true;
+            crate::perf::mark("preview_pixels");
         }
         if let Some(err) = loaded.error {
             pending.error_text = match pending.kind.as_str() {
