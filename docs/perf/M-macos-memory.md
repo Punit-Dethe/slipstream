@@ -26,6 +26,10 @@ footprint and the full `vmmap -summary` categories, including dirty and
 swapped or compressed memory. Clean mapped pages can contribute to RSS
 without increasing physical footprint. [Apple's memory accounting guide](https://developer.apple.com/documentation/xcode/analyzing-the-memory-usage-of-your-metal-app)
 
+The earlier image/preview smoke reported 33.2 MiB RSS at startup, 96.7 MiB
+open and 102.0 MiB ten seconds after hide. The benchmark uses text-only
+fixtures and opens without focusing search. [Earlier smoke run](https://github.com/Punit-Dethe/slipstream/actions/runs/47675818762)
+
 To repeat in a macOS desktop session, build and sign the bundle, build the
 fixture tools, then run the harness from the repository root.
 
@@ -40,6 +44,42 @@ Clipboard capture defaults to off in the harness. CI enables
 `SLIPSTREAM_MEMORY_CAPTURE=1` in its dedicated runner session and compares
 closed idle wakeups with capture enabled and disabled.
 
+## Before and after
+
+Single release runs on GitHub-hosted Apple arm64 macOS 15.8.2. Values are
+FemtoVG with destroy-on-hide → software with destroy-on-hide. Memory is
+in MiB. All samples reported 0 KiB swapped or compressed.
+
+| Items | State | Physical footprint | RSS | Dirty | Threads |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Never opened | 9.3 → 9.4 | 32.8 → 33.0 | 9.3 → 9.4 | 13 → 12 |
+| 0 | First open | 19.9 → 14.5 | 69.4 → 63.3 | 19.9 → 14.5 | 14 → 13 |
+| 0 | Closed 10 s | 14.9 → 10.4 | 69.3 → 62.4 | 14.9 → 10.5 | 12 → 12 |
+| 500 | Never opened | 9.4 → 9.5 | 33.5 → 33.5 | 9.4 → 9.5 | 13 → 13 |
+| 500 | First open | 21.0 → 15.4 | 71.3 → 64.7 | 21.0 → 15.4 | 13 → 12 |
+| 500 | Closed 10 s | 15.4 → 12.9 | 71.2 → 63.8 | 15.5 → 12.9 | 12 → 12 |
+| 5,000 | Never opened | 9.5 → 9.7 | 35.0 → 34.9 | 9.5 → 9.7 | 13 → 13 |
+| 5,000 | First open | 20.7 → 15.8 | 73.2 → 66.6 | 20.7 → 15.9 | 13 → 13 |
+| 5,000 | Closed 10 s | 15.5 → 11.8 | 73.1 → 65.6 | 15.5 → 11.8 | 12 → 12 |
+| 5,000 | Closed 60 s | 15.5 → 11.8 | 73.1 → 65.6 | 15.5 → 11.8 | 11 → 11 |
+| 5,000 | Closed 10 s after 20 cycles | 52.5 → 11.9 | 124.6 → 71.9 | 52.5 → 11.9 | 11 → 12 |
+
+At 5,000 items, the closed footprint after 20 cycles sat 2.2 MiB
+above the software renderer's never-opened floor. The same process had
+11 threads at 60 seconds after its first hide. The final closed
+`top` samples recorded 16 idle wakes in 10 seconds with clipboard
+capture enabled and zero in 10 seconds with it disabled. Both sampled
+0.0% CPU at the reported precision. The FemtoVG sample with capture
+enabled recorded 18 wakes in 10 seconds. [Baseline artifacts](https://github.com/Punit-Dethe/slipstream/actions/runs/47679001345) · [Software artifacts](https://github.com/Punit-Dethe/slipstream/actions/runs/47681164620)
+
+The software smoke screenshots show the shelf over the menu bar, an
+image preview, and the shelf gone after hide. The isolated window PNG
+has fully transparent corners and opaque card pixels. That separate
+smoke still measured 101.3 MiB RSS after image preview and hide. It
+only records RSS, so its private footprint and attribution remain
+unverified. The Windows workspace tests passed, and all 188 generated
+Windows screenshots matched fresh renders from the parent commit.
+
 ## Attribution
 
 The FemtoVG baseline already ran with destroy-on-hide. Slint winit's
@@ -47,8 +87,8 @@ OpenGL renderer clears its graphics context during suspension and winit
 destroys the native window. At 5,000 items it still retained 1.97 MiB of
 dirty IOSurface memory 60 seconds after a single hide, and 39.4 MiB after
 20 cycles. IOSurfaces grew from 4 regions after one hide to 42 after
-20 cycles. The OpenGL GLSL region and IOAccelerator mappings also
-survived hide. [FemtoVG baseline run](https://github.com/Punit-Dethe/slipstream/actions/runs/47679001345)
+20 cycles. The dirty OpenGL GLSL region held 80 KiB after hide.
+IOAccelerator stayed at 128 KiB across all states. [FemtoVG baseline run](https://github.com/Punit-Dethe/slipstream/actions/runs/47679001345)
 
 The baseline malloc zones held 2.52 MiB in live allocations before the
 first open, 8.63 MiB open and 4.26 MiB after 20 cycles. AppKit and
@@ -58,6 +98,13 @@ of dirty pages, with 11 threads after 20 cycles. The SQLite cache and
 the UI's item models are released by the existing hide path. VM
 categories group several clients in the same malloc zones, so they
 cannot isolate the font cache, SQLite and the Slint item tree by owner.
+
+The software run shows no IOSurface, CG backing store or OpenGL GLSL
+entry even while the 5,000-item shelf is open. After 20 cycles, its
+malloc zones retain 3.61 MiB of live allocations, up from 2.50 MiB
+at startup. Dirty malloc pages account for about 1.8 MiB of the
+2.2 MiB increase in physical footprint. The rest includes native
+framework and runtime state.
 
 ## Alternatives
 
@@ -83,5 +130,6 @@ cannot isolate the font cache, SQLite and the Slint item tree by owner.
   displays while opening, scrolling and previewing images. Check macOS 12
   or 13 separately for the fallback frame clock.
 - Repeat idle, capture burst and 20-cycle measurements on an otherwise
-  idle desktop session. Use Instruments VM Tracker and Allocations if
-  the remaining dirty memory needs attribution inside the allocator.
+  idle desktop session. Sample footprint after image preview and
+  after focusing search. Use Instruments VM Tracker and Allocations to
+  split the remaining dirty memory by owner.
