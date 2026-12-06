@@ -129,6 +129,9 @@ const CARD_WINDOW_MARGIN: usize = 16;
 /// Artwork further away is released, so card rasters are bounded by the window, not by scrolling
 /// history (docs/perf/J-scroll-memory.md).
 const ARTWORK_MARGIN: usize = 2;
+/// Scroll rest after which the store's page cache is given back. Deep OFFSET pages fill SQLite's
+/// cache (up to 2 MiB) the further the row is scrolled; the next page reads from the OS cache.
+const SCROLL_REST: Duration = Duration::from_millis(1000);
 
 static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -356,6 +359,8 @@ struct ControllerState {
     reduced_motion: bool,
     pill_swap: PillSwap,
     pill_timer: Timer,
+    /// Restarted on every visible-range change; fires once scrolling has rested ([`SCROLL_REST`]).
+    scroll_rest: Timer,
     total_items: usize,
     window_offset: usize,
     window_items: Vec<Item>,
@@ -1970,6 +1975,7 @@ impl ShelfController {
             reduced_motion: false,
             pill_swap: PillSwap::default(),
             pill_timer: Timer::default(),
+            scroll_rest: Timer::default(),
             total_items: 0,
             window_offset: 0,
             window_items: Vec::new(),
@@ -2692,6 +2698,10 @@ impl ShelfController {
                         s.visible_count = next_count;
 
                         s.sync_visible_cards(&w);
+                        let api = Arc::clone(&s.api);
+                        s.scroll_rest.start(TimerMode::SingleShot, SCROLL_REST, move || {
+                            api.store().release_memory();
+                        });
                     }
                 }
             });

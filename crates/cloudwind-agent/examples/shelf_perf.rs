@@ -114,6 +114,7 @@ mod harness {
         scroll_notches: u32,
         scroll_pages: usize,
         scroll_keys: bool,
+        scroll_rest_every: usize,
     }
 
     fn parse_args() -> Result<Args> {
@@ -141,6 +142,7 @@ mod harness {
             scroll_notches: 6,
             scroll_pages: 0,
             scroll_keys: false,
+            scroll_rest_every: 0,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -172,6 +174,7 @@ mod harness {
                 "--scroll-notches" => args.scroll_notches = value()?.parse()?,
                 "--scroll-pages" => args.scroll_pages = value()?.parse()?,
                 "--scroll-keys" => args.scroll_keys = true,
+                "--scroll-rest-every" => args.scroll_rest_every = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
             }
         }
@@ -993,6 +996,10 @@ mod harness {
                         a.send(WHEEL, (sign * delta) as u32 as usize)?;
                         std::thread::sleep(Duration::from_millis(30));
                         a.wait(150, quiet, |_| true)?;
+                        if opts.rest_every > 0 && page % opts.rest_every == 0 {
+                            // A reader pausing on a page (longer than the shelf's 1 s scroll rest).
+                            std::thread::sleep(Duration::from_millis(1200));
+                        }
                         let (first, _) = record(self, pass, phase, page)?;
                         let at_end = first == last || (sign > 0 && first == 0);
                         last = first;
@@ -1202,6 +1209,7 @@ mod harness {
         notches: u32,
         max_pages: usize,
         keys: bool,
+        rest_every: usize,
     }
 
     struct ScrollRow {
@@ -1287,7 +1295,7 @@ mod harness {
                     ablate: args.ablate,
                 };
                 let result = if args.scroll > 0 {
-                    let opts = ScrollOpts { passes: args.scroll, notches: args.scroll_notches, max_pages: args.scroll_pages, keys: args.scroll_keys };
+                    let opts = ScrollOpts { passes: args.scroll, notches: args.scroll_notches, max_pages: args.scroll_pages, keys: args.scroll_keys, rest_every: args.scroll_rest_every };
                     r.scroll_scenario(&opts).map(|rows| {
                         for row in rows {
                             let s = row.sample;
