@@ -374,7 +374,7 @@ fn main() -> anyhow::Result<()> {
 
     // 4. Settings page — full capture (Devices, Shelf & Clipboard, Folders, Startup)
     window.set_page("settings".into());
-    render_window_to_png(&window, 1100.0, 2250.0, &out.join("04_settings_full.png"))?;
+    render_window_to_png(&window, 1100.0, 2390.0, &out.join("04_settings_full.png"))?;
 
     // 5. Settings page at standard desktop viewport size (1100x760) showing Devices section & normal title bar
     render_window_to_png(&window, 1100.0, 820.0, &out.join("05_settings_viewport.png"))?;
@@ -386,7 +386,7 @@ fn main() -> anyhow::Result<()> {
     settings.set_config_path(format!(r"{long_root}\.config\cloudwind\config.json").into());
     settings.set_exe_path(r"C:\Users\someone\source\worktrees\cloudwind\a-long-worktree-name\target\release\cloudwind.exe".into());
     settings.set_cert_fingerprint("f03b369bf92fb5bf9f9bfbd4415c2c9c077a2a5f975316ba50334b91408bcfff".into());
-    render_window_to_png(&window, 820.0, 2350.0, &out.join("06_settings_min_width.png"))?;
+    render_window_to_png(&window, 820.0, 2490.0, &out.join("06_settings_min_width.png"))?;
 
     if settings_only {
         return Ok(());

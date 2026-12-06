@@ -111,6 +111,16 @@ export component ShelfCard inherits Rectangle {
     private property <length> content-bottom: root.footer-y - (CardMetrics.size == 0 ? 6px : CardMetrics.size == 1 ? 7px : 8px);
     private property <length> content-w: root.width - root.pad * 2;
     private property <length> line: CardMetrics.body-line;
+    private property <length> content-top: CardMetrics.text-scale > 0 ? CardMetrics.button + 8px : root.pad;
+    private property <length> content-h: root.content-bottom - root.content-top;
+
+    private property <length> link-logo: CardMetrics.size == 0 ? 17px : CardMetrics.size == 1 ? 18px : CardMetrics.size == 3 ? 24px : 20px;
+
+    // At Large, keep complete lines beneath the action buttons on shorter cards.
+    pure function line-budget(available: length, limit: int) -> length {
+        return root.line * (CardMetrics.text-scale > 0
+            ? clamp(floor(available / root.line), 1, limit) : limit);
+    }
 
     // Surface colours
     private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
@@ -176,9 +186,9 @@ export component ShelfCard inherits Rectangle {
     // Link with a preview: title (up to two lines) above the footer.
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
-        y: root.pad;
+        y: root.content-top;
         width: root.content-w;
-        height: root.content-bottom - root.pad;
+        height: root.content-h;
         alignment: end;
         spacing: 1px;
 
@@ -187,10 +197,10 @@ export component ShelfCard inherits Rectangle {
             color: #ffffff;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: 600;
+            font-weight: CardMetrics.weight(600);
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, CardMetrics.body-line * 2);
+            height: min(self.preferred-height, root.line-budget(root.content-h, 2));
             vertical-alignment: top;
         }
 
@@ -199,9 +209,9 @@ export component ShelfCard inherits Rectangle {
     // Compact link: favicon or globe beside the title, with the host or path below.
     if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
         x: root.pad;
-        y: root.pad;
+        y: root.content-top;
         width: root.content-w;
-        height: root.content-bottom - root.pad;
+        height: root.content-h;
         alignment: end;
         spacing: CardMetrics.size == 0 ? 4px : CardMetrics.size == 1 ? 5px : 6px;
 
@@ -210,7 +220,7 @@ export component ShelfCard inherits Rectangle {
             alignment: start;
 
             Rectangle {
-                width: CardMetrics.size == 0 ? 17px : CardMetrics.size == 1 ? 18px : CardMetrics.size == 3 ? 24px : 20px;
+                width: root.link-logo;
                 height: self.width;
 
                 if data.link-artwork == LinkArtwork.favicon : Image {
@@ -232,7 +242,7 @@ export component ShelfCard inherits Rectangle {
                 color: Theme.card-ink-2;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.label-size + 0.5px;
-                font-weight: 600;
+                font-weight: CardMetrics.weight(600);
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -245,9 +255,10 @@ export component ShelfCard inherits Rectangle {
             color: data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
+            font-weight: CardMetrics.weight(400);
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line * 2);
+            height: min(self.preferred-height, root.line-budget(root.content-h - root.link-logo - parent.spacing, 2));
             vertical-alignment: top;
         }
     }
@@ -304,9 +315,9 @@ export component ShelfCard inherits Rectangle {
 
         VerticalLayout {
             x: root.pad;
-            y: root.pad;
+            y: root.content-top;
             width: root.content-w;
-            height: root.content-bottom - root.pad;
+            height: root.content-h;
             alignment: end;
             spacing: CardMetrics.size == 0 ? 2px : 3px;
 
@@ -315,10 +326,10 @@ export component ShelfCard inherits Rectangle {
                 color: Theme.card-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.body-size;
-                font-weight: 500;
+                font-weight: CardMetrics.weight(500);
                 wrap: word-wrap;
                 overflow: elide;
-                height: min(self.preferred-height, CardMetrics.body-line * 2);
+                height: min(self.preferred-height, root.line-budget(root.content-h - root.footer-h - parent.spacing, 2));
                 vertical-alignment: top;
             }
 
@@ -331,7 +342,7 @@ export component ShelfCard inherits Rectangle {
                     color: root.file-accent.brighter(0.12);
                     font-family: Theme.font-sans;
                     font-size: CardMetrics.label-size;
-                    font-weight: 700;
+                    font-weight: CardMetrics.weight(700);
                     letter-spacing: 0.3px;
                 }
 
@@ -340,7 +351,7 @@ export component ShelfCard inherits Rectangle {
                     color: Theme.card-meta;
                     font-family: Theme.font-sans;
                     font-size: CardMetrics.label-size;
-                    font-weight: 500;
+                    font-weight: CardMetrics.weight(500);
                     overflow: elide;
                 }
             }
@@ -350,9 +361,9 @@ export component ShelfCard inherits Rectangle {
     // ── Text: bottom-aligned above the footer, at most 3 lines with an ellipsis ──────────
     if data.kind == CardKind.text : VerticalLayout {
         x: root.pad;
-        y: root.pad;
+        y: root.content-top;
         width: root.content-w;
-        height: root.content-bottom - root.pad;
+        height: root.content-h;
         alignment: end;
 
         Text {
@@ -360,20 +371,20 @@ export component ShelfCard inherits Rectangle {
             color: Theme.card-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: 400;
+            font-weight: CardMetrics.weight(400);
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, min(root.content-bottom - root.pad, root.line * 3));
+            height: min(self.preferred-height, min(root.content-h, root.line-budget(root.content-h, 3)));
             vertical-alignment: top;
         }
     }
 
-    // ── Colour: hex + RGB bottom-aligned above the footer, leaving the swatch clean on top ─
+    // ── Colour: hex bottom-aligned above the footer, leaving the swatch clean on top ─
     if root.is-color : VerticalLayout {
         x: root.pad;
-        y: root.pad;
+        y: root.content-top;
         width: root.content-w;
-        height: root.content-bottom - root.pad;
+        height: root.content-h;
         alignment: end;
         spacing: 1px;
 
@@ -382,17 +393,10 @@ export component ShelfCard inherits Rectangle {
             color: root.light-swatch ? #111113 : #ffffff;
             font-family: Theme.font-mono;
             font-size: CardMetrics.body-size + 1px;
-            font-weight: 700;
+            font-weight: CardMetrics.weight(700);
             overflow: elide;
         }
 
-        if data.subtitle != "" && CardMetrics.size != 0 : Text {
-            text: data.subtitle;
-            color: root.light-swatch ? #0000008c : #ffffffa6;
-            font-family: Theme.font-mono;
-            font-size: CardMetrics.label-size;
-            overflow: elide;
-        }
     }
 
     // ── Footer: source + time on the left, shortcut hint (or size) on the right ──────────
@@ -453,7 +457,7 @@ export component ShelfCard inherits Rectangle {
             color: data.ttl-text != "" && data.ttl-urgent && !root.is-color ? Theme.card-meta-urgent : root.meta-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.meta-size;
-            font-weight: 500;
+            font-weight: CardMetrics.weight(500);
             vertical-alignment: center;
             overflow: elide;
             accessible-label: data.source-name + ", " + self.text;
@@ -476,7 +480,7 @@ export component ShelfCard inherits Rectangle {
                 color: root.light-swatch ? #000000a6 : root.is-media-bg || root.is-color ? #ffffffd0 : Theme.card-hint-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
-                font-weight: 600;
+                font-weight: CardMetrics.weight(600);
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -489,7 +493,7 @@ export component ShelfCard inherits Rectangle {
             color: root.meta-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.meta-size;
-            font-weight: 500;
+            font-weight: CardMetrics.weight(500);
             vertical-alignment: center;
             horizontal-alignment: right;
         }
@@ -667,23 +671,30 @@ export component ShelfCard inherits Rectangle {
         }
 
         // The star keeps one spot: an outline on hover, filled in place once favorited.
-        if root.show-actions || data.favorite || root.star-op > 0 : OverlayButton {
+        if root.show-actions || data.favorite || root.star-op > 0 : Rectangle {
             x: root.copy-x - root.action-step * (data.show-save-button ? 2 : 1);
             y: 6px;
-            plate: root.show-actions;
-            opacity: root.star-op;
-            label: data.favorite ? "Remove from favorites" : "Add to favorites";
-            clicked => { root.favorite-clicked(data.id); }
-            right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
+            width: CardMetrics.button;
+            height: CardMetrics.button;
 
-            StarIcon {
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2 - 0.5px;
-                width: CardMetrics.button-icon + 1px;
-                height: CardMetrics.button-icon + 1px;
-                filled: data.favorite;
-                icon-color: data.favorite ? Theme.star-on : Theme.star-off;
-                animate icon-color { duration: Theme.anim-fast; }
+            OverlayButton {
+                x: 0px;
+                y: 0px;
+                plate: root.show-actions;
+                opacity: root.star-op;
+                label: data.favorite ? "Remove from favorites" : "Add to favorites";
+                clicked => { root.favorite-clicked(data.id); }
+                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
+
+                StarIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2 - 0.5px;
+                    width: CardMetrics.button-icon + 1px;
+                    height: CardMetrics.button-icon + 1px;
+                    filled: data.favorite;
+                    icon-color: data.favorite ? Theme.star-on : Theme.star-off;
+                    animate icon-color { duration: Theme.anim-fast; }
+                }
             }
         }
     }

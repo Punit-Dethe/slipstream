@@ -126,6 +126,8 @@ mod harness {
         ready_thumbs: bool,
         capture_burst: bool,
         idle_watch_secs: u64,
+        text_size: cloudwind_shelf_core::ShelfTextSize,
+        text_weight: cloudwind_shelf_core::ShelfTextWeight,
     }
 
     fn parse_args() -> Result<Args> {
@@ -152,6 +154,8 @@ mod harness {
             ready_thumbs: false,
             capture_burst: false,
             idle_watch_secs: 0,
+            text_size: Default::default(),
+            text_weight: Default::default(),
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
             mix: "default".into(),
             scroll: 0,
@@ -191,6 +195,8 @@ mod harness {
                 "--stress-profile" => args.stress_profile = Some(value()?.into()),
                 "--port-base" => args.port_base = value()?.parse()?,
                 "--mix" => args.mix = value()?,
+                "--text-size" => args.text_size = serde_json::from_value(value()?.into())?,
+                "--text-weight" => args.text_weight = serde_json::from_value(value()?.into())?,
                 "--scroll" => args.scroll = value()?.parse()?,
                 "--scroll-notches" => args.scroll_notches = value()?.parse()?,
                 "--scroll-pages" => args.scroll_pages = value()?.parse()?,
@@ -548,6 +554,8 @@ mod harness {
             "hotkey": "Ctrl+Alt+Shift+F11",
             "clipboard_capture": false,
             "link_preview_opt_in": false,
+            "text_size": args.text_size,
+            "text_weight": args.text_weight,
             "retention": {"clipboard_max_items": 1_000_000u64, "clipboard_max_bytes": 1u64 << 40},
         });
         if args.hover_open && !args.idle_context {

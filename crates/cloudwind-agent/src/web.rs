@@ -777,7 +777,7 @@ mod tests {
                 "shelf": {
                     "hotkey": "Alt+Space", "hot_zone_edge": "left",
                     "hover_open_enabled": false, "hover_open_delay_ms": 50,
-                    "retention": {"clipboard_max_items": 42}, "card_size": "large",
+                    "retention": {"clipboard_max_items": 42}, "card_size": "large", "text_size": "large", "text_weight": "bold",
                     "show_previews": false,
                 }
             }))
@@ -786,6 +786,8 @@ mod tests {
             .unwrap();
         assert_eq!(updated["shelf"]["hot_zone_edge"], "left");
         assert_eq!(updated["shelf"]["card_size"], "large");
+        assert_eq!(updated["shelf"]["text_size"], "large");
+        assert_eq!(updated["shelf"]["text_weight"], "bold");
         assert_eq!(updated["shelf"]["show_previews"], false);
         assert_eq!(updated["shelf"]["hover_open_enabled"], false);
         assert_eq!(
@@ -801,6 +803,8 @@ mod tests {
         let reloaded = crate::load(&config).unwrap().0.shelf;
         assert!(!reloaded.hover_open_enabled);
         assert_eq!(reloaded.card_size, cloudwind_shelf_core::CardSize::Large);
+        assert_eq!(reloaded.text_size, cloudwind_shelf_core::ShelfTextSize::Large);
+        assert_eq!(reloaded.text_weight, cloudwind_shelf_core::ShelfTextWeight::Bold);
         assert!(!reloaded.show_previews);
         assert_eq!(
             reloaded.hover_open_delay_ms,

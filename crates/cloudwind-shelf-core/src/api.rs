@@ -153,6 +153,26 @@ pub enum CardSize {
     Large,
 }
 
+/// Type size for shelf cards, independent of the card footprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfTextSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+/// Type weight for shelf cards. Regular preserves each text role's original weight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfTextWeight {
+    Light,
+    #[default]
+    Regular,
+    Bold,
+}
+
 /// Shelf settings, persisted in the agent's existing config (SHELF_PLAN 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -183,6 +203,8 @@ pub struct ShelfSettings {
     pub link_preview_opt_in: bool,
     /// Size of the shelf's cards (the shelf re-lays out live when it changes).
     pub card_size: CardSize,
+    pub text_size: ShelfTextSize,
+    pub text_weight: ShelfTextWeight,
     /// Clicking a card opens its preview panel (images, videos, SVG, text, colours). On by
     /// default; configs written before the setting existed load as on. An open preview holds
     /// one raster at panel size and grows the shelf window (docs/SHELF_PREVIEW.md).
@@ -205,6 +227,8 @@ impl Default for ShelfSettings {
             retention: RetentionPolicy::default(),
             link_preview_opt_in: false,
             card_size: CardSize::Default,
+            text_size: ShelfTextSize::default(),
+            text_weight: ShelfTextWeight::default(),
             show_previews: true,
         }
     }

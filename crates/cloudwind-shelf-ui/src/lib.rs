@@ -17,8 +17,8 @@ use std::{
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
     CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
-    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, StorageHealth,
-    StorageHealthKind, TypeFilter,
+    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight,
+    StorageHealth, StorageHealthKind, TypeFilter,
 };
 pub use slint;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -3394,6 +3394,20 @@ impl ShelfController {
         let preview = Rc::clone(&st.preview);
         drop(st);
         preview.relayout();
+    }
+
+    pub fn set_card_typography(&self, size: ShelfTextSize, weight: ShelfTextWeight) {
+        let metrics = self.window.global::<CardMetrics>();
+        metrics.set_text_scale(match size {
+            ShelfTextSize::Small => -1,
+            ShelfTextSize::Medium => 0,
+            ShelfTextSize::Large => 1,
+        });
+        metrics.set_text_weight(match weight {
+            ShelfTextWeight::Light => 300,
+            ShelfTextWeight::Regular => 0,
+            ShelfTextWeight::Bold => 700,
+        });
     }
 
     pub fn card_size(&self) -> CardSize {

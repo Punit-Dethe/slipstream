@@ -24,7 +24,8 @@ use crate::{
 use {
     crate::shelf_bridge::ShelfBridge,
     cloudwind_shelf_core::{
-        clamp_hover_open_delay_ms, CardSize, ShelfEdge, ShelfSettings, StorageHealth,
+        clamp_hover_open_delay_ms, CardSize, ShelfEdge, ShelfSettings, ShelfTextSize, ShelfTextWeight,
+        StorageHealth,
     },
     std::sync::MutexGuard,
 };
@@ -130,6 +131,8 @@ pub struct ShelfSettingsPatch {
     retention: Option<ClipboardRetentionPatch>,
     link_preview_opt_in: Option<bool>,
     card_size: Option<CardSize>,
+    text_size: Option<ShelfTextSize>,
+    text_weight: Option<ShelfTextWeight>,
     show_previews: Option<bool>,
 }
 
@@ -173,6 +176,8 @@ impl ShelfSettingsPatch {
         s.keep_grain_out_of_all = self.keep_grain_out_of_all.unwrap_or(s.keep_grain_out_of_all);
         s.link_preview_opt_in = self.link_preview_opt_in.unwrap_or(s.link_preview_opt_in);
         s.card_size = self.card_size.unwrap_or(s.card_size);
+        s.text_size = self.text_size.unwrap_or(s.text_size);
+        s.text_weight = self.text_weight.unwrap_or(s.text_weight);
         s.show_previews = self.show_previews.unwrap_or(s.show_previews);
         if let Some(retention) = self.retention {
             if retention.clipboard_max_items == Some(0)

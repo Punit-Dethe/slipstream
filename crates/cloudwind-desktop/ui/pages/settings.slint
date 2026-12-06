@@ -39,6 +39,8 @@ export global SettingsState {
     in-out property <bool> link-previews: false;
     // "small" | "compact" | "default" | "large"
     in-out property <string> card-size: "default";
+    in-out property <string> text-weight: "regular";
+    in-out property <string> text-size: "medium";
     in-out property <bool> show-previews: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
@@ -77,6 +79,8 @@ export global SettingsState {
     callback set-auto-reveal(bool);
     callback set-link-previews(bool);
     callback set-card-size(string);
+    callback set-text-weight(string);
+    callback set-text-size(string);
     callback set-show-previews(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
@@ -394,6 +398,46 @@ export component SettingsPage inherits Rectangle {
                                     SegChoice { label: "Medium"; active: SettingsState.card-size == "compact"; clicked => { SettingsState.set-card-size("compact"); } }
                                     SegChoice { label: "Default"; active: SettingsState.card-size == "default"; clicked => { SettingsState.set-card-size("default"); } }
                                     SegChoice { label: "Large"; active: SettingsState.card-size == "large"; clicked => { SettingsState.set-card-size("large"); } }
+                                }
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
+                            title: "Text size";
+                            subtitle: "Text size for titles, snippets and details on Shelf cards.";
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "Small"; active: SettingsState.text-size == "small"; clicked => { SettingsState.set-text-size("small"); } }
+                                    SegChoice { label: "Medium"; active: SettingsState.text-size == "medium"; clicked => { SettingsState.set-text-size("medium"); } }
+                                    SegChoice { label: "Large"; active: SettingsState.text-size == "large"; clicked => { SettingsState.set-text-size("large"); } }
+                                }
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
+                            title: "Text weight";
+                            subtitle: "Text weight for titles, snippets and details on Shelf cards.";
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "Light"; active: SettingsState.text-weight == "light"; clicked => { SettingsState.set-text-weight("light"); } }
+                                    SegChoice { label: "Regular"; active: SettingsState.text-weight == "regular"; clicked => { SettingsState.set-text-weight("regular"); } }
+                                    SegChoice { label: "Bold"; active: SettingsState.text-weight == "bold"; clicked => { SettingsState.set-text-weight("bold"); } }
                                 }
                             }
                         }

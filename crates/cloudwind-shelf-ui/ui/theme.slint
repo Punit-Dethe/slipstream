@@ -13,6 +13,14 @@ import { ShelfTheme } from "types.slint";
 // `width + 24px` wide (12px gutters) and only narrows on a work area too shallow to fit it.
 export global CardMetrics {
     in-out property <int> size: 2;
+    in property <int> text-scale: 0;
+    in property <int> text-weight: 0;
+    private property <length> text-delta: text-scale < 0 ? -1.5px : text-scale * 2px;
+    out property <length> line-growth: max(0, text-scale) * 3px;
+
+    public pure function weight(original: int) -> int {
+        return text-weight == 0 ? original : text-weight;
+    }
 
     out property <length> width: size == 0 ? 156px : size == 1 ? 172px : size == 3 ? 228px : 188px;
     out property <length> height: size == 0 ? 112px : size == 1 ? 122px : size == 3 ? 164px : 132px;
@@ -21,15 +29,15 @@ export global CardMetrics {
     out property <length> pad: size == 0 ? 10px : size == 1 ? 11px : size == 3 ? 14px : 12px;
 
     // Body copy (text cards, file names, link paths). Segoe UI's line box is ~1.33em.
-    out property <length> body-size: size == 0 ? 11px : size == 1 ? 11.5px : size == 3 ? 13px : 12px;
-    out property <length> body-line: size == 0 ? 14.7px : size == 1 ? 15.3px : size == 3 ? 17.4px : 16px;
-    // Small labels (link host, file meta, colour RGB).
-    out property <length> label-size: size == 0 ? 9.5px : size == 3 ? 11px : 10px;
+    out property <length> body-size: (size == 0 ? 11px : size == 1 ? 11.5px : size == 3 ? 13px : 12px) + text-delta;
+    out property <length> body-line: (size == 0 ? 14.7px : size == 1 ? 15.3px : size == 3 ? 17.4px : 16px) + line-growth;
+    // Small labels (link host, file meta).
+    out property <length> label-size: (size == 0 ? 9.5px : size == 3 ? 11px : 10px) + text-delta;
     // Footer: icon, time, shortcut hint.
-    out property <length> footer-h: size == 0 ? 14px : size == 1 ? 15px : size == 3 ? 18px : 16px;
+    out property <length> footer-h: (size == 0 ? 14px : size == 1 ? 15px : size == 3 ? 18px : 16px) + line-growth;
     out property <length> icon: size == 0 ? 13px : size == 1 ? 13.5px : size == 3 ? 16px : 14px;
-    out property <length> meta-size: size == 0 ? 9.5px : size == 3 ? 11px : 10px;
-    out property <length> hint-size: size == 0 ? 8.5px : size == 3 ? 9.5px : 9px;
+    out property <length> meta-size: (size == 0 ? 9.5px : size == 3 ? 11px : 10px) + text-delta;
+    out property <length> hint-size: (size == 0 ? 8.5px : size == 3 ? 9.5px : 9px) + text-delta;
     // Big file-family glyph and the star / action buttons.
     out property <length> glyph: size == 0 ? 66px : size == 1 ? 73px : size == 3 ? 98px : 80px;
     out property <length> button: size == 0 ? 26px : size == 1 ? 28px : size == 3 ? 32px : 30px;

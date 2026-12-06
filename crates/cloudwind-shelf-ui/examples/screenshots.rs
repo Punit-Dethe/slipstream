@@ -19,7 +19,7 @@ use cloudwind_shelf_core::{
     fake::{FakeShelfApi, FakeStore, CAT_ASSETS, CAT_COLORS, CAT_INSPIRATIONS, CAT_PROMPTS},
     Lane, LinkMeta, NewItem, Origin, SendProgress, SendState, ShelfApi, ShelfEdge, SourceApp,
 };
-use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ItemStore};
+use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ItemStore, ShelfTextSize, ShelfTextWeight};
 use cloudwind_shelf_ui::{
     configure_status_notch, CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
     StatusNotchMotion, StatusNotice, ThemeMode,
@@ -1149,6 +1149,47 @@ fn main() -> anyhow::Result<()> {
             ctrl.set_force_hover_index(Some(4));
             render_window_to_png(&out_dir.join("33e_hover_favorite_photo.png"), false)?;
             ctrl.set_force_hover_index(None);
+        }
+
+        // Typography samples. The optional scratch matrix exercises every footprint and
+        // text size, including a link preview, at the widest text weight.
+        {
+            let ctrl = showcase(mixed()?, CardSize::Default)?;
+            for (size, weight, name) in [
+                (ShelfTextSize::Small, ShelfTextWeight::Regular, "60a_text_small.png"),
+                (ShelfTextSize::Medium, ShelfTextWeight::Regular, "60b_text_medium.png"),
+                (ShelfTextSize::Large, ShelfTextWeight::Regular, "60c_text_large.png"),
+                (ShelfTextSize::Medium, ShelfTextWeight::Light, "60d_text_light.png"),
+                (ShelfTextSize::Large, ShelfTextWeight::Bold, "60e_text_large_bold.png"),
+            ] {
+                ctrl.set_card_typography(size, weight);
+                render_window_to_png(&out_dir.join(name), false)?;
+            }
+        }
+        {
+            let ctrl = showcase(fav_store()?, CardSize::Small)?;
+            ctrl.set_force_hover_index(Some(0));
+            render_window_to_png(&out_dir.join("61_card_stars_at_rest_and_hover.png"), false)?;
+        }
+        if let Some(dir) = std::env::var_os("CLOUDWIND_TYPOGRAPHY_MATRIX_DIR") {
+            let dir = PathBuf::from(dir);
+            fs::create_dir_all(&dir)?;
+            for card_size in [CardSize::Small, CardSize::Medium, CardSize::Default, CardSize::Large] {
+                let ctrl = showcase(mixed()?, card_size)?;
+                ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
+                for text_size in [ShelfTextSize::Small, ShelfTextSize::Medium, ShelfTextSize::Large] {
+                    ctrl.set_card_typography(text_size, ShelfTextWeight::Bold);
+                    ctrl.set_force_hover_index(Some(0));
+                    let stem = format!("{card_size:?}-{text_size:?}");
+                    render_window_to_png(&dir.join(format!("{stem}.png")), false)?;
+                    ctrl.set_force_hover_index(None);
+                    ctrl.click_card(1);
+                    fit_canvas(&ctrl);
+                    render_window_to_png(&dir.join(format!("{stem}-preview.png")), false)?;
+                    ctrl.click_card(1);
+                    fit_canvas(&ctrl);
+                }
+            }
         }
 
         // 34. Toasts at the top of the notch: delete with Undo, a move, an error. Then Undo.

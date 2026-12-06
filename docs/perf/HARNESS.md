@@ -27,6 +27,7 @@ Options:
 | `--memdump` | off | After every sample the agent writes a heap walk, per-thread stacks (reserve/commit, start module), committed memory by kind and loaded modules (`mem-*.txt`, copied to `--out`). Slow: don't use for timing numbers. |
 | `--skip` | none | Comma list of steps to leave out: `search` (no TSF load), `preview` (no shell imaging stack). Isolates what each costs. |
 | `--ablate` | off | After `notch_gone`: drop the hidden shelf window and Slint tree (`ablate_window_dropped`), reopen (`ablate_reopen_first_frame`) and hide again (`ablate_reopened_closed`). Measures what the hidden window holds and what rebuilding it costs. |
+| `--text-size`, `--text-weight` | `medium`, `regular` | Shelf card typography in the scratch profile. Also accepts `small` / `large` and `light` / `bold`. |
 | `--keep` | off | Keep the scratch profiles under `%TEMP%\slipstream-perf-profiles-<pid>`. |
 | `--loopback-cli` | off | Start the agent as `cloudwind.exe run --bind 127.0.0.1 --port … --ui-port …` (point `--exe` at `cloudwind.exe`) so both listeners bind to loopback. |
 | `--hover-open` | off | Open with the hover reason (`Reveal::Hover`: activation request plus search focus, as a real hover-open) instead of the tray path. Disables the real hover watcher in the scratch config; the search step then checks every typed UTF-16 unit arrived (`QUERY_UNIT`). |

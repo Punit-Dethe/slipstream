@@ -15,7 +15,7 @@ use cloudwind_platform::{
     shelf_monitor, DropGuard, DropSink, Edge, HotkeyGuard, HoverWindowState, IncomingDrag,
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
-use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, SendHandle, ShelfApi, ShelfEdge};
+use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, SendHandle, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
 use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
@@ -244,7 +244,10 @@ impl Host {
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
-            window.apply_card_size(self.runtime.with_shelf_settings(|s| s.card_size));
+            let (size, text_size, text_weight) = self
+                .runtime
+                .with_shelf_settings(|s| (s.card_size, s.text_size, s.text_weight));
+            window.apply_card_appearance(size, text_size, text_weight);
             window
                 .controller
                 .set_previews_enabled(self.runtime.with_shelf_settings(|s| s.show_previews));
@@ -696,8 +699,10 @@ impl DesktopWindow {
                 (MonitorChoice::UnderCursor, false)
             }
         };
-        if let Some(size) = with_host(|host| host.runtime.with_shelf_settings(|s| s.card_size)) {
-            self.apply_card_size(size);
+        if let Some((size, text_size, text_weight)) = with_host(|host| {
+            host.runtime.with_shelf_settings(|s| (s.card_size, s.text_size, s.text_weight))
+        }) {
+            self.apply_card_appearance(size, text_size, text_weight);
         }
         if !was_shown || drag {
             self.place(monitor_choice)?;
@@ -812,8 +817,17 @@ impl DesktopWindow {
         ui.window().request_redraw();
     }
 
-    /// Follow the Card size setting: the shelf re-lays out at once and the window takes the new
-    /// canvas size (re-placed on its current edge and monitor when it is showing).
+    fn apply_card_appearance(
+        &self,
+        size: CardSize,
+        text_size: ShelfTextSize,
+        text_weight: ShelfTextWeight,
+    ) {
+        self.controller.set_card_typography(text_size, text_weight);
+        self.apply_card_size(size);
+    }
+
+    /// Resize the canvas and keep the current edge and monitor when the shelf is open.
     fn apply_card_size(&self, size: CardSize) {
         if (self.mapped.get() && !self.shown.get()) || self.controller.card_size() == size {
             return;

@@ -66,6 +66,10 @@ struct ShelfPayload {
     link_preview_opt_in: bool,
     #[serde(default)]
     card_size: String,
+    #[serde(default)]
+    text_weight: Option<String>,
+    #[serde(default)]
+    text_size: Option<String>,
     // Configs and agents from before the setting existed mean "on".
     #[serde(default = "default_true")]
     show_previews: bool,
@@ -209,6 +213,18 @@ pub fn attach(window: &MainWindow, api: Api) {
             let size = size.to_string();
             set_card_size_now(&weak, &size);
             patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_size": size } }), "Card size updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_text_size(move |value| {
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "text_size": value.to_string() } }), "Text size updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_text_weight(move |value| {
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "text_weight": value.to_string() } }), "Text weight updated");
         });
     }
     {
@@ -470,6 +486,8 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_auto_reveal(shelf.auto_reveal);
             s.set_link_previews(shelf.link_preview_opt_in);
             s.set_card_size(normalize_card_size(&shelf.card_size).into());
+            s.set_text_weight(shelf.text_weight.as_deref().unwrap_or("regular").into());
+            s.set_text_size(shelf.text_size.as_deref().unwrap_or("medium").into());
             s.set_show_previews(shelf.show_previews);
             s.set_clipboard_capture(shelf.clipboard_capture);
             s.set_keep_grain_out_of_all(shelf.keep_grain_out_of_all);
