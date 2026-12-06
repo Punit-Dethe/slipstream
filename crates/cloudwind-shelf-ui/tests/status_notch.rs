@@ -169,7 +169,6 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
     }
     assert_eq!(notch.get_lead().as_str(), "Receiving 12 files from");
     assert_eq!(notch.get_device().as_str(), "Pixel 8");
-    assert_eq!(notch.get_counter().as_str(), "0/12");
     assert_eq!(notch.get_notice_icon(), 3);
 
     // Step through the full 250 ms open animation.
@@ -197,7 +196,6 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
         other => panic!("expected UpdateInPlace, got {other:?}"),
     }
     assert_eq!(notch.get_progress(), mid_progress, "progress update must not reset open animation");
-    assert_eq!(notch.get_counter().as_str(), "4/12");
     assert!((notch.get_transfer_progress() - 0.375).abs() < 0.01);
 
     // Finish open animation cleanly.
@@ -246,7 +244,6 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
     assert_eq!(opens, 1, "whole 12-item burst produced exactly one notch");
     assert_eq!(notch.get_lead().as_str(), "All 12 files received");
     assert_eq!(notch.get_notice_icon(), 0);
-    assert_eq!(notch.get_counter().as_str(), "");
     assert!((notch.get_progress() - 1.0).abs() < 0.001, "morph keeps body fully open");
 
     // 2. Close cleanly, and verify a new notice arriving mid-close NEVER interrupts the close.

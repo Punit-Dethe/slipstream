@@ -4016,27 +4016,20 @@ pub fn configure_status_notch(
         ShelfEdge::Left => NotchEdge::Left,
         ShelfEdge::Right => NotchEdge::Right,
     });
-    let (icon, counter, progress) = match notice {
-        StatusNotice::Queued(_) => (1, String::new(), 0.0),
-        StatusNotice::Failed => (2, String::new(), 0.0),
+    // The ring alone shows batch progress (no "4/12" readout; owner, 2026-12-07).
+    let (icon, progress) = match notice {
+        StatusNotice::Queued(_) => (1, 0.0),
+        StatusNotice::Failed => (2, 0.0),
         StatusNotice::BatchProgress {
-            done,
-            total,
-            progress_permille,
-            ..
-        } => (
-            3,
-            format!("{done}/{total}"),
-            (f32::from(progress_permille) / 1000.0).clamp(0.0, 1.0),
-        ),
+            progress_permille, ..
+        } => (3, (f32::from(progress_permille) / 1000.0).clamp(0.0, 1.0)),
         StatusNotice::BatchComplete {
             succeeded, failed, ..
-        } if failed > 0 && succeeded > 0 => (4, String::new(), 1.0),
-        StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, String::new(), 0.0),
-        _ => (0, String::new(), 0.0),
+        } if failed > 0 && succeeded > 0 => (4, 1.0),
+        StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
+        _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);
-    notch.set_counter(counter.into());
     notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());

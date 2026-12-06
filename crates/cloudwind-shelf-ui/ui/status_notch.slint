@@ -24,8 +24,6 @@ export component StatusNotch inherits Window {
     in property <int> notice-icon: 0;
     // The device name, drawn brighter after `lead`. Empty hides it.
     in property <string> device;
-    // Optional trailing count readout for batch progress (e.g. "4/12").
-    in property <string> counter;
     // Determinate transfer progress (0..=1) when `notice-icon == 3`.
     in property <float> transfer-progress: 0;
     // Drives the drop-down (true) and the retract (false).
@@ -50,7 +48,7 @@ export component StatusNotch inherits Window {
     preferred-width: root.canvas-width;
     preferred-height: root.canvas-height;
 
-    // Left pad + badge + gap + text (+ optional counter) + right pad.
+    // Left pad + badge + gap + text + right pad.
     private property <length> natural: 12px + 20px + 8px + row.preferred-width + 16px;
     private property <length> content: clamp(ceil(root.natural / 1px) * 1px, 140px, root.max-content);
     // Smoothly eases width when morphing in place while already open; snaps while closed/opening.
@@ -209,14 +207,6 @@ export component StatusNotch inherits Window {
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
-                }
-                if root.counter != "" : Text {
-                    text: root.counter;
-                    color: Theme.ink-2;
-                    font-family: Theme.font-sans;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
                 }
             }
         }
