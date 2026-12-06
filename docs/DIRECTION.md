@@ -33,6 +33,9 @@ Cloudwind is turning into a **clipboard-first app with fast two-way phone ↔ PC
   2. **Add to a category** — pick a category (shared categories sync to the PC).
   Keep this as simple as possible (e.g. separate share targets, or category direct-share targets), not a
   multi-step flow.
+- **Quick Send on the PC** is a temporary inbox. Dropping a card on All or a collection, saving it, or
+  starring it creates a permanent library copy. The original keeps its timer and shows Saved next to it.
+  Favorites attach to the library copy and can be removed there without deleting the saved item.
 - **PC → phone while the app is closed:** an opt-in **Instant receive** toggle on the phone (a small
   `connectedDevice` foreground service holding one LAN connection to the PC, like Sefirah / KDE Connect,
   with the quietest possible notification). Off by default; the 15-minute check stays as the fallback.

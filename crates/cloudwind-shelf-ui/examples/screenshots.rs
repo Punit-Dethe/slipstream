@@ -306,6 +306,19 @@ fn main() -> anyhow::Result<()> {
     fit_canvas(&ctrl);
     ctrl.set_force_hover_index(None);
 
+    // A received card can be dropped on All while its inbox timer is visible.
+    let w = ctrl.window();
+    let card = w.get_visible_cards().row_data(0).expect("visible Quick Send card");
+    ctrl.set_dragged_card_for_test(Some(&ItemId(card.id.to_string())));
+    let y = w.get_tab_row_y() + w.get_tab_row_height() / 2.0;
+    let x = (0..w.get_tab_clip_width() as u32)
+        .map(|x| w.get_tab_clip_x() + x as f32)
+        .find(|&x| ctrl.card_drop_tab_at(x, y).as_deref() == Some("history"))
+        .expect("All drop target");
+    ctrl.card_drag_over(x, y);
+    render_window_to_png(&out_dir.join("02d_received_drag_to_all.png"), false)?;
+    ctrl.set_dragged_card_for_test(None);
+
     // 3. Type-filter mode (Grid toggle): present types only, selected filter, filter + search,
     //    and mid-animation staggered fade-out / fade-in frames.
     ctrl.select_tab("history");

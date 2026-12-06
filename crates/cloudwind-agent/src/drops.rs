@@ -71,6 +71,14 @@ pub struct DropItem {
     favorite_only_save: bool,
 }
 
+#[derive(Serialize, Deserialize)]
+struct PendingMove {
+    #[serde(flatten)]
+    entry: DropItem,
+    #[serde(default)]
+    move_source: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DropView {
     pub id: String,
@@ -210,10 +218,17 @@ impl DropStore {
     }
 
     fn recover_move(manifest: &Path, pending: &Path, items: &mut Vec<DropItem>) -> Result<bool> {
-        let Some(entry) = read_json::<DropItem>(pending)? else {
+        let Some(PendingMove { entry, move_source }) = read_json(pending)? else {
             return Ok(false);
         };
         if entry.path.try_exists()? {
+            if let Some(source) = move_source.filter(|source| *source != entry.path) {
+                match fs::remove_file(source) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err.into()),
+                }
+            }
             let mut next = items.clone();
             Self::apply_move(&mut next, entry);
             Self::persist(manifest, &next)?;
@@ -262,7 +277,10 @@ impl DropStore {
         modified: Option<u64>,
     ) -> Result<Vec<String>> {
         let pending_path = self.manifest_path.with_extension("pending");
-        write_json(&pending_path, entry)?;
+        write_json(&pending_path, &PendingMove {
+            entry: entry.clone(),
+            move_source: Some(source.to_path_buf()),
+        })?;
         if let Err(err) = move_file(source, &entry.path, &entry.id) {
             // Keep the intent if staging cleanup or the state read fails.
             if !entry.path.try_exists()? {
@@ -812,6 +830,30 @@ mod tests {
         assert_eq!(saved.kept, Some(true));
         assert_eq!(fs::read(&saved.path).unwrap(), b"payload");
         assert!(!state.join("drops.pending").exists());
+    }
+
+    #[test]
+    fn restart_removes_source_left_after_cross_volume_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let recv = dir.path().join("recv");
+        let store = DropStore::load(&state).unwrap();
+        let incoming = write_tmp(dir.path(), "source", b"payload");
+        let mut saved = store.place_at(&recv, &incoming, "file.bin", DropMode::Quick,
+            "direct", None, "", 10).unwrap();
+        let temp_path = saved.path.clone();
+        // Crash after the destination was published but before the original was unlinked.
+        saved.path = recv.join("file.bin");
+        saved.mode = DropMode::Save;
+        fs::copy(&temp_path, &saved.path).unwrap();
+        let mut journal = serde_json::to_value(&saved).unwrap();
+        journal["move_source"] = serde_json::to_value(&temp_path).unwrap();
+        write_json(&state.join("drops.pending"), &journal).unwrap();
+
+        let recovered = DropStore::load(&state).unwrap();
+        assert_eq!(recovered.items(), vec![saved.clone()]);
+        assert_eq!(fs::read(saved.path).unwrap(), b"payload");
+        assert!(!temp_path.exists());
     }
 
     #[cfg(feature = "shelf")]

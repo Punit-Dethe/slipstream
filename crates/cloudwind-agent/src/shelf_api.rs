@@ -140,7 +140,7 @@ impl AgentShelfApi {
             .unwrap_or_default()
     }
 
-    /// Where a file item's bytes are now (Quick Send files move when saved). `None` for text items.
+    /// Where a file item's bytes are now. `None` for text items.
     pub(crate) fn item_file_path(&self, id: &ItemId) -> Option<PathBuf> {
         match self.store().get(id)?.payload {
             Payload::File { path, .. } => self.file_path(id, path),
@@ -189,40 +189,29 @@ impl AgentShelfApi {
     }
 
     fn promote_quick_send(&self, id: &ItemId) -> Result<()> {
-        if let Some(drop_id) = self.bridge.drop_id_for(id) {
-            return self.protect_received(&drop_id, false);
-        }
         let store = self.bridge.store();
-        let item = store
-            .get(id)
+        let item = store.try_get_item(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if item.lane != Lane::QuickSend {
-            return Err(ShelfError::InvalidInput(
-                "only Quick Send items can be saved".into(),
-            ));
+        if item.lane == Lane::QuickSend && item.expires_at.is_none() {
+            if let Some(drop_id) = self.bridge.drop_id_for(id) {
+                return self.protect_received(&drop_id, false);
+            }
+            return Ok(());
         }
-        if item.expires_at.is_some() {
-            store.set_expires_at(id, None)?;
-        }
-        Ok(())
+        store.save_quick_send(id, None, false, cloudwind_shelf_core::now_secs())
     }
 
     fn categorize(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
         let store = self.bridge.store();
-        if let Some(category) = &category {
-            if !store.categories().iter().any(|entry| &entry.id == category) {
-                return Err(ShelfError::CategoryNotFound(category.0.clone()));
-            }
-            if let Some(drop_id) = self.bridge.drop_id_for(id) {
-                self.protect_received(&drop_id, false)?;
-            } else if store
-                .get(id)
-                .is_some_and(|item| item.lane == Lane::QuickSend && item.expires_at.is_some())
-            {
-                self.promote_quick_send(id)?;
-            }
+        if category.is_some() && self.is_temporary_quick_send(id)? {
+            return store.save_quick_send(id, category, false, cloudwind_shelf_core::now_secs());
         }
         store.set_category(id, category)
+    }
+
+    fn is_temporary_quick_send(&self, id: &ItemId) -> Result<bool> {
+        Ok(self.bridge.store().try_get_item(id)?
+            .is_some_and(|item| item.lane == Lane::QuickSend && item.expires_at.is_some()))
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -296,7 +285,7 @@ impl ShelfApi for AgentShelfApi {
             return false;
         }
         if item.expires_at.is_some() {
-            return true;
+            return !self.bridge.store().has_library_copy(item);
         }
         !item.favorite
             && item.category.is_none()
@@ -309,6 +298,9 @@ impl ShelfApi for AgentShelfApi {
 
     fn set_favorite(&self, id: &ItemId, favorite: bool) -> Result<()> {
         let _settings = self.runtime.lock_settings();
+        if favorite && self.is_temporary_quick_send(id)? {
+            return self.bridge.store().save_quick_send(id, None, true, cloudwind_shelf_core::now_secs());
+        }
         let drop_id = self.bridge.drop_id_for(id);
         if let Some(drop_id) = drop_id.as_deref().filter(|_| favorite) {
             self.protect_received(drop_id, true)?;
@@ -546,6 +538,74 @@ mod tests {
     use cloudwind_shelf_core::{now_secs, sqlite::SqliteStore, NewItem, Origin};
 
     #[test]
+    fn quick_send_saved_copy_survives_expiry_without_duplicates() {
+        for target in [None, Some("inbox")] {
+            let dir = tempfile::tempdir().unwrap();
+            let recv = dir.path().join("received");
+            let runtime = Arc::new(Runtime::new(
+                None, recv.clone(), 3600, 0, 0, String::new(), None, String::new(),
+            ));
+            let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+            let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+            let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+            drops.set_observer(bridge.clone());
+            let api = AgentShelfApi::new(runtime, drops.clone(), bridge.clone());
+            let category = target.map(CategoryId::from);
+            if let Some(id) = &category {
+                store.upsert_category(cloudwind_shelf_core::Category {
+                    id: id.clone(), name: "Inbox".into(), position: 0, color: None,
+                }).unwrap();
+            }
+
+            let source = dir.path().join("incoming");
+            std::fs::write(&source, b"file data").unwrap();
+            let drop = drops.place(&recv, &source, "file.txt", DropMode::Quick, "direct", None, "").unwrap();
+            let original = bridge.item_for_drop(&drop.id).unwrap();
+            std::fs::write(&drop.path, b"short").unwrap();
+            assert!(api.promote(&original.id).is_err(), "failed copy must leave the original intact");
+            assert_eq!(store.get(&original.id).unwrap(), original);
+            assert!(std::fs::read_dir(store.shelf_dir()).unwrap().all(|entry| {
+                entry.unwrap().file_name() == "thumbs"
+            }));
+            std::fs::write(&drop.path, b"file data").unwrap();
+
+            for _ in 0..2 {
+                if category.is_some() {
+                    api.set_category(&original.id, category.clone()).unwrap();
+                } else {
+                    api.promote(&original.id).unwrap();
+                }
+            }
+            let query = cloudwind_shelf_core::Query::Lane(Lane::Clipboard);
+            let history = store.list(&query, 10, 0);
+            assert_eq!(history.len(), 1);
+            let saved = &history[0];
+            assert_ne!(original.id, saved.id);
+            assert_eq!(saved.category, category);
+            assert_eq!(store.get(&original.id).unwrap(), original);
+            assert!(!api.can_save(&original));
+            let path = api.item_file_path(&saved.id).unwrap();
+            assert!(path.starts_with(store.shelf_dir()));
+            assert!(drop.path.exists());
+            assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 1);
+            assert!(!drop.path.exists());
+            assert!(store.get(&original.id).is_none());
+            assert_eq!(std::fs::read(&path).unwrap(), b"file data");
+
+            if let Some(id) = &category {
+                api.delete_category(id).unwrap();
+            }
+            let policy = cloudwind_shelf_core::RetentionPolicy {
+                clipboard_max_bytes: 0,
+                ..Default::default()
+            };
+            assert_eq!(store.try_sweep(now_secs() + 90 * 86400, &policy).unwrap(), 0);
+            api.delete(&saved.id).unwrap();
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn actions_route_file_changes_through_drop_store_and_text_changes_through_sqlite() {
         let dir = tempfile::tempdir().unwrap();
         let recv = dir.path().join("received");
@@ -578,95 +638,22 @@ mod tests {
         assert!(!deleted.path.exists());
         assert!(api.store().get(&deleted_item.id).is_none());
         assert!(drops.existing_path(&deleted.id).is_err());
-        api.promote(&saved_item.id).unwrap();
-        assert!(!saved.path.exists());
-        assert_eq!(
-            drops.existing_path(&saved.id).unwrap(),
-            recv.join("save.txt")
-        );
-        assert_eq!(api.store().get(&saved_item.id).unwrap().expires_at, None);
-        api.delete(&saved_item.id).unwrap();
-        assert!(api.store().get(&saved_item.id).is_none());
-        bridge.reconcile(&drops).unwrap();
-        assert!(api.store().get(&saved_item.id).is_none());
-        assert!(recv.join("save.txt").is_file());
+        assert!(saved.path.exists());
+        assert!(api.can_save(saved_item));
 
         let source = dir.path().join("star-source");
         std::fs::write(&source, b"starred").unwrap();
         let starred = drops
-            .place_at(
-                &recv,
-                &source,
-                "star.txt",
-                DropMode::Quick,
-                "direct",
-                None,
-                "",
-                10,
-            )
+            .place(&recv, &source, "star.txt", DropMode::Quick, "direct", None, "")
             .unwrap();
         let id = bridge.item_for_drop(&starred.id).unwrap().id;
         api.set_favorite(&id, true).unwrap();
-        assert_eq!(drops.sweep_expired(3600, 4000), 0);
-        let item = api.store().get(&id).unwrap();
-        assert!(item.favorite);
-        assert_eq!(item.expires_at, None);
-        assert_eq!(std::fs::read(recv.join("star.txt")).unwrap(), b"starred");
-        assert!(!api.can_save(&item));
-        api.set_favorite(&id, false).unwrap();
-        let item = api.store().get(&id).unwrap();
-        assert!(!item.favorite);
-        assert!(api.can_save(&item));
-        api.promote(&id).unwrap();
-        assert!(!api.can_save(&api.store().get(&id).unwrap()));
-
-        // An explicit save remains in effect after another star/unstar cycle.
-        api.set_favorite(&id, true).unwrap();
-        api.set_favorite(&id, false).unwrap();
-        assert!(!api.can_save(&api.store().get(&id).unwrap()));
-
-        std::fs::write(&source, b"gone").unwrap();
-        let gone = drops
-            .place(
-                &recv,
-                &source,
-                "gone.txt",
-                DropMode::Quick,
-                "direct",
-                None,
-                "",
-            )
-            .unwrap();
-        let gone_id = bridge.item_for_drop(&gone.id).unwrap().id;
-        std::fs::remove_file(&gone.path).unwrap();
-        assert!(api.set_favorite(&gone_id, true).is_err());
-        assert!(api.store().get(&gone_id).is_none());
-
-        std::fs::write(&source, b"race").unwrap();
-        let raced = drops
-            .place_at(
-                &recv,
-                &source,
-                "race.txt",
-                DropMode::Quick,
-                "direct",
-                None,
-                "",
-                10,
-            )
-            .unwrap();
-        let raced_id = bridge.item_for_drop(&raced.id).unwrap().id;
-        let favorite_result = std::thread::scope(|scope| {
-            let star = scope.spawn(|| api.set_favorite(&raced_id, true));
-            drops.sweep_expired(3600, 4000);
-            star.join().unwrap()
-        });
-        if favorite_result.is_ok() {
-            assert!(api.store().get(&raced_id).unwrap().favorite);
-            assert_eq!(std::fs::read(recv.join("race.txt")).unwrap(), b"race");
-        } else {
-            assert!(api.store().get(&raced_id).is_none());
-        }
+        assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 2);
+        assert!(!saved.path.exists());
+        assert!(api.store().get(&id).is_none());
+        let favorite = api.store().list(&cloudwind_shelf_core::Query::Favorites, 10, 0);
+        assert_eq!(favorite.len(), 1);
+        assert_eq!(std::fs::read(api.item_file_path(&favorite[0].id).unwrap()).unwrap(), b"starred");
 
         let now = now_secs();
         let missing = api
@@ -705,8 +692,14 @@ mod tests {
                     .expiring_at(Some(now + api.settings().retention.quick_send_ttl_secs)),
             )
             .unwrap();
+        let history = api.store().insert(
+            NewItem::from_text(Lane::Clipboard, "#abc", Origin::device("Phone"), now),
+        ).unwrap();
         api.promote(&text.id).unwrap();
-        assert_eq!(api.store().get(&text.id).unwrap().expires_at, None);
+        let matches = api.store().list(&cloudwind_shelf_core::Query::Lane(Lane::Clipboard), 20, 0);
+        assert_eq!(matches.iter().filter(|item| item.payload == text.payload).count(), 1);
+        assert!(api.store().get(&history.id).is_some());
+        assert_eq!(api.store().get(&text.id).unwrap().expires_at, text.expires_at);
         api.delete(&text.id).unwrap();
         assert!(api.store().get(&text.id).is_none());
         assert!(api.devices().is_empty());

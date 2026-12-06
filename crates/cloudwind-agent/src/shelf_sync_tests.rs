@@ -524,22 +524,21 @@ fn audit_deleting_promoted_quick_send_in_shared_category_returns_204() {
         thread::sleep(Duration::from_millis(20));
     };
 
-    // 2. PC user moves the Quick Send item into a shared category (promotes it to DropMode::Save).
-    e.runtime
-        .shelf_api()
-        .unwrap()
-        .set_category(&item_id, Some(CategoryId(cid)))
-        .unwrap();
+    // 2. The PC saves a library copy in a shared category.
+    let category = CategoryId(cid);
+    e.runtime.shelf_api().unwrap().set_category(&item_id, Some(category.clone())).unwrap();
+    let copy = store.list(&Query::Category(category), 10, 0).remove(0);
+    let original = store.get(&item_id).unwrap();
+    assert!(original.expires_at.is_some());
+    assert_ne!(copy.id, original.id);
 
-    // 3. Phone deletes that item from the shared category. The saved file stays on disk.
+    // 3. The phone deletes the shared copy. The temporary original is still available.
     let status = e.status(
-        e.req("POST", &format!("/shelf/items/{}/delete", item_id.0))
-            .call(),
+        e.req("POST", &format!("/shelf/items/{}/delete", copy.id.0)).call(),
     );
-    assert_eq!(
-        status, 204,
-        "deleting a promoted Quick Send item from a shared category must return 204"
-    );
+    assert_eq!(status, 204);
+    assert!(store.get(&copy.id).is_none());
+    assert_eq!(store.get(&item_id), Some(original));
 }
 
 /// Regression (audit P0-4): when an authenticated request is rejected without reading its body

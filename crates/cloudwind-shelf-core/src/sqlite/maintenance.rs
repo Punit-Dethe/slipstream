@@ -69,7 +69,7 @@ impl SqliteStore {
         let mut total: f64 = tx
             .query_row(
                 "SELECT total(payload_bytes) FROM items INDEXED BY items_history_bytes
-             WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL",
+             WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL",
                 [],
                 |row| row.get(0),
             )
@@ -81,7 +81,7 @@ impl SqliteStore {
             let mut stmt = tx
                 .prepare(
                     "SELECT id, file_path, thumb, link_image, payload_bytes FROM items
-                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
                  ORDER BY created_at, id LIMIT ?1",
                 )
                 .db()?;
@@ -111,7 +111,7 @@ impl SqliteStore {
         let min_expires: Option<i64> = conn
             .query_row(
                 "SELECT MIN(expires_at) FROM items
-                 WHERE favorite = 0 AND category IS NULL AND expires_at IS NOT NULL AND expires_at >= 0
+                 WHERE favorite = 0 AND category IS NULL AND saved_from IS NULL AND expires_at IS NOT NULL AND expires_at >= 0
                    AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')",
                 [],
                 |row| row.get(0),
@@ -121,7 +121,7 @@ impl SqliteStore {
         let min_created: Option<i64> = conn
             .query_row(
                 "SELECT MIN(created_at) FROM items
-                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND created_at >= 0",
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL AND created_at >= 0",
                 [],
                 |row| row.get(0),
             )

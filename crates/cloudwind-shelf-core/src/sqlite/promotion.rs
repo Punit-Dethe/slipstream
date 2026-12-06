@@ -1,0 +1,142 @@
+use std::fs::File;
+
+use rusqlite::{params, Connection};
+
+use super::{check_category, dedupe_key, insert_row, query_one, DbResult, SqliteStore};
+use crate::{CategoryId, Item, ItemId, Lane, NewItem, Payload, Result, ShelfError, ShelfEvent};
+
+impl SqliteStore {
+    pub fn has_library_copy(&self, item: &Item) -> bool {
+        self.ensure_healthy().is_ok()
+            && find_copy(&self.lock(), item).is_ok_and(|copy| copy.is_some())
+    }
+
+    /// Save a Quick Send item in the library without changing its expiry or ownership.
+    pub fn save_quick_send(
+        &self,
+        id: &ItemId,
+        category: Option<CategoryId>,
+        favorite: bool,
+        now: u64,
+    ) -> Result<()> {
+        self.ensure_healthy()?;
+        let result = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let original = query_one(&tx, "WHERE id = ?1", &[&id.0])?
+                .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if original.lane != Lane::QuickSend || original.expires_at.is_none_or(|at| at <= now) {
+                return Err(ShelfError::InvalidInput(
+                    "Quick Send item is unavailable".into(),
+                ));
+            }
+            check_category(&tx, &category)?;
+            let permanent = find_copy(&tx, &original)?;
+            let already_permanent = permanent.is_some();
+            let reuse = match permanent {
+                Some(copy) => Some(copy),
+                None => find_content(&tx, &original, &category, false)?.filter(|item| match &item
+                    .payload
+                {
+                    Payload::File { path, .. } => self.owned_file(path).is_some(),
+                    _ => true,
+                }),
+            };
+            if let Some(copy) = reuse {
+                let category = category.or(copy.category.clone());
+                let favorite = favorite || copy.favorite;
+                if already_permanent && category == copy.category && favorite == copy.favorite {
+                    return Ok(());
+                }
+                tx.execute(
+                    "UPDATE items SET category = ?1, favorite = ?2, saved_from = COALESCE(saved_from, ?4) WHERE id = ?3",
+                    params![category.as_ref().map(CategoryId::as_str), favorite, copy.id.0, id.0],
+                ).db()?;
+                tx.commit().db()?;
+                self.emit([ShelfEvent::Changed(copy.id), ShelfEvent::CountsChanged]);
+                return Ok(());
+            }
+
+            let mut item = NewItem {
+                kind: original.kind,
+                lane: Lane::Clipboard,
+                payload: original.payload,
+                origin: original.origin,
+                created_at: now,
+                expires_at: None,
+                favorite,
+                category,
+                thumb: None,
+            };
+            if let Payload::File {
+                path,
+                name,
+                size,
+                sha256,
+                ..
+            } = &mut item.payload
+            {
+                let (copy, hash) =
+                    self.write_owned_file_from(name, &mut File::open(&*path)?, *size)?;
+                *path = copy;
+                *sha256 = Some(hash);
+            }
+
+            let owned = match &item.payload {
+                Payload::File { path, .. } => Some(path.clone()),
+                _ => None,
+            };
+            let result = (|| {
+                let saved = insert_row(&tx, item, None)?;
+                tx.execute(
+                    "UPDATE items SET saved_from = ?1 WHERE id = ?2",
+                    params![id.0, saved.id.0],
+                )
+                .db()?;
+                tx.commit().db()?;
+                self.emit([ShelfEvent::Added(saved.id), ShelfEvent::CountsChanged]);
+                Ok(())
+            })();
+            if result.is_err() {
+                if let Some(path) = owned.as_deref() {
+                    self.discard_blob(path);
+                }
+            }
+            result
+        })();
+        self.observe(result, true)
+    }
+}
+
+fn find_copy(conn: &Connection, source: &Item) -> Result<Option<Item>> {
+    if let Some(copy) = query_one(conn, "WHERE saved_from = ?1", &[&source.id.0])? {
+        return Ok(Some(copy));
+    }
+    find_content(conn, source, &None, true)
+}
+
+fn find_content(
+    conn: &Connection,
+    source: &Item,
+    category: &Option<CategoryId>,
+    permanent: bool,
+) -> Result<Option<Item>> {
+    let Some(key) = dedupe_key(&source.payload) else {
+        return Ok(None);
+    };
+    let name = source.payload.file_name();
+    query_one(
+        conn,
+        "WHERE lane = 'clipboard' AND dedupe_key = ?1 AND origin_device = ?2 AND file_name IS ?3
+             AND grain_dictation_id IS NULL AND external_id IS NULL AND expires_at IS NULL
+             AND ((?4 AND saved_from IS NOT NULL) OR (NOT ?4 AND category IS ?5))
+         ORDER BY created_at DESC, seq DESC",
+        &[
+            &key,
+            &source.origin.device,
+            &name,
+            &permanent,
+            &category.as_ref().map(CategoryId::as_str),
+        ],
+    )
+}

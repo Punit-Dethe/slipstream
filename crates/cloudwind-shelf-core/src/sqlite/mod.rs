@@ -30,6 +30,7 @@
 mod grain;
 mod library;
 mod maintenance;
+mod promotion;
 mod recovery;
 mod schema;
 mod sync;
@@ -1605,19 +1606,19 @@ impl SqliteStore {
             let mut stmt = tx.prepare(
                 "WITH cutoff AS (
                     SELECT created_at, id FROM items
-                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL
+                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
                         AND (expires_at IS NULL OR NOT ((expires_at BETWEEN 0 AND ?5)
                             OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1)))
                     ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
                  ), evictions AS (
                     SELECT seq FROM items
-                    WHERE favorite = 0 AND category IS NULL AND expires_at IS NOT NULL
+                    WHERE favorite = 0 AND category IS NULL AND saved_from IS NULL AND expires_at IS NOT NULL
                         AND ((expires_at BETWEEN 0 AND ?5) OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1))
                         AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')
                     ORDER BY seq LIMIT ?4
                  ), history AS (
                     SELECT seq FROM items
-                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL
+                    WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
                         AND (created_at <= ?3 OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
                     ORDER BY created_at, id LIMIT ?4
                  )

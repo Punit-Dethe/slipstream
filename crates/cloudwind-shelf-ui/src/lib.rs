@@ -2369,8 +2369,7 @@ impl ShelfController {
             .flatten()
     }
 
-    /// Apply a card dropped on a tab pill. Uses the same callbacks as the card menu
-    /// ("Move to category" / Star). A drop that would change nothing is ignored.
+    /// Apply a card dropped on a tab pill. Uses the same Save, category and Star callbacks as the card menu. A drop that would change nothing is ignored.
     pub fn drop_card_on_tab(&self, item: &ItemId, tab_id: &str) {
         let action = {
             let state = self.state.borrow();
@@ -2384,6 +2383,7 @@ impl ShelfController {
         };
         let id: slint::SharedString = item.as_str().into();
         match action {
+            Some(tab_drop::CardDrop::Promote) => self.window.invoke_card_save(id),
             Some(tab_drop::CardDrop::Favorite) => self.window.invoke_card_favorite(id),
             Some(tab_drop::CardDrop::Category(category)) => self
                 .window
@@ -2882,12 +2882,20 @@ impl ShelfController {
                                 .map(|c| c.name.clone())
                         })
                         .unwrap_or_else(|| "All".to_owned());
-                    match s.api.set_category(&ItemId(item_id.to_string()), target) {
+                    let id = ItemId(item_id.to_string());
+                    let saving = target.is_some() && s.api.store().get(&id).is_some_and(|item| {
+                        item.lane == Lane::QuickSend && item.expires_at.is_some()
+                    });
+                    let verb = if saving { "Saved" } else { "Moved" };
+                    match s.api.set_category(&id, target) {
                         Ok(()) => {
                             s.reload_all(&w);
-                            s.toast(&w, ToastKind::Success, format!("Moved to {cat_name}"));
+                            s.toast(&w, ToastKind::Success, format!("{verb} to {cat_name}"));
                         }
-                        Err(err) => s.show_error(&w, format!("Could not move item: {err}")),
+                        Err(err) => {
+                            let action = if saving { "save" } else { "move" };
+                            s.show_error(&w, format!("Could not {action} item: {err}"));
+                        }
                     }
                 }
             });
@@ -2900,7 +2908,6 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let mut state = st.borrow_mut();
                     match state.api.promote(&ItemId(id.to_string())) {
-                        // The countdown leaves the card's footer: that is the confirmation.
                         Ok(()) => state.reload_all(&w),
                         Err(err) => state.show_error(&w, format!("Could not save item: {err}")),
                     }

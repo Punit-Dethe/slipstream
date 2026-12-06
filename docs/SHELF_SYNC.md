@@ -125,8 +125,9 @@ tab, its badge, or the Quick Send arrival auto-reveal. Quick Send from the phone
 ### `POST /lan/v1/shelf/items/{id}/update`
 
 `{"favorite":true?,"category":"<id>"?}` → 200 item. 404 `not_found` if the item is not visible to the phone,
-404 `unknown_category` / 403 `private_category` for the target. Moving an item that is still a pending (unsaved) Quick
-Send drop into a category saves it first, exactly like on the PC.
+404 `unknown_category` / 403 `private_category` for the target. Temporary Quick Send IDs are private to the PC.
+When the PC saves a Quick Send item to a shared collection, the saved library copy has its own ID and syncs
+like any other library item.
 
 ### `POST /lan/v1/shelf/items/{id}/delete`
 

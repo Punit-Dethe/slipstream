@@ -95,12 +95,13 @@ arrives. It also opens in **drag mode** (below). It closes on Esc, click-outside
 auto-revealed. It must **not steal keyboard focus** from the app the user is working in (so paste-targets keep focus).
 
 **Two item lanes with different life cycles** (the cards look the same):
-- **Quick Send lane:** things sent from the phone (or from another device). Follows the existing Quick Send TTL setting
-  (default 24h). "Save" makes an item permanent (existing behavior).
-- **Clipboard lane ("History"):** things copied on the PC. Retention: the last **500 items or 15 days, whichever comes
-  first** (both configurable). Favorites and categorized items are exempt.
-- **Categories** (user-created, e.g. Prompts, Colors, Assets, Inspirations): moving an item into a category makes it
-  permanent and exempt from both lanes' expiry.
+- **Quick Send lane:** temporary items from the phone or another device. Sends follow the Quick Send TTL
+  (24h by default). Saving creates a permanent copy in the library while the original keeps its timer.
+- **Clipboard lane ("All"):** clipboard history and permanent library copies. Ordinary history keeps the last
+  **500 items or 15 days, whichever comes first** (both configurable). Favorites, categorized items and
+  permanent copies are exempt from History limits.
+- **Categories** (user-created, e.g. Prompts, Colors, Assets, Inspirations): a tag on library items.
+  Dropping a Quick Send card on a category saves a copy with that tag. The copy also appears in All.
 
 **Drag-out rules (what the drop target receives):**
 
@@ -460,8 +461,10 @@ hardware; the orchestrator should prepare the checklists early so the user can t
 ---
 
 ## Appendix: existing behaviors to preserve
-- Quick Send TTL: default 24h, min 5 min, max 30 days; sweeping runs in the daemon; "Save" promotes a Quick Send file to the
-  permanent receive folder. `DropStore` is idempotent for cloud IDs (`find_cloud_id`).
+- Quick Send TTL defaults to 24h and can be set from 5 minutes to 30 days. Drag a temporary card to All or a
+  collection, use Save to device, or star it to save a permanent library copy. The temporary card still counts down.
+  The copy is exempt from History limits and its files use the shelf's owned storage. `DropStore` is idempotent for
+  cloud IDs (`find_cloud_id`).
 - Direct receiver semantics (`lan.rs`): the PC is the arbiter, resumable by byte offset, SHA-256 verified before placement.
 - The tray menu and `Runtime` shutdown coordination must keep working; `daemon()` single-instance enforcement stays.
 
