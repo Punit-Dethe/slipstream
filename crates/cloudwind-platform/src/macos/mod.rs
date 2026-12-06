@@ -224,3 +224,14 @@ pub use paste::{paste_into_previous_app, restore_previous_app};
 pub fn mouse_button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0
 }
+
+/// The user's double-click interval (System Settings > Accessibility > Pointer Control).
+#[allow(unused_unsafe)]
+pub(crate) fn double_click_time() -> std::time::Duration {
+    let secs = unsafe { NSEvent::doubleClickInterval() };
+    if secs.is_finite() && secs > 0.0 {
+        std::time::Duration::from_secs_f64(secs)
+    } else {
+        std::time::Duration::from_millis(500)
+    }
+}
