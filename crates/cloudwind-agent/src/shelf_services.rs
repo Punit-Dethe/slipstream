@@ -241,6 +241,7 @@ impl ShelfServices {
             let os_clipboard = options.os_clipboard;
             thread::Builder::new()
                 .name("shelf-services".into())
+                .stack_size(512 * 1024)
                 .spawn(move || run(shared, events, overflow, &wake, stop, os_clipboard, startup_guard))
         };
         let worker = match worker {

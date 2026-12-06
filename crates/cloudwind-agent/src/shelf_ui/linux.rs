@@ -695,6 +695,7 @@ impl Host {
         let api = self.api.clone();
         let result = std::thread::Builder::new()
             .name("shelf-drop".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 if let Err(error) = api.save_drop(&drop_input(incoming, None), category) {
                     let _ = slint::invoke_from_event_loop(move || {
@@ -733,6 +734,10 @@ impl Host {
             // before trimming glibc arenas so X11 (even without SLINT_DESTROY_WINDOW_ON_HIDE) and
             // Wayland return all torn-down window/UI heap pages immediately.
             drop(controller);
+            // If X11 edge hover is disabled, drop the cached UI-thread X11 display connection too.
+            if !linux::is_wayland() && !self.runtime.with_shelf_settings(|s| s.hover_open_enabled) {
+                linux::release_display();
+            }
             crate::runtime::trim_memory();
         }
         self.visibility.unmap();

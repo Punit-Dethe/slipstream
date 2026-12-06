@@ -167,7 +167,6 @@ pub fn attach(window: &MainWindow, api: Api) {
         middle_elide_path(&path, max_chars.max(0) as usize).into()
     });
     let s = window.global::<SettingsState>();
-
     // Refresh
     {
         let weak = weak.clone();

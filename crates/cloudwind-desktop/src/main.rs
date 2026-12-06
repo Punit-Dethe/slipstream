@@ -32,7 +32,8 @@ fn main() -> anyhow::Result<()> {
     }
     let page = single_instance::normalize_page(&page).to_string();
 
-    let Some(_single_guard) = single_instance::try_acquire_or_activate(&api_base, &page) else {
+    #[allow(unused_mut)]
+    let Some(mut _single_guard) = single_instance::try_acquire_or_activate(&api_base, &page) else {
         return Ok(());
     };
 
@@ -66,13 +67,17 @@ fn main() -> anyhow::Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        use slint::winit_030::winit::window::Theme;
+        use slint::winit_030::winit::{
+            platform::wayland::WindowAttributesExtWayland, window::Theme,
+        };
         slint::BackendSelector::new()
             .backend_name("winit".into())
             .with_winit_window_attributes_hook(|attrs| {
                 attrs
                     .with_decorations(false)
                     .with_resizable(true)
+                    .with_title("Slipstream")
+                    .with_name("app.slipstream.agent", "slipstream")
                     .with_theme(Some(Theme::Dark))
             })
             .select()?;
@@ -177,6 +182,23 @@ fn main() -> anyhow::Result<()> {
 
     {
         use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+        // Linux: a second launch raises this window over the single-instance socket.
+        #[cfg(target_os = "linux")]
+        {
+        let weak_act = window.as_weak();
+        _single_guard.install_activate_hook(move |target_page| {
+            let weak = weak_act.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_page(target_page.into());
+                    w.invoke_page_changed(target_page.into());
+                    w.window().set_minimized(false);
+                    w.window().with_winit_window(|ww| ww.focus_window());
+                }
+            });
+        });
+        }
 
         let weak = window.as_weak();
         let modifiers = std::cell::Cell::new(Default::default());

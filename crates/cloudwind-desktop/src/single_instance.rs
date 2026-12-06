@@ -14,6 +14,7 @@ pub fn normalize_page(page: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn page_to_code(page: &str) -> usize {
     match normalize_page(page) {
         "send" => 1,
@@ -22,6 +23,7 @@ pub fn page_to_code(page: &str) -> usize {
     }
 }
 
+#[allow(dead_code)]
 pub fn code_to_page(code: usize) -> &'static str {
     match code {
         1 => "send",
@@ -32,6 +34,7 @@ pub fn code_to_page(code: usize) -> &'static str {
 
 /// Derive a deterministic named-mutex identifier scoped to the target API endpoint
 /// (so throwaway test agents on alternate ports do not collide with the main desktop app).
+#[allow(dead_code)]
 pub fn mutex_name_for_api(api_base: &str) -> String {
     let suffix: String = api_base
         .trim()
@@ -50,6 +53,8 @@ pub fn mutex_name_for_api(api_base: &str) -> String {
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(target_os = "linux")]
+    inner: linux::Guard,
 }
 
 #[cfg(windows)]
@@ -69,7 +74,11 @@ pub fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInsta
     {
         win::try_acquire_or_activate(api_base, page)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::try_acquire_or_activate(api_base, page).map(|inner| SingleInstanceGuard { inner })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (api_base, page);
         Some(SingleInstanceGuard {})
@@ -78,6 +87,14 @@ pub fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInsta
 
 #[cfg(windows)]
 pub use win::install_activate_hook;
+
+#[cfg(target_os = "linux")]
+impl SingleInstanceGuard {
+    /// Start listening on the per-endpoint Unix socket so secondary launches switch page and focus us.
+    pub fn install_activate_hook(&mut self, on_page: impl Fn(&'static str) + Send + Sync + 'static) {
+        self.inner.install_activate_hook(on_page);
+    }
+}
 
 #[cfg(windows)]
 mod win {
@@ -186,6 +203,202 @@ mod win {
             let _ = RemoveWindowSubclass(hwnd, Some(activate_subclass_proc), subclass_id);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{Read, Write},
+        os::{
+            fd::AsRawFd,
+            unix::{
+                fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+                net::{UnixListener, UnixStream},
+            },
+        },
+        path::{Path, PathBuf},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        thread::{self, JoinHandle},
+        time::Duration,
+    };
+
+    use super::normalize_page;
+
+    pub(super) struct Guard {
+        _lock: File,
+        sock_path: PathBuf,
+        listener: Option<UnixListener>,
+        stop: Arc<AtomicBool>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = UnixStream::connect(&self.sock_path);
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+            let _ = fs::remove_file(&self.sock_path);
+        }
+    }
+
+    impl Guard {
+        pub(super) fn install_activate_hook(
+            &mut self,
+            on_page: impl Fn(&'static str) + Send + Sync + 'static,
+        ) {
+            let Some(listener) = self.listener.take() else {
+                return;
+            };
+            let stop = Arc::clone(&self.stop);
+            if let Ok(handle) = thread::Builder::new()
+                .name("desktop-activate".into())
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    for conn in listener.incoming() {
+                        if stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        if let Ok(mut stream) = conn {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                            let mut buf = [0u8; 64];
+                            if let Ok(n) = stream.read(&mut buf) {
+                                if let Ok(raw) = std::str::from_utf8(&buf[..n]) {
+                                    let trimmed = raw.trim();
+                                    if !trimmed.is_empty() {
+                                        on_page(normalize_page(trimmed));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+            {
+                self.worker = Some(handle);
+            }
+        }
+    }
+
+    fn endpoint_key(api_base: &str) -> String {
+        let suffix: String = api_base
+            .trim()
+            .trim_end_matches('/')
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .take(64)
+            .collect();
+        if suffix.is_empty() {
+            "default".to_owned()
+        } else {
+            suffix
+        }
+    }
+
+    fn runtime_dir() -> std::io::Result<PathBuf> {
+        let uid = unsafe { libc::geteuid() };
+        let base = std::env::var("XDG_RUNTIME_DIR")
+            .ok()
+            .filter(|s| s.starts_with('/'))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .map(|p| p.join("slipstream"))
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("slipstream-{uid}")));
+        match fs::symlink_metadata(&base) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir() || meta.uid() != uid {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "runtime dir not owned by current user",
+                    ));
+                }
+                if (meta.permissions().mode() & 0o077) != 0 {
+                    let _ = fs::set_permissions(&base, fs::Permissions::from_mode(0o700));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&base)?;
+            }
+            Err(err) => return Err(err),
+        }
+        Ok(base)
+    }
+
+    pub(super) fn try_acquire_in_dir(dir: &Path, api_base: &str, page: &str) -> Option<Guard> {
+        let key = endpoint_key(api_base);
+        let lock_path = dir.join(format!("desktop-{key}.lock"));
+        let sock_path = dir.join(format!("desktop-{key}.sock"));
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .open(&lock_path)
+            .ok()?;
+        let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if rc != 0 {
+            if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+                let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                let _ = stream.write_all(normalize_page(page).as_bytes());
+                let _ = stream.flush();
+            }
+            return None;
+        }
+        let _ = fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).ok();
+        if listener.is_some() {
+            let _ = fs::set_permissions(&sock_path, fs::Permissions::from_mode(0o600));
+        }
+        Some(Guard {
+            _lock: lock,
+            sock_path,
+            listener,
+            stop: Arc::new(AtomicBool::new(false)),
+            worker: None,
+        })
+    }
+
+    pub(super) fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<Guard> {
+        let dir = runtime_dir().ok()?;
+        try_acquire_in_dir(&dir, api_base, page)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::sync::mpsc;
+
+        #[test]
+        fn linux_single_instance_locks_and_forwards_requested_page() {
+            let dir = tempfile::tempdir().unwrap();
+            let mut primary = try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888", "library")
+                .expect("primary instance acquires lock");
+            let (tx, rx) = mpsc::channel();
+            primary.install_activate_hook(move |page| {
+                let _ = tx.send(page);
+            });
+
+            // Secondary launch for same endpoint returns None and activates the primary on "send".
+            assert!(try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888/", "send").is_none());
+            assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "send");
+
+            // Different endpoint does not collide.
+            let other = try_acquire_in_dir(dir.path(), "http://127.0.0.1:49889", "settings");
+            assert!(other.is_some());
+            drop(other);
+            drop(primary);
+
+            // Re-acquiring after drop succeeds.
+            assert!(try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888", "library").is_some());
+        }
     }
 }
 

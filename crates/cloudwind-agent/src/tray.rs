@@ -134,6 +134,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
 pub fn run(runtime: Arc<Runtime>, _has_ui: bool) -> Result<()> {
     #[cfg(all(target_os = "linux", feature = "shelf"))]
     if runtime.shelf_ui.get().is_some() {
+        let _tray = crate::linux_tray::LinuxTray::start(runtime.clone(), _has_ui);
         return run_shelf_loop(&runtime);
     }
     #[cfg(all(target_os = "macos", feature = "shelf"))]

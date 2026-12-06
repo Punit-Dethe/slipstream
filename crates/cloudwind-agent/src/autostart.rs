@@ -183,17 +183,35 @@ pub fn set_enabled(enable: bool) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 fn desktop_entry() -> Result<PathBuf> {
-    let directory = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+    let directory = crate::xdg::config_home()
         .ok_or_else(|| anyhow::anyhow!("no XDG configuration directory"))?;
     Ok(directory.join("autostart/app.slipstream.agent.desktop"))
 }
 
 #[cfg(target_os = "linux")]
 pub fn is_enabled() -> bool {
-    desktop_entry().is_ok_and(|path| path.is_file())
+    let Ok(path) = desktop_entry() else {
+        return false;
+    };
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    desktop_entry_enabled(&contents)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn desktop_entry_enabled(contents: &str) -> bool {
+    let mut hidden = false;
+    let mut gnome_enabled = true;
+    for raw in contents.lines() {
+        let line = raw.trim();
+        if let Some(val) = line.strip_prefix("Hidden=") {
+            hidden = val.trim().eq_ignore_ascii_case("true");
+        } else if let Some(val) = line.strip_prefix("X-GNOME-Autostart-enabled=") {
+            gnome_enabled = !val.trim().eq_ignore_ascii_case("false");
+        }
+    }
+    !hidden && gnome_enabled
 }
 
 #[cfg(target_os = "linux")]
@@ -222,7 +240,10 @@ pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()>
     let dir = path.parent().expect("autostart directory");
     fs::create_dir_all(dir)?;
     let mut pending = tempfile::NamedTempFile::new_in(dir)?;
-    write!(pending, "[Desktop Entry]\nType=Application\nName=Slipstream\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTerminal=false\n")?;
+    write!(
+        pending,
+        "[Desktop Entry]\nType=Application\nName=Slipstream\nComment=Clipboard shelf and LAN transfer\nIcon=app.slipstream.agent\nExec={exec}{config}{args}\nTerminal=false\nStartupNotify=false\nX-GNOME-Autostart-enabled=true\n"
+    )?;
     pending.persist(path)?;
     Ok(())
 }
@@ -248,12 +269,19 @@ fn desktop_exec(path: &str) -> Result<String> {
 
 #[cfg(test)]
 mod linux_tests {
-    use super::desktop_exec;
+    use super::{desktop_entry_enabled, desktop_exec};
 
     #[test]
     fn desktop_exec_escapes_both_desktop_value_and_argument_layers() {
         assert_eq!(desktop_exec(r#"/tmp/%f $a"b\c"#).unwrap(), r#""/tmp/%%f \\$a\\"b\\\\c""#);
         assert!(desktop_exec("/tmp/first\nExec=second").is_err());
+    }
+
+    #[test]
+    fn desktop_entry_enabled_respects_hidden_and_gnome_autostart_flags() {
+        assert!(desktop_entry_enabled("[Desktop Entry]\nName=Slipstream\nX-GNOME-Autostart-enabled=true\n"));
+        assert!(!desktop_entry_enabled("[Desktop Entry]\nHidden=true\n"));
+        assert!(!desktop_entry_enabled("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"));
     }
 }
 

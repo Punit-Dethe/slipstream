@@ -287,8 +287,10 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Position";
-                            subtitle: "Screen edge the Shelf opens from. Left and right show a vertical column.";
-                            Rectangle {
+                            subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
+                                ? "Screen edge the Shelf opens from. Left and right show a vertical column."
+                                : "This Wayland session opens the Shelf as a floating window (edge docking is unavailable).";
+                            if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
                                 background: Theme.card-surface-subtle;
@@ -302,6 +304,11 @@ export component SettingsPage inherits Rectangle {
                                     if SettingsState.shelf-allow-left : SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
                                     if SettingsState.shelf-allow-right : SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
                                 }
+                            }
+                            if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
+                                text: "Floating";
+                                tone: "neutral";
+                                y: (parent.height - self.height) / 2;
                             }
                         }
                         Hairline { }
@@ -651,7 +658,7 @@ export component SettingsPage inherits Rectangle {
                                 PillButton { label: "Save"; btn-height: 32px; clicked => { SettingsState.save-receive-dir(SettingsState.receive-dir); } }
                             }
                         }
-                        Hairline { }
+                        if SettingsState.supports-install : Hairline { }
 
                         if SettingsState.supports-install: SettingRow {
                             title: "Start menu shortcut";

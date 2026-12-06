@@ -1,0 +1,314 @@
+//! XDG Base Directory, `xdg-user-dirs`, runtime directory, and `file://` URI helpers for Linux.
+//!
+//! The pure parsing and path-resolution functions compile and are unit-tested on every OS;
+//! the environment-reading entry points are used on Linux.
+
+#[cfg(target_os = "linux")]
+use std::path::Path;
+#[cfg(any(target_os = "linux", test))]
+use std::path::PathBuf;
+
+/// Resolve `$XDG_CONFIG_HOME` (if set and absolute) or fall back to `$HOME/.config`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn config_home_from(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(dir) = xdg_config_home.filter(|s| is_unix_absolute(s)) {
+        return Some(PathBuf::from(dir));
+    }
+    home.filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".config"))
+}
+
+/// Resolve `$XDG_DATA_HOME` (if set and absolute) or fall back to `$HOME/.local/share`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn data_home_from(xdg_data_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(dir) = xdg_data_home.filter(|s| is_unix_absolute(s)) {
+        return Some(PathBuf::from(dir));
+    }
+    home.filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".local").join("share"))
+}
+
+/// Resolve `$XDG_CACHE_HOME` (if set and absolute) or fall back to `$HOME/.cache`.
+#[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
+pub(crate) fn cache_home_from(xdg_cache_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(dir) = xdg_cache_home.filter(|s| is_unix_absolute(s)) {
+        return Some(PathBuf::from(dir));
+    }
+    home.filter(|s| !s.is_empty())
+        .map(|h| PathBuf::from(h).join(".cache"))
+}
+
+/// Parse `XDG_DOWNLOAD_DIR=...` from an `xdg-user-dirs` `user-dirs.dirs` file.
+///
+/// Supports `$HOME/...` expansion, absolute paths, shell double-quote escapes (`\"`, `\\`, `\$`),
+/// and ignores comments and unrelated keys. Returns `None` if absent or malformed.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn parse_user_dirs_download(contents: &str, home: Option<&str>) -> Option<PathBuf> {
+    let mut found: Option<PathBuf> = None;
+    for raw_line in contents.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("XDG_DOWNLOAD_DIR=") else {
+            continue;
+        };
+        let unquoted = unquote_user_dir_value(rest.trim())?;
+        if unquoted.is_empty() {
+            continue;
+        }
+        let expanded = if let Some(tail) = unquoted.strip_prefix("$HOME") {
+            let home = home.filter(|h| !h.is_empty())?;
+            if tail.is_empty() {
+                home.to_owned()
+            } else if tail.starts_with('/') {
+                format!("{}{tail}", home.trim_end_matches('/'))
+            } else {
+                continue;
+            }
+        } else if is_unix_absolute(&unquoted) {
+            unquoted
+        } else {
+            continue;
+        };
+        found = Some(PathBuf::from(expanded));
+    }
+    found
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn unquote_user_dir_value(raw: &str) -> Option<String> {
+    let inner = match (raw.strip_prefix('"'), raw.ends_with('"')) {
+        (Some(rest), true) if raw.len() >= 2 => &rest[..rest.len() - 1],
+        (None, false) => return Some(raw.to_owned()),
+        _ => return None,
+    };
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if let Some(escaped) = chars.next() {
+                out.push(escaped);
+            } else {
+                out.push('\\');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_unix_absolute(path: &str) -> bool {
+    path.starts_with('/')
+}
+
+/// Encode raw path bytes as an RFC 8089 `file://` URI suitable for D-Bus `FileManager1.ShowItems`.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn encode_file_uri_bytes(path: &[u8]) -> String {
+    let mut uri = String::from("file://");
+    for &byte in path {
+        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            use std::fmt::Write;
+            let _ = write!(uri, "%{byte:02X}");
+        }
+    }
+    uri
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn path_to_file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    encode_file_uri_bytes(path.as_os_str().as_bytes())
+}
+
+#[cfg(target_os = "linux")]
+fn env_str(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn config_home() -> Option<PathBuf> {
+    config_home_from(env_str("XDG_CONFIG_HOME").as_deref(), env_str("HOME").as_deref())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn data_home() -> Option<PathBuf> {
+    data_home_from(env_str("XDG_DATA_HOME").as_deref(), env_str("HOME").as_deref())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn default_config_path() -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    Ok(config_home()
+        .context("no XDG_CONFIG_HOME or HOME directory")?
+        .join("cloudwind")
+        .join("config.json"))
+}
+
+/// Default state directory on Linux when no explicit `--config` path was passed:
+/// preserves an existing legacy `<config_dir>/state` if present, otherwise follows `$XDG_DATA_HOME`.
+#[cfg(target_os = "linux")]
+pub(crate) fn default_state_dir(config_path: &Path) -> anyhow::Result<PathBuf> {
+    use anyhow::Context;
+    let legacy = config_path
+        .parent()
+        .context("config has no parent dir")?
+        .join("state");
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+    if let Some(data) = data_home() {
+        return Ok(data.join("cloudwind").join("state"));
+    }
+    Ok(legacy)
+}
+
+/// Default received-files directory on Linux: `XDG_DOWNLOAD_DIR` (usually `~/Downloads`).
+#[cfg(target_os = "linux")]
+pub(crate) fn default_receive_dir() -> PathBuf {
+    let home = env_str("HOME");
+    if let Some(env_dl) = env_str("XDG_DOWNLOAD_DIR").filter(|s| is_unix_absolute(s)) {
+        return PathBuf::from(env_dl);
+    }
+    if let Some(cfg_home) = config_home() {
+        let user_dirs = cfg_home.join("user-dirs.dirs");
+        if let Ok(contents) = std::fs::read_to_string(&user_dirs) {
+            if let Some(dl) = parse_user_dirs_download(&contents, home.as_deref()) {
+                return dl;
+            }
+        }
+    }
+    if let Some(home) = home {
+        return PathBuf::from(home).join("Downloads");
+    }
+    PathBuf::from("Cloudwind-Received")
+}
+
+/// Per-user runtime directory for locks and local IPC sockets (`$XDG_RUNTIME_DIR/slipstream`,
+/// falling back to a `0o700` user-owned directory in `/tmp`).
+#[cfg(target_os = "linux")]
+pub(crate) fn runtime_dir() -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let uid = unsafe { libc::geteuid() };
+    let base = env_str("XDG_RUNTIME_DIR")
+        .filter(|s| is_unix_absolute(s))
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .map(|p| p.join("slipstream"))
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("slipstream-{uid}")));
+
+    match std::fs::symlink_metadata(&base) {
+        Ok(meta) => {
+            if !meta.file_type().is_dir() || meta.uid() != uid {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("runtime dir {} is not owned by uid {uid}", base.display()),
+                ));
+            }
+            if (meta.permissions().mode() & 0o077) != 0 {
+                let _ = std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&base)?;
+        }
+        Err(err) => return Err(err),
+    }
+    Ok(base)
+}
+
+/// Fast, allocation-free check for whether a D-Bus session bus is reachable in this environment.
+/// Avoids initializing `zbus` / `async-io` / `blocking` threads in headless sessions with no bus.
+#[cfg(target_os = "linux")]
+pub(crate) fn has_session_bus() -> bool {
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    if let Some(rt) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        let bus = PathBuf::from(rt).join("bus");
+        if bus.exists() {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_base_dirs_honor_absolute_overrides_and_ignore_relative_or_empty() {
+        assert_eq!(
+            config_home_from(Some("/custom/cfg"), Some("/home/alice")),
+            Some(PathBuf::from("/custom/cfg"))
+        );
+        assert_eq!(
+            config_home_from(Some("relative/cfg"), Some("/home/alice")),
+            Some(PathBuf::from("/home/alice").join(".config"))
+        );
+        assert_eq!(
+            config_home_from(Some(""), Some("/home/alice")),
+            Some(PathBuf::from("/home/alice").join(".config"))
+        );
+        assert_eq!(
+            data_home_from(Some("/srv/data"), Some("/home/alice")),
+            Some(PathBuf::from("/srv/data"))
+        );
+        assert_eq!(
+            data_home_from(None, Some("/home/alice")),
+            Some(PathBuf::from("/home/alice").join(".local").join("share"))
+        );
+        assert_eq!(
+            cache_home_from(None, Some("/home/alice")),
+            Some(PathBuf::from("/home/alice").join(".cache"))
+        );
+        assert_eq!(config_home_from(None, None), None);
+    }
+
+    #[test]
+    fn parses_localized_and_escaped_xdg_user_dirs_download() {
+        let sample = r#"
+# This file is written by xdg-user-dirs-update
+XDG_DESKTOP_DIR="$HOME/Desktop"
+XDG_DOWNLOAD_DIR="$HOME/Téléchargements"
+XDG_DOCUMENTS_DIR="$HOME/Documents"
+"#;
+        assert_eq!(
+            parse_user_dirs_download(sample, Some("/home/alice")),
+            Some(PathBuf::from("/home/alice/Téléchargements"))
+        );
+
+        let absolute = "XDG_DOWNLOAD_DIR=\"/mnt/fast/My \\\"Downloads\\\"\"\n";
+        assert_eq!(
+            parse_user_dirs_download(absolute, Some("/home/alice")),
+            Some(PathBuf::from("/mnt/fast/My \"Downloads\""))
+        );
+
+        let home_only = "XDG_DOWNLOAD_DIR=\"$HOME\"\n";
+        assert_eq!(
+            parse_user_dirs_download(home_only, Some("/home/alice")),
+            Some(PathBuf::from("/home/alice"))
+        );
+
+        let relative_ignored = "XDG_DOWNLOAD_DIR=\"Downloads\"\n";
+        assert_eq!(parse_user_dirs_download(relative_ignored, Some("/home/alice")), None);
+    }
+
+    #[test]
+    fn encodes_file_uris_with_spaces_percent_hash_and_utf8() {
+        assert_eq!(
+            encode_file_uri_bytes("/home/alice/My File #1 100% café.pdf".as_bytes()),
+            "file:///home/alice/My%20File%20%231%20100%25%20caf%C3%A9.pdf"
+        );
+    }
+}

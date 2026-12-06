@@ -992,11 +992,58 @@ pub fn open_target(target: &str) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+        let target = target.to_owned();
+        let _ = std::thread::Builder::new()
+            .name("open-target".into())
+            .stack_size(128 * 1024)
+            .spawn(move || spawn_and_reap("xdg-open", target.as_ref()));
     }
 }
 
-/// Reveal a specific file in the OS file manager (highlights the file in Windows Explorer / macOS Finder).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn spawn_and_reap(program: &str, arg: &std::ffi::OsStr) {
+    use std::process::{Command, Stdio};
+    if let Ok(mut child) = Command::new(program)
+        .arg(arg)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        let _ = child.wait();
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "shelf"))]
+fn dbus_show_item(path: &Path) -> bool {
+    if !crate::xdg::has_session_bus() {
+        return false;
+    }
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let uri = crate::xdg::path_to_file_uri(&canonical);
+    futures_lite::future::block_on(async {
+        let conn = zbus::connection::Builder::session()
+            .ok()?
+            .method_timeout(Duration::from_secs(2))
+            .build()
+            .await
+            .ok()?;
+        let proxy = zbus::Proxy::new(
+            &conn,
+            "org.freedesktop.FileManager1",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1",
+        )
+        .await
+        .ok()?;
+        let uris = [uri.as_str()];
+        proxy.call::<_, _, ()>("ShowItems", &(&uris[..], "")).await.ok()?;
+        Some(())
+    })
+    .is_some()
+}
+
+/// Reveal a specific file in the OS file manager (highlights the file in Windows Explorer / macOS Finder / Linux FileManager1).
 pub fn reveal_in_folder(path: &Path) {
     #[cfg(windows)]
     {
@@ -1013,9 +1060,19 @@ pub fn reveal_in_folder(path: &Path) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        if let Some(parent) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
-        }
+        let owned = path.to_path_buf();
+        let _ = std::thread::Builder::new()
+            .name("reveal-folder".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                #[cfg(all(target_os = "linux", feature = "shelf"))]
+                if dbus_show_item(&owned) {
+                    return;
+                }
+                if let Some(parent) = owned.parent() {
+                    spawn_and_reap("xdg-open", parent.as_os_str());
+                }
+            });
     }
 }
 

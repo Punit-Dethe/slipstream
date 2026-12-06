@@ -9,6 +9,7 @@ mod incoming_batch;
 mod install;
 mod lan;
 mod lan_http;
+mod linux_tray;
 mod os_memory;
 #[cfg(feature = "shelf")]
 mod outbox;
@@ -33,6 +34,7 @@ mod wake;
 mod web;
 #[cfg(feature = "shelf")]
 mod web_shelf;
+mod xdg;
 
 use std::{
     fs,
@@ -176,8 +178,15 @@ fn is_already_exists(e: &anyhow::Error) -> bool {
 }
 
 fn default_config_path() -> Result<PathBuf> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    Ok(PathBuf::from(home.context("no home directory")?).join(".config/cloudwind/config.json"))
+    #[cfg(target_os = "linux")]
+    {
+        xdg::default_config_path()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        Ok(PathBuf::from(home.context("no home directory")?).join(".config/cloudwind/config.json"))
+    }
 }
 
 fn config_path(cli: &Cli) -> Result<PathBuf> {
@@ -280,9 +289,12 @@ pub(crate) fn update_config_file(
 }
 
 fn persist_config(path: &Path, cfg: &Config) -> Result<()> {
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("{}.json.tmp", files::random_id()));
     let data = serde_json::to_vec_pretty(cfg)?;
-    fs::write(&tmp, &data)?;
+    if let Err(err) = write_private(&tmp, &data) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err.into());
+    }
     #[cfg(all(windows, not(feature = "shelf")))]
     {
         // On Windows `fs::rename` fails if the destination exists; write directly after validating tmp.
@@ -291,13 +303,26 @@ fn persist_config(path: &Path, cfg: &Config) -> Result<()> {
     }
     #[cfg(any(not(windows), feature = "shelf"))]
     {
-        fs::rename(&tmp, path)?;
+        if let Err(err) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(err.into());
+        }
     }
     Ok(())
 }
 
 fn state_dir(config: &Path) -> Result<PathBuf> {
     Ok(config.parent().context("config has no parent dir")?.join("state"))
+}
+
+fn state_dir_for(config: &Path, custom_config: bool) -> Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    if !custom_config {
+        return xdg::default_state_dir(config);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = custom_config;
+    state_dir(config)
 }
 
 /// Returns true if an adapter name looks like a virtual switch, container bridge, VM host-only NIC,
@@ -320,6 +345,14 @@ fn is_virtual_or_vpn_interface(name: &str) -> bool {
         "qemu",
         "virbr",
         "veth",
+        "lxcbr",
+        "lxdbr",
+        "incusbr",
+        "mpqemubr",
+        "multipass",
+        "waydroid",
+        "anbox",
+        "cilium",
         "parallels",
         "wintun",
         "wireguard",
@@ -343,11 +376,17 @@ fn is_virtual_or_vpn_interface(name: &str) -> bool {
     if VIRTUAL_SUBSTRINGS.iter().any(|s| n.contains(s)) {
         return true;
     }
-    const VIRTUAL_PREFIXES: &[&str] = &["tap", "tun", "utun", "wg", "br-", "cni", "flannel", "calico", "ppp", "lo"];
+    const VIRTUAL_PREFIXES: &[&str] = &[
+        "tap", "tun", "utun", "wg", "br-", "cni", "flannel", "calico", "ppp", "lo",
+        "dummy", "vnet", "p2p-",
+    ];
     VIRTUAL_PREFIXES.iter().any(|p| {
         n == *p
             || n.strip_prefix(p).is_some_and(|rest| {
-                rest.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '_' || c == ' ')
+                p.ends_with('-')
+                    || rest.starts_with(|c: char| {
+                        c.is_ascii_digit() || c == '-' || c == '_' || c == ' '
+                    })
             })
     })
 }
@@ -482,11 +521,14 @@ fn pairing_code_for_cli(
     source.encode(pair_token, &pc_name, &local_addrs())
 }
 
-/// Holds a named Windows mutex so double-clicking the app while it's already running
-/// simply opens the desktop app instead of starting a duplicate instance.
+/// Holds an OS single-instance lock (Windows named mutex, Linux `flock` in `$XDG_RUNTIME_DIR`)
+/// so launching the app while it's already running opens the desktop app instead of starting a
+/// duplicate instance.
 struct SingleInstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
+    #[cfg(target_os = "linux")]
+    _lock: std::fs::File,
 }
 
 #[cfg(windows)]
@@ -494,6 +536,31 @@ impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         if !self.handle.is_null() {
             unsafe { windows_sys::Win32::Foundation::CloseHandle(self.handle) };
+        }
+    }
+}
+
+/// Try to acquire an exclusive non-blocking `flock` at `path`.
+#[cfg(target_os = "linux")]
+fn try_flock_path(path: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc == 0 {
+        Ok(Some(file))
+    } else {
+        let err = std::io::Error::last_os_error();
+        if err.kind() == std::io::ErrorKind::WouldBlock {
+            Ok(None)
+        } else {
+            Err(err)
         }
     }
 }
@@ -517,7 +584,18 @@ fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
         }
         Some(SingleInstanceGuard { handle: h })
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(dir) = xdg::runtime_dir() else {
+            return None;
+        };
+        match try_flock_path(&dir.join("agent.lock")) {
+            Ok(Some(file)) => Some(SingleInstanceGuard { _lock: file }),
+            Ok(None) => None,
+            Err(_) => None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Some(SingleInstanceGuard {})
     }
@@ -592,7 +670,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     let port = opts.port.or(cfg.lan_port).unwrap_or(lan::DEFAULT_PORT);
     let (lan_server, addr) = lan::start(&identity, opts.bind, port).with_context(|| {
-        format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by Windows network policy.")
+        if cfg!(windows) {
+            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by Windows network policy.")
+        } else if cfg!(target_os = "linux") {
+            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by your firewall (e.g. `sudo ufw allow {port}/tcp`).")
+        } else {
+            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by your firewall.")
+        }
     })?;
     println!("listening on {addr} (certificate {})", identity.fingerprint);
 
@@ -729,21 +813,41 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             // Startup already swept expired drops, outbox items, and LAN partials above; wait a
             // full interval before the first periodic sweep, while servicing settled-idle releases.
             let mut next_periodic = std::time::Instant::now() + PERIODIC_INTERVAL;
+            let mut last_wall_s = std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             loop {
                 let now = std::time::Instant::now();
-                if now >= next_periodic {
+                let now_wall_s = std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                // Detect system suspend/resume: on Linux `Instant` (`CLOCK_MONOTONIC`) pauses
+                // while suspended, so a wall-clock jump >= 120 s triggers an immediate expiry sweep
+                // and wakes `shelf-runtime` to expire SQLite Quick Send items too.
+                let resumed = now_wall_s.saturating_sub(last_wall_s) >= 120;
+                if now >= next_periodic || resumed {
                     let mut did_work = false;
-                    if last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
+                    if resumed || last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
                         if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
                             eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
                         }
                         last_partial_sweep = std::time::Instant::now();
                         did_work = true;
                     }
-                    let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                    let now_s = now_wall_s;
+                    last_wall_s = now_s;
                     #[cfg(feature = "shelf")]
-                    if let Some(outbox) = rt_maintenance.outbox.get() {
-                        let _ = outbox.sweep(now_s);
+                    {
+                        if let Some(outbox) = rt_maintenance.outbox.get() {
+                            let _ = outbox.sweep(now_s);
+                        }
+                        if resumed {
+                            if let Some(api) = rt_maintenance.shelf_api() {
+                                api.runtime_wake.wake();
+                            }
+                        }
                     }
                     let swept = {
                         #[cfg(feature = "shelf")]
@@ -835,7 +939,7 @@ pub fn run_desktop_app() -> Result<()> {
     daemon(
         cfg,
         key,
-        state_dir(&path)?,
+        state_dir_for(&path, custom_config)?,
         RunOpts {
             config_path: path,
             bind: "0.0.0.0",
@@ -880,7 +984,7 @@ pub fn run_cli() -> Result<()> {
         }
         Cmd::Pair { port, light, svg } => {
             let (cfg, _) = load(&path)?;
-            let st_dir = state_dir(&path)?;
+            let st_dir = state_dir_for(&path, cli.config.is_some())?;
             let identity = lan::load_or_create_identity(&st_dir)?;
             let paired = paired_devices::PairedDevices::load(&st_dir, None)?;
             let offer = paired.create_offer(paired_devices::now_secs())?;
@@ -906,10 +1010,11 @@ pub fn run_cli() -> Result<()> {
         Cmd::Run { bind, port, ui_port, no_ui, no_tray, open } => {
             let (cfg, key) = load(&path)?;
             let custom_ports = port.is_some() || ui_port.is_some();
+            let custom_config = cli.config.is_some();
             daemon(
                 cfg,
                 key,
-                state_dir(&path)?,
+                state_dir_for(&path, custom_config)?,
                 RunOpts {
                     config_path: path,
                     bind: &bind,
@@ -918,7 +1023,7 @@ pub fn run_cli() -> Result<()> {
                     no_ui,
                     no_tray,
                     open,
-                    enforce_single_instance: !custom_ports,
+                    enforce_single_instance: !custom_ports && !custom_config,
                 },
             )?;
         }
@@ -1002,6 +1107,91 @@ mod tests {
 
         let virtual_only = vec![("vEthernet (Default Switch)".into(), ip("172.20.0.5"))];
         assert!(select_lan_addrs(&virtual_only, Some(ip("172.20.0.5"))).is_empty());
+
+        // Typical Ubuntu/Linux interfaces: physical wlp2s0 / enp0s31f6 win; container/VM/VPN excluded.
+        let linux_candidates = vec![
+            ("lo".into(), ip("127.0.0.1")),
+            ("docker0".into(), ip("172.17.0.1")),
+            ("br-9f8e7d6c5b4a".into(), ip("172.18.0.1")),
+            ("virbr0".into(), ip("192.168.122.1")),
+            ("lxdbr0".into(), ip("10.123.45.1")),
+            ("mpqemubr0".into(), ip("10.200.0.1")),
+            ("tailscale0".into(), ip("100.64.0.1")),
+            ("wg0".into(), ip("10.8.0.1")),
+            ("veth3a4b5c".into(), ip("172.17.0.2")),
+            ("dummy0".into(), ip("10.99.0.1")),
+            ("p2p-dev-wlp2s0".into(), ip("192.168.49.1")),
+            ("wlp2s0".into(), ip("192.168.1.50")),
+            ("enp0s31f6".into(), ip("10.0.0.25")),
+        ];
+        assert_eq!(
+            select_lan_addrs(&linux_candidates, Some(ip("192.168.1.50"))),
+            vec!["192.168.1.50", "10.0.0.25"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_config_keeps_0600_mode_after_persist_and_single_instance_flock_blocks_second() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let cfg = Config::new();
+        create_config(&cfg_path, &cfg).unwrap();
+        assert_eq!(fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        persist_config(&cfg_path, &cfg).unwrap();
+        assert_eq!(
+            fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "persisting config must keep private 0600 permissions"
+        );
+
+        let lock_path = dir.path().join("agent.lock");
+        let first = try_flock_path(&lock_path).unwrap().expect("first lock succeeds");
+        assert!(try_flock_path(&lock_path).unwrap().is_none(), "second lock must fail while held");
+        drop(first);
+        assert!(try_flock_path(&lock_path).unwrap().is_some(), "lock succeeds after release");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_quick_send_expiry_deletes_open_and_readonly_files_and_reconciles_on_restart() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let recv = dir.path().join("receive");
+        let store = drops::DropStore::load(&state).unwrap();
+
+        let src1 = dir.path().join("open.bin");
+        fs::write(&src1, b"still-readable-while-unlinked").unwrap();
+        let item1 = store
+            .place_at(&recv, &src1, "open.bin", drops::DropMode::Quick, "direct", None, "", 100)
+            .unwrap();
+        // Hold an open file descriptor (simulating VLC / Evince viewing the Quick Send file).
+        let mut open_fd = fs::File::open(&item1.path).unwrap();
+
+        let src2 = dir.path().join("readonly.bin");
+        fs::write(&src2, b"readonly-payload").unwrap();
+        let item2 = store
+            .place_at(&recv, &src2, "readonly.bin", drops::DropMode::Quick, "direct", None, "", 100)
+            .unwrap();
+        fs::set_permissions(&item2.path, fs::Permissions::from_mode(0o444)).unwrap();
+
+        // Reload store (simulating restart) and sweep after TTL.
+        drop(store);
+        let reloaded = drops::DropStore::load(&state).unwrap();
+        assert_eq!(reloaded.sweep_expired(300, 500), 2);
+        assert!(!item1.path.exists());
+        assert!(!item2.path.exists());
+
+        // On Linux/POSIX the existing open reader can finish reading the unlinked inode cleanly.
+        let mut buf = Vec::new();
+        open_fd.read_to_end(&mut buf).unwrap();
+        assert_eq!(buf, b"still-readable-while-unlinked");
     }
 }
 

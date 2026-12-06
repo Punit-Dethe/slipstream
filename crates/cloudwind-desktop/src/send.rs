@@ -1098,7 +1098,35 @@ fn read_clipboard_text() -> Option<String> {
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn read_clipboard_text() -> Option<String> {
+    use std::process::{Command, Stdio};
+
+    let try_cmd = |program: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).ok())
+            .flatten()
+    };
+
+    if cloudwind_platform::linux::is_wayland() {
+        if let Some(text) = try_cmd("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"])
+            .or_else(|| try_cmd("wl-paste", &["--no-newline"]))
+        {
+            return Some(text);
+        }
+    }
+    try_cmd("xclip", &["-o", "-selection", "clipboard"])
+        .or_else(|| try_cmd("xsel", &["--clipboard", "--output"]))
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn read_clipboard_text() -> Option<String> {
     None
 }

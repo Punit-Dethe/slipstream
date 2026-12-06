@@ -87,6 +87,81 @@ pub(crate) fn decode_file_uri_list(list: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Parse Nautilus / GNOME Files `x-special/gnome-copied-files` payload:
+/// line 1 is `"copy"` or `"cut"`, followed by `\n`-separated `file://` URIs.
+pub(crate) fn decode_gnome_copied_files(payload: &[u8]) -> Vec<Vec<u8>> {
+    let mut lines = payload.splitn(2, |&b| b == b'\n');
+    let Some(first) = lines.next() else {
+        return Vec::new();
+    };
+    let action = first.strip_suffix(b"\r").unwrap_or(first);
+    if action != b"copy" && action != b"cut" {
+        return Vec::new();
+    }
+    let Some(rest) = lines.next() else {
+        return Vec::new();
+    };
+    decode_file_uri_list(rest)
+}
+
+/// Encode absolute file paths into `x-special/gnome-copied-files` (`copy\nfile://...`).
+pub(crate) fn encode_gnome_copied_files(paths: &[&[u8]]) -> Vec<u8> {
+    let mut out = String::from("copy");
+    for path in paths {
+        out.push('\n');
+        out.push_str(&encode_file_uri(path));
+    }
+    out.into_bytes()
+}
+
+/// Decode `text/html` clipboard bytes, handling UTF-8 (with optional BOM) and UTF-16LE/BE
+/// with BOM (produced by Firefox and some Electron/Wine apps on Linux).
+pub(crate) fn decode_html_bytes(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let mut s = String::from_utf16(&units).ok()?;
+        while s.ends_with('\0') {
+            s.pop();
+        }
+        return Some(s);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let units: Vec<u16> = rest
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        let mut s = String::from_utf16(&units).ok()?;
+        while s.ends_with('\0') {
+            s.pop();
+        }
+        return Some(s);
+    }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let bytes = bytes.strip_suffix(&[0]).unwrap_or(bytes);
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+/// Whether a MIME type marks a selection that must never be captured (own writes,
+/// password managers, or Grain transient clipboard restores).
+pub(crate) fn is_excluded_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/x-slipstream-selection"
+            | "x-kde-passwordManagerHint"
+            | "application/x-keepassxc"
+            | "application/x-grain-transient-v1"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +200,52 @@ mod tests {
             decode_file_uri_list(list.as_bytes()),
             vec![path.to_vec(), b"/tmp/b".to_vec()]
         );
+    }
+
+    #[test]
+    fn gnome_copied_files_round_trips_copy_and_parses_cut() {
+        let encoded = encode_gnome_copied_files(&[b"/home/alice/my doc.pdf", b"/tmp/a#1.png"]);
+        assert_eq!(
+            String::from_utf8(encoded.clone()).unwrap(),
+            "copy\nfile:///home/alice/my%20doc.pdf\nfile:///tmp/a%231.png"
+        );
+        assert_eq!(
+            decode_gnome_copied_files(&encoded),
+            vec![b"/home/alice/my doc.pdf".to_vec(), b"/tmp/a#1.png".to_vec()]
+        );
+        assert_eq!(
+            decode_gnome_copied_files(b"cut\r\nfile:///tmp/moved.txt\r\n"),
+            vec![b"/tmp/moved.txt".to_vec()]
+        );
+        assert!(decode_gnome_copied_files(b"unknown\nfile:///tmp/a").is_empty());
+    }
+
+    #[test]
+    fn decodes_utf8_and_utf16_bom_html_payloads() {
+        assert_eq!(decode_html_bytes(b"<b>hi</b>").as_deref(), Some("<b>hi</b>"));
+        assert_eq!(
+            decode_html_bytes(b"\xEF\xBB\xBF<p>caf\xC3\xA9</p>").as_deref(),
+            Some("<p>café</p>")
+        );
+        let mut utf16le = vec![0xFF, 0xFE];
+        for u in "<p>hi</p>".encode_utf16() {
+            utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(decode_html_bytes(&utf16le).as_deref(), Some("<p>hi</p>"));
+        let mut utf16be = vec![0xFE, 0xFF];
+        for u in "<i>ok</i>".encode_utf16() {
+            utf16be.extend_from_slice(&u.to_be_bytes());
+        }
+        assert_eq!(decode_html_bytes(&utf16be).as_deref(), Some("<i>ok</i>"));
+    }
+
+    #[test]
+    fn excluded_mime_covers_own_passwords_and_grain_transient() {
+        assert!(is_excluded_mime("application/x-slipstream-selection"));
+        assert!(is_excluded_mime("x-kde-passwordManagerHint"));
+        assert!(is_excluded_mime("application/x-keepassxc"));
+        assert!(is_excluded_mime("application/x-grain-transient-v1"));
+        assert!(!is_excluded_mime("application/x-grain-dictation-v1"));
+        assert!(!is_excluded_mime("text/plain;charset=utf-8"));
     }
 }
