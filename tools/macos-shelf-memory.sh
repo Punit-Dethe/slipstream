@@ -4,6 +4,7 @@ set -euo pipefail
 
 app=${1:?usage: macos-shelf-memory.sh APP_BINARY ARTIFACT_DIR}
 out=${2:?expected artifact directory}
+capture=${SLIPSTREAM_MEMORY_CAPTURE:-0}
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/slipstream-memory.XXXXXXXX")
 pid=
 cleanup() {
@@ -15,6 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -p "$out"
+: > "$out/memory.txt"
 
 cat > "$scratch/windows.swift" <<'SWIFT'
 import CoreGraphics
@@ -22,12 +24,13 @@ import Foundation
 let pid = Int(CommandLine.arguments[1])!
 let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID)
     as? [[String: Any]] ?? []
-let visible = windows.contains {
+let shelf = windows.first {
     ($0[kCGWindowOwnerPID as String] as? Int) == pid &&
     ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.popUpMenuWindow)) &&
     (($0[kCGWindowBounds as String] as? [String: Double])?["Width"] ?? 0) > 200
 }
-exit(visible ? 0 : 1)
+guard let id = shelf?[kCGWindowNumber as String] as? Int else { exit(1) }
+print(id)
 SWIFT
 xcrun swiftc "$scratch/windows.swift" -o "$scratch/shelf-visible"
 
@@ -35,7 +38,7 @@ wait_for_visibility() {
     local expected=$1
     for ((attempt=0; attempt<100; attempt++)); do
         kill -0 "$pid"
-        if "$scratch/shelf-visible" "$pid"; then
+        if "$scratch/shelf-visible" "$pid" >/dev/null; then
             [[ "$expected" == open ]] && return 0
         else
             [[ "$expected" == closed ]] && return 0
@@ -53,7 +56,7 @@ sample() {
         ps -o pid,rss,vsz,comm -p "$pid"
         ps -M -p "$pid" | awk 'NR > 1 && NF { n++ } END {print "threads:", n}'
         vmmap -summary "$pid" > "$out/$label.vmmap.txt"
-        awk '/^Physical footprint:/{print}' "$out/$label.vmmap.txt"
+        awk '/^Physical footprint:/{print; found=1} END {exit !found}' "$out/$label.vmmap.txt"
     } | tee -a "$out/memory.txt"
 }
 
@@ -68,13 +71,13 @@ for items in 0 500 5000; do
     cfg="$profile/config.json"
     target/release/cloudwind --config "$cfg" init
     target/release/examples/macos_memory_seed "$profile" "$items"
-    python3 - "$cfg" <<'PY'
+    python3 - "$cfg" "$capture" <<'PY'
 import json, pathlib, sys
 p = pathlib.Path(sys.argv[1])
 d = json.loads(p.read_text())
 d.update(receive_dir=str(p.parent / "receive"), lan_port=49986, ui_port=49987)
 d["shelf"] = {
-    "enabled": True, "clipboard_capture": True, "hover_open_enabled": False,
+    "enabled": True, "clipboard_capture": sys.argv[2] == "1", "hover_open_enabled": False,
     "link_preview_opt_in": False, "retention": {"clipboard_max_items": 6000},
 }
 p.write_text(json.dumps(d))
@@ -89,6 +92,11 @@ PY
         fi
         sleep 0.2
     done
+    python3 - "$out/$items-overview.json" "$items" <<'PY'
+import json, pathlib, sys
+d = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert d["available"] and d["counts"]["history"] == int(sys.argv[2]), d
+PY
     sleep 5
     wait_for_visibility closed
     sample never-opened
@@ -96,13 +104,19 @@ PY
     sleep 1
     sample first-open
     screencapture -x "$out/$items-shelf.png"
+    if [[ "$items" == 500 ]]; then
+        shelf_window=$("$scratch/shelf-visible" "$pid")
+        screencapture -x -o -l "$shelf_window" "$out/$items-shelf-window.png"
+    fi
     toggle closed
     sleep 10
     sample closed-10s
     if [[ "$items" == 5000 ]]; then
         sleep 50
         sample closed-60s
-        top -l 2 -s 10 -pid "$pid" -stats pid,threads,idlew,cpu > "$out/idle-wakeups.txt"
+        # The existing post-hide settle timer expires at 65 s. Sample after it.
+        sleep 10
+        top -l 2 -s 10 -c d -pid "$pid" -stats pid,threads,idlew,cpu > "$out/idle-wakeups.txt"
         for ((cycle=1; cycle<20; cycle++)); do
             toggle open
             sleep 0.35
@@ -111,6 +125,13 @@ PY
         sleep 10
         sample closed-20-cycles
         screencapture -x "$out/closed-20-cycles.png"
+        if [[ "$capture" == 1 ]]; then
+            curl -fsS -H 'Content-Type: application/json' \
+                -d '{"shelf":{"clipboard_capture":false}}' "$api/api/settings" >/dev/null
+            sleep 70
+            top -l 2 -s 10 -c d -pid "$pid" -stats pid,threads,idlew,cpu \
+                > "$out/idle-wakeups-capture-off.txt"
+        fi
     fi
     kill "$pid"
     wait "$pid" || true

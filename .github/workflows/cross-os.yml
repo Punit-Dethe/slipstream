@@ -183,6 +183,8 @@ jobs:
           cp "$scratch/agent.log" shots/ || true
 
       - name: Measure shelf memory
+        env:
+          SLIPSTREAM_MEMORY_CAPTURE: "1"
         run: |
           cargo build --release -p cloudwind-agent --features shelf --example macos_memory_seed
           bash tools/macos-shelf-memory.sh target/Slipstream.app/Contents/MacOS/cloudwind-app shelf-memory

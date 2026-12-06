@@ -6,6 +6,11 @@
 static GLOBAL: cloudwind_agent::alloc_trace::Tracking = cloudwind_agent::alloc_trace::Tracking;
 
 fn main() {
+    // Set before any threads start, including on direct scratch-profile launches.
+    #[cfg(all(target_os = "macos", feature = "shelf"))]
+    unsafe {
+        std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
+    }
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]
     cloudwind_platform::video::run_video_helper_if_requested();
