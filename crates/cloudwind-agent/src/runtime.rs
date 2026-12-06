@@ -33,6 +33,10 @@ const MAX_RECENT: usize = 50;
 /// Quiet period after startup or a background burst finishes before releasing SQLite cache,
 /// free heap pages, and cold working set while the shelf is closed.
 pub(crate) const IDLE_RELEASE_QUIET: Duration = Duration::from_millis(2500);
+/// One-shot follow-up release after hiding the shelf: Windows threadpool workers (TSF/COM) time
+/// out and exit ~15–40 s after hide, running `DLL_THREAD_DETACH` and faulting ~0.7–0.8 MiB back
+/// into Private WS. One quiet follow-up trim at 45 s reclaims those pages without repeating.
+pub(crate) const POST_HIDE_SETTLE_QUIET: Duration = Duration::from_secs(45);
 
 #[derive(Default)]
 struct IdleReleaseState {
@@ -705,12 +709,27 @@ impl Runtime {
 
     /// Track whether the desktop shelf window is opening, visible, or animating closed.
     /// Opening cancels any pending idle release so background trims never touch an open shelf.
+    /// Closing arms a one-shot follow-up release after [`POST_HIDE_SETTLE_QUIET`] to reclaim pages
+    /// faulted by OS threadpool workers exiting after hide.
     #[cfg_attr(not(all(windows, feature = "shelf")), allow(dead_code))]
     pub(crate) fn set_shelf_open(&self, open: bool) {
-        let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
-        state.shelf_open = open;
-        if open {
-            state.deadline = None;
+        let should_wake = {
+            let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
+            let was_open = state.shelf_open;
+            state.shelf_open = open;
+            if open {
+                state.deadline = None;
+                false
+            } else if was_open && state.busy == 0 {
+                let target = Instant::now() + POST_HIDE_SETTLE_QUIET;
+                state.deadline = Some(state.deadline.map_or(target, |cur| cur.min(target)));
+                true
+            } else {
+                false
+            }
+        };
+        if should_wake {
+            self.wake_maintenance();
         }
     }
 
@@ -973,6 +992,15 @@ mod tests {
         assert_eq!(rt.poll_idle_release(Instant::now()), None);
 
         rt.set_shelf_open(false);
+        let follow_up = rt
+            .poll_idle_release(Instant::now())
+            .expect("closing an open shelf should arm one-shot post-hide settle");
+        assert!(follow_up <= POST_HIDE_SETTLE_QUIET);
         assert!(rt.release_closed_memory());
+        let after = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
+        assert_eq!(rt.poll_idle_release(after), None);
+        // Closing again when already closed does not re-arm.
+        rt.set_shelf_open(false);
+        assert_eq!(rt.poll_idle_release(Instant::now()), None);
     }
 }

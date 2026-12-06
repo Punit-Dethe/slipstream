@@ -86,7 +86,7 @@ const LINK_BACKFILL: usize = 32;
 const TICK: Duration = Duration::from_millis(50);
 /// Otherwise the thread sleeps until a store event, a settings change, a window message (the
 /// pause hotkey) or shutdown; this is only a safety net.
-const IDLE_WAIT: Duration = Duration::from_secs(5);
+const IDLE_WAIT: Duration = Duration::from_secs(60);
 
 /// `(source path, max side) -> RGBA thumbnail`.
 pub(crate) type Thumbnailer = Box<dyn FnMut(&Path, u32) -> anyhow::Result<Thumbnail> + Send>;

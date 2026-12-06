@@ -730,11 +730,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             loop {
                 let now = std::time::Instant::now();
                 if now >= next_periodic {
+                    let mut did_work = false;
                     if last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
                         if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
                             eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
                         }
                         last_partial_sweep = std::time::Instant::now();
+                        did_work = true;
                     }
                     let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                     #[cfg(feature = "shelf")]
@@ -747,9 +749,12 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                         drops_maintenance.sweep_expired(rt_maintenance.quick_send_ttl_secs(), now_s)
                     };
                     if swept > 0 {
+                        did_work = true;
                         rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
                     }
-                    rt_maintenance.release_closed_memory();
+                    if did_work {
+                        rt_maintenance.release_closed_memory();
+                    }
                     next_periodic = std::time::Instant::now() + PERIODIC_INTERVAL;
                 }
                 let idle_wait = rt_maintenance.poll_idle_release(std::time::Instant::now());

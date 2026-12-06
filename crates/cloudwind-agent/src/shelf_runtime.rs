@@ -26,6 +26,10 @@ use crate::{
 };
 
 const RETENTION_INTERVAL: Duration = Duration::from_secs(60);
+/// When the store is clean (no edits since the last maintenance pass) and no item expires sooner,
+/// back off idle SQLite maintenance up to one hour (matching `GC_GRACE`) so closed idle memory
+/// does not spike every minute.
+const CLEAN_IDLE_INTERVAL: Duration = Duration::from_secs(3600);
 const RETENTION_DEBOUNCE: Duration = Duration::from_millis(500);
 const RETENTION_MAX_DELAY: Duration = Duration::from_secs(5);
 
@@ -243,6 +247,7 @@ impl ShelfRuntime {
                 let _services = services;
                 let mut phone_presence: Vec<(String, bool)> = Vec::new();
                 let mut idle_sweep = Instant::now();
+                let mut idle_dirty = true;
                 let mut burst_start = None;
                 let mut burst_guard: Option<BackgroundWorkGuard> = None;
                 let mut quiet_until = Instant::now();
@@ -277,6 +282,10 @@ impl ShelfRuntime {
                     }
 
                     for event in events.try_iter() {
+                        idle_dirty = true;
+                        // Ensure a pending post-change idle maintenance pass runs promptly instead
+                        // of waiting for a long clean-idle deadline.
+                        idle_sweep = idle_sweep.min(Instant::now() + RETENTION_INTERVAL);
                         if matches!(event, ShelfEvent::Added(_) | ShelfEvent::Changed(_)) {
                             burst_start.get_or_insert_with(Instant::now);
                             burst_guard.get_or_insert_with(|| worker_rt.begin_background_work());
@@ -304,8 +313,10 @@ impl ShelfRuntime {
                         })
                     {
                         let _sweep_guard = worker_rt.begin_background_work();
+                        let mut clean_ok = false;
                         if store.health().is_ok() {
-                            store.sweep(cloudwind_shelf_core::now_secs(), &policy);
+                            let now_s = cloudwind_shelf_core::now_secs();
+                            store.sweep(now_s, &policy);
                             if idle_due {
                                 let recovery =
                                     worker_drops.retry_pending_move().and_then(|recovered| {
@@ -318,19 +329,44 @@ impl ShelfRuntime {
                                             worker_bridge.retry_observer(&worker_drops)
                                         }
                                     });
-                                if let Err(err) = recovery {
-                                    eprintln!("warning: shelf drop reconciliation deferred: {err}");
-                                }
-                                if store.health().is_ok() {
-                                    if let Err(err) = store.maintain_idle(policy.preview_max_bytes) {
-                                        eprintln!("warning: shelf idle maintenance deferred: {err}");
+                                let recovery_ok = match recovery {
+                                    Ok(()) => true,
+                                    Err(err) => {
+                                        eprintln!("warning: shelf drop reconciliation deferred: {err}");
+                                        false
                                     }
-                                }
-                                idle_sweep = Instant::now() + RETENTION_INTERVAL;
+                                };
+                                let maint_ok = if store.health().is_ok() {
+                                    match store.maintain_idle(policy.preview_max_bytes) {
+                                        Ok(()) => true,
+                                        Err(err) => {
+                                            eprintln!("warning: shelf idle maintenance deferred: {err}");
+                                            false
+                                        }
+                                    }
+                                } else {
+                                    false
+                                };
+                                clean_ok = recovery_ok && maint_ok && store.health().is_ok();
+                                let delay = if clean_ok {
+                                    idle_dirty = false;
+                                    match store.next_expiry_at(&policy) {
+                                        Some(exp) => Duration::from_secs(exp.saturating_sub(now_s))
+                                            .clamp(RETENTION_INTERVAL, CLEAN_IDLE_INTERVAL),
+                                        None => CLEAN_IDLE_INTERVAL,
+                                    }
+                                } else {
+                                    RETENTION_INTERVAL
+                                };
+                                idle_sweep = Instant::now() + delay;
+                            } else if policy != retention {
+                                idle_dirty = true;
+                                idle_sweep = idle_sweep.min(Instant::now() + RETENTION_INTERVAL);
                             }
                         } else if idle_due {
                             idle_sweep = Instant::now() + RETENTION_INTERVAL;
                         }
+                        let _ = (clean_ok, idle_dirty);
                         retention = policy;
                         burst_start = None;
                         burst_guard = None;

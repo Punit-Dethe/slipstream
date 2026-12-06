@@ -6,7 +6,7 @@ use std::{
 use rusqlite::{params, Connection};
 
 use super::{read_eviction, schema, DbResult, SqliteStore, GC_GRACE, RETENTION_BATCH};
-use crate::{error::Result, model::ItemId, store::ShelfEvent};
+use crate::{error::Result, model::ItemId, retention::RetentionPolicy, store::ShelfEvent};
 
 const RECLAIM_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
 const LEGACY_REBUILD_LIMIT_BYTES: u64 = 128 * 1024 * 1024;
@@ -97,6 +97,42 @@ impl SqliteStore {
         let count = Self::delete_evictions(tx, &gone)?;
         self.finish_evictions(&conn, gone);
         Ok(count)
+    }
+
+    /// Earliest Unix timestamp at which any unpinned, uncategorized item can expire under
+    /// `policy` (either via `expires_at` or `created_at + clipboard_max_age_secs`). Used by the
+    /// shelf runtime to sleep cleanly while idle instead of polling SQLite every minute.
+    pub fn next_expiry_at(&self, policy: &RetentionPolicy) -> Option<u64> {
+        if !self.health().is_ok() {
+            return None;
+        }
+        let policy = policy.normalized();
+        let conn = self.lock();
+        let min_expires: Option<i64> = conn
+            .query_row(
+                "SELECT MIN(expires_at) FROM items
+                 WHERE favorite = 0 AND category IS NULL AND expires_at IS NOT NULL AND expires_at >= 0
+                   AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        let min_created: Option<i64> = conn
+            .query_row(
+                "SELECT MIN(created_at) FROM items
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND created_at >= 0",
+                [],
+                |row| row.get(0),
+            )
+            .ok()
+            .flatten();
+        let exp_at = min_expires.map(|v| v as u64);
+        let age_at = min_created.map(|v| (v as u64).saturating_add(policy.clipboard_max_age_secs));
+        match (exp_at, age_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Bound preview accounting, preview eviction and free-page reclaim per idle tick.
@@ -398,5 +434,36 @@ mod tests {
         assert_eq!(policy.clipboard_max_items, 42);
         assert_eq!(policy.clipboard_max_bytes, 512 * 1024 * 1024);
         assert_eq!(policy.preview_max_bytes, 128 * 1024 * 1024);
+    }
+
+    #[test]
+    fn next_expiry_at_tracks_earliest_ttl_or_age_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_state_dir(dir.path()).unwrap();
+        let policy = RetentionPolicy {
+            clipboard_max_age_secs: 86_400,
+            ..Default::default()
+        };
+        assert_eq!(store.next_expiry_at(&policy), None);
+
+        // Favorited items never expire.
+        store
+            .insert(
+                NewItem::from_text(Lane::Clipboard, "fav", Origin::pc(None), 1_000).favorited(true),
+            )
+            .unwrap();
+        assert_eq!(store.next_expiry_at(&policy), None);
+
+        // Normal clipboard item ages out at created_at + clipboard_max_age_secs.
+        store
+            .insert(NewItem::from_text(Lane::Clipboard, "note", Origin::pc(None), 2_000))
+            .unwrap();
+        assert_eq!(store.next_expiry_at(&policy), Some(2_000 + 86_400));
+
+        // Earlier explicit expires_at takes precedence.
+        let mut quick = NewItem::from_text(Lane::QuickSend, "quick", Origin::pc(None), 3_000);
+        quick.expires_at = Some(5_000);
+        store.insert(quick).unwrap();
+        assert_eq!(store.next_expiry_at(&policy), Some(5_000));
     }
 }
