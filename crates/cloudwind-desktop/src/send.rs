@@ -2,6 +2,7 @@
 //! OLE drag-and-drop, native file picker, and Paste & send).
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
     thread,
@@ -9,7 +10,7 @@ use std::{
 };
 
 use serde::Deserialize;
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, Rgba8Pixel, SharedPixelBuffer, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{api::Api, MainWindow, OutgoingItemView, ReceivedItemView, SendState, SendTarget};
 
@@ -76,11 +77,15 @@ struct DropsPayload {
 struct DropEntry {
     id: String,
     name: String,
+    #[serde(default)]
+    path: PathBuf,
     size: u64,
     source: String,
     received_at: u64,
     remaining_secs: Option<u64>,
 }
+
+type Thumbnail = SharedPixelBuffer<Rgba8Pixel>;
 
 struct SendSnapshot {
     devices: DevicesPayload,
@@ -93,12 +98,32 @@ struct CachedDrops {
     now: u64,
     quick: Vec<DropEntry>,
     saved: Vec<DropEntry>,
+    thumbnails: HashMap<String, Option<Thumbnail>>,
 }
 
 pub fn attach(window: &MainWindow, api: Api) {
     let weak = window.as_weak();
     let cached_drops = Arc::new(Mutex::new(CachedDrops::default()));
     let state = window.global::<SendState>();
+    state.set_paste_supported(cfg!(any(windows, target_os = "macos")));
+    state.set_rich_drop(cfg!(windows));
+    #[cfg(not(windows))]
+    {
+        let (weak, api, cache) = (weak.clone(), api.clone(), cached_drops.clone());
+        state.on_send_file(move |file| {
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<SendState>();
+            if !state.get_has_selected_target() {
+                set_feedback(&weak, "Pair a phone first", true);
+                return;
+            }
+            send_payload_async(
+                weak.clone(), api.clone(), cache.clone(),
+                state.get_selected_target_id().into(), state.get_selected_target_name().into(),
+                vec![file.into()], None, false,
+            );
+        });
+    }
 
     // Target selection
     {
@@ -125,6 +150,7 @@ pub fn attach(window: &MainWindow, api: Api) {
         let weak = weak.clone();
         state.on_open_devices(move || {
             if let Some(w) = weak.upgrade() {
+                w.global::<crate::SettingsState>().set_category("Devices".into());
                 w.set_page("settings".into());
                 w.invoke_page_changed("settings".into());
             }
@@ -148,7 +174,15 @@ pub fn attach(window: &MainWindow, api: Api) {
             let weak2 = weak.clone();
             let drops_cache_ref = drops_cache.clone();
             thread::spawn(move || {
-                let files = pick_files_dialog();
+                let files = match pick_files_dialog() {
+                    Ok(files) => files,
+                    Err(err) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            set_feedback(&weak2, &err.to_string(), true);
+                        });
+                        return;
+                    }
+                };
                 if files.is_empty() {
                     return;
                 }
@@ -201,6 +235,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 target_name,
                 Vec::new(),
                 Some(text),
+                false,
             );
         });
     }
@@ -222,7 +257,11 @@ pub fn attach(window: &MainWindow, api: Api) {
                 set_feedback(&weak, "Select a device first", true);
                 return;
             }
-            w.global::<SendState>().set_compose_text(SharedString::new());
+            let state = w.global::<SendState>();
+            if state.get_compose_sending() {
+                return;
+            }
+            state.set_compose_sending(true);
             send_payload_async(
                 weak.clone(),
                 api.clone(),
@@ -231,6 +270,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 target_name,
                 Vec::new(),
                 Some(text_str),
+                true,
             );
         });
     }
@@ -495,6 +535,7 @@ fn send_payload_async(
     target_name: String,
     files: Vec<String>,
     text: Option<String>,
+    compose: bool,
 ) {
     thread::spawn(move || {
         let body = serde_json::json!({
@@ -503,12 +544,23 @@ fn send_payload_async(
             "text": text,
         });
         let res: anyhow::Result<serde_json::Value> = api.post("/api/send", &body);
-        let _ = slint::invoke_from_event_loop(move || match res {
-            Ok(_) => {
-                set_feedback(&weak, &format!("Sending to {target_name}…"), false);
-                refresh_with_cache(weak.clone(), api.clone(), drops_cache);
+        let _ = slint::invoke_from_event_loop(move || {
+            if compose {
+                if let Some(w) = weak.upgrade() {
+                    let state = w.global::<SendState>();
+                    state.set_compose_sending(false);
+                    if res.is_ok() {
+                        state.set_compose_text(SharedString::new());
+                    }
+                }
             }
-            Err(err) => set_feedback(&weak, &format!("Send failed: {err}"), true),
+            match res {
+                Ok(_) => {
+                    set_feedback(&weak, &format!("Sending to {target_name}…"), false);
+                    refresh_with_cache(weak.clone(), api.clone(), drops_cache);
+                }
+                Err(err) => set_feedback(&weak, &format!("Send failed: {err}"), true),
+            }
         });
     });
 }
@@ -538,17 +590,38 @@ fn drop_action(
 
 fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<CachedDrops>>) {
     thread::spawn(move || {
-        let devices: DevicesPayload = api.get("/api/devices").unwrap_or_default();
-        let outbox: Vec<OutboxSummary> = api.get("/api/outbox").unwrap_or_default();
-        let drops: DropsPayload = api.get("/api/drops").unwrap_or_default();
-        let snap = SendSnapshot {
-            devices,
-            outbox,
-            drops,
-        };
+        let result = (|| -> anyhow::Result<SendSnapshot> {
+            let devices = api.get("/api/devices")?;
+            let outbox = api.get("/api/outbox")?;
+            let drops: DropsPayload = api.get("/api/drops")?;
+            // Decode a small number of recent image drops on this worker, once per drop ID.
+            let mut cache = drops_cache.lock().unwrap_or_else(|e| e.into_inner());
+            let recent: Vec<_> = drops.quick.iter().chain(&drops.saved)
+                .filter(|drop| is_image(&drop.path))
+                .take(24)
+                .collect();
+            cache.thumbnails.retain(|id, _| recent.iter().any(|drop| &drop.id == id));
+            for drop in recent {
+                cache.thumbnails.entry(drop.id.clone()).or_insert_with(|| {
+                    if drop.size > 16 * 1024 * 1024 {
+                        return None;
+                    }
+                    let bytes = std::fs::read(&drop.path).ok()?;
+                    crate::library::decode_fit(&bytes, 300, 150, false).ok()
+                });
+            }
+            Ok(SendSnapshot { devices, outbox, drops })
+        })();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
-                apply_snapshot(&w, snap, &drops_cache);
+                let state = w.global::<SendState>();
+                match result {
+                    Ok(snap) => {
+                        state.set_load_error("".into());
+                        apply_snapshot(&w, snap, &drops_cache);
+                    }
+                    Err(err) => state.set_load_error(format!("Could not refresh transfers: {err}").into()),
+                }
             }
         });
     });
@@ -724,18 +797,24 @@ fn apply_received_filter(w: &MainWindow, cache: &CachedDrops) {
     let mut rows = Vec::new();
     if filter == "all" || filter == "quick" {
         for item in &cache.quick {
-            rows.push(drop_to_row(item, true, cache.now));
+            rows.push(drop_to_row(item, true, &cache));
         }
     }
     if filter == "all" || filter == "saved" {
         for item in &cache.saved {
-            rows.push(drop_to_row(item, false, cache.now));
+            rows.push(drop_to_row(item, false, &cache));
         }
     }
     s.set_received(ModelRc::new(VecModel::from(rows)));
 }
 
-fn drop_to_row(item: &DropEntry, is_quick: bool, now: u64) -> ReceivedItemView {
+fn is_image(path: &std::path::Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext|
+        matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico")
+    )
+}
+
+fn drop_to_row(item: &DropEntry, is_quick: bool, cache: &CachedDrops) -> ReceivedItemView {
     let source_label = match item.source.as_str() {
         "direct" => "Direct Wi-Fi",
         "cloud" => "Cloud inbox",
@@ -746,6 +825,7 @@ fn drop_to_row(item: &DropEntry, is_quick: bool, now: u64) -> ReceivedItemView {
         .remaining_secs
         .map(fmt_remaining)
         .unwrap_or_else(|| "Temporary".into());
+    let thumb = cache.thumbnails.get(&item.id).and_then(|image| image.clone());
     ReceivedItemView {
         id: item.id.clone().into(),
         name: item.name.clone().into(),
@@ -753,7 +833,11 @@ fn drop_to_row(item: &DropEntry, is_quick: bool, now: u64) -> ReceivedItemView {
         source_label: source_label.into(),
         is_quick,
         expiry_text: expiry_text.into(),
-        age_text: fmt_ago(Some(item.received_at), now).into(),
+        age_text: fmt_ago(Some(item.received_at), cache.now).into(),
+        file_ext: std::path::Path::new(&item.name).extension().and_then(|ext| ext.to_str())
+            .unwrap_or("File").to_ascii_uppercase().into(),
+        has_thumb: thumb.is_some(),
+        thumb: thumb.map(Image::from_rgba8).unwrap_or_default(),
     }
 }
 
@@ -840,7 +924,7 @@ pub fn fmt_ago(ts: Option<u64>, now: u64) -> String {
 
 /// Native Windows multi-file open dialog via `GetOpenFileNameW`.
 #[cfg(windows)]
-fn pick_files_dialog() -> Vec<PathBuf> {
+fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -861,26 +945,62 @@ fn pick_files_dialog() -> Vec<PathBuf> {
 
     let ok = unsafe { GetOpenFileNameW(&mut ofn) };
     if ok == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let parts: Vec<OsString> = buf
         .split(|&c| c == 0)
         .take_while(|slice| !slice.is_empty())
         .map(OsString::from_wide)
         .collect();
-    match parts.as_slice() {
+    Ok(match parts.as_slice() {
         [] => Vec::new(),
         [single] => vec![PathBuf::from(single)],
         [dir, rest @ ..] => {
             let base = PathBuf::from(dir);
             rest.iter().map(|name| base.join(name)).collect()
         }
-    }
+    })
 }
 
-#[cfg(not(windows))]
-fn pick_files_dialog() -> Vec<PathBuf> {
-    Vec::new()
+#[cfg(target_os = "macos")]
+fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
+    picker_output(std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", r#"set selected to choose file with multiple selections allowed
+set output to ""
+repeat with selectedFile in selected
+    set output to output & POSIX path of selectedFile & character id 0
+end repeat
+return output"#])
+        .output(), 1, '\0')
+}
+
+#[cfg(target_os = "linux")]
+fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
+    let output = std::process::Command::new("zenity")
+        .args(["--file-selection", "--multiple", "--separator=\n"])
+        .output();
+    if output.as_ref().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return picker_output(std::process::Command::new("kdialog")
+            .args(["--getopenfilename", ".", "--multiple", "--separate-output"])
+            .output(), 1, '\n');
+    }
+    picker_output(output, 1, '\n')
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn picker_output(
+    output: std::io::Result<std::process::Output>, cancel_code: i32, separator: char,
+) -> anyhow::Result<Vec<PathBuf>> {
+    let output = output.map_err(|_| anyhow::anyhow!("Could not open a file picker. You can drop files into Send."))?;
+    if !output.status.success() {
+        if output.status.code() == Some(cancel_code) {
+            return Ok(Vec::new());
+        }
+        anyhow::bail!("Could not open a file picker. You can drop files into Send.");
+    }
+    let paths = String::from_utf8(output.stdout)?;
+    Ok(paths.trim_end_matches('\n').split(separator)
+        .filter(|path| !path.is_empty()).map(PathBuf::from).collect())
 }
 
 /// Read Unicode text from the Windows clipboard without logging any content.
@@ -919,7 +1039,13 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn read_clipboard_text() -> Option<String> {
+    let output = std::process::Command::new("/usr/bin/pbpaste").output().ok()?;
+    output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn read_clipboard_text() -> Option<String> {
     None
 }

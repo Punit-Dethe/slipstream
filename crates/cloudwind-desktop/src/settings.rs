@@ -33,8 +33,6 @@ struct SettingsPayload {
     #[serde(default)]
     installed: bool,
     #[serde(default)]
-    install_dir: Option<String>,
-    #[serde(default)]
     exe_path: String,
     #[serde(default)]
     version: String,
@@ -149,7 +147,21 @@ impl ShelfHealthPayload {
     }
 }
 
+pub fn configure_platform(window: &MainWindow) {
+    let state = window.global::<SettingsState>();
+    #[cfg(target_os = "linux")]
+    let wayland = cloudwind_platform::linux::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    state.set_supports_install(cfg!(windows));
+    state.set_supports_drag_zone(cfg!(windows));
+    state.set_supports_hover(!wayland);
+    state.set_paste_permission(cfg!(target_os = "macos"));
+    state.set_compositor_shortcuts(wayland);
+}
+
 pub fn attach(window: &MainWindow, api: Api) {
+    configure_platform(window);
     let weak = window.as_weak();
     window.global::<crate::PathDisplay>().on_middle_elide(|path, max_chars| {
         middle_elide_path(&path, max_chars.max(0) as usize).into()
@@ -173,7 +185,29 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_save_hotkey(move |hotkey| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "hotkey": hotkey.to_string() } }), "Global hotkey updated");
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<SettingsState>();
+            state.set_saving_shortcut(true);
+            let (weak, api) = (weak.clone(), api.clone());
+            thread::spawn(move || {
+                let res: anyhow::Result<SettingsPayload> = api.post(
+                    "/api/settings", &serde_json::json!({ "shelf": { "hotkey": hotkey.as_str() } }),
+                );
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak.upgrade() else { return };
+                    let state = w.global::<SettingsState>();
+                    state.set_saving_shortcut(false);
+                    match res {
+                        Ok(snap) => {
+                            if let Some(shelf) = snap.shelf {
+                                state.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
+                            }
+                            set_feedback(&weak, "Shortcut saved", false);
+                        }
+                        Err(err) => state.set_shortcut_error(err.to_string().into()),
+                    }
+                });
+            });
         });
     }
     {
@@ -317,7 +351,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "start_on_login": v }),
-                if v { "Starts automatically with Windows" } else { "Startup with Windows off" },
+                if v { "Launch at login enabled" } else { "Launch at login disabled" },
             );
         });
     }
@@ -362,6 +396,128 @@ pub fn attach(window: &MainWindow, api: Api) {
 
 pub fn refresh(window: &MainWindow) {
     window.global::<SettingsState>().invoke_refresh();
+}
+
+pub fn refresh_activity(window: &MainWindow, api: Api) {
+    let state = window.global::<SettingsState>();
+    if state.get_category() != "About" || !state.get_advanced_open() {
+        return;
+    }
+    let weak = window.as_weak();
+    thread::spawn(move || {
+        if let Ok(status) = api.get("/api/status") {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    apply_status(&w, status);
+                }
+            });
+        }
+    });
+}
+
+fn shortcut_label(raw: &str) -> String {
+    let Ok(spec) = cloudwind_platform::parse_hotkey(raw) else { return raw.into() };
+    if !cfg!(target_os = "macos") {
+        return spec.to_string();
+    }
+    let m = spec.modifiers;
+    let mut label = String::new();
+    for (on, glyph) in [(m.win, '⌘'), (m.alt, '⌥'), (m.ctrl, '⌃'), (m.shift, '⇧')] {
+        if on {
+            label.push(glyph);
+        }
+    }
+    label.push_str(&spec.key);
+    label
+}
+
+pub fn handle_shortcut_event(
+    window: &MainWindow,
+    event: &slint::winit_030::winit::event::WindowEvent,
+    modifiers: &mut slint::winit_030::winit::keyboard::ModifiersState,
+) -> bool {
+    use slint::winit_030::winit::{
+        event::{ElementState, WindowEvent},
+        keyboard::{Key, NamedKey},
+        platform::modifier_supplement::KeyEventExtModifierSupplement,
+    };
+
+    let state = window.global::<SettingsState>();
+    match event {
+        WindowEvent::ModifiersChanged(current) => *modifiers = current.state(),
+        WindowEvent::Focused(false) => state.set_recording(false),
+        WindowEvent::KeyboardInput { event, .. }
+            if window.get_page() == "settings" && state.get_recording() =>
+        {
+            if event.state == ElementState::Pressed && !event.repeat {
+                let key = event.key_without_modifiers();
+                match key {
+                    Key::Named(NamedKey::Escape) => state.set_recording(false),
+                    Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta) => {}
+                    _ => match recorded_spec(&key, *modifiers) {
+                        Ok(spec) => {
+                            state.set_shortcut_error("".into());
+                            state.set_recording(false);
+                            state.invoke_save_hotkey(spec.into());
+                        }
+                        Err(message) => state.set_shortcut_error(message.into()),
+                    },
+                }
+            }
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
+fn recorded_spec(
+    key: &slint::winit_030::winit::keyboard::Key,
+    modifiers: slint::winit_030::winit::keyboard::ModifiersState,
+) -> Result<String, &'static str> {
+    use slint::winit_030::winit::keyboard::{Key, NamedKey};
+
+    if modifiers.is_empty() {
+        return Err("Hold a modifier and press another key.");
+    }
+    let key = match key {
+        Key::Named(NamedKey::Space) => "Space".into(),
+        Key::Named(NamedKey::ArrowUp) => "Up".into(),
+        Key::Named(NamedKey::ArrowDown) => "Down".into(),
+        Key::Named(NamedKey::ArrowLeft) => "Left".into(),
+        Key::Named(NamedKey::ArrowRight) => "Right".into(),
+        Key::Named(key) => format!("{key:?}"),
+        Key::Character(key) => match key.as_str() {
+            "`" => "Backquote",
+            "-" => "Minus",
+            "=" => "Equal",
+            "," => "Comma",
+            "." => "Period",
+            "/" => "Slash",
+            ";" => "Semicolon",
+            "'" => "Quote",
+            "[" => "BracketLeft",
+            "]" => "BracketRight",
+            "\\" => "Backslash",
+            other => other,
+        }.to_owned(),
+        _ => return Err("That key cannot be used in a shortcut."),
+    };
+    let mut raw = String::new();
+    for (on, name) in [
+        (modifiers.control_key(), "Ctrl+"),
+        (modifiers.alt_key(), "Alt+"),
+        (modifiers.shift_key(), "Shift+"),
+        (modifiers.super_key(), "Win+"),
+    ] {
+        if on {
+            raw.push_str(name);
+        }
+    }
+    raw.push_str(&key);
+    cloudwind_platform::parse_hotkey(&raw)
+        .map(|spec| spec.to_string())
+        .map_err(|_| "That key cannot be used in a shortcut.")
 }
 
 fn fetch_all(weak: Weak<MainWindow>, api: Api) {
@@ -466,15 +622,6 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
     s.set_exe_path(snap.exe_path.into());
     s.set_version(snap.version.into());
     s.set_installed(snap.installed);
-    let install_note = if snap.installed {
-        format!(
-            "Installed in {} and available in Start Menu.",
-            snap.install_dir.as_deref().unwrap_or("Windows Apps")
-        )
-    } else {
-        "Install Slipstream into Windows Start Menu and Installed Apps (no admin required).".into()
-    };
-    s.set_install_note(install_note.into());
 
     match snap.shelf {
         Some(shelf) => {
@@ -489,7 +636,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_shelf_allow_right(allowed("right"));
             s.set_shelf_available(true);
             s.set_shelf_enabled(shelf.enabled);
-            s.set_hotkey(shelf.hotkey.into());
+            s.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
             s.set_hot_zone_enabled(shelf.hot_zone_enabled);
             s.set_shelf_position(if shelf.position.is_empty() { "top".into() } else { shelf.position.into() });
             s.set_hover_open_enabled(shelf.hover_open_enabled);

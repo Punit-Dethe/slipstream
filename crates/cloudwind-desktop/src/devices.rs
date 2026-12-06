@@ -44,8 +44,6 @@ struct ThisPcPayload {
     #[serde(default)]
     name: String,
     #[serde(default)]
-    default_name: String,
-    #[serde(default)]
     lan_ips: Vec<String>,
     #[serde(default)]
     lan_port: u16,
@@ -72,6 +70,11 @@ struct PhonePayload {
 }
 
 #[derive(Deserialize)]
+struct SavedIdentity {
+    device_name: String,
+}
+
+#[derive(Deserialize)]
 struct PairPayload {
     code: String,
 }
@@ -94,18 +97,31 @@ pub fn attach(window: &MainWindow, api: Api) {
         let weak = weak.clone();
         let api = api.clone();
         state.on_save_pc_name(move |name| {
-            let api2 = api.clone();
-            let weak2 = weak.clone();
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<DevicesState>();
+            if state.get_pc_name_saving() {
+                return;
+            }
+            state.set_pc_name_saving(true);
+            let api = api.clone();
+            let weak = weak.clone();
             let trimmed = name.trim().to_string();
             thread::spawn(move || {
-                let res: anyhow::Result<serde_json::Value> =
-                    api2.post("/api/settings", &serde_json::json!({ "device_name": trimmed }));
-                let _ = slint::invoke_from_event_loop(move || match res {
-                    Ok(_) => {
-                        set_feedback(&weak2, "Device name saved", false);
-                        fetch_devices(weak2.clone(), api2.clone());
+                let res: anyhow::Result<SavedIdentity> =
+                    api.post("/api/settings", &serde_json::json!({ "device_name": trimmed }));
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak.upgrade() else { return };
+                    let state = w.global::<DevicesState>();
+                    state.set_pc_name_saving(false);
+                    match res {
+                        Ok(saved) => {
+                            state.set_pc_name_revision(state.get_pc_name_revision().wrapping_add(1));
+                            state.set_pc_name(saved.device_name.into());
+                            state.set_pc_name_dirty(false);
+                            set_feedback(&weak, "Device name saved", false);
+                        }
+                        Err(err) => set_feedback(&weak, &format!("{err}"), true),
                     }
-                    Err(err) => set_feedback(&weak2, &format!("{err}"), true),
                 });
             });
         });
@@ -254,6 +270,8 @@ pub fn refresh(window: &MainWindow) {
 }
 
 fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
+    let Some(w) = weak.upgrade() else { return };
+    let revision = w.global::<DevicesState>().get_pc_name_revision();
     thread::spawn(move || {
         let res: anyhow::Result<DevicesPayload> = api.get("/api/devices");
         let _ = slint::invoke_from_event_loop(move || {
@@ -262,6 +280,14 @@ fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
             match res {
                 Ok(data) => {
                     state.set_load_error("".into());
+                    if may_refresh_name(
+                        state.get_pc_name_dirty(),
+                        state.get_pc_name_saving(),
+                        state.get_pc_name_revision(),
+                        revision,
+                    ) {
+                        state.set_pc_name(data.this_pc.name.as_str().into());
+                    }
                     apply_devices(&w, data);
                 }
                 Err(err) => state.set_load_error(format!("Could not reach agent: {err}").into()),
@@ -277,8 +303,6 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
         .unwrap_or_default()
         .as_secs();
 
-    s.set_pc_name(data.this_pc.name.into());
-    s.set_pc_default_name(data.this_pc.default_name.into());
     let lan_info = if data.this_pc.lan_ips.is_empty() {
         "No suitable LAN address. Connect the PC to Wi-Fi or Ethernet.".into()
     } else {
@@ -372,15 +396,7 @@ pub fn render_qr_image(payload: &str, scale: usize) -> Option<Image> {
 }
 
 fn copy_text(text: &str) -> bool {
-    #[cfg(windows)]
-    {
-        cloudwind_platform::set_clipboard_text(text).is_ok()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = text;
-        false
-    }
+    cloudwind_platform::set_clipboard_mixed(Some(text), &[]).is_ok()
 }
 
 fn set_feedback(weak: &Weak<MainWindow>, msg: &str, is_error: bool) {
@@ -422,4 +438,21 @@ fn fetch_pair_qr(weak: Weak<MainWindow>, api: Api) {
             }
         });
     });
+}
+
+fn may_refresh_name(dirty: bool, saving: bool, current_revision: i32, fetched_revision: i32) -> bool {
+    !dirty && !saving && current_revision == fetched_revision
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_refresh_name;
+
+    #[test]
+    fn polling_respects_device_name_drafts_and_completed_saves() {
+        assert!(!may_refresh_name(true, false, 0, 0));
+        assert!(!may_refresh_name(false, true, 0, 0));
+        assert!(!may_refresh_name(false, false, 1, 0));
+        assert!(may_refresh_name(false, false, 1, 1));
+    }
 }

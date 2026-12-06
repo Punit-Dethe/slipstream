@@ -456,7 +456,15 @@ fn handle_conn(mut stream: TcpStream, runtime: &Runtime, drops: &DropStore) {
                     return;
                 }
             };
-            match runtime.update_settings(patch) {
+            #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
+            let updated = if patch.changes_hotkey() && runtime.shelf_ui.get().is_some() {
+                crate::shelf_ui::update_hotkey(patch)
+            } else {
+                runtime.update_settings(patch)
+            };
+            #[cfg(not(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux"))))]
+            let updated = runtime.update_settings(patch);
+            match updated {
                 Ok(snap) => {
                     let out = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
                     write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &out);
@@ -750,6 +758,11 @@ mod tests {
             d.path().join("received"), 86_400, 0, 0, String::new(), None,
             String::new(),
         ));
+        let rejected = serde_json::from_value(json!({"shelf": {"hotkey": "Alt+K"}})).unwrap();
+        let error = runtime.update_settings_checked(rejected, |_| anyhow::bail!("shortcut in use"));
+        assert!(error.is_err());
+        assert_eq!(runtime.shelf_settings().hotkey, old_config.shelf.hotkey);
+        assert_eq!(crate::load(&config).unwrap().0.shelf.hotkey, old_config.shelf.hotkey);
         let server = start(0).unwrap();
         let base = format!("http://{}", server.addr());
         let serve_runtime = runtime.clone();

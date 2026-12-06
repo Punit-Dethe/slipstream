@@ -122,7 +122,7 @@ type Pixels = SharedPixelBuffer<Rgba8Pixel>;
 
 /// Decode and shrink to the target box. `cover`: the result covers the box (cards crop it);
 /// otherwise it fits inside (detail preview).
-fn decode_fit(bytes: &[u8], max_w: u32, max_h: u32, cover: bool) -> anyhow::Result<Pixels> {
+pub(crate) fn decode_fit(bytes: &[u8], max_w: u32, max_h: u32, cover: bool) -> anyhow::Result<Pixels> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);

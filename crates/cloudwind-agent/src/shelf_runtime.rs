@@ -454,20 +454,65 @@ impl ShelfHotkey {
         ui: &Arc<dyn ShelfUiHandle>,
     ) {
         let Some(spec) = change else { return };
-        self.guard.take();
-        self.spec = spec;
-        if let Some(spec) = &self.spec {
-            let ui = ui.clone();
-            let rt = runtime.clone();
-            match cloudwind_platform::register_global_hotkey(spec, Box::new(move || {
-                if rt.with_shelf_settings(|s| s.enabled) {
-                    ui.show(ShowReason::Hotkey);
-                }
-            })) {
-                Ok(guard) => self.guard = Some(guard),
+        match spec {
+            Some(spec) => match Self::register(&spec, runtime, ui) {
+                Ok(guard) => self.commit(Some((spec, guard))),
                 Err(error) => runtime.record_error(format!("Shelf hotkey unavailable: {error}")),
-            }
+            },
+            None => self.commit(None),
         }
+    }
+
+    fn register(
+        spec: &str,
+        runtime: &Arc<Runtime>,
+        ui: &Arc<dyn ShelfUiHandle>,
+    ) -> anyhow::Result<cloudwind_platform::HotkeyGuard> {
+        let rt = runtime.clone();
+        let ui = ui.clone();
+        cloudwind_platform::register_global_hotkey(spec, Box::new(move || {
+            if rt.with_shelf_settings(|s| s.enabled) {
+                ui.show(ShowReason::Hotkey);
+            }
+        })).map_err(|err| anyhow::anyhow!(
+            "Could not register {spec}. It may already be in use or contain a key this system does not support. ({err})"
+        ))
+    }
+
+    fn commit(&mut self, registration: Option<(String, cloudwind_platform::HotkeyGuard)>) {
+        let (spec, guard) = registration.unzip();
+        self.spec = spec;
+        self.guard = guard;
+    }
+
+    pub(crate) fn update_settings(
+        &mut self,
+        runtime: &Arc<Runtime>,
+        patch: crate::runtime::SettingsPatch,
+    ) -> anyhow::Result<crate::runtime::SettingsSnapshot> {
+        let ui = runtime.shelf_ui.get().ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?;
+        let mut registration = None;
+        let snapshot = runtime.update_settings_checked(patch, |next| {
+            let parsed = cloudwind_platform::parse_hotkey(&next.hotkey)?;
+            if !parsed.modifiers.any() {
+                anyhow::bail!("Choose a shortcut with at least one modifier");
+            }
+            let spec = parsed.to_string();
+            let active = self.spec.as_deref().and_then(|spec| cloudwind_platform::parse_hotkey(spec).ok());
+            if active.as_ref() != Some(&parsed) {
+                let guard = Self::register(&spec, runtime, ui)?;
+                if next.enabled {
+                    registration = Some((next.hotkey.clone(), guard));
+                }
+            }
+            Ok(())
+        })?;
+        if registration.is_some() {
+            self.commit(registration);
+        } else if let Some(active) = &mut self.spec {
+            *active = runtime.with_shelf_settings(|s| s.hotkey.clone());
+        }
+        Ok(snapshot)
     }
 }
 
@@ -526,7 +571,7 @@ mod windows {
 
     #[derive(Default)]
     pub(crate) struct NativeInputs {
-        hotkey: ShelfHotkey,
+        pub(crate) hotkey: ShelfHotkey,
         hot_zone_edge: Option<ShelfEdge>,
         hot_zone: Option<HotZone>,
         hover_open_enabled: bool,

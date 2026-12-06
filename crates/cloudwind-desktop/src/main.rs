@@ -93,6 +93,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
+            w.global::<SettingsState>().set_recording(false);
             match next.as_str() {
                 "send" => send::refresh(&w),
                 "settings" => {
@@ -109,13 +110,14 @@ fn main() -> anyhow::Result<()> {
 
     let poll_timer = Timer::default();
     {
+        let api = api.clone();
         let weak = window.as_weak();
         poll_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
             let Some(w) = weak.upgrade() else { return };
             match w.get_page().as_str() {
                 "send" => send::refresh(&w),
                 "settings" => {
-                    settings::refresh(&w);
+                    settings::refresh_activity(&w, api.clone());
                     devices::refresh(&w);
                 }
                 _ => {}
@@ -170,19 +172,41 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
-    #[cfg(target_os = "linux")]
     {
-        use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
+        use slint::winit_030::{EventResult, WinitWindowAccessor};
 
         let weak = window.as_weak();
+        let modifiers = std::cell::Cell::new(Default::default());
         window.window().on_winit_window_event(move |_, event| {
+
             if let Some(w) = weak.upgrade() {
+                let mut current = modifiers.get();
+                let captured = settings::handle_shortcut_event(&w, event, &mut current);
+                modifiers.set(current);
+                if captured {
+                    return EventResult::PreventDefault;
+                }
+                #[cfg(not(windows))]
+                if w.get_page() == "send" {
+                    use slint::winit_030::winit::event::WindowEvent;
+                    let send = w.global::<SendState>();
+                    match event {
+                        WindowEvent::HoveredFile(_) => send.set_drag_active(true),
+                        WindowEvent::HoveredFileCancelled => send.set_drag_active(false),
+                        WindowEvent::DroppedFile(path) => {
+                            send.set_drag_active(false);
+                            send.invoke_send_file(path.to_string_lossy().as_ref().into());
+                        }
+                        _ => {}
+                    }
+                }
+                #[cfg(target_os = "linux")]
                 match event {
-                    WindowEvent::Resized(_) => {
+                    slint::winit_030::winit::event::WindowEvent::Resized(_) => {
                         let maximized = w.window().is_maximized();
                         w.global::<TitleBarState>().set_maximized(maximized);
                     }
-                    WindowEvent::Focused(active) => {
+                    slint::winit_030::winit::event::WindowEvent::Focused(active) => {
                         w.global::<TitleBarState>().set_window_active(*active);
                     }
                     _ => {}
