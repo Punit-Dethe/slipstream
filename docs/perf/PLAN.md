@@ -143,3 +143,36 @@ The owner (2026-12-06): Slipstream must stay **platform-agnostic**, so optimisat
 2. **Fix the structure where needed.** Platform-independent logic must live in shared code (not inside `windows.rs` or `#[cfg(windows)]` blocks). Only the OS calls go behind `cfg`, through a small per-platform function (e.g. `platform::release_memory()` with Windows, Linux and macOS bodies, and a no-op elsewhere). Implement the cheap, low-risk equivalents now (e.g. `malloc_trim` / `malloc_zone_pressure_relief` in the trim path, the decoder path with no Windows dependency). Make sure non-Windows builds still compile (`cargo check` for the Linux and macOS targets as far as the toolchain allows; at minimum make sure the shared crates have no unconditional Windows-only code).
 3. **Write `docs/perf/CROSS_PLATFORM.md`**: a table of each optimisation → shared / Windows (done) / macOS (status or plan) / Linux (status or plan), and what a future native macOS/Linux shelf platform must do to reach the same memory and fluidity (the checklist the Windows platform taught us: one buffer per visible window released on hide, partial redraw, present on the compositor clock, no polling when idle, release allocator memory on hide, etc.).
 Don't change Windows behaviour or performance. Re-run the full Windows test command. Session H (thumbnailer + combined measurement) runs in parallel; for H's thumbnailer files, only adjust structure after H is merged, or note it in the doc.
+
+## Round 3: memory that grows while scrolling (2026-12-06)
+
+The owner's observation in the real app: opening the shelf raises RAM (expected), but **the more you scroll, the more RAM grows**. The goal is a **constant ceiling**: while the shelf is open, memory must stay flat no matter how far or how long you scroll, whatever the content mix (even if every card is an image). Search is lower priority.
+
+What already exists (don't redo it, measure it):
+- Slint instantiates only the visible card components plus 2 overscan (`adapter.rs`).
+- The Rust/SQLite card window keeps 48 rows with a 16-row margin (`lib.rs`, `CARD_WINDOW_SIZE`/`CARD_WINDOW_MARGIN`).
+- Card artwork goes through an LRU of 32 thumbnails / 4 MiB, plus 64 source icons (`placeholder.rs`), decoded on a worker and dropped on hide.
+
+So if RAM still climbs while scrolling, it's something those bounds don't cover. Find out exactly what.
+
+### Session J: scroll memory forensics, then a constant ceiling
+**Part 1, attribution (commit the findings before fixing anything):**
+- Build a scroll scenario in A's harness, and/or a headless benchmark with a counting allocator. Open the shelf, then scroll the full length and back several times, sampling after every page: private bytes, private WS (what Task Manager shows as "Memory"), total WS, **live Rust heap bytes** (counting allocator), and committed-vs-live heap gap.
+- Run it on a mixed library, then on homogeneous libraries so each content type is isolated: only images (with thumbnails / without thumbnails yet / large originals), only video, only links (with link images and favicons), only text (short/long, many fonts/scripts/emoji), only code, only colours, files with source icons. Also measure keyboard navigation, Ctrl+1..9, and Ctrl/Shift selection across pages.
+- For each, name the culprit with evidence. Candidates:
+  - our artwork/icon caches and their byte accounting;
+  - **Slint's own caches**: the software renderer's image/texture cache, scaled-image or premultiplied copies (we create images with `Image::from_rgba8`, non-premultiplied; check whether Slint converts and keeps a second copy), the glyph cache, the text shaping/layout cache, and the SVG/path caches;
+  - per-card model strings, link-renderer state, timers;
+  - thumbnail **generation** triggered by scrolling (transient full-size decodes);
+  - **allocator retention/fragmentation**: live memory flat, but committed memory and WS ratchet up because freed memory isn't returned or reused. With the segment heap, check whether WS still climbs.
+- Write the breakdown in `docs/perf/J-scroll-memory.md`: what grows, by how much per 100 cards scrolled, and whether it plateaus.
+
+**Part 2, make the ceiling constant:**
+Fix the actual culprits. Ideas to evaluate against the data (the owner's suggestions plus ours):
+- **Tiered loading:** a wider window of cheap card "shells" (text/metadata only) and a narrow window of artwork (only visible ± a few). Artwork loads as a card approaches and unloads when it leaves the narrow window.
+- **Fixed-size raster slot pool** (like game texture streaming): pre-size N artwork slots for the visible window and decode into the same buffers, so scrolling never allocates new raster memory and the peak is constant by construction. Compare with the LRU on peak, steady state, scroll-back cost and smoothness.
+- **Byte budgets everywhere** (not item counts), including Slint caches if they can be bounded or cleared (or worked around, e.g. by supplying images in the form Slint draws directly without converting).
+- **Cheaper pixel formats where pixel-identical:** e.g. opaque thumbnails as RGB8 instead of RGBA8 (−25%), if Slint draws them identically.
+- **Release when scrolling stops** (e.g. 500 ms–1 s idle): drop artwork outside the window and give memory back to the OS (heap trim), without causing a hitch or visible reload.
+- Watch the trade-off the owner raised: unloading and reloading can cost more than keeping things (decode CPU, allocator churn, fragmentation). Measure scroll-back smoothness and CPU, not just RAM.
+Target: after the first full scroll, private WS and private bytes stay within a small fixed band (state the band) for every content mix, at 500 and 5,000 items, with scroll frames as smooth as today. Before/after numbers go in the J report. Keep it platform-agnostic (shared code; OS calls only behind `cfg`).
