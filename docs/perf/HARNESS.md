@@ -28,6 +28,9 @@ Options:
 | `--skip` | none | Comma list of steps to leave out: `search` (no TSF load), `preview` (no shell imaging stack). Isolates what each costs. |
 | `--ablate` | off | After `notch_gone`: drop the hidden shelf window and Slint tree (`ablate_window_dropped`), reopen (`ablate_reopen_first_frame`) and hide again (`ablate_reopened_closed`). Measures what the hidden window holds and what rebuilding it costs. |
 | `--keep` | off | Keep the scratch profiles under `%TEMP%\slipstream-perf-profiles-<pid>`. |
+| `--loopback-cli` | off | Start the agent as `cloudwind.exe run --bind 127.0.0.1 --port … --ui-port …` (point `--exe` at `cloudwind.exe`) so both listeners bind to loopback. |
+| `--hover-open` | off | Open with the hover reason (`Reveal::Hover`: activation request plus search focus, as a real hover-open) instead of the tray path. Disables the real hover watcher in the scratch config; the search step then checks every typed UTF-16 unit arrived (`QUERY_UNIT`). |
+| `--activate` | off | After each open, locally activate and focus the shelf (`SetActiveWindow` + `SetFocus` on the UI thread). The private desktop refuses `SetForegroundWindow`, so without this the shelf never has keyboard focus; with it, focus and Windows text services behave as after a successful hover-open on the input desktop. Use with `--hover-open`. |
 | `--port-base` | `49000 + pid % 400 * 2` | Loopback LAN/API ports (49xxx). |
 
 Report modes (no agent is started):
@@ -74,7 +77,7 @@ use it for attribution only, never for numbers.
    the variable nothing is created. Commands run the same code paths as real triggers:
    `Host::reveal(Reveal::Browse)` (tray "Open shelf"), `Host::hide`, a real `WM_MOUSEWHEEL` posted
    at the card row, `focus-search` then real `WM_CHAR`s, `click_card(0)` (preview), the status
-   notch (`Host::show_notch`). `STATUS` answers shown/mapped/preview/notch bits and the time since
+   notch (`Host::show_notch`). `STATUS` answers shown/mapped/preview/notch bits, foreground/focus bits, whether `msctf.dll` and `TextInputFramework.dll` are loaded (recorded as `<state>_foreground/_focus/_msctf/_tif` metrics after `idle_closed_5s`, `open_cold`, `searched` and the cycles) and the time since
    the last presented frame, so the harness waits for animations to finish instead of sleeping.
 4. **Frame trace.** `cloudwind_shelf_ui::perf` records start/end of every `present` (Slint render
    plus `UpdateLayeredWindowIndirect`) once the probe enables it; off, it costs one relaxed atomic
