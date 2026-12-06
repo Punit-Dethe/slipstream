@@ -54,8 +54,10 @@ struct Inner {
     /// What should play: the previewed item, its file and the frame box (physical px).
     target: Option<(ItemId, PathBuf, (u32, u32))>,
     player: Option<Box<dyn VideoPlayer>>,
-    /// No player could start (unsupported OS or failure to launch).
+    /// No player could start (unsupported OS or failure to launch), or one stopped twice.
     failed: bool,
+    /// A player went away without a verdict once (`VideoState::Stopped`) and was restarted.
+    retried: bool,
     status: VideoStatus,
     seq: u64,
     /// The user pressed play or scrubbed: frames replace the poster from now on.
@@ -196,7 +198,8 @@ impl VideoView {
             let Some(player) = inner.player.as_mut() else { return };
             match state {
                 VideoState::Playing => player.pause(),
-                VideoState::Unsupported => return,
+                // Stopped: the next tick restarts the player.
+                VideoState::Unsupported | VideoState::Stopped => return,
                 _ => {
                     player.play();
                     crate::perf::mark("video_play");
@@ -344,6 +347,10 @@ impl VideoView {
     /// One frame: read the player's status and newest frame, update the window.
     pub(crate) fn tick(&self) {
         let Some(window) = self.window.upgrade() else { return };
+        if self.inner.borrow().player.as_ref().is_some_and(|p| p.status().state == VideoState::Stopped) {
+            self.recover();
+            return;
+        }
         let publish = {
             let mut inner = self.inner.borrow_mut();
             let inner = &mut *inner;
@@ -422,6 +429,28 @@ impl VideoView {
         }
     }
 
+    /// The player went away without saying the file can't play (its helper crashed or was
+    /// killed): start a fresh one once, keeping the play intent. A second loss gives up.
+    fn recover(&self) {
+        let (retry, play) = {
+            let mut inner = self.inner.borrow_mut();
+            let play = inner.started && !matches!(inner.status.state, VideoState::Paused | VideoState::Ended);
+            drop(inner.player.take());
+            inner.seq = 0;
+            inner.status = VideoStatus::default();
+            let retry = !inner.retried;
+            inner.retried = true;
+            inner.failed = !retry;
+            (retry, play)
+        };
+        if retry {
+            self.start(play);
+        } else {
+            self.fallback_timer.stop();
+            self.publish();
+        }
+    }
+
     /// Push the state to the window (only what changed).
     fn publish(&self) {
         let Some(window) = self.window.upgrade() else { return };
@@ -436,7 +465,8 @@ impl VideoView {
             "idle"
         } else {
             match st.state {
-                VideoState::Loading => "loading",
+                // Stopped is about to be retried (`recover`): still loading as far as anyone can see.
+                VideoState::Loading | VideoState::Stopped => "loading",
                 VideoState::Playing => "playing",
                 VideoState::Paused => "paused",
                 VideoState::Ended => "ended",

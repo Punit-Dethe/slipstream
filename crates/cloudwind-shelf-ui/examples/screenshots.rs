@@ -2125,6 +2125,8 @@ struct FakeVideo {
     muted: bool,
     frame: u64,
     unsupported: bool,
+    /// Still opening the file: no frame yet.
+    loading: bool,
 }
 
 const FAKE_DURATION_MS: u64 = 83_000;
@@ -2155,9 +2157,15 @@ impl cloudwind_platform::video::VideoPlayer for FakePlayer {
         use cloudwind_platform::video::{VideoState, VideoStatus};
         let v = self.shared.borrow();
         VideoStatus {
-            state: if v.playing { VideoState::Playing } else { VideoState::Paused },
+            state: if v.loading {
+                VideoState::Loading
+            } else if v.playing {
+                VideoState::Playing
+            } else {
+                VideoState::Paused
+            },
             position_ms: v.position_ms,
-            duration_ms: FAKE_DURATION_MS,
+            duration_ms: if v.loading { 0 } else { FAKE_DURATION_MS },
             muted: v.muted,
             frame_width: self.size.0,
             frame_height: self.size.1,
@@ -2165,7 +2173,7 @@ impl cloudwind_platform::video::VideoPlayer for FakePlayer {
     }
     fn read_frame(&self, after: u64, sink: &mut dyn FnMut(u32, u32, &[u8])) -> Option<u64> {
         let seq = self.shared.borrow().frame + 1;
-        if seq <= after {
+        if seq <= after || self.shared.borrow().loading {
             return None;
         }
         let (w, h) = self.size;
@@ -2225,8 +2233,8 @@ fn fake_recording_frame(w: u32, h: u32) -> Vec<u8> {
     px
 }
 
-/// Inline playback states: playing with the control bar (pointer over the video), paused, and a
-/// file Windows can't decode.
+/// Inline playback states: playing with the control bar (pointer over the video), paused, Play
+/// pressed while the file is still loading, and a file Windows can't decode.
 fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &Path) -> anyhow::Result<()> {
     use slint::platform::WindowEvent;
     ctrl.click_card(5);
@@ -2249,6 +2257,15 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     ctrl.step_preview_video();
     ui.window().dispatch_event(WindowEvent::PointerExited);
     render_window_to_png(&out_dir.join("55c_preview_video_paused.png"), false)?;
+
+    ctrl.click_card(4);
+    *fake.borrow_mut() = FakeVideo { loading: true, ..Default::default() };
+    ctrl.click_card(5);
+    fit_canvas(ctrl);
+    ctrl.step_preview_video();
+    ctrl.toggle_preview_video();
+    ctrl.step_preview_video();
+    render_window_to_png(&out_dir.join("55e_preview_video_loading.png"), false)?;
 
     ctrl.click_card(4);
     *fake.borrow_mut() = FakeVideo { unsupported: true, ..Default::default() };

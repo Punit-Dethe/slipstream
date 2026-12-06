@@ -39,6 +39,8 @@ struct Log {
     playing: bool,
     plays: usize,
     unsupported: bool,
+    /// Report this state instead of playing/paused (still loading, or the helper died).
+    forced: Option<VideoState>,
 }
 
 struct Scripted {
@@ -66,7 +68,11 @@ impl VideoPlayer for Scripted {
     fn set_muted(&mut self, _muted: bool) {}
     fn status(&self) -> VideoStatus {
         VideoStatus {
-            state: if self.log.borrow().playing { VideoState::Playing } else { VideoState::Paused },
+            state: match self.log.borrow().forced {
+                Some(state) => state,
+                None if self.log.borrow().playing => VideoState::Playing,
+                None => VideoState::Paused,
+            },
             position_ms: 1_000,
             duration_ms: 10_000,
             muted: false,
@@ -75,7 +81,7 @@ impl VideoPlayer for Scripted {
         }
     }
     fn read_frame(&self, after: u64, sink: &mut dyn FnMut(u32, u32, &[u8])) -> Option<u64> {
-        if after >= 1 {
+        if after >= 1 || self.log.borrow().forced.is_some() {
             return None;
         }
         sink(64, 36, &vec![128u8; 64 * 36 * 4]);
@@ -192,15 +198,43 @@ fn video_player_lifecycle() {
     assert!(ctrl.preview_open());
     assert_eq!(ctrl.preview_video_state(), "unsupported");
 
-    // Hiding the shelf releases it too.
+    // Play pressed while the file is still loading: "loading" (the dots), never "unsupported".
     log.borrow_mut().unsupported = false;
+    log.borrow_mut().forced = Some(VideoState::Loading);
     ctrl.click_card(0);
     assert_eq!(log.borrow().opened.len(), 3);
+    w.invoke_preview_video_toggle();
+    ctrl.step_preview_video();
+    assert_eq!(ctrl.preview_video_state(), "loading");
+    assert!(w.get_preview_video().started);
+
+    // Its helper goes away without a verdict: one fresh player, Play intent kept.
+    log.borrow_mut().forced = Some(VideoState::Stopped);
+    ctrl.step_preview_video();
+    assert_eq!(log.borrow().opened.len(), 4, "restarted once");
+    assert_eq!(log.borrow().dropped, 3);
+    assert_eq!(ctrl.preview_video_state(), "loading");
+    log.borrow_mut().forced = None;
+    ctrl.step_preview_video();
+    assert_eq!(ctrl.preview_video_state(), "playing");
+    assert!(log.borrow().playing, "still playing after the restart");
+
+    // A second loss gives up: "Open in player".
+    log.borrow_mut().forced = Some(VideoState::Stopped);
+    ctrl.step_preview_video();
+    assert_eq!(log.borrow().opened.len(), 4, "no second restart");
+    assert_eq!(log.borrow().dropped, 4);
+    assert_eq!(ctrl.preview_video_state(), "unsupported");
+    log.borrow_mut().forced = None;
+
+    // Hiding the shelf releases it too (a new item starts with a fresh retry budget).
+    ctrl.click_card(2);
+    assert_eq!(log.borrow().opened.len(), 5);
     w.invoke_preview_video_toggle();
     assert!(log.borrow().playing);
     ctrl.begin_hide();
     ctrl.suspend();
-    assert_eq!(log.borrow().dropped, 3);
+    assert_eq!(log.borrow().dropped, 5);
     assert_eq!(ctrl.preview_video_state(), "");
 
     cloudwind_shelf_ui::set_player_factory(None);

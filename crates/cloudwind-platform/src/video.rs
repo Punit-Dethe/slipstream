@@ -38,8 +38,12 @@ pub enum VideoState {
     Paused = 2,
     /// Reached the end (paused on the last frame).
     Ended = 3,
-    /// This system can't decode the file (or the player failed to start).
+    /// A definitive verdict: this system can't decode the file (Media Foundation rejected it, or
+    /// isn't installed). Slow loads never turn into this; they stay `Loading`.
     Unsupported = 4,
+    /// The player went away without a verdict (its helper process ended or crashed). Worth one
+    /// retry; it says nothing about the file.
+    Stopped = 5,
 }
 
 impl VideoState {
@@ -49,6 +53,7 @@ impl VideoState {
             2 => Self::Paused,
             3 => Self::Ended,
             4 => Self::Unsupported,
+            5 => Self::Stopped,
             _ => Self::Loading,
         }
     }

@@ -10,7 +10,8 @@ import { CopyIcon, FolderIcon, OpenIcon, CloseIcon, PlayIcon, PauseIcon, VolumeI
 // separate `image` property so a new frame redraws only the video rectangle.
 export struct PreviewVideo {
     // "" (not a video) | "idle" (player not started yet) | "loading" | "paused" | "playing"
-    // | "ended" | "unsupported" (this system can't play it: offer the default app)
+    // | "ended" | "unsupported" (this system can't decode it: offer the default app). Slow loads
+    // stay "loading" (dots once Play is pressed); only a real decode verdict is "unsupported".
     state: string,
     // Play was pressed (or the bar scrubbed): show the frames and the control bar.
     started: bool,
@@ -286,6 +287,32 @@ component VideoOverlay inherits Rectangle {
             play-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle(); }
+            }
+        }
+
+        // Play pressed before the first frame is decoded (a big file, a slow or cloud drive, a
+        // cold start): three pulsing dots on the Play plate, so it reads as working, not broken.
+        // It animates only while shown.
+        if root.video.state == "loading" && root.video.started && !root.video.scrubbing : Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 52px;
+            height: 52px;
+            border-radius: 26px;
+            background: #0000009c;
+            border-width: 1px;
+            border-color: #ffffff2e;
+            accessible-role: text;
+            accessible-label: "Loading video";
+            private property <angle> phase: Theme.reduced-motion ? 90deg : animation-tick() / 1ms * 0.36deg;
+            for i in 3 : Rectangle {
+                x: (parent.width - 26px) / 2 + i * 10px;
+                y: (parent.height - self.height) / 2;
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                background: #ffffff;
+                opacity: 0.3 + 0.7 * max(0, sin(parent.phase - i * 60deg));
             }
         }
 

@@ -14,7 +14,7 @@
 use std::{
     ffi::{c_void, OsString},
     io::{BufRead, Write},
-    os::windows::{ffi::OsStrExt, process::CommandExt},
+    os::windows::{ffi::OsStrExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Stdio},
     sync::{
@@ -22,13 +22,12 @@ use std::{
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
         Arc, OnceLock,
     },
-    time::{Duration, Instant},
 };
 
 use windows::{
     core::{implement, Interface, BSTR, HRESULT, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE, RECT},
+        Foundation::{CloseHandle, HANDLE, HMODULE, INVALID_HANDLE_VALUE, RECT, WAIT_OBJECT_0},
         Graphics::{
             Direct3D11::{
                 ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
@@ -60,7 +59,7 @@ use windows::{
                 CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
                 FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, PAGE_READWRITE,
             },
-            Threading::{GetCurrentProcess, TerminateProcess},
+            Threading::{GetCurrentProcess, TerminateProcess, WaitForSingleObject},
             Memory::{GetProcessHeaps, HeapCompact, SetProcessWorkingSetSizeEx, HEAP_FLAGS, SETPROCESSWORKINGSETSIZEEX_FLAGS},
         },
     },
@@ -405,7 +404,9 @@ enum Ctl {
 
 /// Run one video until `Stop` (or the sender goes away). Publishes frames and status into
 /// `ring`. Waits on the compositor clock only while something can change on screen (loading,
-/// playing, settling a seek); paused, it sleeps on the command channel.
+/// playing, settling a seek); paused, it sleeps on the command channel. Only Media Foundation's
+/// own error makes it report `Unsupported`: a slow load (a big file, a slow or cloud drive, a
+/// cold start) stays `Loading` for as long as it takes.
 unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl>, on_idle: &dyn Fn()) {
     let unsupported = |ring: &FrameRing| ring.set_status(VideoState::Unsupported, 0, 0, false);
     let mut engine = match Engine::open(path) {
@@ -418,7 +419,8 @@ unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl
     let mut settle: u32 = u32::MAX;
     let mut have_frame = false;
     let mut was_idle = false;
-    let started = Instant::now();
+    // A file with sound but no picture (an audio-only .mp4): ready once its metadata is in.
+    let mut audio_only = false;
     loop {
         // Commands: block while nothing can change on screen.
         let idle = have_frame && !want_play && settle == 0;
@@ -467,21 +469,26 @@ unsafe fn serve(ring: &FrameRing, path: &Path, max: (u32, u32), rx: Receiver<Ctl
         if engine.events.error.load(Ordering::Acquire) {
             return unsupported(ring);
         }
-        if !have_frame && started.elapsed() > Duration::from_secs(20) {
-            return unsupported(ring);
-        }
         wait_for_compositor_frame();
-        if engine.target.is_none() {
+        if engine.target.is_none() && !audio_only {
             if !engine.events.metadata.load(Ordering::Acquire) {
                 continue;
             }
-            match engine.prepare_target(ring, max) {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(_) => return unsupported(ring),
+            if !engine.engine.HasVideo().as_bool() {
+                audio_only = true;
+                have_frame = true;
+                settle = 0;
+            } else {
+                match engine.prepare_target(ring, max) {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => return unsupported(ring),
+                }
             }
         }
-        if engine.new_frame() && engine.transfer(ring).is_ok() {
+        if audio_only {
+            // No frames to move; the position still does while playing.
+        } else if engine.new_frame() && engine.transfer(ring).is_ok() {
             have_frame = true;
             settle = 0;
         } else if settle != u32::MAX {
@@ -620,8 +627,13 @@ impl VideoPlayer for HelperPlayer {
     }
     fn status(&self) -> VideoStatus {
         let mut status = self.ring.status();
-        if self.stdin.is_none() && status.state == VideoState::Loading {
-            status.state = VideoState::Unsupported;
+        // The helper only exits on its own after writing a verdict; gone without one (crashed,
+        // killed, failed to start) is `Stopped`, not a statement about the file.
+        if status.state != VideoState::Unsupported {
+            let exited = || unsafe { WaitForSingleObject(HANDLE(self.child.as_raw_handle()), 0) == WAIT_OBJECT_0 };
+            if self.stdin.is_none() || exited() {
+                status.state = VideoState::Stopped;
+            }
         }
         status
     }
