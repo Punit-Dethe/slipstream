@@ -72,7 +72,12 @@ const TRIM: u32 = BASE + 16;
 const QUERY_UNIT: u32 = BASE + 17;
 /// Locally activate and focus the shelf window (see `ACTIVATE` in `wnd_proc`).
 const ACTIVATE: u32 = BASE + 18;
-const LAST: u32 = ACTIVATE;
+const PAGE_SCROLL: u32 = BASE + 19;
+const SCROLL_OFFSET: u32 = BASE + 20;
+const CARD_COUNT: u32 = BASE + 21;
+const CARD_STRIDE: u32 = BASE + 22;
+const VIEWPORT_EXTENT: u32 = BASE + 23;
+const LAST: u32 = VIEWPORT_EXTENT;
 
 struct Probe {
     dir: PathBuf,
@@ -184,6 +189,20 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             wheel(wparam as i32);
             1
         }
+        PAGE_SCROLL => with_window(|window| {
+            let ui = window.ui();
+            let extent = ui.get_card_viewport_extent();
+            let end = (ui.get_total_card_count() as f32 * ui.get_card_stride()
+                - ui.get_card_gap() + 2.0 * ui.get_list_pad() - extent).max(0.0);
+            let direction = if wparam == 0 { -1.0 } else { 1.0 };
+            let target = (ui.get_card_scroll_target() + direction * extent).clamp(0.0, end);
+            ui.set_card_scroll_target(target);
+            (target * 10.0).round() as isize
+        }).unwrap_or(-1),
+        SCROLL_OFFSET => with_window(|window| (window.ui().get_card_scroll_x() * 10.0).round() as isize).unwrap_or(-1),
+        CARD_COUNT => with_window(|window| window.ui().get_total_card_count() as isize).unwrap_or(-1),
+        CARD_STRIDE => with_window(|window| (window.ui().get_card_stride() * 10.0).round() as isize).unwrap_or(-1),
+        VIEWPORT_EXTENT => with_window(|window| (window.ui().get_card_viewport_extent() * 10.0).round() as isize).unwrap_or(-1),
         FOCUS_SEARCH => {
             event("focus_search", 0);
             with_window(|window| window.ui().invoke_focus_search());

@@ -72,10 +72,14 @@ windows-sys = { version = "0.61", features = [
 winresource = "0.1"
 
 [dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp"] }
 png = "0.18"
 tempfile = "3"
 tiny_http = "0.12"
 
 [[example]]
 name = "shelf_perf"
+required-features = ["shelf"]
+[[example]]
+name = "stress_library"
 required-features = ["shelf"]
