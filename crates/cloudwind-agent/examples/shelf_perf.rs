@@ -48,12 +48,13 @@ mod harness {
         Foundation::{CloseHandle, FILETIME, HANDLE, HWND, WAIT_OBJECT_0},
         System::{
             Diagnostics::ToolHelp::{
-                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
-                THREADENTRY32,
+                CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
+                PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
             },
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2},
             StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop, HDESK},
             Threading::{
+                OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
                 CreateProcessW, GetGuiResources, GetProcessHandleCount, GetProcessTimes,
                 TerminateProcess, WaitForSingleObject, CREATE_NO_WINDOW, GR_GDIOBJECTS,
                 GR_USEROBJECTS, PROCESS_INFORMATION, STARTUPINFOW,
@@ -90,6 +91,8 @@ mod harness {
     const HEAP_STAT: u32 = BASE + 25;
     const KEY_NAV: u32 = BASE + 26;
     const CAPTURE_BURST: u32 = BASE + 27;
+    const VIDEO_TOGGLE: u32 = BASE + 28;
+    const VIDEO_STATE: u32 = BASE + 29;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -126,6 +129,9 @@ mod harness {
         ready_thumbs: bool,
         capture_burst: bool,
         idle_watch_secs: u64,
+        /// A video file added as the second-newest card; the scenario then previews it, plays
+        /// it and closes it (docs/perf/VIDEO_PLAYBACK.md).
+        video: Option<PathBuf>,
     }
 
     fn parse_args() -> Result<Args> {
@@ -152,6 +158,7 @@ mod harness {
             ready_thumbs: false,
             capture_burst: false,
             idle_watch_secs: 0,
+            video: None,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
             mix: "default".into(),
             scroll: 0,
@@ -188,6 +195,7 @@ mod harness {
                 "--ready-thumbs" => args.ready_thumbs = true,
                 "--capture-burst" => args.capture_burst = true,
                 "--idle-watch" => args.idle_watch_secs = value()?.parse()?,
+                "--video" => args.video = Some(std::path::absolute(value()?)?),
                 "--stress-profile" => args.stress_profile = Some(value()?.into()),
                 "--port-base" => args.port_base = value()?.parse()?,
                 "--mix" => args.mix = value()?,
@@ -278,7 +286,7 @@ mod harness {
     /// Seed `state_dir/shelf.db` with `n` items: 20% images (with thumbnails), 50% text (1 in 10
     /// long), 20% links, 10% colours; 400 newest in History, the rest across three coloured
     /// categories, plus a Grain collection (5%). Three shared source-app icons.
-    fn seed(state_dir: &Path, media: &Path, n: usize) -> Result<()> {
+    fn seed(state_dir: &Path, media: &Path, n: usize, video: Option<&Path>) -> Result<()> {
         fs::create_dir_all(state_dir)?;
         fs::create_dir_all(media)?;
         let store = SqliteStore::open_in_state_dir(state_dir)?;
@@ -353,6 +361,26 @@ mod harness {
             };
             item.category = category;
             store.insert(item)?;
+        }
+        if let Some(video) = video {
+            // Between the newest card (an image, index 0) and the next one: card index 1.
+            store.insert(NewItem {
+                kind: Kind::Video,
+                lane: Lane::Clipboard,
+                payload: Payload::File {
+                    path: video.to_path_buf(),
+                    name: video.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    size: fs::metadata(video)?.len(),
+                    mime: "video/mp4".into(),
+                    sha256: None,
+                },
+                origin: Origin::pc(None),
+                created_at: now - 30 - 20,
+                expires_at: None,
+                favorite: false,
+                category: None,
+                thumb: None,
+            })?;
         }
         Ok(())
     }
@@ -761,6 +789,27 @@ mod harness {
         count
     }
 
+    /// The agent's child process (its video helper), opened for sampling.
+    fn helper_process(parent: u32) -> Option<(HANDLE, u32)> {
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+            let mut found = None;
+            while ok {
+                if entry.th32ParentProcessID == parent {
+                    found = Some(entry.th32ProcessID);
+                }
+                ok = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+            let pid = found?;
+            let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+            (!process.is_null()).then_some((process, pid))
+        }
+    }
+
     fn sample(agent: &Agent, cpu_before: f64) -> Sample {
         let mut pmc: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
         pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
@@ -858,6 +907,7 @@ mod harness {
         idle_watch_secs: u64,
         idle_timeline: Vec<(u64, Sample)>,
         stress_items: Option<usize>,
+        video: bool,
         pages: Vec<(usize, bool, usize, isize, isize, isize)>,
     }
 
@@ -941,6 +991,86 @@ mod harness {
             if !intervals.is_empty() {
                 self.time(&format!("{prefix}_interval_p50"), Some(pct(&intervals, 50.0)));
                 self.time(&format!("{prefix}_interval_p95"), Some(pct(&intervals, 95.0)));
+            }
+        }
+
+        /// Click the video card (index 1): the player warms up while the panel opens. Then play
+        /// for 4 s and close the preview. Samples the agent and, separately, its video helper.
+        fn video_scenario(&mut self) -> Result<()> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
+            self.trace()?;
+            self.sample("video_before");
+            let clicked = Instant::now();
+            a.send(PREVIEW, 1)?;
+            a.wait(100, Duration::from_secs(5), |s| s & S_PREVIEW != 0)?;
+            // Pre-rolled: the player reports paused with its first frame (old builds: no player).
+            let mut ready = None;
+            while clicked.elapsed() < Duration::from_secs(10) {
+                match a.send(VIDEO_STATE, 0)? {
+                    3 => {
+                        ready = Some(clicked.elapsed().as_secs_f64() * 1000.0);
+                        break;
+                    }
+                    0 if clicked.elapsed() > Duration::from_millis(1500) => break,
+                    6 => bail!("video unsupported"),
+                    _ => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+            self.time("video_click_to_ready_wall", ready);
+            a.wait(400, quiet, |s| s & S_PREVIEW != 0)?;
+            std::thread::sleep(Duration::from_millis(1000));
+            let t = self.trace()?;
+            let at = t.event("preview").unwrap_or(0.0);
+            self.time("video_click_to_ready", t.event("video_ready").map(|r| r - at));
+            self.time("video_preview_poster_first_frame", t.event("preview_pixels").and_then(|p| t.first_frame_after(p)).map(|f| f - at));
+            self.sample("video_preview_open");
+            self.sample_helper("video_preview_open");
+
+            let helper_cpu0 = helper_process(a.pid).map(|(h, _)| { let c = cpu_ms(h); unsafe { CloseHandle(h) }; c });
+            let play_at = Instant::now();
+            a.send(VIDEO_TOGGLE, 0)?;
+            std::thread::sleep(Duration::from_secs(4));
+            let played_ms = play_at.elapsed().as_secs_f64() * 1000.0;
+            let helper_cpu1 = helper_process(a.pid).map(|(h, _)| { let c = cpu_ms(h); unsafe { CloseHandle(h) }; c });
+            let t = self.trace()?;
+            let toggle = t.event("video_toggle").unwrap_or(0.0);
+            let first = t.events.iter().find(|e| e.1 == "video_frame" && e.0 >= toggle).map(|e| e.0);
+            self.time("video_play_to_first_frame", first.and_then(|f| t.first_frame_after(f)).map(|f| f - toggle));
+            let frames: Vec<f64> = t.events.iter().filter(|e| e.1 == "video_frame").map(|e| e.0).collect();
+            let intervals: Vec<f64> = frames.windows(2).map(|w| w[1] - w[0]).collect();
+            self.time("video_frames_4s", Some(frames.len() as f64));
+            if !intervals.is_empty() {
+                self.time("video_frame_interval_p50", Some(pct(&intervals, 50.0)));
+                self.time("video_frame_interval_p95", Some(pct(&intervals, 95.0)));
+                self.time("video_frame_interval_max", Some(pct(&intervals, 100.0)));
+            }
+            self.frame_stats("video_play", &t);
+            let s = sample(self.agent, self.cpu_mark);
+            self.time("video_play_agent_cpu_pct", Some(s.cpu_ms / played_ms * 100.0));
+            if let (Some(c0), Some(c1)) = (helper_cpu0, helper_cpu1) {
+                self.time("video_play_helper_cpu_pct", Some((c1 - c0) / played_ms * 100.0));
+            }
+            self.sample("video_playing");
+            self.sample_helper("video_playing");
+
+            a.send(PREVIEW_CLOSE, 0)?;
+            std::thread::sleep(Duration::from_millis(200));
+            a.wait(400, quiet, |s| s & S_PREVIEW == 0)?;
+            std::thread::sleep(Duration::from_millis(1000));
+            self.trace()?;
+            self.time("video_helpers_after_close", Some(f64::from(u8::from(helper_process(a.pid).is_some()))));
+            self.sample("video_preview_closed");
+            Ok(())
+        }
+
+        /// Record the agent's child process (the video helper), if any, as `<state>_helper`.
+        fn sample_helper(&mut self, state: &str) {
+            if let Some((process, pid)) = helper_process(self.agent.pid) {
+                let helper = Agent { process, pid, probe: ptr::null_mut(), probe_dir: PathBuf::new() };
+                let s = sample(&helper, cpu_ms(process));
+                unsafe { CloseHandle(process) };
+                self.samples.push((format!("{state}_helper"), s));
             }
         }
 
@@ -1234,6 +1364,10 @@ mod harness {
                 self.trace()?;
             }
 
+            if self.video {
+                self.video_scenario()?;
+            }
+
             // Hide.
             a.send(HIDE, 0)?;
             a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
@@ -1413,7 +1547,7 @@ mod harness {
             let started = Instant::now();
             if args.stress_profile.is_some() {
             } else if args.mix == "default" {
-                seed(&template.join("state"), &media, n)?;
+                seed(&template.join("state"), &media, n, args.video.as_deref())?;
             } else {
                 seed_mix(&template.join("state"), &media, n, &args.mix)?;
             }
@@ -1486,6 +1620,7 @@ mod harness {
                     idle_watch_secs: args.idle_watch_secs,
                     idle_timeline: Vec::new(),
                     stress_items: args.stress_profile.as_ref().map(|_| n),
+                    video: args.video.is_some(),
                     pages: Vec::new(),
                 };
                 let result = if args.scroll > 0 {

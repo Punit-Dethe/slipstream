@@ -89,7 +89,12 @@ const KEY_NAV: u32 = BASE + 26;
 /// Inject a realistic closed-state capture burst (text, links, images) through the production
 /// capture pipeline into the shelf store (`wparam` = item count, default 20).
 const CAPTURE_BURST: u32 = BASE + 27;
-const LAST: u32 = CAPTURE_BURST;
+/// Play or pause the previewed video (its Play button / Space).
+const VIDEO_TOGGLE: u32 = BASE + 28;
+/// The previewed video's state: 0 none, 1 idle, 2 loading, 3 paused, 4 playing, 5 ended,
+/// 6 unsupported.
+const VIDEO_STATE: u32 = BASE + 29;
+const LAST: u32 = VIDEO_STATE;
 
 struct Probe {
     dir: PathBuf,
@@ -246,6 +251,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             with_window(|window| window.controller.click_card(wparam));
             1
         }
+        VIDEO_TOGGLE => {
+            event("video_toggle", 0);
+            with_window(|window| window.controller.toggle_preview_video());
+            1
+        }
+        VIDEO_STATE => with_window(|window| match window.controller.preview_video_state().as_str() {
+            "idle" => 1,
+            "loading" => 2,
+            "paused" => 3,
+            "playing" => 4,
+            "ended" => 5,
+            "unsupported" => 6,
+            _ => 0,
+        })
+        .unwrap_or(0),
         PREVIEW_CLOSE => {
             event("preview_close", 0);
             with_window(|window| window.controller.close_preview());

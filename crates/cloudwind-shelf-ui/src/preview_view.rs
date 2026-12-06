@@ -28,6 +28,7 @@ use crate::{
         PreviewKind, PreviewMotion, ShelfLayout, Step, MAX_PREVIEW_CHARS, PANEL_PAD,
         LINK_FAVICON, SVG_RENDER_H,
     },
+    video_view::{ScrubPhase, VideoView, FOLLOW_DEBOUNCE},
     PreviewColorRow, PreviewData, ShelfWindow,
 };
 
@@ -101,12 +102,15 @@ pub(crate) struct PreviewView {
     inner: RefCell<Inner>,
     timer: Timer,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Inline playback for video previews (src/video_view.rs).
+    video: Rc<VideoView>,
     this: Weak<PreviewView>,
 }
 
 impl PreviewView {
     pub(crate) fn new(window: &ShelfWindow, sync_loading: bool) -> Rc<Self> {
         Rc::new_cyclic(|this| Self {
+            video: VideoView::new(window),
             window: window.as_weak(),
             inner: RefCell::new(Inner {
                 shelf_hiding: false,
@@ -188,7 +192,30 @@ impl PreviewView {
                 0
             }
         };
-        bytes(&inner.shown) + inner.pending.as_ref().map_or(0, bytes)
+        bytes(&inner.shown) + inner.pending.as_ref().map_or(0, bytes) + self.video.held_bytes()
+    }
+
+    /// The preview shows a video (Space plays and pauses it instead of closing the panel).
+    pub(crate) fn video_active(&self) -> bool {
+        self.is_open() && self.video.is_active()
+    }
+
+    pub(crate) fn video_toggle(&self) {
+        self.video.toggle();
+    }
+
+    pub(crate) fn video_toggle_mute(&self) {
+        self.video.toggle_mute();
+    }
+
+    /// The seek bar: `phase` 0 = press, 1 = drag, 2 = release.
+    pub(crate) fn video_scrub(&self, fraction: f32, phase: i32) {
+        let phase = match phase {
+            0 => ScrubPhase::Begin,
+            1 => ScrubPhase::Move,
+            _ => ScrubPhase::End,
+        };
+        self.video.scrub(fraction, phase);
     }
 
     /// The extra canvas depth the panel needs right now (logical px).
@@ -242,7 +269,7 @@ impl PreviewView {
         match item {
             Some(item) if classify(item).is_some() => {
                 if self.target_id().as_ref() != Some(&item.id) {
-                    self.show(item);
+                    self.show_from(item, Some(FOLLOW_DEBOUNCE));
                 }
             }
             _ => self.close(),
@@ -258,8 +285,13 @@ impl PreviewView {
         }
     }
 
-    /// Show `item` (open, or switch with a cross-fade).
+    /// Show `item` (open, or switch with a cross-fade). A video starts its player at once.
     pub(crate) fn show(&self, item: &Item) {
+        self.show_from(item, None);
+    }
+
+    /// Show `item`; a video starts its player after `video_delay` (arrow-key follow).
+    fn show_from(&self, item: &Item, video_delay: Option<Duration>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -307,6 +339,13 @@ impl PreviewView {
                     inner.motion.content_ready();
                 }
             }
+        }
+        // Warm the player while the panel opens, so Play starts at once (nothing plays yet).
+        match (kind, file_path(item)) {
+            (PreviewKind::Video, Some(path)) => {
+                self.video.prepare(&item.id, path, video_box(&layout, scale), video_delay);
+            }
+            _ => self.video.stop(),
         }
         self.after_change(&window);
     }
@@ -356,6 +395,8 @@ impl PreviewView {
             if inner.shelf_hiding || !inner.motion.is_open() {
                 return;
             }
+            // Playback stops at once; the poster slides away with the panel.
+            self.video.stop();
             inner.motion.close();
             inner.generation += 1;
             inner.pending = None;
@@ -369,6 +410,7 @@ impl PreviewView {
 
     /// Hold the displayed frame and canvas until the shelf's fade completes.
     pub(crate) fn begin_shelf_hide(&self) -> bool {
+        self.video.stop();
         let mut inner = self.inner.borrow_mut();
         inner.shelf_hiding = true;
         inner.pending = None;
@@ -392,6 +434,7 @@ impl PreviewView {
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        self.video.stop();
         let changed = {
             let mut inner = self.inner.borrow_mut();
             if inner.shelf_hiding {
@@ -688,6 +731,17 @@ pub(crate) fn read_layout(window: &ShelfWindow) -> ShelfLayout {
         canvas_depth: shelf_depth + 16.0,
         work_depth: window.get_work_depth(),
     }
+}
+
+/// The largest box (physical px) a video can fill in this shelf's panel: the panel's content
+/// width by its tallest media body. The player fits the video's own aspect inside it, so a
+/// landscape clip comes out at exactly the width it's shown at.
+fn video_box(layout: &ShelfLayout, scale: f32) -> (u32, u32) {
+    let tallest = PanelSize {
+        width: layout.panel_width(),
+        height: layout.max_panel_height(),
+    };
+    media_box(tallest, true, scale)
 }
 
 fn file_path(item: &Item) -> Option<PathBuf> {

@@ -40,7 +40,7 @@ import { DragDropRow, CardSendZone } from "drag_view.slint";
 import { SendStatusPill } from "send_status.slint";
 import { AboutOverlay } from "about.slint";
 import { ShelfToast } from "toast.slint";
-import { PreviewPanel, PreviewData, PreviewColorRow } from "preview.slint";
+import { PreviewPanel, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
 export { StatusNotch } from "status_notch.slint";
 
@@ -61,6 +61,7 @@ export {
     SendStatusData,
     PreviewData,
     PreviewColorRow,
+    PreviewVideo,
 }
 
 // Card-drop feedback layered under a pill's content. The hover wash is deliberately not
@@ -551,6 +552,13 @@ export component ShelfWindow inherits Window {
     callback preview-close();
     callback preview-sharpen();
     callback key-preview-toggle();
+    // Inline video playback in the preview (src/video_view.rs).
+    in property <PreviewVideo> preview-video;
+    in property <image> preview-video-frame;
+    in property <float> preview-video-progress;
+    callback preview-video-toggle();
+    callback preview-video-mute();
+    callback preview-video-scrub(float, int);
     // The visible shelf including the preview, for the hover watcher's keep-open bounds.
     out property <length> hover-width: root.preview-reserve <= 0px ? panel.notch-width
         : root.vertical ? panel.notch-width + root.preview-reserve
@@ -2470,6 +2478,12 @@ export component ShelfWindow inherits Window {
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
                 sharpen-image => { root.preview-sharpen(); }
+                video: root.preview-video;
+                video-frame: root.preview-video-frame;
+                video-progress: root.preview-video-progress;
+                video-toggle => { root.preview-video-toggle(); }
+                video-mute => { root.preview-video-mute(); }
+                video-scrub(f, phase) => { root.preview-video-scrub(f, phase); }
             }
         }
 
