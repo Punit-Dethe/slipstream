@@ -208,6 +208,61 @@ Subsystem breakdown:
 
 ---
 
+## Follow-up: quick Linux wins (readiness pass)
+
+Measured with `linux_mem_bench` comparing the end of Pass N (`47682589530`, commit `b59b4fb`) against
+CI run `47695856836` (commit `fb1df3a`) on the same `ubuntu-24.04` runner.
+
+### Changes kept
+
+1. **Bounded worker thread stacks (`128–512 KiB`):** explicit `stack_size` on long-lived Linux
+   workers (`shelf-runtime`, `shelf-services`, `shelf-x11-input`, `shelf-x11-clipboard`,
+   `shelf-x11-selection`, `shelf-wayland-clipboard`, `shelf-wayland-shortcuts`, `shelf-linux-tray`,
+   `shelf-drop`) instead of glibc's 8 MiB default, cutting idle Wayland VSZ by `~4 MiB` (`106 → 102 MiB`
+   at start, `108 → 104 MiB` closed) and keeping stack-page overhead bounded.
+2. **Lazy D-Bus / tray initialization (`xdg.rs`, `linux_portal.rs`, `linux_tray.rs`, `runtime.rs`):**
+   - `has_session_bus()` avoids starting `zbus` in sessions with no D-Bus socket (`linux_portal.rs`,
+     `linux_tray.rs`, `reveal_in_folder`).
+   - `linux_tray.rs` implements pure-`zbus` `StatusNotifierItem` + `DBusMenu` (zero GTK/Qt/AppIndicator
+     `.so` dependencies), decodes its 32×32 ARGB32 icon lazily on first host read, and probes
+     `org.kde.StatusNotifierWatcher` first (plus one 1.5 s login-race retry). When no tray host is
+     active, it drops the D-Bus connection, calls `runtime.note_background_activity()`, and exits
+     cleanly—preventing 2 extra resident threads (`shelf-linux-tray` + `zbus::Connection executor`)
+     and `~0.15–0.50 MiB` of `Private_Dirty` overhead.
+3. **Drop cached X11 connection on hide (`x11.rs::release_display()`, `shelf_ui/linux.rs`):**
+   releases the UI-thread `x11rb` socket and cached atoms on hide whenever `hover_open_enabled` is off.
+4. **Lazy priority-ordered clipboard retrieval (`clipboard.rs`, `wayland.rs`):** fetches only the
+   highest-priority available target (`x-special/gnome-copied-files`/`text/uri-list` → text + Grain →
+   `image/png` → `text/html`) and short-circuits instead of transferring redundant formats on every copy.
+
+### Measured delta (`b59b4fb` → `fb1df3a`, run `47695856836`)
+
+| Session | Items | State | Priv Res (MiB) | Priv Dirty (MiB) | PSS (MiB) | RSS (MiB) | Threads |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| X11 | 0 | `never_opened` | `13.38 → 13.21` (`−0.17`) | `2.93 → 2.95` | `14.36 → 14.15` | `18.23 → 18.02` | `12 → 12` |
+| X11 | 500 | `closed_10s` | `18.09 → 17.14` (`−0.95`) | `3.92 → 3.43` (`−0.49`) | `19.27 → 18.30` | `23.67 → 22.66` | `12 → 12` |
+| X11 | 500 | `closed_60s` | `18.09 → 17.14` (`−0.95`) | `3.89 → 3.39` (`−0.50`) | `19.27 → 18.30` | `23.67 → 22.66` | `12 → 12` |
+| X11 | 5,000 | `first_open` | `18.75 → 19.00` | `4.80 → 4.67` (`−0.13`) | `20.36 → 20.68` | `25.13 → 25.54` | `13 → 13` |
+| X11 | 5,000 | `closed_10s` | `17.30 → 17.75` | `3.34 → 3.43` | `18.42 → 18.94` | `22.70 → 23.32` | `12 → 12` |
+| Wayland | 0 | `never_opened` | `11.86 → 11.63` (`−0.23`) | `1.88 → 1.85` (`−0.03`) | `12.28 → 12.06` | `15.71 → 15.46` | `9 → 9` |
+| Wayland | 500 | `closed_after_20_cycles` | `16.45 → 16.61` | `3.03 → 2.77` (`−0.26`) | `17.10 → 17.27` | `21.04 → 21.17` | `9 → 9` |
+| Wayland | 5,000 | `never_opened` | `12.01 → 11.16` (`−0.85`) | `1.93 → 1.90` (`−0.03`) | `12.43 → 11.58` | `15.85 → 15.01` | `9 → 9` |
+| Wayland | 5,000 | `closed_10s` | `16.05 → 15.66` (`−0.39`) | `2.51 → 2.49` (`−0.02`) | `16.71 → 16.31` | `20.60 → 20.21` | `9 → 9` |
+| Wayland | 5,000 | `closed_after_20_cycles` | `16.39 → 15.99` (`−0.40`) | `2.82 → 2.78` (`−0.04`) | `17.05 → 16.64` | `20.94 → 20.53` | `9 → 9` |
+
+- Idle wakeups in the 60 s settled closed window stayed at **`2` vol / `0` nonvol (`0.03 ctx/s`)** on
+  both X11 and Wayland (only `shelf-services` and `maintenance` at 1 wakeup each; all other threads `0`).
+- `SHM RSS` remained **`0.00 MiB`** in every closed state.
+
+### Evaluated and rejected
+
+- **Restricting `fontconfig` via a custom `FONTCONFIG_FILE`:** `theme.slint` relies on system sans/mono
+  fallbacks, and a clipboard manager must render arbitrary user-copied Unicode, CJK, and emoji text.
+  In `smaps`, `fonts_fontconfig` is only `12 KiB` `Private_Dirty` and `68–156 KiB` `Private_Clean`
+  (read-only `mmap`), so stripping fonts would break glyph coverage for negligible real RAM gain.
+
+---
+
 ## Verify in the upcoming Ubuntu 24.04 dual-boot session
 
 CI uses `Xvfb + openbox` and headless `weston` (minimal DejaVu fonts, no real D-Bus portal on Wayland,
