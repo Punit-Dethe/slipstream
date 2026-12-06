@@ -4,7 +4,16 @@
 //! items, closing the preview or hiding the shelf drop the player and its frames. A scripted
 //! player stands in for the helper process.
 
-use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    path::Path,
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use cloudwind_platform::video::{VideoPlayer, VideoState, VideoStatus};
 use cloudwind_shelf_core::{
@@ -22,13 +31,19 @@ use cloudwind_shelf_ui::{
 
 const NOW: u64 = 1_800_000_000;
 
-struct Headless;
+struct Headless {
+    clock_ms: Arc<AtomicU64>,
+}
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(MinimalSoftwareWindow::new(
             slint::platform::software_renderer::RepaintBufferType::NewBuffer,
         ))
+    }
+
+    fn duration_since_start(&self) -> Duration {
+        Duration::from_millis(self.clock_ms.load(Ordering::Relaxed))
     }
 }
 
@@ -94,14 +109,18 @@ fn file_item(path: &Path, mime: &str, at: u64) -> NewItem {
     NewItem::from_file(Lane::Clipboard, path.to_path_buf(), size, mime, None, Origin::pc(None), at)
 }
 
-fn pump(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+fn advance(clock_ms: &AtomicU64, ms: u64) {
+    clock_ms.fetch_add(ms, Ordering::Relaxed);
     slint::platform::update_timers_and_animations();
 }
 
 #[test]
 fn video_player_lifecycle() {
-    slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
+    let clock_ms = Arc::new(AtomicU64::new(0));
+    slint::platform::set_platform(Box::new(Headless {
+        clock_ms: clock_ms.clone(),
+    }))
+    .expect("headless platform");
     let dir = std::env::temp_dir().join(format!("cloudwind-video-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let a = dir.join("a.mp4");
@@ -173,13 +192,15 @@ fn video_player_lifecycle() {
     // Arrowing onto a video waits for the debounce; moving on before it never starts a player.
     w.invoke_key_navigate(1);
     assert_eq!(ctrl.preview_video_state(), "idle");
+    advance(&clock_ms, 100);
+    assert_eq!(log.borrow().opened.len(), 1, "not started before the 150ms debounce");
     w.invoke_key_navigate(-1);
-    pump(200);
+    advance(&clock_ms, 200);
     assert_eq!(log.borrow().opened.len(), 1, "skipped past b within the debounce");
     w.invoke_key_navigate(1);
-    pump(20);
-    assert_eq!(log.borrow().opened.len(), 1);
-    pump(200);
+    advance(&clock_ms, 149);
+    assert_eq!(log.borrow().opened.len(), 1, "still waiting 1ms before debounce");
+    advance(&clock_ms, 1);
     assert_eq!(log.borrow().opened, ["a.mp4", "b.mp4"], "started after the debounce");
     ctrl.step_preview_video();
     assert_eq!(ctrl.preview_video_state(), "paused");
