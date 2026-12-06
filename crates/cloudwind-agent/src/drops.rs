@@ -97,10 +97,17 @@ pub struct DropsSnapshot {
 
 /// Default received-files directory: `<Downloads>/Cloudwind`.
 pub fn default_receive_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        return PathBuf::from(home).join("Downloads").join("Cloudwind");
+    #[cfg(target_os = "linux")]
+    {
+        crate::xdg::default_receive_dir()
     }
-    PathBuf::from("Cloudwind-Received")
+    #[cfg(not(target_os = "linux"))]
+    {
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            return PathBuf::from(home).join("Downloads").join("Cloudwind");
+        }
+        PathBuf::from("Cloudwind-Received")
+    }
 }
 
 pub fn temp_dir_for(receive_dir: &Path) -> PathBuf {

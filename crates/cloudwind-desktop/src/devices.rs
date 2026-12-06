@@ -372,11 +372,11 @@ pub fn render_qr_image(payload: &str, scale: usize) -> Option<Image> {
 }
 
 fn copy_text(text: &str) -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         cloudwind_platform::set_clipboard_text(text).is_ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = text;
         false

@@ -29,10 +29,13 @@ use wayland_protocols_wlr::data_control::v1::client::{
     zwlr_data_control_offer_v1 as wlr_offer, zwlr_data_control_source_v1 as wlr_source,
 };
 
-use crate::{linux_logic::preferred_target, ClipboardSnapshot, PlatformError, Result};
+use crate::{
+    linux_logic::{decode_html_bytes, is_excluded_mime, preferred_target},
+    ClipboardSnapshot, PlatformError, Result,
+};
 
 use super::{
-    clipboard::{decode_png, file_paths},
+    clipboard::{decode_png, file_paths, gnome_file_paths},
     error,
 };
 
@@ -40,7 +43,9 @@ const LIMIT: u64 = 32 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const OWN: &str = "application/x-slipstream-selection";
 const FILES: &str = "text/uri-list";
+const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const TEXT: &str = "text/plain;charset=utf-8";
+const TEXT_UPPER: &str = "text/plain;charset=UTF-8";
 const HTML: &str = "text/html";
 const PNG: &str = "image/png";
 const GRAIN: &str = "application/x-grain-dictation-v1";
@@ -57,17 +62,23 @@ pub(super) fn watch(listener: Listener) -> Result<Worker> {
     Worker::start(connection, queue, state)
 }
 
-pub(super) fn write(text: Option<&[u8]>, files: Option<&[u8]>) -> Result<()> {
+pub(super) fn write(
+    text: Option<&[u8]>,
+    files: Option<&[u8]>,
+    gnome_files: Option<&[u8]>,
+) -> Result<()> {
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
     let (connection, mut queue, mut state) = connect()?;
     state.text = text.map(<[u8]>::to_vec);
     state.files = files.map(<[u8]>::to_vec);
+    state.gnome_files = gnome_files.map(<[u8]>::to_vec);
     let qh = queue.handle();
     let types = [
         Some(OWN),
         state.text.as_ref().map(|_| TEXT),
         state.text.as_ref().map(|_| "text/plain"),
         state.files.as_ref().map(|_| FILES),
+        state.gnome_files.as_ref().map(|_| GNOME_FILES),
     ];
     match &state.protocol {
         Protocol::Ext(manager, device) => {
@@ -111,6 +122,7 @@ struct State {
     listener: Option<Listener>,
     text: Option<Vec<u8>>,
     files: Option<Vec<u8>>,
+    gnome_files: Option<Vec<u8>>,
     finished: bool,
 }
 
@@ -155,6 +167,7 @@ fn connect() -> Result<(Connection, EventQueue<State>, State)> {
             listener: None,
             text: None,
             files: None,
+            gnome_files: None,
             finished: false,
         },
     ))
@@ -170,6 +183,7 @@ impl Worker {
         let (stop, wake) = UnixStream::pair()?;
         let thread = thread::Builder::new()
             .name("shelf-wayland-clipboard".into())
+            .stack_size(512 * 1024)
             .spawn(move || loop {
                 if queue.dispatch_pending(&mut state).is_err()
                     || state.finished
@@ -276,6 +290,7 @@ macro_rules! data_control {
                     $source::Event::Send { mime_type, fd } => {
                         let bytes = match mime_type.as_str() {
                             FILES => state.files.as_deref(),
+                            GNOME_FILES => state.gnome_files.as_deref(),
                             TEXT | "text/plain" => state.text.as_deref(),
                             _ => None,
                         };
@@ -317,35 +332,66 @@ impl State {
             return;
         };
         let offered: Vec<_> = offered.iter().map(String::as_str).collect();
-        if offered.iter().any(|mime| {
-            matches!(
-                *mime,
-                OWN | "x-kde-passwordManagerHint"
-                    | "application/x-keepassxc"
-                    | "application/x-grain-transient-v1"
-            )
-        }) {
+        if offered.iter().any(|mime| is_excluded_mime(mime)) {
             return;
         }
         self.sequence = self.sequence.wrapping_add(1);
-        let text = preferred_target(&offered, &[TEXT, "UTF8_STRING", "text/plain"])
+
+        // Lazy priority order matching `plan_capture`: files -> non-whitespace text
+        // (+ optional Grain marker) -> image/png -> text/html. Never fetch or decode
+        // lower-priority formats once a winning payload is available.
+        let mut files = preferred_target(&offered, &[GNOME_FILES])
+            .and_then(&mut read)
+            .map_or_else(Vec::new, |bytes| gnome_file_paths(&bytes));
+        if files.is_empty() {
+            files = preferred_target(&offered, &[FILES])
+                .and_then(&mut read)
+                .map_or_else(Vec::new, |bytes| file_paths(&bytes));
+        }
+        if !files.is_empty() {
+            listener(ClipboardSnapshot {
+                sequence: self.sequence,
+                files,
+                ..Default::default()
+            });
+            return;
+        }
+
+        let text = preferred_target(&offered, &[TEXT, TEXT_UPPER, "UTF8_STRING", "text/plain"])
             .and_then(&mut read)
             .and_then(|bytes| String::from_utf8(bytes).ok());
-        let files = preferred_target(&offered, &[FILES]).and_then(&mut read);
-        let image = preferred_target(&offered, &[PNG]).and_then(&mut read);
-        let html = preferred_target(&offered, &[HTML]).and_then(&mut read);
-        let grain_dictation_id = text.as_ref().and_then(|_| {
-            preferred_target(&offered, &[GRAIN])
+        if text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            let grain_dictation_id = preferred_target(&offered, &[GRAIN])
                 .and_then(&mut read)
-                .and_then(|bytes| crate::grain::parse_grain_marker(&bytes))
-        });
+                .and_then(|bytes| crate::grain::parse_grain_marker(&bytes));
+            listener(ClipboardSnapshot {
+                sequence: self.sequence,
+                text,
+                grain_dictation_id,
+                ..Default::default()
+            });
+            return;
+        }
+
+        let image = preferred_target(&offered, &[PNG])
+            .and_then(&mut read)
+            .and_then(|bytes| decode_png(&bytes));
+        if image.is_some() {
+            listener(ClipboardSnapshot {
+                sequence: self.sequence,
+                image,
+                ..Default::default()
+            });
+            return;
+        }
+
+        let html = preferred_target(&offered, &[HTML])
+            .and_then(&mut read)
+            .and_then(|bytes| decode_html_bytes(&bytes));
         listener(ClipboardSnapshot {
             sequence: self.sequence,
             text,
-            grain_dictation_id,
-            files: files.map_or_else(Vec::new, |bytes| file_paths(&bytes)),
-            image: image.and_then(|bytes| decode_png(&bytes)),
-            html: html.and_then(|bytes| String::from_utf8(bytes).ok()),
+            html,
             ..Default::default()
         });
     }

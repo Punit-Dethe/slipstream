@@ -63,7 +63,12 @@ pub(crate) fn tls_config(identity: &Identity) -> Result<Arc<ServerConfig>> {
 impl Server {
     pub fn bind(identity: &Identity, bind: &str, port: u16) -> Result<Arc<Self>> {
         let tls = tls_config(identity)?;
-        let listener = TcpListener::bind(format!("{bind}:{port}")).map_err(|e| anyhow!("cannot listen on {bind}:{port}: {e}"))?;
+        let listener = if let Ok(ip) = bind.parse::<std::net::IpAddr>() {
+            TcpListener::bind(SocketAddr::new(ip, port))
+        } else {
+            TcpListener::bind(format!("{bind}:{port}"))
+        }
+        .map_err(|e| anyhow!("cannot listen on {bind}:{port}: {e}"))?;
         let addr = listener.local_addr()?;
         Ok(Arc::new(Self { listener, addr, tls, stop: AtomicBool::new(false), active: Arc::new(AtomicUsize::new(0)) }))
     }
@@ -76,7 +81,11 @@ impl Server {
     pub fn unblock(&self) {
         self.stop.store(true, Relaxed);
         let wake = if self.addr.ip().is_unspecified() {
-            SocketAddr::new(std::net::Ipv4Addr::LOCALHOST.into(), self.addr.port())
+            let local: std::net::IpAddr = match self.addr.ip() {
+                std::net::IpAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+                std::net::IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+            };
+            SocketAddr::new(local, self.addr.port())
         } else {
             self.addr
         };
@@ -512,7 +521,34 @@ pub(crate) fn enable_tcp_keepalive(sock: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub(crate) fn enable_tcp_keepalive(sock: &TcpStream) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let fd = sock.as_raw_fd();
+    let set = |level: libc::c_int, opt: libc::c_int, val: libc::c_int| -> io::Result<()> {
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                opt,
+                (&val as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 20)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3)?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn enable_tcp_keepalive(_sock: &TcpStream) -> io::Result<()> {
     Ok(())
 }
@@ -548,6 +584,23 @@ mod tests {
             };
             assert_eq!(rc, 0);
             assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on LAN socket");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut val: libc::c_int = 0;
+            let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+            let rc = unsafe {
+                libc::getsockopt(
+                    server_sock.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    libc::SO_KEEPALIVE,
+                    (&mut val as *mut libc::c_int).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0);
+            assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on Linux LAN socket");
         }
         drop(client);
     }

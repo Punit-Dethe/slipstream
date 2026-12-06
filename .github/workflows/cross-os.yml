@@ -218,7 +218,8 @@ jobs:
             libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev \
             libxcursor-dev libxrandr-dev libxi-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libgl1-mesa-dev libegl1-mesa-dev libudev-dev \
-            xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston x11-xserver-utils
+            xvfb openbox xdotool xclip imagemagick dbus-x11 fonts-dejavu-core weston x11-xserver-utils \
+            desktop-file-utils
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -229,6 +230,30 @@ jobs:
         run: |
           cargo build --release -p cloudwind-agent --features shelf --bins
           cargo build --release -p cloudwind-desktop
+          cargo build --release -p cloudwind-platform --example grain_fake_dictation
+      - name: Package (.tar.gz + .deb)
+        run: |
+          set -euo pipefail
+          desktop-file-validate packaging/app.slipstream.agent.desktop
+          rm -rf dist
+          sh packaging/package-linux.sh dist
+          ls -lh dist/
+          tar -tzf dist/*.tar.gz
+          dpkg-deb --info dist/*.deb
+          dpkg-deb --contents dist/*.deb
+          ldd target/release/cloudwind target/release/cloudwind-app target/release/cloudwind-desktop
+          sudo apt-get install -y "$(realpath dist/*.deb)"
+          desktop-file-validate /usr/share/applications/app.slipstream.agent.desktop
+          /usr/bin/cloudwind --version
+          test -x /usr/bin/cloudwind-app
+          test -x /usr/bin/cloudwind-desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/app.slipstream.agent.png
+      - uses: actions/upload-artifact@v5
+        with:
+          name: linux-packages
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
       - name: Smoke run (X11 + headless Wayland)
         continue-on-error: true
         run: |
@@ -309,6 +334,11 @@ jobs:
           sleep 1
           xclip -selection clipboard -t image/png -i "$scratch/sample.png"
           sleep 1.5
+          # Verify Grain dictation marker capture and transient restore exclusion on X11.
+          target/release/examples/grain_fake_dictation --hold-ms 1200 "Grain Linux X11 dictation test." || true
+          sleep 0.5
+          target/release/examples/grain_fake_dictation --transient --hold-ms 1200 "Restored previous clipboard should be skipped." || true
+          sleep 0.5
           curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview-x11.json || true
           echo "" >> shots/overview-x11.json
 

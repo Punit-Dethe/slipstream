@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     ffi::OsString,
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
@@ -18,7 +18,10 @@ use x11rb::{
 };
 
 use crate::{
-    linux_logic::{decode_file_uri_list, encode_file_uri, preferred_target},
+    linux_logic::{
+        decode_file_uri_list, decode_gnome_copied_files, decode_html_bytes, encode_file_uri,
+        encode_gnome_copied_files, preferred_target,
+    },
     ClipboardSnapshot, Image, Result,
 };
 
@@ -35,8 +38,10 @@ x11rb::atom_manager! {
         UTF8_STRING,
         TEXT,
         URI_LIST: b"text/uri-list",
+        GNOME_COPIED_FILES: b"x-special/gnome-copied-files",
         PLAIN: b"text/plain",
         PLAIN_UTF8: b"text/plain;charset=utf-8",
+        PLAIN_UTF8_UPPER: b"text/plain;charset=UTF-8",
         HTML: b"text/html",
         PNG: b"image/png",
         GRAIN: b"application/x-grain-dictation-v1",
@@ -82,7 +87,7 @@ pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Resu
     .map_err(error)?;
     let mut sequence = 0_u32;
     let mut pending: Option<Read> = None;
-    let worker = Worker::start(conn, "shelf-x11-clipboard", move |conn, event| {
+    let worker = Worker::start(conn, "shelf-x11-clipboard", 512 * 1024, move |conn, event| {
         if let Event::XfixesSelectionNotify(event) = event {
             if let Some(old) = pending.take() {
                 conn.destroy_window(old.window).map_err(error)?;
@@ -93,7 +98,8 @@ pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Resu
                     window: hidden_window(conn, root)?,
                     time: event.timestamp,
                     target: atoms.TARGETS,
-                    remaining: VecDeque::new(),
+                    offered: Vec::new(),
+                    stage: Stage::Targets,
                     incremental: None,
                     snapshot: ClipboardSnapshot {
                         sequence,
@@ -174,11 +180,24 @@ fn owner_class(conn: &RustConnection, window: Window) -> Option<crate::SourceApp
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Targets,
+    GnomeFiles,
+    UriList,
+    Text,
+    Grain,
+    Png,
+    Html,
+    Done,
+}
+
 struct Read {
     window: Window,
     time: Timestamp,
     target: Atom,
-    remaining: VecDeque<Atom>,
+    offered: Vec<Atom>,
+    stage: Stage,
     incremental: Option<(Atom, Vec<u8>)>,
     snapshot: ClipboardSnapshot,
 }
@@ -235,12 +254,78 @@ impl Read {
                 self.apply(atoms, reply.type_, &reply.value);
             }
         }
-        if let Some(target) = self.remaining.pop_front() {
+        if let Some((next_stage, target)) = self.next_lazy_target(atoms) {
+            self.stage = next_stage;
             self.request(conn, atoms, target)?;
             Ok(false)
         } else {
+            self.stage = Stage::Done;
             Ok(true)
         }
+    }
+
+    /// Lazily select the next X11 selection target in `plan_capture` priority order
+    /// (files -> non-whitespace text (+ optional Grain marker) -> image/png -> text/html),
+    /// short-circuiting as soon as a winning payload has been retrieved.
+    fn next_lazy_target(&self, atoms: &Atoms) -> Option<(Stage, Atom)> {
+        if self.snapshot.excluded || self.offered.is_empty() {
+            return None;
+        }
+        if !self.snapshot.files.is_empty() {
+            return None;
+        }
+        if self.snapshot.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            if self.stage == Stage::Text && self.offered.contains(&atoms.GRAIN) {
+                return Some((Stage::Grain, atoms.GRAIN));
+            }
+            return None;
+        }
+        if self.snapshot.image.is_some() || self.stage == Stage::Html || self.stage == Stage::Grain {
+            return None;
+        }
+
+        let after = |candidate: Stage| -> bool {
+            let rank = |s: Stage| match s {
+                Stage::Targets => 0,
+                Stage::GnomeFiles => 1,
+                Stage::UriList => 2,
+                Stage::Text => 3,
+                Stage::Grain => 4,
+                Stage::Png => 5,
+                Stage::Html => 6,
+                Stage::Done => 7,
+            };
+            rank(candidate) > rank(self.stage)
+        };
+
+        if after(Stage::GnomeFiles) && self.offered.contains(&atoms.GNOME_COPIED_FILES) {
+            return Some((Stage::GnomeFiles, atoms.GNOME_COPIED_FILES));
+        }
+        if after(Stage::UriList) && self.offered.contains(&atoms.URI_LIST) {
+            return Some((Stage::UriList, atoms.URI_LIST));
+        }
+        if after(Stage::Text) {
+            if let Some(target) = preferred_target(
+                &self.offered,
+                &[
+                    atoms.UTF8_STRING,
+                    atoms.PLAIN_UTF8,
+                    atoms.PLAIN_UTF8_UPPER,
+                    atoms.PLAIN,
+                    atoms.TEXT,
+                    AtomEnum::STRING.into(),
+                ],
+            ) {
+                return Some((Stage::Text, target));
+            }
+        }
+        if after(Stage::Png) && self.offered.contains(&atoms.PNG) {
+            return Some((Stage::Png, atoms.PNG));
+        }
+        if after(Stage::Html) && self.offered.contains(&atoms.HTML) {
+            return Some((Stage::Html, atoms.HTML));
+        }
+        None
     }
 
     fn apply(&mut self, atoms: &Atoms, kind: Atom, value: &[u8]) {
@@ -256,28 +341,15 @@ impl Read {
                 self.snapshot.excluded = true;
                 return;
             }
-            for preferences in [
-                &[atoms.URI_LIST][..],
-                &[atoms.PNG],
-                &[
-                    atoms.UTF8_STRING,
-                    atoms.PLAIN_UTF8,
-                    atoms.PLAIN,
-                    atoms.TEXT,
-                    AtomEnum::STRING.into(),
-                ],
-                &[atoms.HTML],
-                &[atoms.GRAIN],
-            ] {
-                self.remaining
-                    .extend(preferred_target(&offered, preferences));
-            }
+            self.offered = offered;
+        } else if self.target == atoms.GNOME_COPIED_FILES {
+            self.snapshot.files = gnome_file_paths(value);
         } else if self.target == atoms.URI_LIST {
             self.snapshot.files = file_paths(value);
         } else if self.target == atoms.PNG {
             self.snapshot.image = decode_png(value);
         } else if self.target == atoms.HTML {
-            self.snapshot.html = std::str::from_utf8(value).ok().map(str::to_owned);
+            self.snapshot.html = decode_html_bytes(value);
         } else if self.target == atoms.GRAIN {
             if self.snapshot.text.is_some() {
                 self.snapshot.grain_dictation_id = crate::grain::parse_grain_marker(value);
@@ -299,6 +371,13 @@ pub(super) fn file_paths(value: &[u8]) -> Vec<PathBuf> {
         .collect()
 }
 
+pub(super) fn gnome_file_paths(value: &[u8]) -> Vec<PathBuf> {
+    decode_gnome_copied_files(value)
+        .into_iter()
+        .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+        .collect()
+}
+
 pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
     let mut reader =
         image::ImageReader::with_format(std::io::Cursor::new(value), image::ImageFormat::Png);
@@ -314,23 +393,29 @@ pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
     let text = text.map(|text| text.as_bytes().to_vec());
-    let files = if paths.is_empty() {
-        None
+    let (files, gnome_files) = if paths.is_empty() {
+        (None, None)
     } else {
         let mut value = String::new();
+        let mut raw_paths = Vec::with_capacity(paths.len());
         for path in paths {
             if !Path::is_absolute(path) {
                 return Err(error("clipboard file paths must be absolute"));
             }
-            value.push_str(&encode_file_uri(path.as_os_str().as_bytes()));
+            let raw = path.as_os_str().as_bytes();
+            raw_paths.push(raw);
+            value.push_str(&encode_file_uri(raw));
             value.push_str("\r\n");
         }
-        Some(value.into_bytes())
+        (
+            Some(value.into_bytes()),
+            Some(encode_gnome_copied_files(&raw_paths)),
+        )
     };
     if is_wayland() {
         // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
         // Keep background capture unavailable in that session.
-        match super::wayland::write(text.as_deref(), files.as_deref()) {
+        match super::wayland::write(text.as_deref(), files.as_deref(), gnome_files.as_deref()) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
             result => return result,
         }
@@ -346,6 +431,7 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     }
     if files.is_some() {
         offered.push(atoms.URI_LIST);
+        offered.push(atoms.GNOME_COPIED_FILES);
     }
     let chunk = conn
         .maximum_request_bytes()
@@ -373,12 +459,14 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
         return Err(err);
     }
     let mut transfers = HashMap::<(Window, Atom), (Atom, usize)>::new();
-    let worker = Worker::start(conn, "shelf-x11-selection", move |conn, event| {
+    let worker = Worker::start(conn, "shelf-x11-selection", 128 * 1024, move |conn, event| {
         let data = |target| {
             if target == atoms.OWN {
                 Some(&[][..])
             } else if target == atoms.URI_LIST {
                 files.as_deref()
+            } else if target == atoms.GNOME_COPIED_FILES {
+                gnome_files.as_deref()
             } else {
                 text.as_deref()
             }

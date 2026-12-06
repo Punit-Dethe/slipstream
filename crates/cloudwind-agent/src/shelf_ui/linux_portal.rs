@@ -40,8 +40,14 @@ impl Portal {
         failed: impl FnOnce(anyhow::Error) + Send + 'static,
     ) -> Result<Self> {
         let (stop, stopped) = async_channel::bounded(1);
+        // Avoid spawning a thread or initializing zbus/async-io when no D-Bus session bus exists.
+        if !crate::xdg::has_session_bus() {
+            failed(anyhow::anyhow!("no D-Bus session bus in this session"));
+            return Ok(Self { stop, thread: None });
+        }
         let thread = thread::Builder::new()
             .name("shelf-wayland-shortcuts".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 let connection = future::block_on(future::race(
                     async { Connection::session().await.map(Some).map_err(Into::into) },

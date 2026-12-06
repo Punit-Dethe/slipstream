@@ -4,7 +4,7 @@ mod clipboard;
 mod wayland;
 mod x11;
 
-pub use x11::{accept_keyboard, place, prepare_window, window_id};
+pub use x11::{accept_keyboard, place, prepare_window, release_display, window_id};
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
 
 pub(crate) use clipboard::{set_clipboard_mixed, watch_clipboard, Watch};

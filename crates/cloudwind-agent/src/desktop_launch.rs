@@ -55,7 +55,19 @@ pub fn open_desktop(api_url: &str, page: Option<&str>) {
     }
     let problem = match desktop_exe_near_current() {
         Some(exe) => match Command::new(&exe).args(build_launch_args(api_url, page)).spawn() {
-            Ok(_) => return,
+            Ok(mut child) => {
+                // Reap the child on Unix so closing the desktop window does not leave a zombie.
+                #[cfg(unix)]
+                let _ = std::thread::Builder::new()
+                    .name("desktop-reap".into())
+                    .stack_size(64 * 1024)
+                    .spawn(move || {
+                        let _ = child.wait();
+                    });
+                #[cfg(not(unix))]
+                let _ = &mut child;
+                return;
+            }
             Err(e) => format!("Could not start the Slipstream desktop app ({}): {e}", exe.display()),
         },
         None => format!(

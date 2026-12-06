@@ -243,10 +243,12 @@ impl ShelfRuntime {
         let mut startup_guard = Some(runtime.begin_background_work());
         let worker = thread::Builder::new()
             .name("shelf-runtime".into())
+            .stack_size(512 * 1024)
             .spawn(move || {
                 let _services = services;
                 let mut phone_presence: Vec<(String, bool)> = Vec::new();
                 let mut idle_sweep = Instant::now();
+                let mut idle_sweep_wall = cloudwind_shelf_core::now_secs();
                 let mut idle_dirty = true;
                 let mut burst_start = None;
                 let mut burst_guard: Option<BackgroundWorkGuard> = None;
@@ -308,8 +310,12 @@ impl ShelfRuntime {
                         }
                     }
                     let now = Instant::now();
+                    let now_wall = cloudwind_shelf_core::now_secs();
                     let policy = worker_rt.with_shelf_settings(|s| s.retention);
-                    let idle_due = now >= idle_sweep && now >= quiet_until;
+                    // Check wall clock too: on Linux `Instant` (`CLOCK_MONOTONIC`) pauses during
+                    // suspend, so a laptop resuming after hours must not stall expiry for an hour.
+                    let idle_due =
+                        (now >= idle_sweep || now_wall >= idle_sweep_wall) && now >= quiet_until;
                     if idle_due
                         || policy != retention
                         || burst_start.is_some_and(|start| {
@@ -363,12 +369,17 @@ impl ShelfRuntime {
                                     RETENTION_INTERVAL
                                 };
                                 idle_sweep = Instant::now() + delay;
+                                idle_sweep_wall = now_s.saturating_add(delay.as_secs());
                             } else if policy != retention {
                                 idle_dirty = true;
                                 idle_sweep = idle_sweep.min(Instant::now() + RETENTION_INTERVAL);
+                                idle_sweep_wall = idle_sweep_wall
+                                    .min(now_s.saturating_add(RETENTION_INTERVAL.as_secs()));
                             }
                         } else if idle_due {
                             idle_sweep = Instant::now() + RETENTION_INTERVAL;
+                            idle_sweep_wall =
+                                now_wall.saturating_add(RETENTION_INTERVAL.as_secs());
                         }
                         let _ = (clean_ok, idle_dirty);
                         retention = policy;

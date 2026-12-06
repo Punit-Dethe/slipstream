@@ -39,10 +39,14 @@ impl Worker {
     pub(super) fn start(
         conn: RustConnection,
         name: &str,
+        stack_size: usize,
         mut handle: impl FnMut(&RustConnection, Event) -> Result<()> + Send + 'static,
     ) -> Result<Self> {
         let (stop, wake) = UnixStream::pair()?;
-        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+        let thread = thread::Builder::new()
+            .name(name.into())
+            .stack_size(stack_size)
+            .spawn(move || {
             loop {
                 let timeout = match conn.poll_for_event() {
                     Ok(Some(event)) => {
@@ -100,10 +104,11 @@ pub struct PointerSample {
     pub button_down: bool,
 }
 
+thread_local! {
+    static DISPLAY: RefCell<Option<(RustConnection, usize, Atoms)>> = const { RefCell::new(None) };
+}
+
 fn with_display<T>(f: impl FnOnce(&RustConnection, usize, &Atoms) -> Result<T>) -> Result<T> {
-    thread_local! {
-        static DISPLAY: RefCell<Option<(RustConnection, usize, Atoms)>> = const { RefCell::new(None) };
-    }
     DISPLAY.with_borrow_mut(|display| {
         if display.is_none() {
             let (conn, index) = x11rb::connect(None).map_err(error)?;
@@ -117,6 +122,11 @@ fn with_display<T>(f: impl FnOnce(&RustConnection, usize, &Atoms) -> Result<T>) 
         }
         result
     })
+}
+
+/// Drop the cached UI-thread X11 display connection while the shelf is closed and idle.
+pub fn release_display() {
+    DISPLAY.with_borrow_mut(Option::take);
 }
 
 pub fn sample_pointer() -> Result<PointerSample> {
@@ -323,7 +333,7 @@ impl X11Inputs {
                 failures.push(format!("Edge hover: {err}"));
             }
         }
-        let worker = Worker::start(conn, "shelf-x11-input", move |_, event| {
+        let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |_, event| {
             match event {
                 Event::KeyPress(event) => {
                     for ((code, masks), action) in &bindings {

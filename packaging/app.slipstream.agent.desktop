@@ -5,4 +5,7 @@ Comment=Clipboard shelf and LAN transfer
 Exec=cloudwind-app --open
 Icon=app.slipstream.agent
 Terminal=false
+StartupNotify=false
+StartupWMClass=app.slipstream.agent
 Categories=Utility;
+Keywords=clipboard;shelf;transfer;lan;files;

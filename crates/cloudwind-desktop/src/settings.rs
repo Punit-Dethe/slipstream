@@ -155,6 +155,15 @@ pub fn attach(window: &MainWindow, api: Api) {
         middle_elide_path(&path, max_chars.max(0) as usize).into()
     });
     let s = window.global::<SettingsState>();
+    #[cfg(not(windows))]
+    {
+        s.set_show_install_row(false);
+        s.set_receive_dir_placeholder("~/Downloads/Cloudwind".into());
+        s.set_start_on_login_title("Launch at login".into());
+        s.set_start_on_login_subtitle(
+            "Runs the Slipstream background agent automatically when you log in.".into(),
+        );
+    }
 
     // Refresh
     {
@@ -313,11 +322,18 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_start_on_login(move |v| {
+            let msg = if cfg!(windows) {
+                if v { "Starts automatically with Windows" } else { "Startup with Windows off" }
+            } else if v {
+                "Starts automatically at login"
+            } else {
+                "Launch at login off"
+            };
             patch(
                 weak.clone(),
                 api.clone(),
                 serde_json::json!({ "start_on_login": v }),
-                if v { "Starts automatically with Windows" } else { "Startup with Windows off" },
+                msg,
             );
         });
     }

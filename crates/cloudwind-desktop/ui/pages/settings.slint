@@ -53,10 +53,14 @@ export global SettingsState {
 
     // Folders & Quick Send
     in-out property <string> receive-dir: "";
+    in-out property <string> receive-dir-placeholder: "C:\\Users\\You\\Downloads\\Cloudwind";
     in-out property <int> quick-send-ttl-secs: 86400;
 
     // Startup & Windows / System
     in-out property <bool> start-on-login: false;
+    in-out property <string> start-on-login-title: "Start with Windows";
+    in-out property <string> start-on-login-subtitle: "Runs the Slipstream background agent quietly in the system tray at login.";
+    in-out property <bool> show-install-row: true;
     in-out property <bool> installed: false;
     in-out property <string> install-note: "";
     in-out property <string> ui-port: "47616";
@@ -291,8 +295,10 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Position";
-                            subtitle: "Screen edge the Shelf opens from. Left and right show a vertical column.";
-                            Rectangle {
+                            subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
+                                ? "Screen edge the Shelf opens from. Left and right show a vertical column."
+                                : "This Wayland session opens the Shelf as a floating window (edge docking is unavailable).";
+                            if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
                                 height: 30px;
                                 border-radius: 9px;
                                 background: Theme.card-surface-subtle;
@@ -306,6 +312,11 @@ export component SettingsPage inherits Rectangle {
                                     if SettingsState.shelf-allow-left : SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
                                     if SettingsState.shelf-allow-right : SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
                                 }
+                            }
+                            if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
+                                text: "Floating";
+                                tone: "neutral";
+                                y: (parent.height - self.height) / 2;
                             }
                         }
                         Hairline { }
@@ -552,7 +563,7 @@ export component SettingsPage inherits Rectangle {
                                     path: true;
                                     mono: true;
                                     text <=> SettingsState.receive-dir;
-                                    placeholder: "C:\\Users\\You\\Downloads\\Cloudwind";
+                                    placeholder: SettingsState.receive-dir-placeholder;
                                     accepted(p) => { SettingsState.save-receive-dir(p); }
                                 }
                                 PillButton { label: "Save"; btn-height: 32px; clicked => { SettingsState.save-receive-dir(SettingsState.receive-dir); } }
@@ -594,17 +605,17 @@ export component SettingsPage inherits Rectangle {
                 SurfaceCard {
                     VerticalLayout {
                         SettingRow {
-                            title: "Start with Windows";
-                            subtitle: "Runs the Slipstream background agent quietly in the system tray at login.";
+                            title: SettingsState.start-on-login-title;
+                            subtitle: SettingsState.start-on-login-subtitle;
                             ToggleSwitch {
                                 checked: SettingsState.start-on-login;
                                 y: (parent.height - self.height) / 2;
                                 toggled(v) => { SettingsState.set-start-on-login(v); }
                             }
                         }
-                        Hairline { }
+                        if SettingsState.show-install-row : Hairline { }
 
-                        SettingRow {
+                        if SettingsState.show-install-row : SettingRow {
                             title: "Windows Start Menu app";
                             subtitle: SettingsState.install-note != ""
                                 ? SettingsState.install-note

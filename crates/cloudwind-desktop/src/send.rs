@@ -878,7 +878,62 @@ fn pick_files_dialog() -> Vec<PathBuf> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn pick_files_dialog() -> Vec<PathBuf> {
+    use std::process::{Command, Stdio};
+
+    let run = |program: &str, args: &[&str]| -> Option<Vec<u8>> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status.success().then_some(out.stdout)
+    };
+
+    if let Some(bytes) = run(
+        "zenity",
+        &[
+            "--file-selection",
+            "--multiple",
+            "--separator=\n",
+            "--title=Choose files to send",
+        ],
+    ) {
+        return parse_newline_paths(&bytes);
+    }
+    if let Some(bytes) = run(
+        "kdialog",
+        &[
+            "--getopenfilename",
+            "--multiple",
+            "--separate-output",
+            "--title",
+            "Choose files to send",
+        ],
+    ) {
+        return parse_newline_paths(&bytes);
+    }
+    Vec::new()
+}
+
+#[cfg(target_os = "linux")]
+fn parse_newline_paths(bytes: &[u8]) -> Vec<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    bytes
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            PathBuf::from(OsString::from_vec(line.to_vec()))
+        })
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn pick_files_dialog() -> Vec<PathBuf> {
     Vec::new()
 }
@@ -919,7 +974,35 @@ fn read_clipboard_text() -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn read_clipboard_text() -> Option<String> {
+    use std::process::{Command, Stdio};
+
+    let try_cmd = |program: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).ok())
+            .flatten()
+    };
+
+    if cloudwind_platform::linux::is_wayland() {
+        if let Some(text) = try_cmd("wl-paste", &["--no-newline", "--type", "text/plain;charset=utf-8"])
+            .or_else(|| try_cmd("wl-paste", &["--no-newline"]))
+        {
+            return Some(text);
+        }
+    }
+    try_cmd("xclip", &["-o", "-selection", "clipboard"])
+        .or_else(|| try_cmd("xsel", &["--clipboard", "--output"]))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn read_clipboard_text() -> Option<String> {
     None
 }
