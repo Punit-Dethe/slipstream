@@ -122,13 +122,19 @@ fn window(handle: &ShelfWindowHandle) -> Result<Retained<NSWindow>> {
         .ok_or(PlatformError::Unsupported("detached AppKit view"))
 }
 
+pub fn primary_top(mtm: MainThreadMarker) -> i32 {
+    NSScreen::screens(mtm)
+        .firstObject()
+        .map_or(0, |s| rect(s.frame()).y)
+}
+
 pub fn place(handle: &ShelfWindowHandle, bounds: Rect) -> Result<()> {
     window(handle)?.setFrame_display(
         NSRect::new(
             NSPoint::new(f64::from(bounds.x), -(bounds.bottom() as f64)),
             NSSize::new(f64::from(bounds.width), f64::from(bounds.height)),
         ),
-        false,
+        true,
     );
     Ok(())
 }
@@ -171,8 +177,12 @@ pub(crate) fn apply_shelf_window_style(handle: &ShelfWindowHandle, opts: StyleOp
         // Above NSMainMenuWindowLevel (24) and NSStatusWindowLevel (25) so the top shelf
         // overlays both the menu bar and status items cleanly across all Spaces and fullscreen.
         window.setLevel(NSPopUpMenuWindowLevel);
-        window.orderFrontRegardless();
     }
+    Ok(())
+}
+
+pub fn order_front(handle: &ShelfWindowHandle) -> Result<()> {
+    window(handle)?.orderFrontRegardless();
     Ok(())
 }
 

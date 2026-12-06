@@ -458,8 +458,23 @@ impl Host {
         self.visibility.open();
         self.runtime.set_shelf_open(true);
         let result = (|| {
-            let size = LogicalSize::new(ui.get_shelf_canvas_width(), ui.get_shelf_canvas_height());
+            let canvas_w = ui.get_shelf_canvas_width();
+            let canvas_h = ui.get_shelf_canvas_height();
+            let size = LogicalSize::new(canvas_w, canvas_h);
             ui.window().set_size(size);
+            let initial_bounds = edge_rect(
+                work,
+                Size {
+                    width: canvas_w.ceil() as u32,
+                    height: canvas_h.ceil() as u32,
+                },
+                1.0,
+                edge,
+            );
+            ui.window().set_position(slint::LogicalPosition::new(
+                initial_bounds.x as f32,
+                (initial_bounds.y - macos::primary_top(mtm)) as f32,
+            ));
             if native_handle(ui).is_ok() {
                 self.style_and_place(ui)?;
             }
@@ -483,6 +498,7 @@ impl Host {
                 })
                 .context("schedule AppKit shelf setup")?;
                 *self.pending_window.borrow_mut() = Some(task);
+                let _ = slint::invoke_from_event_loop(|| {});
             }
             Ok(())
         })();
@@ -518,8 +534,10 @@ impl Host {
     }
 
     fn style_and_place(&self, ui: &ShelfWindow) -> Result<()> {
-        apply_shelf_window_style(&native_handle(ui)?, StyleOpts::default())?;
-        self.fit_canvas()
+        let handle = native_handle(ui)?;
+        apply_shelf_window_style(&handle, StyleOpts::default())?;
+        self.fit_canvas()?;
+        macos::order_front(&handle)
     }
 
     fn fit_canvas(&self) -> Result<()> {
