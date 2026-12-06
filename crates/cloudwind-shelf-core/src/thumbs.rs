@@ -87,7 +87,7 @@ fn decode_image(
     let mut reader = ImageReader::new(&mut source).with_guessed_format()?;
     if mode == DecodeMode::Preview && reader.format() == Some(ImageFormat::Jpeg) {
         source.rewind()?;
-        return decode_jpeg_preview(source, max_width, max_height);
+        return decode_jpeg_preview(source, max_width, max_height, limits_for_preview());
     }
     if mode != DecodeMode::Thumbnail && reader.format() == Some(ImageFormat::Png) {
         if let Some(thumb) = decode_png_rows(&mut source, max_width, max_height, mode)? {
@@ -196,7 +196,10 @@ fn decode_png_rows(
     let (color, _) = reader.output_color_type();
     let channels = color.samples();
     if mode == DecodeMode::Preview {
-        let mut scaler = AreaScaler::new(width, height, out_width, out_height);
+        let orientation = orientation.unwrap_or(Orientation::NoTransforms);
+        let transform = icc.as_deref().map(srgb_transform).transpose()?.flatten();
+        let mut scaler =
+            AreaScaler::new(width, height, out_width, out_height, orientation, transform);
         for _ in 0..height {
             let row = reader
                 .next_row()
@@ -205,14 +208,7 @@ fn decode_png_rows(
             scaler.push_row(row.data(), channels);
         }
         reader.finish().map_err(png_error)?;
-        let mut thumb = scaler.finish()?;
-        if let Some(icc) = icc {
-            to_srgb(&mut thumb, &icc)?;
-        }
-        return Ok(Some(orient(
-            thumb,
-            orientation.unwrap_or(Orientation::NoTransforms),
-        )));
+        return scaler.finish().map(Some);
     }
     let mut thumb = Thumbnail::new(out_width, out_height);
     let sample = |pos: u32, input: u32, output: u32| ((pos * input + input / 2) / output) as usize;
@@ -246,6 +242,15 @@ fn decode_png_rows(
 /// Both output sides must be in `1..=` the source side.
 struct AreaScaler {
     src_height: u32,
+    /// Output size before orientation.
+    out_width: u32,
+    out_height: u32,
+    /// Applied while writing each row, so a rotated image needs no second raster.
+    orientation: Orientation,
+    transform: Option<SrgbTransform>,
+    /// One output row of RGBA before and after colour conversion.
+    row: Vec<u8>,
+    converted: Vec<u8>,
     out: Thumbnail,
     /// Exclusive source column end for each output column.
     ends: Vec<usize>,
@@ -256,15 +261,41 @@ struct AreaScaler {
 }
 
 impl AreaScaler {
-    fn new(src_width: u32, src_height: u32, out_width: u32, out_height: u32) -> Self {
+    fn new(
+        src_width: u32,
+        src_height: u32,
+        out_width: u32,
+        out_height: u32,
+        orientation: Orientation,
+        transform: Option<SrgbTransform>,
+    ) -> Self {
         debug_assert!((1..=src_width).contains(&out_width));
         debug_assert!((1..=src_height).contains(&out_height));
         let ends = (1..=u64::from(out_width))
             .map(|x| (x * u64::from(src_width) / u64::from(out_width)) as usize)
             .collect();
+        let transposed = matches!(
+            orientation,
+            Orientation::Rotate90
+                | Orientation::Rotate270
+                | Orientation::Rotate90FlipH
+                | Orientation::Rotate270FlipH
+        );
+        let (width, height) = if transposed {
+            (out_height, out_width)
+        } else {
+            (out_width, out_height)
+        };
+        let row_bytes = out_width as usize * 4;
         Self {
             src_height,
-            out: Thumbnail::new(out_width, out_height),
+            out_width,
+            out_height,
+            orientation,
+            converted: if transform.is_some() { vec![0; row_bytes] } else { Vec::new() },
+            transform,
+            row: vec![0; row_bytes],
+            out: Thumbnail::new(width, height),
             ends,
             sums: vec![[0; 4]; out_width as usize],
             src_y: 0,
@@ -282,7 +313,7 @@ impl AreaScaler {
             _ => unreachable!("channel count"),
         }
         self.src_y += 1;
-        let (out_height, height) = (u64::from(self.out.height()), u64::from(self.src_height));
+        let (out_height, height) = (u64::from(self.out_height), u64::from(self.src_height));
         let band_start = u64::from(self.out_y) * height / out_height;
         let band_end = (u64::from(self.out_y) + 1) * height / out_height;
         if u64::from(self.src_y) == band_end {
@@ -312,7 +343,12 @@ impl AreaScaler {
 
     fn emit(&mut self, rows: u64, alpha: bool) {
         let mut start = 0;
-        for (x, (&end, sum)) in self.ends.iter().zip(&mut self.sums).enumerate() {
+        for ((&end, sum), pixel) in self
+            .ends
+            .iter()
+            .zip(&mut self.sums)
+            .zip(self.row.chunks_exact_mut(4))
+        {
             let [r, g, b, a] = std::mem::take(sum);
             let count = rows * (end - start) as u64;
             let (weight, alpha) = if alpha {
@@ -321,18 +357,36 @@ impl AreaScaler {
                 (count, 255)
             };
             let colour = |sum| ((sum + weight / 2) / weight) as u8;
-            self.out.put_pixel(
-                x as u32,
-                self.out_y,
-                image::Rgba([colour(r), colour(g), colour(b), alpha]),
-            );
+            pixel.copy_from_slice(&[colour(r), colour(g), colour(b), alpha]);
             start = end;
+        }
+        let row = match &self.transform {
+            // moxcms only fails on mismatched lengths, which the row buffers rule out.
+            Some(transform) if transform.transform(&self.row, &mut self.converted).is_ok() => {
+                &self.converted
+            }
+            _ => &self.row,
+        };
+        let (w, h, y) = (self.out_width, self.out_height, self.out_y);
+        for (x, pixel) in (0..w).zip(row.chunks_exact(4)) {
+            let (dx, dy) = match self.orientation {
+                Orientation::NoTransforms => (x, y),
+                Orientation::FlipHorizontal => (w - 1 - x, y),
+                Orientation::Rotate180 => (w - 1 - x, h - 1 - y),
+                Orientation::FlipVertical => (x, h - 1 - y),
+                Orientation::Rotate90 => (h - 1 - y, x),
+                Orientation::Rotate270 => (y, w - 1 - x),
+                Orientation::Rotate90FlipH => (y, x),
+                Orientation::Rotate270FlipH => (h - 1 - y, w - 1 - x),
+            };
+            self.out
+                .put_pixel(dx, dy, image::Rgba([pixel[0], pixel[1], pixel[2], pixel[3]]));
         }
         self.out_y += 1;
     }
 
     fn finish(self) -> io::Result<Thumbnail> {
-        if self.out_y != self.out.height() {
+        if self.out_y != self.out_height {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "image ended before its last row",
@@ -360,12 +414,13 @@ fn fitted_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32
 /// covers the target, then area-average to it. A 24 MP photo shown at 1200 px decodes at 1/4
 /// instead of allocating a 72 MiB full-size raster. CMYK and 16-bit JPEGs use the OS fallback.
 fn decode_jpeg_preview(
-    source: BufReader<File>,
+    mut source: BufReader<File>,
     max_width: u32,
     max_height: u32,
+    limits: Limits,
 ) -> io::Result<Thumbnail> {
     let jpeg_error = |err| io::Error::new(io::ErrorKind::InvalidData, err);
-    let mut decoder = jpeg_decoder::Decoder::new(source);
+    let mut decoder = jpeg_decoder::Decoder::new(&mut source);
     decoder.set_max_decoding_buffer_size(MAX_DECODE_BYTES as usize);
     decoder.read_info().map_err(jpeg_error)?;
     let info = decoder
@@ -397,51 +452,132 @@ fn decode_jpeg_preview(
     if u32::from(scaled_width) < out_width || u32::from(scaled_height) < out_height {
         (scaled_width, scaled_height) = decoder.scale(info.width, info.height).map_err(jpeg_error)?;
     }
+    if (scaled_width, scaled_height) == (info.width, info.height) {
+        // No reduced IDCT applies. jpeg-decoder would hold full-size component planes beside
+        // its RGB output (a 12 MP zoom peaked at +70 MiB); image's zune-jpeg writes one raster.
+        drop(decoder);
+        source.rewind()?;
+        return decode_full_jpeg(source, width, height, out_width, out_height, limits);
+    }
     let orientation = decoder
         .exif_data()
         .and_then(Orientation::from_exif_chunk)
         .unwrap_or(Orientation::NoTransforms);
-    let icc = decoder.icc_profile();
+    let transform = decoder
+        .icc_profile()
+        .as_deref()
+        .map(srgb_transform)
+        .transpose()?
+        .flatten();
     let pixels = decoder.decode().map_err(jpeg_error)?;
     let (scaled_width, scaled_height) = (u32::from(scaled_width), u32::from(scaled_height));
     let stride = scaled_width as usize * channels;
-    let mut scaler = AreaScaler::new(scaled_width, scaled_height, out_width, out_height);
+    let mut scaler = AreaScaler::new(
+        scaled_width,
+        scaled_height,
+        out_width,
+        out_height,
+        orientation,
+        transform,
+    );
     for row in pixels.chunks_exact(stride).take(scaled_height as usize) {
         scaler.push_row(row, channels);
     }
     drop(pixels);
-    let mut thumb = scaler.finish()?;
-    if let Some(icc) = icc {
-        to_srgb(&mut thumb, &icc)?;
-    }
-    Ok(orient(thumb, orientation))
+    scaler.finish()
 }
 
-/// Convert RGBA pixels from an embedded ICC profile to sRGB, as the Windows photo thumbnail
-/// provider does. Profiles this can't parse, and non-RGB ones, use the OS fallback.
-fn to_srgb(image: &mut Thumbnail, icc: &[u8]) -> io::Result<()> {
+type SrgbTransform = std::sync::Arc<moxcms::Transform8BitExecutor>;
+
+/// An RGBA transform from an embedded ICC profile to sRGB, as the Windows photo thumbnail
+/// provider applies. `None` for grey profiles: grey sources were expanded to RGB, and a grey
+/// tone curve keeps neutrals neutral. Profiles this can't parse use the OS fallback.
+fn srgb_transform(icc: &[u8]) -> io::Result<Option<SrgbTransform>> {
     use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
     let profile = ColorProfile::new_from_slice(icc).map_err(|_| profile_required())?;
     match profile.color_space {
         DataColorSpace::Rgb => {}
-        // Grey sources were expanded to RGB. A grey tone curve keeps neutrals neutral.
-        DataColorSpace::Gray => return Ok(()),
+        DataColorSpace::Gray => return Ok(None),
         _ => return Err(profile_required()),
     }
-    let transform = profile
+    profile
         .create_transform_8bit(
             Layout::Rgba,
             &ColorProfile::new_srgb(),
             Layout::Rgba,
             TransformOptions::default(),
         )
-        .map_err(|_| profile_required())?;
-    let mut converted = vec![0u8; image.as_raw().len()];
-    transform
-        .transform(image.as_raw(), &mut converted)
-        .map_err(|_| profile_required())?;
-    image.copy_from_slice(&converted);
+        .map(Some)
+        .map_err(|_| profile_required())
+}
+
+/// The preview decoder's allocation limits.
+fn limits_for_preview() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits
+}
+
+/// A full-size JPEG decode with image's decoder, area-averaged, oriented and converted while
+/// scaling. Peak is the one decoded raster plus the output.
+fn decode_full_jpeg(
+    source: BufReader<File>,
+    width: u32,
+    height: u32,
+    out_width: u32,
+    out_height: u32,
+    mut limits: Limits,
+) -> io::Result<Thumbnail> {
+    let mut decoder = image::codecs::jpeg::JpegDecoder::new(source).map_err(invalid_image)?;
+    if decoder.dimensions() != (width, height) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "JPEG size mismatch"));
+    }
+    let transform = decoder
+        .icc_profile()
+        .map_err(invalid_image)?
+        .as_deref()
+        .map(srgb_transform)
+        .transpose()?
+        .flatten();
+    let orientation = decoder.orientation().map_err(invalid_image)?;
+    let channels = match decoder.color_type() {
+        image::ColorType::L8 => 1,
+        image::ColorType::Rgb8 => 3,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "JPEG pixel format needs the OS decoder",
+            ))
+        }
+    };
+    limits.reserve(decoder.total_bytes()).map_err(invalid_image)?;
+    decoder.set_limits(limits).map_err(invalid_image)?;
+    let mut pixels = vec![0u8; decoder.total_bytes() as usize];
+    decoder.read_image(&mut pixels).map_err(invalid_image)?;
+    let mut scaler = AreaScaler::new(width, height, out_width, out_height, orientation, transform);
+    for row in pixels.chunks_exact(width as usize * channels) {
+        scaler.push_row(row, channels);
+    }
+    drop(pixels);
+    scaler.finish()
+}
+
+/// Convert a whole raster to sRGB, one row at a time.
+fn to_srgb(image: &mut Thumbnail, icc: &[u8]) -> io::Result<()> {
+    let Some(transform) = srgb_transform(icc)? else {
+        return Ok(());
+    };
+    let stride = image.width() as usize * 4;
+    let mut source = vec![0u8; stride];
+    for row in image.chunks_exact_mut(stride) {
+        source.copy_from_slice(row);
+        transform
+            .transform(&source, row)
+            .map_err(|_| profile_required())?;
+    }
     Ok(())
 }
 
@@ -729,6 +865,11 @@ mod tests {
         assert_eq!(preview.dimensions(), (8, 16));
         assert!(preview.get_pixel(4, 2).0[0] > 240);
         assert!(preview.get_pixel(4, 13).0[2] > 240);
+        // 32 px is more than half the source: the full-size decoder takes over.
+        let preview = decode_preview_image(&path, 32).unwrap();
+        assert_eq!(preview.dimensions(), (16, 32));
+        assert!(preview.get_pixel(8, 4).0[0] > 240);
+        assert!(preview.get_pixel(8, 27).0[2] > 240);
     }
 
     #[test]
@@ -789,6 +930,28 @@ mod tests {
         assert!(r > 205 && g < 60 && b < 40 && a == 255, "{:?}", [r, g, b, a]);
         // Both spaces share the white point and transfer curve, so grey stays put.
         assert!(tagged.get_pixel(6, 1).0[..3].iter().all(|&c| c.abs_diff(128) <= 1));
+    }
+
+    #[test]
+    fn scaler_orientation_matches_the_image_crate() {
+        let source = Thumbnail::from_fn(6, 4, |x, y| image::Rgba([x as u8 * 40, y as u8 * 60, 7, 255]));
+        let plain = {
+            let mut scaler = AreaScaler::new(6, 4, 3, 2, Orientation::NoTransforms, None);
+            for row in source.rows() {
+                let bytes: Vec<u8> = row.flat_map(|p| p.0).collect();
+                scaler.push_row(&bytes, 4);
+            }
+            scaler.finish().unwrap()
+        };
+        for exif in 1..=8 {
+            let orientation = Orientation::from_exif(exif).unwrap();
+            let mut scaler = AreaScaler::new(6, 4, 3, 2, orientation, None);
+            for row in source.rows() {
+                let bytes: Vec<u8> = row.flat_map(|p| p.0).collect();
+                scaler.push_row(&bytes, 4);
+            }
+            assert_eq!(scaler.finish().unwrap(), orient(plain.clone(), orientation), "{exif}");
+        }
     }
 
     #[test]
