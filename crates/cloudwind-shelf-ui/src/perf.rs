@@ -1,4 +1,5 @@
-//! Opt-in frame trace for the whole-process perf harness (docs/perf/HARNESS.md).
+//! Opt-in frame trace for the whole-process perf harness (docs/perf/HARNESS.md). Plain std, so
+//! it builds on every OS (the preview mark is shared code).
 //!
 //! Off by default: each presented frame costs one relaxed atomic load. The agent's perf probe
 //! turns it on only when `CLOUDWIND_PERF_PROBE` is set, and drains the records into its trace.
@@ -59,9 +60,12 @@ pub fn last_frame_end() -> Option<Instant> {
     *LAST.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Records one frame when dropped (if tracing is on).
+/// Records one frame when dropped (if tracing is on). Used by the native window platform
+/// (Windows today); a future native macOS/Linux platform wraps its present the same way.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct FrameTrace(Option<(isize, Instant)>);
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl FrameTrace {
     #[inline]
     pub(crate) fn begin(hwnd: isize) -> Self {
