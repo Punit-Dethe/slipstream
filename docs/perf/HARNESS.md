@@ -31,6 +31,7 @@ Options:
 | `--loopback-cli` | off | Start the agent as `cloudwind.exe run --bind 127.0.0.1 --port … --ui-port …` (point `--exe` at `cloudwind.exe`) so both listeners bind to loopback. |
 | `--hover-open` | off | Open with the hover reason (`Reveal::Hover`: activation request plus search focus, as a real hover-open) instead of the tray path. Disables the real hover watcher in the scratch config; the search step then checks every typed UTF-16 unit arrived (`QUERY_UNIT`). |
 | `--activate` | off | After each open, locally activate and focus the shelf (`SetActiveWindow` + `SetFocus` on the UI thread). The private desktop refuses `SetForegroundWindow`, so without this the shelf never has keyboard focus; with it, focus and Windows text services behave as after a successful hover-open on the input desktop. Use with `--hover-open`. |
+| `--idle-context` | off | Measure context switches/s from raw WMI thread counters in the closed and open idle windows. Keeps the hover watcher enabled with `--hover-open`. The private desktop has no live pointer, so the watcher follows its inaccessible-cursor path. |
 | `--port-base` | `49000 + pid % 400 * 2` | Loopback LAN/API ports (49xxx). |
 
 Report modes (no agent is started):
@@ -113,8 +114,9 @@ inside `present`, `*_interval_*` = time between frame starts (the compositor per
 
 ## Caveats
 
-- The private desktop has no real input, so hover-open and drag paths aren't exercised; opens use
-  the tray path (no activation). Search focus covers what hover-open's focus adds.
+- The private desktop has no real input. `--hover-open` measures from dispatch of the
+  hover reveal through presentation. Physical pointer sampling, dwell and drag are outside the
+  scenario. With `--activate`, local focus exercises the Windows text-services load.
 - The compositor clock on the private desktop ran at 100 Hz (10 ms intervals) on the test PC;
   frame *times* are comparable across builds, intervals reflect that desktop's clock.
 - Timing numbers move with machine load: run comparisons back to back on an idle machine, and

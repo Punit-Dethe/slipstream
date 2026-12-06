@@ -1,5 +1,117 @@
 # Cloudwind Size & Memory Baseline
 
+## 1.1 optimisation phase, 2026-12-06
+
+Windows 11 x64, Core i5-14600KF, Rust 1.96.0 MSVC. Release shelf agents from
+`16777f2` and `0780886`, measured with five fresh processes per revision
+and library size on a private desktop. Both agents run the same probe
+and receive local keyboard focus after opening. The binary-size baseline
+was built before adding the measurement hooks. [Reproduction notes](perf/H-thumbs-and-summary.md)
+
+With 5,000 items, private commit fell by 6.66 MiB on first open and 7.99 MiB
+after 20 cycles. The first warm reveal frame took 3.71 ms at the median,
+down from 23.93 ms. The decoded preview image arrived in 24.91 ms, down from
+54.61 ms. Working set after the 20 cycles rose by about
+0.45 MiB private and 1.22 MiB total, then fell below baseline after the notch
+and its idle trim.
+
+The focused shelf still presents frames at idle, and the context-switch ranges
+overlap at all three item counts in these runs. At 500 items, scroll-frame
+p95 rose at the median with overlapping ranges. Preview-frame p95 rose from
+4.35 [4.29–4.40] to 6.77 [4.41–10.45] ms at 500 items. The 5,000-item
+preview-frame ranges overlap.
+
+Full metrics and raw CSVs are in the [baseline results](perf/results/H-phase-before/summary.md)
+and the [final results](perf/results/H-phase-after/summary.md).
+
+### Windows release binaries
+
+| Executable | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| `cloudwind-app.exe` | 15,928,832 B | 16,990,720 B | +1,061,888 B (+1.01 MiB, +6.7%) |
+| `cloudwind.exe` | 16,278,528 B | 17,340,416 B | +1,061,888 B (+1.01 MiB, +6.5%) |
+
+### Whole-process memory
+
+MiB and threads, before → after. Brackets show the range across five agents for
+private bytes. The linked summaries give the spread for every counter, including
+peak commit, handles, GDI/USER objects and CPU time at each sample.
+
+| Items | State | Private bytes | Private WS | Total WS | Peak WS | Threads |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | Never opened | 3.28 [3.26–3.33] → 3.19 [3.18–3.20] | 1.26 → 1.22 | 7.47 → 7.51 | 13.36 → 13.52 | 17 → 17 |
+| 0 | First open | 8.04 [7.64–8.14] → 7.55 [7.39–7.57] | 5.51 → 5.17 | 31.04 → 30.61 | 31.04 → 30.61 | 26 → 27 |
+| 0 | Open and focused | 8.04 [7.88–8.14] → 7.45 [7.39–7.45] | 5.33 → 5.06 | 30.99 → 30.63 | 31.18 → 30.66 | 26 → 27 |
+| 0 | Closed after 20 cycles | 7.14 [6.84–7.26] → 6.45 [6.40–6.46] | 1.46 → 1.49 | 4.49 → 4.62 | 31.59 → 31.00 | 25 → 26 |
+| 0 | Status notch shown | 7.22 [6.97–7.34] → 6.54 [6.49–6.55] | 2.01 → 1.96 | 7.26 → 7.26 | 31.59 → 31.00 | 25 → 26 |
+| 0 | Status notch gone | 7.14 [6.89–7.26] → 6.46 [6.41–6.47] | 1.00 → 1.08 | 3.35 → 3.48 | 31.59 → 31.00 | 25 → 26 |
+| 500 | Never opened | 4.09 [3.78–4.14] → 3.71 [3.69–3.74] | 2.10 → 1.85 | 9.11 → 8.92 | 14.06 → 14.34 | 17 → 17 |
+| 500 | First open | 11.12 [11.10–11.51] → 9.10 [8.95–9.22] | 8.52 → 6.70 | 35.00 → 33.19 | 35.00 → 33.19 | 27 → 28 |
+| 500 | Open and focused | 11.12 [11.10–11.51] → 8.95 [8.84–9.08] | 8.55 → 6.57 | 35.14 → 33.18 | 35.14 → 33.19 | 27 → 28 |
+| 500 | Preview open | 17.32 [17.27–18.07] → 13.48 [13.38–13.58] | 14.68 → 11.17 | 50.91 → 40.78 | 50.91 → 43.19 | 28 → 28 |
+| 500 | Preview closed, shelf open | 13.16 [12.76–14.56] → 10.22 [10.00–11.14] | 10.52 → 7.87 | 44.01 → 35.09 | 50.91 → 43.19 | 28 → 28 |
+| 500 | Closed after 20 cycles | 11.79 [11.32–13.73] → 7.15 [7.11–7.21] | 1.21 → 1.69 | 3.55 → 4.85 | 50.91 → 43.19 | 28 → 26 |
+| 500 | Status notch shown | 11.84 [11.38–13.77] → 7.26 [7.22–7.34] | 2.46 → 2.25 | 7.85 → 7.57 | 50.91 → 43.19 | 27 → 26 |
+| 500 | Status notch gone | 11.77 [11.31–13.70] → 7.16 [7.12–7.62] | 1.15 → 1.14 | 3.59 → 3.55 | 50.91 → 43.19 | 27 → 26 |
+| 5000 | Never opened | 5.64 [5.62–5.79] → 5.34 [5.33–5.36] | 3.60 → 3.53 | 10.62 → 10.60 | 15.74 → 16.04 | 17 → 17 |
+| 5000 | First open | 17.20 [16.92–17.68] → 10.54 [10.39–10.59] | 13.16 → 8.19 | 39.62 → 34.67 | 39.62 → 34.72 | 27 → 28 |
+| 5000 | Open and focused | 17.20 [16.92–17.68] → 10.39 [10.38–10.42] | 13.16 → 8.04 | 39.75 → 34.66 | 39.75 → 34.73 | 27 → 28 |
+| 5000 | Preview open | 24.62 [23.19–24.90] → 14.43 [14.39–14.49] | 19.14 → 12.09 | 56.05 → 41.71 | 56.05 → 44.44 | 28 → 28 |
+| 5000 | Preview closed, shelf open | 20.11 [19.81–20.62] → 11.04 [11.00–12.10] | 15.77 → 8.72 | 49.28 → 35.97 | 56.05 → 44.44 | 28 → 28 |
+| 5000 | Closed after 20 cycles | 15.07 [14.32–15.47] → 7.08 [7.04–7.12] | 1.23 → 1.67 | 3.60 → 4.82 | 56.05 → 44.44 | 28 → 26 |
+| 5000 | Status notch shown | 15.11 [14.37–15.51] → 7.20 [7.16–7.23] | 2.58 → 2.21 | 7.93 → 7.52 | 56.05 → 44.44 | 27 → 26 |
+| 5000 | Status notch gone | 15.04 [14.29–15.44] → 7.12 [7.04–9.93] | 1.19 → 0.99 | 3.63 → 3.35 | 56.05 → 44.44 | 27 → 25 |
+
+### Timing
+
+Milliseconds, median [min–max] across fresh agents. The frame p50/p95 and
+warm-open percentiles are calculated within each run before aggregating.
+
+| Metric | 0 items | 500 items | 5,000 items |
+| --- | ---: | ---: | ---: |
+| First hover reveal to frame | 4.03 [3.93–6.31] → 4.02 [3.86–4.26] | 18.55 [8.78–19.29] → 4.79 [4.62–4.91] | 139.03 [43.84–144.99] → 6.68 [6.41–6.91] |
+| Warm hover reveal to frame, p50 | 2.50 [1.88–2.68] → 2.69 [2.05–2.88] | 5.08 [4.94–6.34] → 2.43 [2.33–2.66] | 23.93 [23.80–39.31] → 3.71 [3.54–5.65] |
+| Warm hover reveal to frame, p95 | 4.63 [3.84–5.87] → 5.54 [5.17–5.89] | 6.81 [5.12–9.44] → 3.79 [2.47–7.45] | 27.54 [26.01–46.66] → 7.77 [6.23–8.57] |
+| Open animation frame, p50 | 1.04 [0.99–1.87] → 0.61 [0.53–1.53] | 1.50 [1.45–1.88] → 1.15 [0.75–1.18] | 2.17 [1.54–3.10] → 1.21 [0.84–2.15] |
+| Open animation frame, p95 | 3.66 [2.17–4.05] → 1.87 [1.72–2.24] | 2.00 [1.91–4.08] → 2.58 [1.36–3.47] | 3.06 [1.91–6.30] → 2.64 [1.23–3.53] |
+| Scroll frame, p50 | 1.10 [0.38–1.28] → 0.72 [0.62–0.80] | 1.19 [1.11–3.34] → 2.37 [0.76–2.58] | 1.35 [1.26–2.74] → 1.32 [0.90–1.69] |
+| Scroll frame, p95 | 1.10 [0.38–1.28] → 0.72 [0.62–0.80] | 1.79 [1.73–5.22] → 3.26 [1.02–3.36] | 3.25 [1.94–4.65] → 1.78 [1.67–2.88] |
+| Search key to frame, p50 | 11.09 [6.52–16.04] → 3.93 [3.34–5.12] | 14.43 [6.64–15.71] → 10.03 [5.64–10.74] | 32.49 [27.90–33.69] → 7.39 [5.10–9.06] |
+| First search key to frame | 9.91 [6.21–12.23] → 4.67 [3.17–6.93] | 14.98 [6.64–20.45] → 5.75 [2.25–11.54] | 34.83 [28.82–69.12] → 6.61 [4.43–27.46] |
+| Click to first preview frame | — | 12.81 [5.50–13.37] → 10.55 [5.63–11.92] | 8.46 [5.95–10.79] → 9.98 [6.41–11.29] |
+| Click to first image frame | — | 49.64 [48.30–83.86] → 23.26 [20.02–27.60] | 54.61 [42.95–96.08] → 24.91 [19.88–28.59] |
+| Status notch to first frame | 0.86 [0.73–1.05] → 0.95 [0.86–1.04] | 0.94 [0.89–1.18] → 0.98 [0.80–0.99] | 0.89 [0.84–0.93] → 1.11 [0.94–2.24] |
+
+### Idle
+
+Context switches per second, submitted frames, and process CPU milliseconds
+over each idle sample. Cells show median [min–max].
+
+| Items | State | Context switches/s | Frames | CPU ms |
+| ---: | --- | ---: | ---: | ---: |
+| 0 | Never opened | 17.02 [13.38–20.27] → 16.84 [15.46–24.34] | 0 [0–0] → 0 [0–0] | 0.0 [0.0–15.6] → 0.0 [0.0–15.6] |
+| 0 | Open and focused | 123.26 [94.98–163.63] → 148.26 [104.42–187.80] | 14 [13–15] → 14 [14–14] | 15.6 [0.0–31.2] → 15.6 [0.0–31.2] |
+| 0 | Idle after 20 cycles | 25.73 [22.32–27.32] → 25.51 [21.53–33.04] | 0 [0–0] → 0 [0–0] | 0.0 [0.0–31.2] → 0.0 [0.0–15.6] |
+| 500 | Never opened | 14.08 [13.50–19.39] → 13.15 [12.01–17.30] | 0 [0–0] → 0 [0–0] | 0.0 [0.0–15.6] → 0.0 [0.0–15.6] |
+| 500 | Open and focused | 102.18 [96.75–109.41] → 106.75 [105.60–114.47] | 14 [14–14] → 14 [14–15] | 15.6 [0.0–62.5] → 15.6 [0.0–46.9] |
+| 500 | Idle after 20 cycles | 23.48 [22.66–27.10] → 25.31 [23.09–26.51] | 0 [0–0] → 0 [0–0] | 0.0 [0.0–0.0] → 0.0 [0.0–31.2] |
+| 5000 | Never opened | 19.00 [16.41–21.89] → 20.70 [16.63–21.65] | 0 [0–0] → 0 [0–0] | 0.0 [0.0–31.2] → 0.0 [0.0–31.2] |
+| 5000 | Open and focused | 127.12 [118.88–156.56] → 114.11 [110.93–166.20] | 14 [14–14] → 15 [14–16] | 15.6 [0.0–93.8] → 31.2 [0.0–62.5] |
+| 5000 | Idle after 20 cycles | 25.33 [22.32–30.54] → 21.58 [17.54–29.26] | 0 [0–0] → 0 [0–0] | 15.6 [0.0–15.6] → 15.6 [0.0–46.9] |
+
+### Changes by session
+
+- A enabled the segment heap, decommitted unused heap pages, and released the SQLite page cache on hide. [Process memory](perf/A-process-memory.md)
+- B added a bit-identical opaque-pixel blend path and pipelined compositor tick requests. [Rendering](perf/B-render-pipeline.md)
+- C bounded the card model and artwork cache, moved artwork decode off the UI thread, and made updates and search cheaper. [Data path](perf/C-data-path.md)
+- D made overlays lazy, reduced notch path size, and skipped redundant timed card updates. [Slint UI tree](perf/D-slint-ui-tree.md)
+- E parked the runtime when there is no phone activity or pending retention deadline, and capped hover waits at the dwell and exit deadlines. [Input and idle](perf/E-input-latency.md)
+- F verified that keyboard focus loads Windows text services and measured the cost of replacing the edge poll. Both existing paths were kept. [Text services and edge detection](perf/F-tsf-edge.md)
+- G cached the capture insert and moved common preview formats to a bounded, colour-managed decoder. [Capture and preview](perf/G-capture-preview.md)
+- H reused that decoder for capture thumbnails, with a Shell fallback for other formats, and measured the merged phase. [Capture thumbnails and combined measurement](perf/H-thumbs-and-summary.md)
+
+---
+
 Last measured: **2026-12-04** (milestone: Shelf + shared-category phone sync + native `cloudwind-desktop` + clipboard-first Android app).
 Host: Windows 11 x64, Rust 1.96.0 MSVC, Slint 1.19.1, Android Gradle Plugin 8.7.3 (`minSdk = 30`, `compileSdk = 35`).
 
