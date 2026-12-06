@@ -46,6 +46,28 @@ fn fake_thumbnailer() -> Thumbnailer {
     })
 }
 
+#[test]
+fn capture_thumbnail_preserves_straight_alpha() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("alpha.png");
+    let rgba = vec![158, 154, 180, 166];
+    let png = encode_rgba_to_png(&CaptureImage {
+        width: 1,
+        height: 1,
+        rgba: rgba.clone(),
+    })
+    .unwrap();
+    std::fs::write(&path, png).unwrap();
+
+    let image = (ServiceOptions::default().thumbnailer)(
+        &path,
+        cloudwind_shelf_core::thumbs::MAX_THUMBNAIL_DIMENSION,
+    )
+    .unwrap();
+    assert_eq!(image.dimensions(), (1, 1));
+    assert_eq!(image.into_raw(), rgba);
+}
+
 fn options(link_config: LinkPreviewConfig) -> ServiceOptions {
     ServiceOptions {
         thumbnailer: fake_thumbnailer(),

@@ -6,7 +6,9 @@
 //! and loaded modules afterwards), and the pixel difference between the two outputs. It writes
 //! 1:1 crops of both outputs side by side to `<out>/` for inspection.
 //!
-//! cargo run --release -p cloudwind-shelf-ui --example preview_decode_compare -- [out dir] [runs]
+//! cargo run --release -p cloudwind-shelf-ui --example preview_decode_compare -- [out dir] [runs] [--card]
+//! With --card, run both decoders at the capture thumbnail size in fresh child processes and
+//! write one CSV row per trial. Each pair uses a new source path.
 //!
 //! Fixtures are generated under %TEMP%. Asking the Shell for a thumbnail adds entries to the
 //! Windows thumbnail cache, as browsing those files in Explorer would.
@@ -32,17 +34,24 @@ mod compare {
     };
 
     use anyhow::{bail, Context, Result};
-    use cloudwind_shelf_core::thumbs::{decode_preview_image, Thumbnail};
+    use cloudwind_shelf_core::thumbs::{decode_preview_image, Thumbnail, MAX_THUMBNAIL_DIMENSION};
     use image::{
         codecs::{jpeg::JpegEncoder, png::PngEncoder},
         ExtendedColorType, ImageEncoder, Rgb, RgbImage, Rgba,
     };
-    use windows_sys::Win32::System::{
-        ProcessStatus::{
-            EnumProcessModules, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-            PROCESS_MEMORY_COUNTERS_EX,
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD,
+                THREADENTRY32,
+            },
+            ProcessStatus::{
+                EnumProcessModules, GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+                PROCESS_MEMORY_COUNTERS_EX2,
+            },
+            Threading::GetCurrentProcess,
         },
-        Threading::GetCurrentProcess,
     };
 
     const SIDES: [u32; 2] = [1200, 2560];
@@ -139,31 +148,62 @@ mod compare {
         Ok(decode_preview_image(path, side)?)
     }
 
-    fn memory() -> (f64, f64, usize) {
+    struct Memory {
+        private: f64,
+        private_ws: f64,
+        ws: f64,
+        peak: f64,
+        peak_ws: f64,
+        modules: usize,
+        threads: usize,
+    }
+
+    fn memory() -> Result<Memory> {
         let mib = |b: usize| b as f64 / 1_048_576.0;
         // SAFETY: plain out-parameters sized for the structs, on the current process.
         unsafe {
-            let mut counters: PROCESS_MEMORY_COUNTERS_EX = std::mem::zeroed();
-            counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
-            GetProcessMemoryInfo(
+            let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = std::mem::zeroed();
+            counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+            if GetProcessMemoryInfo(
                 GetCurrentProcess(),
                 &mut counters as *mut _ as *mut PROCESS_MEMORY_COUNTERS,
                 counters.cb,
-            );
+            ) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
             let mut needed = 0;
-            EnumProcessModules(GetCurrentProcess(), std::ptr::null_mut(), 0, &mut needed);
-            (
-                mib(counters.PrivateUsage),
-                mib(counters.PeakPagefileUsage),
-                needed as usize / std::mem::size_of::<usize>(),
-            )
+            if EnumProcessModules(GetCurrentProcess(), std::ptr::null_mut(), 0, &mut needed) == 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return Err(std::io::Error::last_os_error().into());
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+            let mut threads = 0;
+            let mut ok = Thread32First(snapshot, &mut entry);
+            while ok != 0 {
+                threads += usize::from(entry.th32OwnerProcessID == std::process::id());
+                ok = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            Ok(Memory {
+                private: mib(counters.PrivateUsage),
+                private_ws: mib(counters.PrivateWorkingSetSize),
+                ws: mib(counters.WorkingSetSize),
+                peak: mib(counters.PeakPagefileUsage),
+                peak_ws: mib(counters.PeakWorkingSetSize),
+                modules: needed as usize / std::mem::size_of::<usize>(),
+                threads,
+            })
         }
     }
 
-    /// Child mode: one decode in a fresh process. Prints private MiB before, peak commit during,
-    /// private MiB after dropping the result, and modules loaded by the decode.
+    /// Child mode: one decode in a fresh process. Measures time, peak commit, and memory,
+    /// loaded modules and thread count after dropping the result.
     fn child(decoder: &str, path: &Path, side: u32) -> Result<()> {
-        let (before, _, modules_before) = memory();
+        let before = memory()?;
         let started = Instant::now();
         let pixels = match decoder {
             "shell" => shell(path, side)?,
@@ -172,16 +212,22 @@ mod compare {
         let elapsed = started.elapsed().as_secs_f64() * 1e3;
         std::hint::black_box(&pixels);
         drop(pixels);
-        let (after, peak, modules_after) = memory();
+        let after = memory()?;
+        let modules = after.modules as i64 - before.modules as i64;
+        let threads = after.threads as i64 - before.threads as i64;
         println!(
-            "{before:.2} {:.2} {after:.2} {} {elapsed:.2}",
-            peak - before,
-            modules_after - modules_before
+            "{:.3} {:.3} {:.3} {modules} {elapsed:.3} {threads} {:.3} {:.3} {:.3}",
+            before.private,
+            after.peak - before.private,
+            after.private,
+            after.private_ws - before.private_ws,
+            after.ws - before.ws,
+            after.peak_ws - before.peak_ws,
         );
         Ok(())
     }
 
-    fn isolated(decoder: &str, path: &Path, side: u32) -> Result<[f64; 5]> {
+    fn isolated(decoder: &str, path: &Path, side: u32) -> Result<[f64; 9]> {
         let output = Command::new(std::env::current_exe()?)
             .args(["--child", decoder, &path.to_string_lossy(), &side.to_string()])
             .output()?;
@@ -190,7 +236,9 @@ mod compare {
         }
         let text = String::from_utf8(output.stdout)?;
         let values: Vec<f64> = text.split_whitespace().map(|v| v.parse()).collect::<Result<_, _>>()?;
-        Ok([values[0], values[1], values[2], values[3], values[4]])
+        values
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("unexpected child output: {text}"))
     }
 
     fn median(mut values: Vec<f64>) -> f64 {
@@ -250,6 +298,40 @@ mod compare {
         Ok(())
     }
 
+    fn compare_cards(fixtures: &[Fixture], scratch: &Path, out: &Path, runs: usize) -> Result<()> {
+        let side = MAX_THUMBNAIL_DIMENSION;
+        let mut csv = String::from(
+            "fixture,run,decoder,ms,retained_commit_mib,peak_commit_above_start_mib,dlls,threads,private_ws_delta_mib,ws_delta_mib,peak_ws_delta_mib\n",
+        );
+        for fixture in fixtures {
+            let stem = fixture.path.file_stem().context("fixture stem")?.to_string_lossy();
+            let ext = fixture.path.extension().context("fixture extension")?.to_string_lossy();
+            let name = format!("{stem}.{ext}");
+            for run in 0..runs {
+                // Each path is new to the Windows thumbnail cache. Both decoders get warm file data.
+                let path = scratch.join(format!("{stem}-{run}.{ext}"));
+                std::fs::copy(&fixture.path, &path)?;
+                let order = if run % 2 == 0 { ["shell", "ours"] } else { ["ours", "shell"] };
+                for decoder in order {
+                    let [before, peak, after, dlls, ms, threads, private_ws, ws, peak_ws] =
+                        isolated(decoder, &path, side)?;
+                    use std::fmt::Write;
+                    writeln!(csv, "{name},{run},{decoder},{ms:.3},{:.3},{peak:.3},{dlls},{threads},{private_ws:.3},{ws:.3},{peak_ws:.3}", after - before)?;
+                }
+            }
+            let shell = shell(&fixture.path, side)?;
+            let ours = ours(&fixture.path, side)?;
+            let (mean, p99, max) = difference(&shell, &ours);
+            println!(
+                "{name}: {}×{} / {}×{}; absolute premultiplied channel difference mean {mean:.2}, p99 {p99}, max {max}",
+                shell.width(), shell.height(), ours.width(), ours.height()
+            );
+            save_crops(&shell, &ours, &out.join(format!("{name}-{side}.png")))?;
+        }
+        std::fs::write(out.join("card-decode.csv"), csv)?;
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         let args: Vec<String> = std::env::args().collect();
         if args.get(1).map(String::as_str) == Some("--child") {
@@ -262,6 +344,9 @@ mod compare {
         std::fs::create_dir_all(&out)?;
         let scratch = tempfile::tempdir()?;
         let fixtures = fixtures(scratch.path())?;
+        if args.get(3).is_some_and(|arg| arg == "--card") {
+            return compare_cards(&fixtures, scratch.path(), &out, runs);
+        }
         println!("| Fixture | Side | Shell ms first / warm | Ours ms first / warm | Shell peak commit, after, modules | Ours peak commit, after, modules | Dims Shell / ours | Diff mean / p99 / max |");
         println!("|---|---:|---:|---:|---:|---:|---|---:|");
         for fixture in &fixtures {
