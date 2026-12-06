@@ -14,6 +14,7 @@ use std::{
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static FRAMES: Mutex<Vec<Frame>> = Mutex::new(Vec::new());
 static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+static MARKS: Mutex<Vec<(Instant, &'static str)>> = Mutex::new(Vec::new());
 
 /// One `present` of a layered window: Slint rendering plus `UpdateLayeredWindowIndirect`.
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +36,22 @@ pub fn enable() {
 /// Take the frames recorded so far.
 pub fn take_frames() -> Vec<Frame> {
     std::mem::take(&mut *FRAMES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// Note a named moment, such as preview pixels arriving (if tracing is on).
+#[inline]
+pub(crate) fn mark(name: &'static str) {
+    if ENABLED.load(Ordering::Relaxed) {
+        MARKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((Instant::now(), name));
+    }
+}
+
+/// Take the marks recorded so far.
+pub fn take_marks() -> Vec<(Instant, &'static str)> {
+    std::mem::take(&mut *MARKS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// When the most recent frame finished.

@@ -32,6 +32,8 @@ slint-build = { version = "1.19.1", default-features = false, features = ["compa
 
 [dev-dependencies]
 cloudwind-shelf-core = { path = "../cloudwind-shelf-core", features = ["fake", "sqlite"] }
+# preview_decode_compare: a Display P3 profile for its colour-managed fixture.
+moxcms = "0.8"
 tempfile = "3"
 
 [target.'cfg(not(windows))'.dependencies]

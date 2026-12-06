@@ -285,7 +285,9 @@ fn write_trace(tag: usize) -> usize {
         let Some(probe) = probe else { return 0 };
         let us = |t: Instant| t.saturating_duration_since(probe.epoch).as_micros();
         let mut out = String::new();
-        let events = std::mem::take(&mut probe.events);
+        let mut events = std::mem::take(&mut probe.events);
+        events.extend(perf::take_marks().into_iter().map(|(at, name)| (at, name, 0)));
+        events.sort_by_key(|event| event.0);
         for (at, name, arg) in &events {
             let _ = writeln!(out, "E {} {name} {arg}", us(*at));
         }

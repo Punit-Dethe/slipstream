@@ -767,19 +767,31 @@ pub struct LoadResult {
 
 /// Image dimensions from the file header only (no pixel decode).
 pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use image::ImageDecoder;
+
     let reader = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
-    reader.into_dimensions().ok()
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    match decoder.orientation().ok().map(|orientation| orientation.to_exif()) {
+        Some(5..=8) => Some((height, width)),
+        _ => Some((width, height)),
+    }
 }
 
 /// Decode `path` to fit `side` pixels on its longest side, bounded.
 ///
-/// This is the single seam for bounded decoding: on Windows it asks the Shell (WIC decoders
-/// with scaled JPEG decode and the thumbnail cache, video posters through Media Foundation's
-/// thumbnail provider); elsewhere, and as the fallback, it uses
-/// `cloudwind_shelf_core::thumbs::decode_thumbnail`, which the memory audit branch makes
-/// sample large PNGs row by row instead of decoding the full raster.
+/// PNG, JPEG, GIF (first frame), BMP, WebP and ICO use the shelf's own decoder: no full-size
+/// raster for large PNGs and JPEGs, EXIF orientation, ICC profiles converted to sRGB, and no
+/// Shell thumbnail stack (about 4 MiB while open, DLLs loaded for the life of the process).
+/// Other formats (HEIC, TIFF, camera RAW, …), CMYK JPEGs and unusual colour encodings use the
+/// Shell provider, which also handles video posters.
 pub fn decode_bounded(path: &Path, side: u32) -> io::Result<Thumbnail> {
     let side = side.clamp(1, 4096);
+    cloudwind_shelf_core::thumbs::decode_preview_image(path, side)
+        .or_else(|_| decode_platform_thumbnail(path, side))
+}
+
+fn decode_platform_thumbnail(path: &Path, side: u32) -> io::Result<Thumbnail> {
     #[cfg(windows)]
     {
         if let Ok(image) = cloudwind_platform::shell_thumbnail(path, side) {
@@ -853,7 +865,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
                 let side = fit_side(dims, job.box_w, job.box_h);
                 result.media = facts;
                 // A video without a thumbnail provider still previews its facts.
-                result.pixels = decode_bounded(path, side).ok();
+                result.pixels = decode_platform_thumbnail(path, side.clamp(1, 4096)).ok();
             }
             PreviewKind::Svg => {
                 let bytes = match (&job.svg_text, &job.path) {

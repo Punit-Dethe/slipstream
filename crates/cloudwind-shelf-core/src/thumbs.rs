@@ -15,7 +15,8 @@ use std::{
 };
 
 use image::{
-    codecs::png::PngEncoder, DynamicImage, ImageEncoder, ImageFormat, ImageReader, Limits,
+    codecs::png::PngEncoder, metadata::Orientation, DynamicImage, ImageDecoder, ImageEncoder,
+    ImageFormat, ImageReader, Limits,
 };
 
 use crate::{ItemId, Kind};
@@ -32,21 +33,34 @@ const MAX_DECODE_BYTES: u64 = 128 * 1024 * 1024;
 /// Decode a PNG, JPEG, WebP, GIF, BMP or ICO file, fitting it within `max` pixels per side.
 /// The fallback has file-size and decode limits. GIFs use the first frame.
 pub fn decode_thumbnail(path: &Path, max: u32) -> io::Result<Thumbnail> {
-    decode_image(path, max, max, false)
+    decode_image(path, max, max, DecodeMode::Thumbnail)
 }
 
 /// Decode an image to fit within the given bounds without upscaling.
 /// Non-interlaced still PNGs are sampled by row to avoid a full-size raster.
 /// Other supported formats use the allocation-limited general decoder.
 pub fn decode_bounded_image(path: &Path, max_width: u32, max_height: u32) -> io::Result<Thumbnail> {
-    decode_image(path, max_width, max_height, true)
+    decode_image(path, max_width, max_height, DecodeMode::Sampled)
+}
+
+/// Decode a common preview format in straight sRGB RGBA8 at the requested size.
+/// Files requiring a system colour profile or an unsupported codec can use the OS fallback.
+pub fn decode_preview_image(path: &Path, max: u32) -> io::Result<Thumbnail> {
+    decode_image(path, max, max, DecodeMode::Preview)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DecodeMode {
+    Thumbnail,
+    Sampled,
+    Preview,
 }
 
 fn decode_image(
     path: &Path,
     max_width: u32,
     max_height: u32,
-    sample_png: bool,
+    mode: DecodeMode,
 ) -> io::Result<Thumbnail> {
     if max_width == 0 || max_height == 0 {
         return Err(io::Error::new(
@@ -71,8 +85,12 @@ fn decode_image(
 
     let mut source = BufReader::new(file);
     let mut reader = ImageReader::new(&mut source).with_guessed_format()?;
-    if sample_png && reader.format() == Some(ImageFormat::Png) {
-        if let Some(thumb) = decode_png_rows(&mut source, max_width, max_height)? {
+    if mode == DecodeMode::Preview && reader.format() == Some(ImageFormat::Jpeg) {
+        source.rewind()?;
+        return decode_jpeg_preview(source, max_width, max_height);
+    }
+    if mode != DecodeMode::Thumbnail && reader.format() == Some(ImageFormat::Png) {
+        if let Some(thumb) = decode_png_rows(&mut source, max_width, max_height, mode)? {
             return Ok(thumb);
         }
         // Interlaced and animated PNGs use the allocation-limited general decoder.
@@ -99,6 +117,22 @@ fn decode_image(
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
+    if mode == DecodeMode::Preview {
+        reader.limits(limits.clone());
+        let mut decoder = reader.into_decoder().map_err(invalid_image)?;
+        let icc = decoder.icc_profile().map_err(invalid_image)?;
+        let orientation = decoder.orientation().map_err(invalid_image)?;
+        limits
+            .reserve(decoder.total_bytes())
+            .map_err(invalid_image)?;
+        decoder.set_limits(limits).map_err(invalid_image)?;
+        let image = DynamicImage::from_decoder(decoder).map_err(invalid_image)?;
+        let mut fitted = fit_image(image, max_width, max_height);
+        if let Some(icc) = icc {
+            to_srgb(&mut fitted, &icc)?;
+        }
+        return Ok(orient(fitted, orientation));
+    }
     reader.limits(limits);
     let image = reader.decode().map_err(invalid_image)?;
     Ok(fit_image(image, max_width, max_height))
@@ -109,6 +143,7 @@ fn decode_png_rows(
     source: &mut BufReader<File>,
     max_width: u32,
     max_height: u32,
+    mode: DecodeMode,
 ) -> io::Result<Option<Thumbnail>> {
     let png_error = |err| io::Error::new(io::ErrorKind::InvalidData, err);
     let mut decoder = png::Decoder::new(source);
@@ -121,20 +156,12 @@ fn decode_png_rows(
             "PNG dimensions exceed fallback limits",
         ));
     }
-    if header.interlaced || (width <= max_width && height <= max_height) {
+    let needs_resize = width > max_width || height > max_height;
+    if mode != DecodeMode::Preview && (header.interlaced || !needs_resize) {
         return Ok(None);
     }
 
-    let max_width = max_width.min(width);
-    let max_height = max_height.min(height);
-    let round_scale = |side: u32, bound: u32, divisor: u32| {
-        ((side * bound + divisor / 2) / divisor).max(1)
-    };
-    let (out_width, out_height) = if max_width * height <= max_height * width {
-        (max_width, round_scale(height, max_width, width))
-    } else {
-        (round_scale(width, max_height, height), max_height)
-    };
+    let (out_width, out_height) = fitted_size(width, height, max_width, max_height);
     if u64::from(out_width) * u64::from(out_height) * 4 > MAX_DECODE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -143,11 +170,50 @@ fn decode_png_rows(
     }
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(png_error)?;
-    if reader.info().animation_control.is_some() {
+    let info = reader.info();
+    // An sRGB chunk overrides the others. Without one, CICP and a bare gAMA/cHRM need the OS.
+    if mode == DecodeMode::Preview
+        && info.srgb.is_none()
+        && (info.coding_independent_code_points.is_some()
+            || (info.icc_profile.is_none()
+                && (info.gama_chunk.is_some() || info.chrm_chunk.is_some())))
+    {
+        return Err(profile_required());
+    }
+    let icc = match mode {
+        DecodeMode::Preview if info.srgb.is_none() => {
+            info.icc_profile.as_deref().map(<[u8]>::to_vec)
+        }
+        _ => None,
+    };
+    if info.interlaced || info.animation_control.is_some() || !needs_resize {
         return Ok(None);
     }
+    let orientation = info
+        .exif_metadata
+        .as_deref()
+        .and_then(Orientation::from_exif_chunk);
     let (color, _) = reader.output_color_type();
     let channels = color.samples();
+    if mode == DecodeMode::Preview {
+        let mut scaler = AreaScaler::new(width, height, out_width, out_height);
+        for _ in 0..height {
+            let row = reader
+                .next_row()
+                .map_err(png_error)?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "missing PNG row"))?;
+            scaler.push_row(row.data(), channels);
+        }
+        reader.finish().map_err(png_error)?;
+        let mut thumb = scaler.finish()?;
+        if let Some(icc) = icc {
+            to_srgb(&mut thumb, &icc)?;
+        }
+        return Ok(Some(orient(
+            thumb,
+            orientation.unwrap_or(Orientation::NoTransforms),
+        )));
+    }
     let mut thumb = Thumbnail::new(out_width, out_height);
     let sample = |pos: u32, input: u32, output: u32| ((pos * input + input / 2) / output) as usize;
     let mut y = 0;
@@ -161,19 +227,245 @@ fn decode_png_rows(
         }
         for x in 0..thumb.width() {
             let start = sample(x, width, thumb.width()) * channels;
-            let pixel = match &row.data()[start..start + channels] {
-                [g] => [*g, *g, *g, 255],
-                [g, a] => [*g, *g, *g, *a],
-                [r, g, b] => [*r, *g, *b, 255],
-                [r, g, b, a] => [*r, *g, *b, *a],
-                _ => unreachable!("PNG channel count"),
-            };
-            thumb.put_pixel(x, y, image::Rgba(pixel));
+            thumb.put_pixel(
+                x,
+                y,
+                image::Rgba(png_rgba(&row.data()[start..start + channels])),
+            );
         }
         y += 1;
     }
     reader.finish().map_err(png_error)?;
     Ok(Some(thumb))
+}
+
+/// Area-averaging (box filter) downscaler fed one source row at a time.
+///
+/// Each output pixel is the mean of the source rectangle it covers, with colour weighted by
+/// alpha so transparent pixels don't bleed. It keeps one output row of sums besides the output.
+/// Both output sides must be in `1..=` the source side.
+struct AreaScaler {
+    src_height: u32,
+    out: Thumbnail,
+    /// Exclusive source column end for each output column.
+    ends: Vec<usize>,
+    sums: Vec<[u64; 4]>,
+    /// Source rows pushed so far and the output row they contribute to.
+    src_y: u32,
+    out_y: u32,
+}
+
+impl AreaScaler {
+    fn new(src_width: u32, src_height: u32, out_width: u32, out_height: u32) -> Self {
+        debug_assert!((1..=src_width).contains(&out_width));
+        debug_assert!((1..=src_height).contains(&out_height));
+        let ends = (1..=u64::from(out_width))
+            .map(|x| (x * u64::from(src_width) / u64::from(out_width)) as usize)
+            .collect();
+        Self {
+            src_height,
+            out: Thumbnail::new(out_width, out_height),
+            ends,
+            sums: vec![[0; 4]; out_width as usize],
+            src_y: 0,
+            out_y: 0,
+        }
+    }
+
+    /// One source row of 1 (grey), 2 (grey, alpha), 3 (RGB) or 4 (RGBA) 8-bit channels.
+    fn push_row(&mut self, row: &[u8], channels: usize) {
+        match channels {
+            1 => self.accumulate::<1>(row),
+            2 => self.accumulate::<2>(row),
+            3 => self.accumulate::<3>(row),
+            4 => self.accumulate::<4>(row),
+            _ => unreachable!("channel count"),
+        }
+        self.src_y += 1;
+        let (out_height, height) = (u64::from(self.out.height()), u64::from(self.src_height));
+        let band_start = u64::from(self.out_y) * height / out_height;
+        let band_end = (u64::from(self.out_y) + 1) * height / out_height;
+        if u64::from(self.src_y) == band_end {
+            self.emit(band_end - band_start, channels % 2 == 0);
+        }
+    }
+
+    fn accumulate<const CHANNELS: usize>(&mut self, row: &[u8]) {
+        let mut start = 0;
+        for (&end, sum) in self.ends.iter().zip(&mut self.sums) {
+            for pixel in row[start * CHANNELS..end * CHANNELS].chunks_exact(CHANNELS) {
+                let [r, g, b, a] = png_rgba(pixel).map(u64::from);
+                if CHANNELS % 2 == 0 {
+                    sum[0] += r * a;
+                    sum[1] += g * a;
+                    sum[2] += b * a;
+                    sum[3] += a;
+                } else {
+                    sum[0] += r;
+                    sum[1] += g;
+                    sum[2] += b;
+                }
+            }
+            start = end;
+        }
+    }
+
+    fn emit(&mut self, rows: u64, alpha: bool) {
+        let mut start = 0;
+        for (x, (&end, sum)) in self.ends.iter().zip(&mut self.sums).enumerate() {
+            let [r, g, b, a] = std::mem::take(sum);
+            let count = rows * (end - start) as u64;
+            let (weight, alpha) = if alpha {
+                (a.max(1), ((a + count / 2) / count) as u8)
+            } else {
+                (count, 255)
+            };
+            let colour = |sum| ((sum + weight / 2) / weight) as u8;
+            self.out.put_pixel(
+                x as u32,
+                self.out_y,
+                image::Rgba([colour(r), colour(g), colour(b), alpha]),
+            );
+            start = end;
+        }
+        self.out_y += 1;
+    }
+
+    fn finish(self) -> io::Result<Thumbnail> {
+        if self.out_y != self.out.height() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "image ended before its last row",
+            ));
+        }
+        Ok(self.out)
+    }
+}
+
+/// Fit `width`×`height` within the bounds without upscaling, rounding to the nearest pixel.
+fn fitted_size(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let (max_width, max_height) = (max_width.min(width), max_height.min(height));
+    let round_scale = |side: u32, bound: u32, divisor: u32| {
+        ((u64::from(side) * u64::from(bound) + u64::from(divisor / 2)) / u64::from(divisor))
+            .max(1) as u32
+    };
+    if u64::from(max_width) * u64::from(height) <= u64::from(max_height) * u64::from(width) {
+        (max_width, round_scale(height, max_width, width))
+    } else {
+        (round_scale(width, max_height, height), max_height)
+    }
+}
+
+/// Decode a JPEG with a reduced-size IDCT (1/8, 1/4, 1/2 or full) at the smallest scale that
+/// covers the target, then area-average to it. A 24 MP photo shown at 1200 px decodes at 1/4
+/// instead of allocating a 72 MiB full-size raster. CMYK and 16-bit JPEGs use the OS fallback.
+fn decode_jpeg_preview(
+    source: BufReader<File>,
+    max_width: u32,
+    max_height: u32,
+) -> io::Result<Thumbnail> {
+    let jpeg_error = |err| io::Error::new(io::ErrorKind::InvalidData, err);
+    let mut decoder = jpeg_decoder::Decoder::new(source);
+    decoder.set_max_decoding_buffer_size(MAX_DECODE_BYTES as usize);
+    decoder.read_info().map_err(jpeg_error)?;
+    let info = decoder
+        .info()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing JPEG header"))?;
+    let channels = match info.pixel_format {
+        jpeg_decoder::PixelFormat::L8 => 1,
+        jpeg_decoder::PixelFormat::RGB24 => 3,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "JPEG pixel format needs the OS decoder",
+            ))
+        }
+    };
+    let (width, height) = (u32::from(info.width), u32::from(info.height));
+    if width == 0 || height == 0 || width.max(height) > 16_384 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "JPEG dimensions exceed fallback limits",
+        ));
+    }
+    let (out_width, out_height) = fitted_size(width, height, max_width, max_height);
+    // Both fit in u16: they are at most the JPEG's own size.
+    let (mut scaled_width, mut scaled_height) = decoder
+        .scale(out_width as u16, out_height as u16)
+        .map_err(jpeg_error)?;
+    // The decoder's scale covers one side. Rounding could leave the other a pixel short.
+    if u32::from(scaled_width) < out_width || u32::from(scaled_height) < out_height {
+        (scaled_width, scaled_height) = decoder.scale(info.width, info.height).map_err(jpeg_error)?;
+    }
+    let orientation = decoder
+        .exif_data()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    let icc = decoder.icc_profile();
+    let pixels = decoder.decode().map_err(jpeg_error)?;
+    let (scaled_width, scaled_height) = (u32::from(scaled_width), u32::from(scaled_height));
+    let stride = scaled_width as usize * channels;
+    let mut scaler = AreaScaler::new(scaled_width, scaled_height, out_width, out_height);
+    for row in pixels.chunks_exact(stride).take(scaled_height as usize) {
+        scaler.push_row(row, channels);
+    }
+    drop(pixels);
+    let mut thumb = scaler.finish()?;
+    if let Some(icc) = icc {
+        to_srgb(&mut thumb, &icc)?;
+    }
+    Ok(orient(thumb, orientation))
+}
+
+/// Convert RGBA pixels from an embedded ICC profile to sRGB, as the Windows photo thumbnail
+/// provider does. Profiles this can't parse, and non-RGB ones, use the OS fallback.
+fn to_srgb(image: &mut Thumbnail, icc: &[u8]) -> io::Result<()> {
+    use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
+
+    let profile = ColorProfile::new_from_slice(icc).map_err(|_| profile_required())?;
+    match profile.color_space {
+        DataColorSpace::Rgb => {}
+        // Grey sources were expanded to RGB. A grey tone curve keeps neutrals neutral.
+        DataColorSpace::Gray => return Ok(()),
+        _ => return Err(profile_required()),
+    }
+    let transform = profile
+        .create_transform_8bit(
+            Layout::Rgba,
+            &ColorProfile::new_srgb(),
+            Layout::Rgba,
+            TransformOptions::default(),
+        )
+        .map_err(|_| profile_required())?;
+    let mut converted = vec![0u8; image.as_raw().len()];
+    transform
+        .transform(image.as_raw(), &mut converted)
+        .map_err(|_| profile_required())?;
+    image.copy_from_slice(&converted);
+    Ok(())
+}
+
+fn png_rgba(pixel: &[u8]) -> [u8; 4] {
+    match pixel {
+        [g] => [*g, *g, *g, 255],
+        [g, a] => [*g, *g, *g, *a],
+        [r, g, b] => [*r, *g, *b, 255],
+        [r, g, b, a] => [*r, *g, *b, *a],
+        _ => unreachable!("PNG channel count"),
+    }
+}
+
+fn orient(thumbnail: Thumbnail, orientation: Orientation) -> Thumbnail {
+    let mut image = DynamicImage::ImageRgba8(thumbnail);
+    image.apply_orientation(orientation);
+    image.into_rgba8()
+}
+
+fn profile_required() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        "image requires system colour management",
+    )
 }
 
 /// Fit RGBA pixels within `max` pixels per side, preserving the aspect ratio without upscaling.
@@ -392,6 +684,132 @@ mod tests {
             decode_thumbnail(&path, 32).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn preview_downscales_png_without_bleeding_transparent_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.png");
+        let image = Thumbnail::from_fn(4, 4, |x, _| {
+            if x % 2 == 0 {
+                image::Rgba([200, 120, 40, 255])
+            } else {
+                image::Rgba([0, 255, 0, 0])
+            }
+        });
+        image.save(&path).unwrap();
+        let preview = decode_preview_image(&path, 2).unwrap();
+        assert_eq!(preview.dimensions(), (2, 2));
+        assert!(preview.pixels().all(|px| px.0 == [200, 120, 40, 128]));
+    }
+
+    #[test]
+    fn preview_applies_jpeg_exif_after_fitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rotated.jpg");
+        let image = image::RgbImage::from_fn(40, 20, |x, _| {
+            if x < 20 {
+                image::Rgb([255, 0, 0])
+            } else {
+                image::Rgb([0, 0, 255])
+            }
+        });
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(File::create(&path).unwrap());
+        // TIFF little-endian IFD with one Orientation tag, value 6 (90 degrees clockwise).
+        encoder
+            .set_exif_metadata(vec![
+                b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0,
+                0, 0,
+            ])
+            .unwrap();
+        encoder.encode_image(&image).unwrap();
+        drop(encoder);
+
+        let preview = decode_preview_image(&path, 16).unwrap();
+        assert_eq!(preview.dimensions(), (8, 16));
+        assert!(preview.get_pixel(4, 2).0[0] > 240);
+        assert!(preview.get_pixel(4, 13).0[2] > 240);
+    }
+
+    #[test]
+    fn preview_decodes_large_jpegs_at_a_reduced_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg");
+        // Left half orange, right half blue, 1/8 scale is 200x150, the target 160x120.
+        image::RgbImage::from_fn(1600, 1200, |x, _| {
+            if x < 800 {
+                image::Rgb([230, 120, 30])
+            } else {
+                image::Rgb([20, 60, 220])
+            }
+        })
+        .save(&path)
+        .unwrap();
+        let preview = decode_preview_image(&path, 160).unwrap();
+        assert_eq!(preview.dimensions(), (160, 120));
+        let close = |a: [u8; 4], b: [u8; 3]| a.iter().zip(b).all(|(&a, b)| a.abs_diff(b) <= 6);
+        assert!(close(preview.get_pixel(20, 60).0, [230, 120, 30]));
+        assert!(close(preview.get_pixel(140, 60).0, [20, 60, 220]));
+        assert_eq!(preview.get_pixel(20, 60).0[3], 255);
+
+        let grey = dir.path().join("grey.jpg");
+        image::GrayImage::from_pixel(300, 100, image::Luma([90])).save(&grey).unwrap();
+        let preview = decode_preview_image(&grey, 30).unwrap();
+        assert_eq!(preview.dimensions(), (30, 10));
+        assert!(close(preview.get_pixel(15, 5).0, [90, 90, 90]));
+    }
+
+    #[test]
+    fn preview_converts_embedded_profiles_to_srgb() {
+        let dir = tempfile::tempdir().unwrap();
+        let encode = |name: &str, profile: Option<Vec<u8>>| {
+            let path = dir.path().join(name);
+            let pixels = Thumbnail::from_fn(8, 2, |x, _| {
+                if x < 4 {
+                    image::Rgba([200, 60, 40, 255])
+                } else {
+                    image::Rgba([128, 128, 128, 255])
+                }
+            });
+            let mut encoder = PngEncoder::new(File::create(&path).unwrap());
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile).unwrap();
+            }
+            encoder
+                .write_image(pixels.as_raw(), 8, 2, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            decode_preview_image(&path, 8).unwrap()
+        };
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let plain = encode("plain.png", None);
+        let tagged = encode("p3.png", Some(p3));
+        assert_eq!(plain.get_pixel(0, 0).0, [200, 60, 40, 255]);
+        // Display P3 red is more saturated than sRGB red, so its sRGB value moves outwards.
+        let [r, g, b, a] = tagged.get_pixel(0, 0).0;
+        assert!(r > 205 && g < 60 && b < 40 && a == 255, "{:?}", [r, g, b, a]);
+        // Both spaces share the white point and transfer curve, so grey stays put.
+        assert!(tagged.get_pixel(6, 1).0[..3].iter().all(|&c| c.abs_diff(128) <= 1));
+    }
+
+    #[test]
+    fn preview_reads_the_first_gif_frame() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("animated.gif");
+        let mut encoder = image::codecs::gif::GifEncoder::new(File::create(&path).unwrap());
+        for colour in [[250, 5, 10, 255], [5, 10, 250, 255]] {
+            encoder
+                .encode_frame(image::Frame::new(Thumbnail::from_pixel(
+                    8,
+                    4,
+                    image::Rgba(colour),
+                )))
+                .unwrap();
+        }
+        drop(encoder);
+
+        let preview = decode_preview_image(&path, 4).unwrap();
+        assert_eq!(preview.dimensions(), (4, 2));
+        assert_eq!(preview.get_pixel(0, 0).0, [250, 5, 10, 255]);
     }
 
     #[test]

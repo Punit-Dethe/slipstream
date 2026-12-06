@@ -15,7 +15,7 @@ sqlite = ["dep:rusqlite", "dep:tempfile"]
 # with `ureq`. Nothing is fetched unless the user enabled link previews.
 linkmeta = ["dep:serde_json", "dep:ureq", "dep:url"]
 # The OS-independent thumbnail cache and image fallback.
-thumbnails = ["dep:image", "dep:tempfile"]
+thumbnails = ["dep:image", "dep:jpeg-decoder", "dep:moxcms", "dep:tempfile"]
 
 [dependencies]
 png = "0.18"
@@ -25,9 +25,13 @@ sha2 = "0.10"
 thiserror = "2"
 anyhow = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"], optional = true }
+# Preview decoding: reduced-size IDCT for JPEG (image's zune-jpeg only decodes at full size) and
+# ICC to sRGB conversion (moxcms, already compiled for image). No rayon: no thread pool.
+jpeg-decoder = { version = "0.3", default-features = false, optional = true }
+moxcms = { version = "0.8", optional = true }
 tempfile = { version = "3", optional = true }
-# `bundled` compiles SQLite (FTS5 included) into the binary; no default features (no statement
-# cache, no extra crates).
+# `bundled` compiles SQLite (FTS5 included) into the binary; no default features (no extra
+# crates). The bounded prepared-statement cache is always built in.
 rusqlite = { version = "0.37", default-features = false, features = ["bundled"], optional = true }
 # linkmeta: same major and features as cloudwind-agent's ureq, so no extra copy is compiled.
 ureq = { version = "2", features = ["native-certs"], optional = true }
