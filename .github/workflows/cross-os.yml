@@ -365,3 +365,65 @@ jobs:
           name: linux-screenshots
           path: shots/
           if-no-files-found: ignore
+
+      - name: Memory and idle-wakeup benchmark (X11 + Wayland)
+        run: |
+          set -euo pipefail
+          bench_scratch="$RUNNER_TEMP/slipstream-linux-mem"
+          rm -rf "$bench_scratch" linux-mem
+          mkdir -p "$bench_scratch/wayland-rt" linux-mem/x11 linux-mem/wayland
+          chmod 700 "$bench_scratch/wayland-rt"
+
+          cargo build --release -p cloudwind-agent --features shelf --example linux_mem_bench
+
+          # --- 1. X11 under Xvfb + openbox ---
+          Xvfb :98 -screen 0 1280x800x24 -ac > "$bench_scratch/xvfb.log" 2>&1 &
+          xvfb_pid=$!
+          sleep 1
+          export DISPLAY=:98
+          xsetroot -solid '#1e2430' || true
+          openbox > "$bench_scratch/openbox.log" 2>&1 &
+          ob_pid=$!
+          sleep 1
+
+          target/release/examples/linux_mem_bench \
+            --session x11 \
+            --items 0,500,5000 \
+            --cycles 20 \
+            --idle-watch-secs 60 \
+            --scratch "$bench_scratch/x11" \
+            --out linux-mem/x11
+
+          kill "$ob_pid" "$xvfb_pid" || true
+          wait "$ob_pid" "$xvfb_pid" 2>/dev/null || true
+
+          # --- 2. Headless Wayland under weston ---
+          unset DISPLAY
+          export XDG_RUNTIME_DIR="$bench_scratch/wayland-rt"
+          export XDG_SESSION_TYPE=wayland
+          weston --backend=headless --width=1280 --height=800 --socket=wayland-2 --no-config --idle-time=0 \
+            > "$bench_scratch/weston.log" 2>&1 &
+          weston_pid=$!
+          sleep 2
+          if [ -S "$XDG_RUNTIME_DIR/wayland-2" ]; then
+            export WAYLAND_DISPLAY=wayland-2
+            target/release/examples/linux_mem_bench \
+              --session wayland \
+              --items 0,500,5000 \
+              --cycles 20 \
+              --idle-watch-secs 60 \
+              --scratch "$bench_scratch/wayland" \
+              --out linux-mem/wayland
+          else
+            echo "weston headless socket did not appear" >&2
+            exit 1
+          fi
+          kill "$weston_pid" || true
+          wait "$weston_pid" 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: linux-memory-bench
+          path: linux-mem/
+          if-no-files-found: ignore

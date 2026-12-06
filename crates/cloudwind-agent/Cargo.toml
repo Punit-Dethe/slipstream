@@ -102,3 +102,6 @@ required-features = ["shelf"]
 [[example]]
 name = "stress_library"
 required-features = ["shelf"]
+[[example]]
+name = "linux_mem_bench"
+required-features = ["shelf"]
