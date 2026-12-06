@@ -89,3 +89,22 @@ Status key: `todo` · `research` · `decided` · `parked`
 | F6 | **Bug: the previous app's taskbar button sometimes flashes red/orange** after returning from the shelf. Probably a refused `SetForegroundWindow` during focus restore. | todo |
 
 Round 3 sessions: GPT: F2 + F3 + F6 · Gemini: F1 + F4 + F5 · all merged 2026-12-06, plus larger card icons and white selected coloured pills
+
+## Optimisation phase (2026-12-06): done
+
+Sessions A–K are merged. They made the shelf and notches lighter and faster without changing how anything looks or behaves. The plan and per-session reports are in `docs/perf/`, and the combined numbers are at the top of `docs/SIZE_MEMORY.md`. Headlines:
+- **Opening:** 5,000-item first open 17.2 → 10.5 MiB private, warm reveal 23.9 → 3.7 ms.
+- **Scrolling:** memory holds a constant ceiling. Making thumbnails peaked at 99 → 25 MiB commit on the 2,000-item stress library.
+- **Closed:** the idle closed shelf shows about 0.2–0.4 MiB in Task Manager (was 1.2–5.4), and it stays flat.
+- **Preview:** click to preview 54.6 → 24.9 ms. The app no longer depends on the Windows Shell for image previews or thumbnails.
+- **Measuring:** a stress library and bench at `D:\SlipstreamBench`, from `tools/bench/` (see `docs/perf/STRESS_BENCH.md`).
+- **Decided:** hover-open keeps keyboard focus, which costs about 3 MiB of TSF.
+- **Parked:** generating Shell thumbnails for non-image files (PDF/docx) only on demand, about 4 MiB commit, and the upstream Slint path-fill patch (session B).
+
+## Round 4: back to user experience (2026-12-06)
+
+| # | Item | Status |
+|---|------|--------|
+| U1 | **Bug: the star on cards moved to the middle.** It must sit in the card's top-right corner, as before. | todo |
+| U2 | **Text size and weight settings for the shelf.** Size: Small / Medium / Large. Weight: three tiers (e.g. Light / Regular / Bold). The default stays as it is today. About 30–35% of testers' complaints were about this. Keep it memory-conservative: don't load extra font files unless a non-default weight is chosen. | todo |
+| U3 | **Colour cards show only the hex value.** Remove the RGB line. | todo |
