@@ -587,11 +587,13 @@ pub fn item_to_card_data(
                     .and_then(|m| m.title.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                // Preview cards: the page title over the artwork. Favicon/globe cards: the site
+                // beside its icon on top, and the page title (else the path) as the main line.
                 let (title, subtitle) = match (link_artwork, meta_title) {
                     (LinkArtwork::Preview, title) => {
                         (title.map_or(domain, str::to_owned), String::new())
                     }
-                    (_, Some(title)) => (title.to_owned(), domain),
+                    (_, Some(title)) => (domain, title.to_owned()),
                     (_, None) => (domain, link_path_display(url)),
                 };
                 (title, subtitle, String::new(), String::new(), String::new())
@@ -935,15 +937,16 @@ mod link_card_tests {
         assert_eq!(plain.thumbnail.size().width, 0);
         assert!(thumbs.is_empty());
 
-        for (kind, image, artwork, subtitle) in [
-            (LinkImageKind::Favicon, Some(image_path.clone()), LinkArtwork::Favicon, "example.org"),
-            (LinkImageKind::Preview, Some(image_path), LinkArtwork::Preview, ""),
-            (LinkImageKind::Preview, None, LinkArtwork::Globe, "example.org"),
+        for (kind, image, artwork, title, subtitle) in [
+            (LinkImageKind::Favicon, Some(image_path.clone()), LinkArtwork::Favicon, "example.org", "Page title"),
+            (LinkImageKind::Preview, Some(image_path), LinkArtwork::Preview, "Page title", ""),
+            (LinkImageKind::Preview, None, LinkArtwork::Globe, "example.org", "Page title"),
             (
                 LinkImageKind::Favicon,
                 Some(dir.path().join("missing.png")),
                 LinkArtwork::Globe,
                 "example.org",
+                "Page title",
             ),
         ] {
             item.link_meta = Some(LinkMeta {
@@ -956,7 +959,7 @@ mod link_card_tests {
             let card = item_to_card_data(&item, 0, 1, false, false, (0, 0, 0), &mut thumbs);
             assert_eq!(card.link_artwork, artwork);
             assert_eq!(card.link_description.as_str(), "Page summary");
-            assert_eq!(card.title.as_str(), "Page title");
+            assert_eq!(card.title.as_str(), title);
             assert_eq!(card.subtitle.as_str(), subtitle);
             if artwork == LinkArtwork::Favicon {
                 // The transparent pixel stays transparent in the card artwork.

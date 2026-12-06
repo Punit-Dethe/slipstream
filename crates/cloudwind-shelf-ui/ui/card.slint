@@ -207,7 +207,7 @@ export component ShelfCard inherits Rectangle {
 
     }
 
-    // Compact link: favicon or globe beside the title, with the host or path below.
+    // Compact link: favicon or globe beside the site, with the page title (or path) below.
     if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -249,7 +249,7 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // The path as breadcrumbs on one line; a bare host reads "Home page".
+        // The page title, else the path as breadcrumbs, on one line; a bare host reads "Home page".
         Text {
             text: data.subtitle != "" ? data.subtitle : "Home page";
             color: data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
