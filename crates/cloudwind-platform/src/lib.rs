@@ -34,6 +34,7 @@ mod drag;
 pub mod geometry;
 pub mod hotkey;
 pub mod hover;
+pub mod video;
 #[cfg(windows)]
 pub mod input_trace;
 
@@ -58,6 +59,9 @@ pub use win::{
     client_area_animations, place_notch, place_notch_top_center, shelf_monitor,
     wait_for_compositor_frame, LayeredSurface,
 };
+#[cfg(windows)]
+#[doc(hidden)]
+pub use win::open_video_in_process;
 
 #[cfg(not(windows))]
 mod stub;

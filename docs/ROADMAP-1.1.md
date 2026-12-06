@@ -108,3 +108,4 @@ Sessions A–K are merged. They made the shelf and notches lighter and faster wi
 | U1 | **Bug: the star on cards moved to the middle.** It must sit in the card's top-right corner, as before. | done |
 | U2 | **Text size and weight settings for the shelf.** Size: Small / Medium / Large. Weight: three tiers (e.g. Light / Regular / Bold). The default stays as it is today. About 30–35% of testers' complaints were about this. Keep it memory-conservative: don't load extra font files unless a non-default weight is chosen. | done |
 | U3 | **Colour cards show only the hex value.** Remove the RGB line. | done |
+| V1 | **Video playback in preview.** Play inline in the preview panel (play/pause, scrub, time, mute; Space plays). The player is a helper process that pre-rolls when a video preview opens and exits when it closes, so idle, closed and non-video memory don't change. Unsupported formats offer Open in player. [VIDEO_PLAYBACK](perf/VIDEO_PLAYBACK.md). | done |

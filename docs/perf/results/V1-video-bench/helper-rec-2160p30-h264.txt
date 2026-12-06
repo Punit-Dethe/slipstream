@@ -1,0 +1,19 @@
+## helper — rec-2160p30-h264.mp4
+
+frame 1100x618 (box 1100x620), duration 12010 ms
+open call 2.5 ms; open → first frame 287 ms; open → pre-rolled (paused) 287 ms
+play → first moving frame 64.6 ms
+frames seen 179 in 6004 ms (29.8 fps); interval p50 30.0 / p95 40.1 / max 49.9 ms; reader copy p50 298 / p95 485 µs
+CPU while playing: this process 1.6% of one core, helper 15.4%
+modules left loaded in this process after stop: ["sechost.dll"]
+position at end 6025 ms; seek 2 s → frame 15 ms; stop (drop) 0.78 ms; helper gone: true
+
+| State | Private MiB | Private WS MiB | WS MiB | Threads | Modules |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| this process, before | 1.47 | 0.09 | 0.27 | 4 | 30 |
+| this process, pre-rolled | 4.12 | 2.98 | 7.59 | 4 | 31 |
+| this process, playing | 4.12 | 2.98 | 12.80 | 4 | 31 |
+| this process, 2 s after stop + trim | 4.11 | 0.09 | 0.27 | 4 | 31 |
+| helper, pre-rolled | 206.39 | 0.25 | 0.64 | 38 | 91 |
+| helper, playing | 231.80 | 42.51 | 59.90 | 40 | 91 |
+

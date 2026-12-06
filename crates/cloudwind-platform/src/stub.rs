@@ -108,3 +108,16 @@ pub(crate) fn set_clipboard_files(_paths: &[PathBuf]) -> Result<()> {
 pub(crate) fn set_clipboard_mixed(_text: Option<&str>, _paths: &[PathBuf]) -> Result<()> {
     unsupported("set_clipboard_mixed")
 }
+
+/// No player on this OS yet: the shelf offers "Open in player" (docs/perf/CROSS_PLATFORM.md).
+pub(crate) fn open_video(
+    _path: &Path,
+    _max_w: u32,
+    _max_h: u32,
+) -> Result<Box<dyn crate::video::VideoPlayer>> {
+    Err(PlatformError::Unsupported("video playback"))
+}
+
+pub(crate) fn run_video_helper(_args: Vec<std::ffi::OsString>) -> ! {
+    std::process::exit(2)
+}

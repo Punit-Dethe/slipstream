@@ -31,11 +31,14 @@ pub mod tab_drop;
 pub mod placeholder;
 pub mod preview;
 mod preview_view;
+mod video_view;
 #[cfg(windows)]
 pub mod windows;
 
 #[cfg(windows)]
 pub use notch_motion::NotchMotion;
+#[doc(hidden)]
+pub use video_view::{set_player_factory, PlayerFactory};
 pub use notch_motion::{StatusNotchMotion, STATUS_NOTCH_CLOSE_SECS, STATUS_NOTCH_OPEN_SECS};
 
 use adapter::{
@@ -3107,7 +3110,30 @@ impl ShelfController {
                     let idx = s.selection.focused_index;
                     (s.item_at_loaded(idx), Rc::clone(&s.preview))
                 };
-                preview.toggle(item.as_ref());
+                // On an open video preview, Space plays and pauses (Esc closes).
+                if preview.video_active() {
+                    preview.video_toggle();
+                } else {
+                    preview.toggle(item.as_ref());
+                }
+            });
+        }
+        // Inline video playback in the preview (src/video_view.rs).
+        {
+            let st = Rc::clone(state);
+            window.on_preview_video_toggle(move || {
+                let preview = Rc::clone(&st.borrow().preview);
+                preview.video_toggle();
+            });
+            let st = Rc::clone(state);
+            window.on_preview_video_mute(move || {
+                let preview = Rc::clone(&st.borrow().preview);
+                preview.video_toggle_mute();
+            });
+            let st = Rc::clone(state);
+            window.on_preview_video_scrub(move |fraction, phase| {
+                let preview = Rc::clone(&st.borrow().preview);
+                preview.video_scrub(fraction, phase);
             });
         }
         {
@@ -3464,6 +3490,23 @@ impl ShelfController {
     /// Close the preview with its slide-out (Esc, the close button).
     pub fn close_preview(&self) {
         self.preview().close();
+    }
+
+    /// Play or pause the previewed video, as its Play button or Space does.
+    pub fn toggle_preview_video(&self) {
+        self.preview().video_toggle();
+    }
+
+    /// The previewed video's playback state: "" (none), "idle", "loading", "paused",
+    /// "playing", "ended" or "unsupported".
+    pub fn preview_video_state(&self) -> String {
+        self.window.get_preview_video().state.to_string()
+    }
+
+    /// Test hook: poll the video player once, as a compositor frame does.
+    #[doc(hidden)]
+    pub fn step_preview_video(&self) {
+        self.preview().video_tick();
     }
 
     /// Extra canvas depth (logical px) the preview needs right now (0 when closed).

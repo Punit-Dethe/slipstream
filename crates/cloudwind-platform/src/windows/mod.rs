@@ -19,6 +19,10 @@ mod hotkey;
 mod layered;
 mod monitor;
 mod window;
+mod video;
+
+pub(crate) use video::{open_video, run_video_helper};
+pub use video::open_video_in_process;
 
 pub(crate) use clipboard::{watch_clipboard, ClipGuardInner};
 pub(crate) use clipboard_write::{set_clipboard_files, set_clipboard_mixed, set_clipboard_text};

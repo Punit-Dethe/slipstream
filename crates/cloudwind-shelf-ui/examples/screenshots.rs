@@ -2021,6 +2021,9 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
         .window()
         .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor: scale });
     ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
+    // Video cards get a scripted player (no helper process in this example).
+    let fake_video = Rc::new(RefCell::new(FakeVideo::default()));
+    install_fake_player(&fake_video);
     let shots = [
         (0, "50_preview_image_landscape.png"),
         (1, "51_preview_image_portrait.png"),
@@ -2066,6 +2069,8 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     });
     render_window_to_png(&out_dir.join("50c_preview_image_zoomed_panned.png"), false)?;
 
+    video_shots(&ctrl, &fake_video, out_dir)?;
+
     // Bottom mount: the panel sits over the shelf.
     ctrl.click_card(5);
     mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
@@ -2109,5 +2114,148 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     ctrl.suspend();
 
     let _ = fs::remove_dir_all(&media);
+    Ok(())
+}
+
+/// What the scripted screenshot player reports.
+#[derive(Default)]
+struct FakeVideo {
+    playing: bool,
+    position_ms: u64,
+    muted: bool,
+    frame: u64,
+    unsupported: bool,
+}
+
+const FAKE_DURATION_MS: u64 = 83_000;
+
+struct FakePlayer {
+    shared: Rc<RefCell<FakeVideo>>,
+    size: (u32, u32),
+}
+
+impl cloudwind_platform::video::VideoPlayer for FakePlayer {
+    fn play(&mut self) {
+        let mut v = self.shared.borrow_mut();
+        v.playing = true;
+        v.frame += 1;
+    }
+    fn pause(&mut self) {
+        self.shared.borrow_mut().playing = false;
+    }
+    fn seek(&mut self, position_ms: u64, _exact: bool) {
+        let mut v = self.shared.borrow_mut();
+        v.position_ms = position_ms;
+        v.frame += 1;
+    }
+    fn set_muted(&mut self, muted: bool) {
+        self.shared.borrow_mut().muted = muted;
+    }
+    fn status(&self) -> cloudwind_platform::video::VideoStatus {
+        use cloudwind_platform::video::{VideoState, VideoStatus};
+        let v = self.shared.borrow();
+        VideoStatus {
+            state: if v.playing { VideoState::Playing } else { VideoState::Paused },
+            position_ms: v.position_ms,
+            duration_ms: FAKE_DURATION_MS,
+            muted: v.muted,
+            frame_width: self.size.0,
+            frame_height: self.size.1,
+        }
+    }
+    fn read_frame(&self, after: u64, sink: &mut dyn FnMut(u32, u32, &[u8])) -> Option<u64> {
+        let seq = self.shared.borrow().frame + 1;
+        if seq <= after {
+            return None;
+        }
+        let (w, h) = self.size;
+        sink(w, h, &fake_recording_frame(w, h));
+        Some(seq)
+    }
+}
+
+fn install_fake_player(shared: &Rc<RefCell<FakeVideo>>) {
+    let shared = shared.clone();
+    cloudwind_shelf_ui::set_player_factory(Some(Rc::new(move |_path: &Path, w: u32, h: u32| {
+        if shared.borrow().unsupported {
+            return None;
+        }
+        let size = cloudwind_platform::video::fit_frame(1920, 1080, w, h);
+        Some(Box::new(FakePlayer { shared: shared.clone(), size }) as Box<dyn cloudwind_platform::video::VideoPlayer>)
+    })));
+}
+
+/// A BGRA frame that reads as a screen recording: a dark app window with a sidebar, a toolbar,
+/// a few content cards and a selection highlight.
+fn fake_recording_frame(w: u32, h: u32) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let fw = w as f32;
+    let fh = h as f32;
+    let rects: [(f32, f32, f32, f32, [u8; 3]); 9] = [
+        (0.0, 0.0, 1.0, 1.0, [0x2a, 0x27, 0x24]),
+        (0.0, 0.0, 1.0, 0.06, [0x3a, 0x35, 0x31]),
+        (0.0, 0.06, 0.18, 1.0, [0x33, 0x2f, 0x2b]),
+        (0.02, 0.12, 0.16, 0.16, [0x9a, 0x5a, 0x3c]),
+        (0.22, 0.12, 0.58, 0.48, [0xb0, 0x8c, 0x5f]),
+        (0.61, 0.12, 0.97, 0.48, [0x6f, 0x8f, 0x4f]),
+        (0.22, 0.52, 0.58, 0.9, [0x8f, 0x62, 0x9c]),
+        (0.61, 0.52, 0.97, 0.9, [0xc2, 0x8e, 0x3c]),
+        (0.60, 0.50, 0.98, 0.92, [0xe8, 0xa8, 0x40]),
+    ];
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / fw, y as f32 / fh);
+            let mut c = rects[0].4;
+            for (i, &(x0, y0, x1, y1, col)) in rects.iter().enumerate().skip(1) {
+                // The highlight (last) is an outline only.
+                let inside = u >= x0 && u < x1 && v >= y0 && v < y1;
+                if i == rects.len() - 1 {
+                    let edge = inside && !(u >= x0 + 0.004 && u < x1 - 0.004 && v >= y0 + 0.007 && v < y1 - 0.007);
+                    if edge {
+                        c = col;
+                    }
+                } else if inside {
+                    c = col;
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            px[o..o + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
+        }
+    }
+    px
+}
+
+/// Inline playback states: playing with the control bar (pointer over the video), paused, and a
+/// file Windows can't decode.
+fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &Path) -> anyhow::Result<()> {
+    use slint::platform::WindowEvent;
+    ctrl.click_card(5);
+    fit_canvas(ctrl);
+    ctrl.step_preview_video();
+    ctrl.toggle_preview_video();
+    fake.borrow_mut().position_ms = 23_400;
+    for _ in 0..3 {
+        ctrl.step_preview_video();
+    }
+    let ui = ctrl.window();
+    let over_video = slint::LogicalPosition::new(
+        ui.get_shelf_canvas_width() * 0.5,
+        ui.get_shelf_depth() + 8.0 + ui.get_preview_panel_height() * 0.45,
+    );
+    ui.window().dispatch_event(WindowEvent::PointerMoved { position: over_video });
+    render_window_to_png(&out_dir.join("55b_preview_video_playing.png"), false)?;
+
+    ctrl.toggle_preview_video();
+    ctrl.step_preview_video();
+    ui.window().dispatch_event(WindowEvent::PointerExited);
+    render_window_to_png(&out_dir.join("55c_preview_video_paused.png"), false)?;
+
+    ctrl.click_card(4);
+    *fake.borrow_mut() = FakeVideo { unsupported: true, ..Default::default() };
+    ctrl.click_card(5);
+    fit_canvas(ctrl);
+    render_window_to_png(&out_dir.join("55d_preview_video_unsupported.png"), false)?;
+    *fake.borrow_mut() = FakeVideo::default();
+    ctrl.click_card(5);
     Ok(())
 }
