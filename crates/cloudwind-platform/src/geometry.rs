@@ -64,6 +64,73 @@ pub enum Edge {
     Right,
 }
 
+/// Edges that can host a shelf on a particular output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdgeCapabilities(u8);
+
+impl EdgeCapabilities {
+    pub const NONE: Self = Self(0);
+    pub const ALL: Self = Self(0b1111);
+
+    pub fn with(self, edge: Edge) -> Self {
+        Self(self.0 | (1 << edge as u8))
+    }
+
+    pub fn allows(self, edge: Edge) -> bool {
+        self.0 & (1 << edge as u8) != 0
+    }
+
+    /// Keep the preference when possible. Otherwise try bottom, left, right, then top.
+    pub fn resolve(self, preferred: Edge) -> Option<Edge> {
+        [preferred, Edge::Bottom, Edge::Left, Edge::Right, Edge::Top]
+            .into_iter()
+            .find(|&edge| self.allows(edge))
+    }
+}
+
+/// Work area below a top-edge camera cutout and the width available to the search row.
+/// All coordinates use the same top-down units. No cutout leaves the work area unchanged.
+pub fn top_shelf_layout(frame: Rect, work: Rect, cutout: Option<Rect>) -> (Rect, Option<u32>) {
+    let Some(cutout) = cutout.filter(|cutout| {
+        cutout.width > 0 && cutout.height > 0 && cutout.y == frame.y
+            && cutout.right() > i64::from(work.x) && i64::from(cutout.x) < work.right()
+    }) else {
+        return (work, None);
+    };
+    let top = cutout.bottom().clamp(i64::from(work.y), work.bottom());
+    let depth = (work.bottom() - top) as u32;
+    let safe = Rect::new(work.x, top as i32, work.width, depth);
+    (safe, Some(safe.width))
+}
+
+#[cfg(test)]
+mod edge_capability_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_prefers_the_setting_then_an_allowed_edge() {
+        assert_eq!(EdgeCapabilities::ALL.resolve(Edge::Right), Some(Edge::Right));
+        let allowed = EdgeCapabilities::NONE.with(Edge::Left).with(Edge::Bottom);
+        assert_eq!(allowed.resolve(Edge::Top), Some(Edge::Bottom));
+        assert_eq!(allowed.resolve(Edge::Left), Some(Edge::Left));
+        assert_eq!(EdgeCapabilities::NONE.resolve(Edge::Top), None);
+    }
+
+    #[test]
+    fn search_area_starts_below_the_cutout_and_menu_bar() {
+        let frame = Rect::new(-1600, -900, 1600, 900);
+        let cutout = Rect::new(-875, -900, 150, 40);
+        let work = Rect::new(-1600, -880, 1600, 840);
+        assert_eq!(top_shelf_layout(frame, work, None), (work, None));
+        assert_eq!(
+            top_shelf_layout(frame, work, Some(cutout)),
+            (Rect::new(-1600, -860, 1600, 820), Some(1600))
+        );
+        let lower = Rect::new(-1600, -850, 1600, 810);
+        assert_eq!(top_shelf_layout(frame, lower, Some(cutout)), (lower, Some(1600)));
+    }
+}
+
 fn sanitize_scale(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 {
         scale

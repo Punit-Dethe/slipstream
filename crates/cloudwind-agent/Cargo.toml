@@ -20,7 +20,7 @@ path = "src/bin/cloudwind-app.rs"
 [features]
 default = []
 # Shelf backend and Windows desktop UI (docs/SHELF_PLAN.md).
-shelf = ["dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails", "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui", "dep:rand"]
+shelf = ["dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails", "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui", "dep:rand", "dep:objc2", "dep:image"]
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
 # for `shelf_perf --memdump` (very slow; never for a shipped build).
 exp-alloc-trace = []
@@ -41,6 +41,12 @@ sha2 = "0.10"
 rcgen = "0.14.10"
 if-addrs = "0.15.0"
 rand = { version = "0.8", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, features = ["renderer-femtovg"] }
+objc2 = { version = "0.6", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+tray-icon = { version = "0.27", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, default-features = false }

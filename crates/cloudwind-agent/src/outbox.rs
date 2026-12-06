@@ -63,7 +63,7 @@ pub(crate) enum Outgoing {
         name: String,
         mime: String,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Png(Vec<u8>),
     Text(String),
     Link(String),
@@ -1584,7 +1584,7 @@ impl Outbox {
                         size,
                     });
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 Outgoing::Png(bytes) => {
                     let size = bytes.len() as u64;
                     needs_worker = true;

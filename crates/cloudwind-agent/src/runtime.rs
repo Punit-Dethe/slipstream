@@ -102,6 +102,8 @@ pub struct SettingsSnapshot {
     pub default_device_name: String,
     #[cfg(feature = "shelf")]
     pub shelf: ShelfSettings,
+    #[cfg(feature = "shelf")]
+    pub shelf_allowed_edges: Vec<&'static str>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -273,7 +275,7 @@ pub struct Runtime {
     pub(crate) shelf_api: OnceLock<std::sync::Weak<crate::shelf_api::AgentShelfApi>>,
     #[cfg(feature = "shelf")]
     pub(crate) outbox: OnceLock<Arc<crate::outbox::Outbox>>,
-    #[cfg(all(feature = "shelf", windows))]
+    #[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
     pub(crate) shelf_ui: OnceLock<Arc<dyn crate::shelf_runtime::ShelfUiHandle>>,
 }
 
@@ -346,7 +348,7 @@ impl Runtime {
             shelf_api: OnceLock::new(),
             #[cfg(feature = "shelf")]
             outbox: OnceLock::new(),
-            #[cfg(all(feature = "shelf", windows))]
+            #[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
             shelf_ui: OnceLock::new(),
         }
     }
@@ -525,6 +527,16 @@ impl Runtime {
             default_device_name: default_device_name(),
             #[cfg(feature = "shelf")]
             shelf,
+            #[cfg(feature = "shelf")]
+            shelf_allowed_edges: {
+                use cloudwind_platform::{native_shelf_edges, Edge};
+
+                let allowed = native_shelf_edges();
+                [(Edge::Top, "top"), (Edge::Bottom, "bottom"), (Edge::Left, "left"), (Edge::Right, "right")]
+                    .into_iter()
+                    .filter_map(|(edge, name)| allowed.allows(edge).then_some(name))
+                    .collect()
+            },
         }
     }
 

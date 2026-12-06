@@ -12,10 +12,10 @@ use std::{
 use anyhow::Result;
 use cloudwind_platform::{
     client_area_animations, edge_rect, place_notch, register_drop_target, register_global_hotkey,
-    shelf_monitor, DropGuard, DropSink, Edge, HotkeyGuard, HoverWindowState, IncomingDrag,
+    shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState, IncomingDrag,
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
-use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, SendHandle, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
+use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
 use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
@@ -39,11 +39,12 @@ use windows_sys::Win32::{
 };
 
 use crate::{
-    outbox::Outgoing,
-    runtime::{trim_memory, BackgroundWorkGuard, Runtime},
+    runtime::{BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
     shelf_runtime::{arrival_suppressed, HoverStateSnapshot, NativeInputs, ShelfUiHandle, ShowReason},
 };
+
+use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
 
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
 /// How long the status notch stays down before it retracts (longer while the pointer is on it).
@@ -52,7 +53,7 @@ const NOTCH_HOVER_RECHECK: Duration = Duration::from_millis(600);
 const DROP_GRACE: Duration = Duration::from_millis(180);
 const DRAG_EXIT_GRACE: Duration = Duration::from_millis(450);
 
-#[path = "perf_probe.rs"]
+#[path = "../perf_probe.rs"]
 mod perf_probe;
 
 static HOVER_STATE: HoverStateSnapshot = HoverStateSnapshot::new();
@@ -83,45 +84,28 @@ pub(crate) fn select_backend() -> Result<()> {
     select_notch_backend()
 }
 
-pub(crate) struct SlintShelfUi;
-
-impl ShelfUiHandle for SlintShelfUi {
-    fn show(&self, reason: ShowReason) {
-        queue(move |host| match reason {
-            ShowReason::Hotkey => host.hotkey(),
-            ShowReason::Hover(point) => host.hover_open(point),
-            ShowReason::Arrival(id) => host.arrival(id),
-        });
-    }
-
-    fn hide(&self) {
-        queue(Host::hide);
-    }
-
-    fn toggle(&self) {
-        queue(|host| {
-            if host.is_shown() || host.pending.borrow().is_some() {
-                host.hide();
-            } else {
-                host.reveal(Reveal::Browse);
-            }
-        });
-    }
-
-    fn enter_drag_mode(&self) {
+pub(super) fn dispatch(command: Command) {
+    if matches!(command, Command::Drag) {
         if std::env::var_os("CLOUDWIND_SHELF_DRAG_TRACE").is_some() {
             eprintln!("Shelf OLE hot-zone entry");
         }
-        // The hot zone calls on the UI thread. Ignore drags sourced by our own cards before
-        // posting a command that might otherwise outlive DoDragDrop.
-        if with_window(|window| window.controller.is_dragging()) != Some(true) {
-            queue(|host| host.reveal(Reveal::Drag));
+        if with_window(|window| window.controller.is_dragging()) == Some(true) {
+            return;
         }
     }
+    queue(move |host| match command {
+        Command::Show(ShowReason::Hotkey) => host.hotkey(),
+        Command::Show(ShowReason::Hover(point)) => host.hover_open(point),
+        Command::Show(ShowReason::Arrival(id)) => host.arrival(id),
+        Command::Hide => host.hide(),
+        Command::Toggle if host.is_shown() || host.pending.borrow().is_some() => host.hide(),
+        Command::Toggle => host.reveal(Reveal::Browse),
+        Command::Drag => host.reveal(Reveal::Drag),
+    });
+}
 
-    fn hover_window_state(&self) -> HoverWindowState {
-        HOVER_STATE.read()
-    }
+pub(super) fn hover_window_state() -> HoverWindowState {
+    HOVER_STATE.read()
 }
 
 pub(crate) struct DesktopShelf {
@@ -237,7 +221,7 @@ impl Host {
         let position = self.runtime.with_shelf_settings(|s| s.position);
         HOVER_STATE.set_edge(position);
         let moved = self.window.borrow().as_ref().is_some_and(|window| {
-            window.shown.get() && window.placed_edge.get().is_some_and(|edge| edge != position)
+            window.visibility.is_open() && window.placed_edge.get().is_some_and(|edge| edge != position)
         });
         if moved {
             self.hide();
@@ -265,7 +249,7 @@ impl Host {
         self.window
             .borrow()
             .as_ref()
-            .is_some_and(|window| window.shown.get())
+            .is_some_and(|window| window.visibility.is_open())
     }
 
     fn hotkey(&self) {
@@ -273,7 +257,7 @@ impl Host {
             .window
             .borrow()
             .clone()
-            .filter(|window| window.shown.get());
+            .filter(|window| window.visibility.is_open());
         match window {
             Some(window) if window.hwnd() == foreground() => self.hide(),
             Some(window) if window.ui().get_mode() == UiShelfMode::Normal => {
@@ -300,7 +284,7 @@ impl Host {
         self.runtime.set_shelf_open(true);
         if let Some(window) = self.window.borrow().clone() {
             if let Err(error) = window.open(reason) {
-                if !window.mapped.get() {
+                if !window.visibility.is_mapped() {
                     self.runtime.set_shelf_open(false);
                 }
                 self.runtime
@@ -520,8 +504,7 @@ struct DesktopWindow {
     controller: ShelfController,
     api: Arc<AgentShelfApi>,
     native: ShelfWindowHandle,
-    mapped: Cell<bool>,
-    shown: Cell<bool>,
+    visibility: Visibility,
     input: Cell<Input>,
     outside_press: Cell<bool>,
     input_timer: Timer,
@@ -565,8 +548,7 @@ impl DesktopWindow {
             controller: ShelfController::attach(ui, api.clone()),
             api,
             native,
-            mapped: Cell::new(false),
-            shown: Cell::new(false),
+            visibility: Visibility::default(),
             input: Cell::new(Input::default()),
             outside_press: Cell::new(false),
             input_timer: Timer::default(),
@@ -641,12 +623,12 @@ impl DesktopWindow {
     }
 
     fn open(self: &Rc<Self>, reason: Reveal) -> Result<()> {
-        let was_shown = self.shown.get();
+        let was_shown = self.visibility.is_open();
         let hover = matches!(reason, Reveal::Hover(_));
         if was_shown && hover {
             return Ok(());
         }
-        if !was_shown && self.mapped.get() {
+        if !was_shown && self.visibility.is_mapped() {
             // A new reveal can arrive during the fade. Unmap before freeing and
             // repositioning the old canvas so bottom and right mounts stay anchored.
             self.motion.stop();
@@ -716,7 +698,7 @@ impl DesktopWindow {
         let reduced = !client_area_animations();
         self.controller.set_reduced_motion(reduced);
         self.motion.open(reduced);
-        if !self.mapped.replace(true) {
+        if self.visibility.map() {
             with_host(Host::refresh_inputs);
             // The backend installs the alpha mask before showing the HWND.
             if let Err(error) = self.ui().show() {
@@ -728,7 +710,7 @@ impl DesktopWindow {
             // An always-on-top window may have been raised over it since.
             self.surface.raise();
         }
-        self.shown.set(true);
+        self.visibility.open();
         self.publish_notch_size();
         HOVER_STATE.set_open(true, opened_by_hover);
         HOVER_STATE.set_engaged(self.is_engaged());
@@ -795,7 +777,7 @@ impl DesktopWindow {
             height: logical.1.ceil() as u32,
         };
         let bounds = edge_rect(metrics.work, size, metrics.scale, platform_edge(edge));
-        if !self.mapped.get() {
+        if !self.visibility.is_mapped() {
             // Hidden: the next open places it anyway; just keep Slint's size in step.
             ui.window()
                 .set_size(slint::LogicalSize::new(logical.0, logical.1));
@@ -829,13 +811,13 @@ impl DesktopWindow {
 
     /// Resize the canvas and keep the current edge and monitor when the shelf is open.
     fn apply_card_size(&self, size: CardSize) {
-        if (self.mapped.get() && !self.shown.get()) || self.controller.card_size() == size {
+        if (self.visibility.is_mapped() && !self.visibility.is_open()) || self.controller.card_size() == size {
             return;
         }
         let ui = self.ui();
         // Capture the old canvas centre before resizing so a widening right/bottom shelf stays
         // anchored on the monitor it is showing on.
-        let old_anchor = if self.shown.get() {
+        let old_anchor = if self.visibility.is_open() {
             let pos = ui.window().position();
             let old_size = ui.window().size();
             Some(Point {
@@ -882,7 +864,7 @@ impl DesktopWindow {
     }
 
     fn hide(&self) {
-        if !self.shown.replace(false) {
+        if !self.visibility.begin_hide() {
             return;
         }
         cloudwind_platform::input_trace::mark("hide-start", self.hwnd() as usize);
@@ -905,7 +887,7 @@ impl DesktopWindow {
     }
 
     fn finish_hide(&self) {
-        if !self.mapped.replace(false) {
+        if !self.visibility.unmap() {
             return;
         }
         if let Err(error) = self.ui().hide() {
@@ -915,17 +897,14 @@ impl DesktopWindow {
             });
         }
         perf_probe::event("hidden", 0);
-        self.surface.release_buffer();
-        self.controller.suspend();
-        // Give SQLite's page cache back while hidden; reopening reads the few pages it needs.
-        ShelfApi::store(&*self.api).release_memory();
-        with_host(Host::refresh_inputs);
-        trim_memory();
+        finish_hide(&self.controller, &*self.api, || self.surface.release_buffer(), || {
+            with_host(Host::refresh_inputs);
+        });
         with_host(|host| host.runtime.set_shelf_open(false));
     }
 
     fn activate(&self) {
-        if !self.shown.get() {
+        if !self.visibility.is_open() {
             return;
         }
         self.surface.raise();
@@ -970,7 +949,7 @@ impl DesktopWindow {
 
     fn update_search_hotkey(&self) {
         let mut hotkey = self.search_hotkey.borrow_mut();
-        if !self.shown.get() || self.ui().get_mode() == UiShelfMode::Drag {
+        if !self.visibility.is_open() || self.ui().get_mode() == UiShelfMode::Drag {
             hotkey.take();
         } else if hotkey.is_none() {
             // WM_HOTKEY gives this thread foreground permission for the user's shortcut.
@@ -979,7 +958,7 @@ impl DesktopWindow {
                 Box::new(|| {
                     queue(|_| {
                         with_window(|window| {
-                            if window.shown.get() && window.ui().get_mode() == UiShelfMode::Normal {
+                            if window.visibility.is_open() && window.ui().get_mode() == UiShelfMode::Normal {
                                 window.focus_search();
                             }
                         });
@@ -1158,7 +1137,7 @@ impl DesktopWindow {
     }
 
     fn present_now(&self) {
-        if self.shown.get() {
+        if self.visibility.is_open() {
             if let Err(error) = self.surface.present(self.ui().window()) {
                 with_host(|host| {
                     host.runtime
@@ -1193,7 +1172,7 @@ impl DesktopWindow {
         self.update_drop_hover(point);
         let target = self.ui().get_hovered_drop_target();
         self.clear_drop_hover();
-        if target.is_empty() || !self.shown.get() || self.drop_pending.get() {
+        if target.is_empty() || !self.visibility.is_open() || self.drop_pending.get() {
             return;
         }
         if target == "quick-send" {
@@ -1310,7 +1289,7 @@ impl DropSink for NativeDropTarget {
             eprintln!("Shelf OLE notch entry: {:?}", incoming.formats);
         }
         with_window(|window| {
-            if window.shown.get() && !window.controller.is_dragging() {
+            if window.visibility.is_open() && !window.controller.is_dragging() {
                 window.begin_native_drag();
             }
         });
@@ -1354,36 +1333,13 @@ impl DropSink for NativeDropTarget {
     fn accepts_drop_at(&self, point: Point) -> bool {
         with_window(|window| {
             if window.controller.is_dragging() {
-                return window.shown.get() && window.own_card_drop(point).is_some();
+                return window.visibility.is_open() && window.own_card_drop(point).is_some();
             }
             let pos = window.logical_point(point);
-            window.shown.get()
+            window.visibility.is_open()
                 && !window.drop_pending.get()
                 && !window.controller.drop_target_at(pos.x, pos.y).is_empty()
         }) == Some(true)
-    }
-}
-
-fn drop_input(
-    incoming: IncomingDrag,
-    source: Option<cloudwind_shelf_core::SourceApp>,
-) -> cloudwind_shelf_core::capture::CaptureInput {
-    use cloudwind_shelf_core::capture::{CaptureFile, CaptureImage, CaptureInput};
-
-    CaptureInput {
-        source,
-        files: incoming
-            .files
-            .into_iter()
-            .map(CaptureFile::from_disk)
-            .collect(),
-        text: incoming.url.or(incoming.text),
-        image: incoming.image.map(|image| CaptureImage {
-            width: image.width,
-            height: image.height,
-            rgba: image.rgba,
-        }),
-        ..Default::default()
     }
 }
 
@@ -1395,80 +1351,6 @@ fn save_drop(
     let source = incoming.take_source_app();
     api.save_drop(&drop_input(incoming, source), category)?;
     Ok(())
-}
-
-fn send_drop(
-    api: &AgentShelfApi,
-    incoming: IncomingDrag,
-    device: cloudwind_shelf_core::DeviceId,
-) -> cloudwind_shelf_core::Result<SendHandle> {
-    let input = drop_input(incoming, None);
-    let items = if !input.files.is_empty() {
-        outgoing_files(&input)
-    } else if let Some(image) = input.image {
-        vec![Outgoing::Png(
-            cloudwind_shelf_core::capture::encode_rgba_to_png(&image)?,
-        )]
-    } else {
-        input
-            .text
-            .filter(|text| !text.trim().is_empty())
-            .map(|text| {
-                if cloudwind_shelf_core::detect_kind(&text) == cloudwind_shelf_core::Kind::Link {
-                    Outgoing::Link(text)
-                } else {
-                    Outgoing::Text(text)
-                }
-            })
-            .into_iter()
-            .collect()
-    };
-    api.send_items(&device, items)
-}
-
-fn outgoing_files(input: &cloudwind_shelf_core::capture::CaptureInput) -> Vec<Outgoing> {
-    use cloudwind_shelf_core::capture::{
-        plan_capture, CaptureDecision, CapturePolicy, PlannedItem,
-    };
-
-    let policy = CapturePolicy {
-        enabled: true,
-        ..Default::default()
-    };
-    let CaptureDecision::Capture(items) =
-        plan_capture(input, &policy, cloudwind_shelf_core::now_secs())
-    else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|item| {
-            if let PlannedItem::File {
-                source_path,
-                name,
-                mime,
-                ..
-            } = item
-            {
-                Some(Outgoing::File {
-                    path: source_path,
-                    name,
-                    mime,
-                })
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-fn platform_edge(edge: ShelfEdge) -> Edge {
-    match edge {
-        ShelfEdge::Top => Edge::Top,
-        ShelfEdge::Bottom => Edge::Bottom,
-        ShelfEdge::Left => Edge::Left,
-        ShelfEdge::Right => Edge::Right,
-    }
 }
 
 #[cfg(test)]

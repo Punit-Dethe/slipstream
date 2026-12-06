@@ -40,6 +40,8 @@ struct SettingsPayload {
     version: String,
     #[serde(default)]
     shelf: Option<ShelfPayload>,
+    #[serde(default)]
+    shelf_allowed_edges: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -476,6 +478,15 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
 
     match snap.shelf {
         Some(shelf) => {
+            let allowed = |edge: &str| {
+                snap.shelf_allowed_edges.as_ref().is_none_or(|edges| {
+                    edges.iter().any(|candidate| candidate == edge)
+                })
+            };
+            s.set_shelf_allow_top(allowed("top"));
+            s.set_shelf_allow_bottom(allowed("bottom"));
+            s.set_shelf_allow_left(allowed("left"));
+            s.set_shelf_allow_right(allowed("right"));
             s.set_shelf_available(true);
             s.set_shelf_enabled(shelf.enabled);
             s.set_hotkey(shelf.hotkey.into());

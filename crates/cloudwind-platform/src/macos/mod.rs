@@ -1,0 +1,226 @@
+use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSEventMask, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
+    NSWindowCollectionBehavior, NSWorkspace,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use raw_window_handle::RawWindowHandle;
+
+use crate::{
+    edge_rect, top_shelf_layout, Edge, EdgeCapabilities, MonitorChoice, PlatformError, Point, Rect,
+    Result, ShelfWindowHandle, Size, StyleOpts,
+};
+
+mod clipboard;
+mod drag;
+mod hotkey;
+
+pub(crate) use crate::stub::{
+    create_hot_zone, create_hover_zone, media_info, open_video, run_video_helper, shell_thumbnail,
+    watch_clipboard, ClipGuardInner, HotZoneInner, HoverZoneInner,
+};
+pub use clipboard::{clipboard_change_count, read_clipboard};
+pub(crate) use clipboard::{
+    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_text,
+};
+pub use drag::drag_in_progress;
+pub(crate) use drag::{register_drop_target, start_drag, DropGuardInner};
+pub(crate) use hotkey::register_global_hotkey;
+pub(crate) use hotkey::HotkeyGuardInner;
+
+pub struct Screen {
+    pub frame: Rect,
+    pub work: Rect,
+    pub cutout: Option<Rect>,
+    pub edges: EdgeCapabilities,
+}
+
+impl Screen {
+    pub fn layout(&self, edge: Edge) -> (Rect, Option<u32>) {
+        if edge == Edge::Top {
+            top_shelf_layout(self.frame, self.work, self.cutout)
+        } else {
+            (self.work, None)
+        }
+    }
+}
+
+fn rect(value: NSRect) -> Rect {
+    Rect::new(
+        value.origin.x.ceil() as i32,
+        (-value.origin.y - value.size.height).ceil() as i32,
+        value.size.width.floor() as u32,
+        value.size.height.floor() as u32,
+    )
+}
+
+pub fn pointer() -> Point {
+    let point = NSEvent::mouseLocation();
+    Point {
+        x: point.x.floor() as i32,
+        y: (-point.y).floor() as i32,
+    }
+}
+
+pub fn screen(mtm: MainThreadMarker, point: Point) -> Option<Screen> {
+    let screens = NSScreen::screens(mtm);
+    let screen = screens
+        .iter()
+        .find(|s| rect(s.frame()).contains(point))
+        .or_else(|| screens.firstObject())?;
+    let frame = rect(screen.frame());
+    let work = rect(screen.visibleFrame());
+    use objc2::sel;
+    use objc2_foundation::NSObjectProtocol;
+    let cutout = if screen.respondsToSelector(sel!(safeAreaInsets)) {
+        let inset = screen.safeAreaInsets().top.ceil() as u32;
+        let left = screen.auxiliaryTopLeftArea();
+        let right = screen.auxiliaryTopRightArea();
+        let left_end = (left.origin.x + left.size.width).floor() as i32;
+        let right_start = right.origin.x.ceil() as i32;
+        // Fall back to excluding the whole top inset if AppKit omits either side area.
+        (inset != 0).then(|| {
+            if left.size.width > 0.0 && right.size.width > 0.0 && right_start > left_end {
+                Rect::new(left_end, frame.y, (right_start - left_end) as u32, inset)
+            } else {
+                Rect::new(frame.x, frame.y, frame.width, inset)
+            }
+        })
+    } else {
+        None
+    };
+    let edges = if work.width == 0 || work.height == 0 {
+        EdgeCapabilities::NONE
+    } else {
+        EdgeCapabilities::ALL
+    };
+    Some(Screen {
+        frame,
+        work,
+        cutout,
+        edges,
+    })
+}
+
+fn view(handle: &ShelfWindowHandle) -> Result<&NSView> {
+    let RawWindowHandle::AppKit(h) = handle.raw() else {
+        return Err(PlatformError::InvalidArgument(
+            "expected an AppKit view".into(),
+        ));
+    };
+    MainThreadMarker::new().ok_or(PlatformError::Unsupported("AppKit off main thread"))?;
+    // The caller owns the live Slint/winit window on this thread.
+    Ok(unsafe { h.ns_view.cast::<NSView>().as_ref() })
+}
+
+fn window(handle: &ShelfWindowHandle) -> Result<Retained<NSWindow>> {
+    view(handle)?
+        .window()
+        .ok_or(PlatformError::Unsupported("detached AppKit view"))
+}
+
+pub fn place(handle: &ShelfWindowHandle, bounds: Rect) -> Result<()> {
+    window(handle)?.setFrame_display(
+        NSRect::new(
+            NSPoint::new(f64::from(bounds.x), -(bounds.bottom() as f64)),
+            NSSize::new(f64::from(bounds.width), f64::from(bounds.height)),
+        ),
+        false,
+    );
+    Ok(())
+}
+
+pub(crate) fn place_top_center(
+    handle: &ShelfWindowHandle,
+    size: Size,
+    monitor: MonitorChoice,
+) -> Result<()> {
+    let mtm =
+        MainThreadMarker::new().ok_or(PlatformError::Unsupported("AppKit off main thread"))?;
+    let point = match monitor {
+        MonitorChoice::Primary => NSScreen::screens(mtm)
+            .firstObject()
+            .map_or_else(pointer, |s| {
+                let r = rect(s.frame());
+                Point { x: r.x, y: r.y }
+            }),
+        MonitorChoice::UnderCursor => pointer(),
+        MonitorChoice::ContainingPoint(point) => point,
+    };
+    let screen = screen(mtm, point).ok_or(PlatformError::Unsupported("no AppKit screen"))?;
+    place(
+        handle,
+        edge_rect(screen.layout(Edge::Top).0, size, 1.0, Edge::Top),
+    )
+}
+
+pub(crate) fn apply_shelf_window_style(handle: &ShelfWindowHandle, opts: StyleOpts) -> Result<()> {
+    let window = window(handle)?;
+    window.setHidesOnDeactivate(false);
+    window.setHasShadow(false);
+    window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary
+            | NSWindowCollectionBehavior::Transient
+            | NSWindowCollectionBehavior::IgnoresCycle,
+    );
+    if opts.always_on_top {
+        window.setLevel(NSStatusWindowLevel);
+    }
+    Ok(())
+}
+
+pub fn focus(handle: &ShelfWindowHandle, mtm: MainThreadMarker) -> Result<()> {
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+    window(handle)?.makeKeyAndOrderFront(None);
+    Ok(())
+}
+
+pub fn frontmost_pid() -> Option<i32> {
+    NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map(|app| app.processIdentifier())
+}
+
+pub struct PointerMonitor {
+    global: Retained<AnyObject>,
+    local: Option<Retained<AnyObject>>,
+}
+
+impl PointerMonitor {
+    pub fn start(_mtm: MainThreadMarker, callback: fn()) -> Result<Self> {
+        let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDragged
+            | NSEventMask::RightMouseDragged
+            | NSEventMask::OtherMouseDragged;
+        let global = block2::RcBlock::new(move |_: std::ptr::NonNull<NSEvent>| callback());
+        let global = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(mask, &global)
+            .ok_or(PlatformError::Unsupported("global pointer monitor"))?;
+        let local = block2::RcBlock::new(move |event: std::ptr::NonNull<NSEvent>| {
+            callback();
+            event.as_ptr()
+        });
+        let local = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(mask, &local) };
+        Ok(Self { global, local })
+    }
+}
+
+impl Drop for PointerMonitor {
+    fn drop(&mut self) {
+        // AppKit monitor tokens are removed exactly once on the registering thread.
+        unsafe {
+            NSEvent::removeMonitor(&self.global);
+            if let Some(local) = &self.local {
+                NSEvent::removeMonitor(local);
+            }
+        }
+    }
+}
+
+mod paste;
+pub use paste::{paste_into_previous_app, restore_previous_app};
+
+pub fn mouse_button_down() -> bool {
+    NSEvent::pressedMouseButtons() != 0
+}

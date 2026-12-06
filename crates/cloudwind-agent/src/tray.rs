@@ -1,4 +1,4 @@
-//! Native system tray icon (Windows). Degrades cleanly on non-Windows platforms.
+//! System tray and desktop event loop.
 
 use std::sync::Arc;
 
@@ -113,28 +113,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
 
     #[cfg(feature = "shelf")]
     if slint_loop {
-        use cloudwind_shelf_ui::slint;
-
-        // Quit when shutdown is requested from another thread (local API, Ctrl+C). The watcher
-        // stays registered until the process exits; quitting twice is harmless.
-        let watched = Arc::downgrade(&runtime);
-        runtime.watch_settings(move || {
-            let Some(runtime) = watched.upgrade() else {
-                return false;
-            };
-            if runtime.is_shutdown() {
-                let _ = slint::quit_event_loop();
-            }
-            true
-        });
-        // Catch a request made before the loop started (starting the loop clears a quit).
-        let early = runtime.clone();
-        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            if early.is_shutdown() {
-                let _ = slint::quit_event_loop();
-            }
-        });
-        return Ok(slint::run_event_loop_until_quit()?);
+        return run_shelf_loop(&runtime);
     }
 
     unsafe {
@@ -153,9 +132,93 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
 
 #[cfg(not(windows))]
 pub fn run(runtime: Arc<Runtime>, _has_ui: bool) -> Result<()> {
-    // Non-Windows platforms run headless until terminated.
+    #[cfg(all(target_os = "macos", feature = "shelf"))]
+    if runtime.shelf_ui.get().is_some() {
+        use std::{cell::RefCell, rc::Rc, time::Duration};
+
+        let status = Rc::new(RefCell::new(None));
+        let status_slot = status.clone();
+        let tray_runtime = runtime.clone();
+        cloudwind_shelf_ui::slint::Timer::single_shot(Duration::ZERO, move || {
+            match macos_tray(tray_runtime.clone(), _has_ui) {
+                Ok(tray) => *status_slot.borrow_mut() = Some(tray),
+                Err(error) => {
+                    tray_runtime.record_error(format!("Status menu unavailable: {error:#}"))
+                }
+            }
+        });
+        return run_shelf_loop(&runtime);
+    }
+
     while !runtime.is_shutdown() {
         std::thread::sleep(std::time::Duration::from_millis(250));
     }
     Ok(())
+}
+
+#[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
+fn run_shelf_loop(runtime: &Arc<Runtime>) -> Result<()> {
+    use cloudwind_shelf_ui::slint;
+
+    // Quit when shutdown is requested from another thread (local API, Ctrl+C). The watcher
+    // stays registered until the process exits; quitting twice is harmless.
+    let watched = Arc::downgrade(runtime);
+    runtime.watch_settings(move || {
+        let Some(runtime) = watched.upgrade() else {
+            return false;
+        };
+        if runtime.is_shutdown() {
+            let _ = slint::quit_event_loop();
+        }
+        true
+    });
+    // Catch a request made before the loop started (starting the loop clears a quit).
+    let early = runtime.clone();
+    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+        if early.is_shutdown() {
+            let _ = slint::quit_event_loop();
+        }
+    });
+    Ok(slint::run_event_loop_until_quit()?)
+}
+
+#[cfg(all(target_os = "macos", feature = "shelf"))]
+fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon> {
+    use crate::desktop_launch::open_desktop;
+    use tray_icon::{
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+        Icon, TrayIconBuilder,
+    };
+
+    let menu = Menu::new();
+    let desktop = MenuItem::new("Open Slipstream", has_ui, None);
+    let shelf = MenuItem::new("Open shelf", true, None);
+    let quit = MenuItem::new("Quit", true, None);
+    menu.append_items(&[&desktop, &shelf, &PredefinedMenuItem::separator(), &quit])?;
+    let desktop_id = desktop.id().clone();
+    let shelf_id = shelf.id().clone();
+    let quit_id = quit.id().clone();
+    let logo = image::load_from_memory(include_bytes!(
+        "../../../assets/brand/slipstream-icon-64.png"
+    ))?
+    .resize_exact(36, 36, image::imageops::FilterType::Triangle)
+    .into_rgba8();
+    let icon = Icon::from_rgba(logo.into_raw(), 36, 36)?;
+    let tray = TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("Slipstream")
+        .with_icon(icon)
+        .build()?;
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        if event.id == desktop_id {
+            open_desktop(&runtime.ui_url, None);
+        } else if event.id == shelf_id {
+            if let Some(ui) = runtime.shelf_ui.get() {
+                ui.toggle();
+            }
+        } else if event.id == quit_id {
+            runtime.request_shutdown();
+        }
+    })));
+    Ok(tray)
 }

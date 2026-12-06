@@ -458,6 +458,7 @@ export component ShelfWindow inherits Window {
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
     in property <length> work-along: 1920px;
     in property <length> work-depth: 1040px;
+    in property <length> safe-search-width: 16777216px;
     // Room the canvas keeps around the body along the edge: flares (2 x 16 px) plus the
     // reveal spring's overshoot. Across the edge: 16 px.
     private property <length> canvas-slack: 72px;
@@ -1230,6 +1231,7 @@ export component ShelfWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        max-width: root.safe-search-width;
                         height: 26px;
 
                         HorizontalLayout {

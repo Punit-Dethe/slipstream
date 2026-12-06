@@ -294,7 +294,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         DROP_WINDOW => {
             event("drop_window", 0);
             let dropped = with_host(|host| {
-                let hidden = host.window.borrow().as_ref().is_some_and(|w| !w.mapped.get());
+                let hidden = host.window.borrow().as_ref().is_some_and(|w| !w.visibility.is_mapped());
                 let window = if hidden { host.window.borrow_mut().take() } else { None };
                 let dropped = window.is_some();
                 drop(window);
@@ -354,10 +354,10 @@ fn status() -> LRESULT {
             if unsafe { GetFocus() } == hwnd {
                 bits |= 128;
             }
-            if window.shown.get() {
+            if window.visibility.is_open() {
                 bits |= 1;
             }
-            if window.mapped.get() {
+            if window.visibility.is_mapped() {
                 bits |= 2;
             }
             if window.controller.preview_open() {

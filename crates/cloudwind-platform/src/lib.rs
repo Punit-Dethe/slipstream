@@ -40,9 +40,19 @@ pub mod input_trace;
 
 pub use geometry::{
     anchored_rect, edge_rect, effective_work_area, hot_zone_rect, monitor_for_point,
-    top_center_rect, work_extent_logical, Edge, Point, Rect, Size,
+    top_center_rect, top_shelf_layout, work_extent_logical, Edge, EdgeCapabilities, Point, Rect, Size,
 };
 pub use hotkey::{parse_hotkey, HotkeySpec, Modifiers};
+
+/// The edges the installed shelf backend can offer in settings. A window host can refine
+/// these for the destination output before placing a window.
+pub const fn native_shelf_edges() -> EdgeCapabilities {
+    if cfg!(any(windows, target_os = "macos")) {
+        EdgeCapabilities::ALL
+    } else {
+        EdgeCapabilities::NONE
+    }
+}
 pub use hover::{
     hover_activation_band, hover_activation_band_on, hover_approach_band, hover_approach_band_on,
     hover_exit_band, hover_exit_band_on, hover_keep_open_rect, hover_keep_open_rect_on,
@@ -65,8 +75,12 @@ pub use win::open_video_in_process;
 
 #[cfg(not(windows))]
 mod stub;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use stub as imp;
+#[cfg(target_os = "macos")]
+pub mod macos;
+#[cfg(target_os = "macos")]
+use macos as imp;
 
 /// Errors from the platform layer.
 #[derive(Debug, Error)]
@@ -261,6 +275,8 @@ pub enum DragPayload {
 /// Result of a drag-out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragOutcome {
+    /// The native drag session is in progress and reports completion asynchronously.
+    Started,
     Copied,
     Moved,
     Linked,
@@ -437,7 +453,8 @@ pub fn place_top_center(h: &ShelfWindowHandle, size: Size, monitor: MonitorChoic
 }
 
 /// Start a native drag-out on the window's UI thread while the primary mouse button is held.
-/// Runs a modal event loop until the drop completes or is cancelled. Files are offered for copy.
+/// Windows runs a modal event loop until completion. macOS starts an asynchronous session.
+/// Files are offered for copy.
 pub fn start_drag(
     h: &ShelfWindowHandle,
     p: DragPayload,

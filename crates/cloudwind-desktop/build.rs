@@ -6,7 +6,7 @@ fn main() {
     )
     .expect("compile ui/main.slint");
     #[cfg(windows)]
-    {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         const ICON: &str = "../../assets/brand/slipstream.ico";
         println!("cargo:rerun-if-changed={ICON}");
         winresource::WindowsResource::new()
