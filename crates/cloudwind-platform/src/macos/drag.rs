@@ -1,0 +1,236 @@
+use std::cell::RefCell;
+
+use objc2::{
+    define_class, rc::Retained, runtime::ProtocolObject, AnyThread, DefinedClass, MainThreadMarker,
+    MainThreadOnly, Message,
+};
+use objc2_app_kit::{
+    NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource,
+    NSEvent, NSEventType, NSPasteboardWriting, NSWorkspace,
+};
+use objc2_foundation::{ns_string, NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+
+use crate::{DragOutcome, DragPayload, Image, PlatformError, Result, ShelfWindowHandle};
+
+thread_local! {
+    static SOURCE: RefCell<Option<Retained<DragSource>>> = const { RefCell::new(None) };
+}
+
+pub fn drag_in_progress() -> bool {
+    SOURCE.with_borrow(|source| source.is_some())
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    struct DragSource;
+
+    unsafe impl NSObjectProtocol for DragSource {}
+
+    unsafe impl NSDraggingSource for DragSource {
+        #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+        fn operation(&self, _: &NSDraggingSession, context: NSDraggingContext) -> NSDragOperation {
+            if context == NSDraggingContext::OutsideApplication {
+                NSDragOperation::Copy
+            } else {
+                NSDragOperation::None
+            }
+        }
+
+        #[unsafe(method(draggingSession:endedAtPoint:operation:))]
+        fn ended(&self, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
+            let _keep_alive = self.retain();
+            SOURCE.with_borrow_mut(Option::take);
+        }
+    }
+);
+
+pub(crate) fn start_drag(
+    handle: &ShelfWindowHandle,
+    payload: DragPayload,
+    _: Option<Image>,
+) -> Result<DragOutcome> {
+    let mtm =
+        MainThreadMarker::new().ok_or(PlatformError::Unsupported("AppKit off main thread"))?;
+    let view = super::view(handle)?;
+    let window = super::window(handle)?;
+    let Some(event) = window.currentEvent().filter(|event| {
+        matches!(
+            event.r#type(),
+            NSEventType::LeftMouseDown | NSEventType::LeftMouseDragged
+        ) && NSEvent::pressedMouseButtons() & 1 != 0
+    }) else {
+        return Ok(DragOutcome::Cancelled);
+    };
+    if drag_in_progress() {
+        return Ok(DragOutcome::Cancelled);
+    }
+    let (files, text) = match payload {
+        DragPayload::Files(files) => (files, None),
+        DragPayload::Text(text) => (Vec::new(), Some(text)),
+        DragPayload::Mixed { files, text } => (files, Some(text)),
+    };
+    let position = view.convertPoint_fromView(event.locationInWindow(), None);
+    let frame = NSRect::new(position, NSSize::new(32.0, 32.0));
+    #[allow(deprecated)]
+    let icon = NSWorkspace::sharedWorkspace().iconForFileType(ns_string!("public.item"));
+    let items: Vec<_> = super::clipboard::items(text.as_deref(), &files, false)?
+        .iter()
+        .map(|item| {
+            let writer: &ProtocolObject<dyn NSPasteboardWriting> =
+                ProtocolObject::from_ref(&**item);
+            let dragging =
+                NSDraggingItem::initWithPasteboardWriter(NSDraggingItem::alloc(), writer);
+            unsafe {
+                dragging.setDraggingFrame_contents(frame, Some(&icon));
+            }
+            dragging
+        })
+        .collect();
+    if items.is_empty() {
+        return Ok(DragOutcome::Cancelled);
+    }
+    let source = unsafe { objc2::msg_send![DragSource::alloc(mtm), init] };
+    SOURCE.with_borrow_mut(|slot| *slot = Some(Retained::clone(&source)));
+    view.beginDraggingSessionWithItems_event_source(
+        &NSArray::from_retained_slice(&items),
+        &event,
+        ProtocolObject::from_ref(&*source),
+    );
+    Ok(DragOutcome::Started)
+}
+
+use crate::{DropSink, IncomingDrag, Point};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSDraggingDestination, NSDraggingInfo, NSPasteboardType, NSView,
+    NSWindow,
+};
+use std::sync::Arc;
+
+define_class!(
+    #[unsafe(super(NSView, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = Arc<dyn DropSink>]
+    struct DropView;
+
+    unsafe impl NSObjectProtocol for DropView {}
+
+    unsafe impl NSDraggingDestination for DropView {
+        #[unsafe(method(draggingEntered:))]
+        fn entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.ivars().on_enter(IncomingDrag::default());
+            self.drag_operation(info)
+        }
+
+        #[unsafe(method(draggingUpdated:))]
+        fn updated(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            self.drag_operation(info)
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn exited(&self, _: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            self.ivars().on_leave();
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            let point = self.drop_point(info);
+            if !self.ivars().accepts_drop_at(point) {
+                return false.into();
+            }
+            let payload = super::clipboard::read_payload(&info.draggingPasteboard());
+            if payload.is_empty() {
+                return false.into();
+            }
+            self.ivars().on_drop(payload, point);
+            true
+        }
+    }
+);
+
+impl DropView {
+    fn drag_operation(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        let point = self.drop_point(info);
+        self.ivars().on_over(point);
+        if info
+            .draggingSourceOperationMask()
+            .contains(NSDragOperation::Copy)
+            && self.ivars().accepts_drop_at(point)
+        {
+            NSDragOperation::Copy
+        } else {
+            NSDragOperation::None
+        }
+    }
+
+    fn drop_point(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Point {
+        let point = self.convertPoint_fromView(info.draggingLocation(), None);
+        let scale = self
+            .window()
+            .map_or(1.0, |window| window.backingScaleFactor());
+        Point {
+            x: (point.x * scale).round() as i32,
+            y: ((self.bounds().size.height - point.y) * scale).round() as i32,
+        }
+    }
+}
+
+pub(crate) struct DropGuardInner {
+    window: Retained<NSWindow>,
+    view: Retained<NSView>,
+    wrapper: Retained<DropView>,
+    previous_types: Retained<NSArray<NSPasteboardType>>,
+    previous_autoresizing: NSAutoresizingMaskOptions,
+}
+
+impl Drop for DropGuardInner {
+    fn drop(&mut self) {
+        self.wrapper.unregisterDraggedTypes();
+        self.view.removeFromSuperview();
+        self.view.setAutoresizingMask(self.previous_autoresizing);
+        self.window.setContentView(Some(&self.view));
+        self.view.registerForDraggedTypes(&self.previous_types);
+    }
+}
+
+pub(crate) fn register_drop_target(
+    handle: &ShelfWindowHandle,
+    sink: Arc<dyn DropSink>,
+) -> Result<DropGuardInner> {
+    let mtm =
+        MainThreadMarker::new().ok_or(PlatformError::Unsupported("AppKit off main thread"))?;
+    let window = super::window(handle)?;
+    let view = super::view(handle)?.retain();
+    if !window
+        .contentView()
+        .is_some_and(|current| std::ptr::eq(&*current, &*view))
+    {
+        return Err(PlatformError::Unsupported("unexpected winit content view"));
+    }
+    let previous_types = view.registeredDraggedTypes();
+    let previous_autoresizing = view.autoresizingMask();
+    let wrapper: Retained<DropView> = unsafe {
+        objc2::msg_send![super(DropView::alloc(mtm).set_ivars(sink)), initWithFrame: view.frame()]
+    };
+    view.unregisterDraggedTypes();
+    window.setContentView(Some(&wrapper));
+    wrapper.addSubview(&view);
+    view.setFrame(wrapper.bounds());
+    view.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    wrapper.registerForDraggedTypes(&NSArray::from_slice(&[
+        ns_string!("public.file-url"),
+        ns_string!("public.url"),
+        ns_string!("public.utf8-plain-text"),
+        ns_string!("public.png"),
+        ns_string!("public.tiff"),
+    ]));
+    Ok(DropGuardInner {
+        window,
+        view,
+        wrapper,
+        previous_types,
+        previous_autoresizing,
+    })
+}

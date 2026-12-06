@@ -119,7 +119,7 @@ impl Default for ServiceOptions {
                 }
             }),
             link_config: LinkPreviewConfig::default(),
-            os_clipboard: cfg!(windows),
+            os_clipboard: cfg!(any(windows, target_os = "macos")),
         }
     }
 }
@@ -128,6 +128,8 @@ struct Shared {
     runtime: Arc<Runtime>,
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
+    #[cfg(target_os = "macos")]
+    wake: Arc<Wake>,
     thumbs: Option<ThumbCache>,
     thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>>,
     previewer: Mutex<Option<LinkPreviewer>>,
@@ -209,10 +211,13 @@ impl ShelfServices {
                 None
             }
         };
+        let wake = Wake::new();
         let shared = Arc::new(Shared {
             runtime,
             store,
             capture_paused: AtomicBool::new(false),
+            #[cfg(target_os = "macos")]
+            wake: wake.clone(),
             thumbs,
             thumb_guards,
             previewer: Mutex::new(None),
@@ -220,7 +225,6 @@ impl ShelfServices {
         });
         *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&shared));
 
-        let wake = Wake::new();
         let (events, overflow) = shared.store.subscribe_bounded_with_wake({
             let hook = wake.hook();
             move || {
@@ -319,8 +323,10 @@ fn run(
     let mut previews_on = false;
     #[cfg(windows)]
     let mut native = native::Capture::default();
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = os_clipboard;
+    #[cfg(target_os = "macos")]
+    let mut clipboard = None;
 
     while !stop.load(Ordering::SeqCst) && !shared.runtime.is_shutdown() {
         let (want_capture, want_previews) = shared
@@ -394,6 +400,27 @@ fn run(
             wake.wait_or_message(timeout);
             continue;
         }
+        #[cfg(target_os = "macos")]
+        let timeout = if os_clipboard && shared.policy().is_active() {
+            use std::time::Instant;
+
+            let now = Instant::now();
+            if clipboard.is_none_or(|(_, due)| now >= due) {
+                objc2::rc::autoreleasepool(|_| {
+                    let count = cloudwind_platform::macos::clipboard_change_count();
+                    if clipboard.is_some_and(|(previous, _)| previous != count) {
+                        if let Some(snapshot) = cloudwind_platform::macos::read_clipboard(count) {
+                            shared.capture(capture_input(snapshot), &shared.policy());
+                        }
+                    }
+                    clipboard = Some((count, now + Duration::from_millis(500)));
+                });
+            }
+            timeout.min(clipboard.unwrap().1.saturating_duration_since(Instant::now()))
+        } else {
+            clipboard = None;
+            timeout
+        };
         wake.wait(timeout);
     }
     #[cfg(windows)]
@@ -460,6 +487,8 @@ impl Shared {
 
     fn toggle_pause(&self) -> bool {
         let paused = !self.capture_paused.fetch_xor(true, Ordering::SeqCst);
+        #[cfg(target_os = "macos")]
+        self.wake.wake();
         self.runtime.record_info(if paused {
             format!("Clipboard capture paused ({DEFAULT_PAUSE_HOTKEY} resumes it)")
         } else {

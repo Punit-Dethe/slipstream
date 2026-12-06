@@ -37,9 +37,9 @@ const PHONE_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ShowReason {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Hotkey,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Hover(cloudwind_platform::Point),
     Arrival(ItemId),
 }
@@ -430,12 +430,50 @@ fn arrival_suppressed() -> bool {
     false
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Default)]
+pub(crate) struct ShelfHotkey {
+    spec: Option<String>,
+    guard: Option<cloudwind_platform::HotkeyGuard>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl ShelfHotkey {
+    pub(crate) fn change(&self, settings: &cloudwind_shelf_core::ShelfSettings) -> Option<Option<String>> {
+        let next = settings.enabled.then_some(settings.hotkey.as_str());
+        (next != self.spec.as_deref()).then(|| next.map(str::to_owned))
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        change: Option<Option<String>>,
+        runtime: &Arc<Runtime>,
+        ui: &Arc<dyn ShelfUiHandle>,
+    ) {
+        let Some(spec) = change else { return };
+        self.guard.take();
+        self.spec = spec;
+        if let Some(spec) = &self.spec {
+            let ui = ui.clone();
+            let rt = runtime.clone();
+            match cloudwind_platform::register_global_hotkey(spec, Box::new(move || {
+                if rt.with_shelf_settings(|s| s.enabled) {
+                    ui.show(ShowReason::Hotkey);
+                }
+            })) {
+                Ok(guard) => self.guard = Some(guard),
+                Err(error) => runtime.record_error(format!("Shelf hotkey unavailable: {error}")),
+            }
+        }
+    }
+}
+
 #[cfg(windows)]
 mod windows {
     use std::{sync::Arc, time::Duration};
 
     use cloudwind_platform::{
-        create_hot_zone, create_hover_zone, register_global_hotkey, Edge, HotZone, HotkeyGuard,
+        create_hot_zone, create_hover_zone, Edge, HotZone,
         HoverWindowState, HoverZone, HoverZoneConfig, HoverZoneHost, Point, ShelfWindowHandle,
     };
     use cloudwind_shelf_core::{clamp_hover_open_delay_ms, ShelfEdge};
@@ -454,7 +492,7 @@ mod windows {
         },
     };
 
-    use super::{Runtime, ShelfUiHandle, ShowReason};
+    use super::{Runtime, ShelfHotkey, ShelfUiHandle, ShowReason};
 
     struct RuntimeHoverHost {
         runtime: Arc<Runtime>,
@@ -485,8 +523,7 @@ mod windows {
 
     #[derive(Default)]
     pub(crate) struct NativeInputs {
-        hotkey_spec: Option<String>,
-        hotkey: Option<HotkeyGuard>,
+        hotkey: ShelfHotkey,
         hot_zone_edge: Option<ShelfEdge>,
         hot_zone: Option<HotZone>,
         hover_open_enabled: bool,
@@ -503,36 +540,14 @@ mod windows {
         ) {
             let (hotkey_change, edge, hover_enabled, hover_delay_ms) =
                 runtime.with_shelf_settings(|s| {
-                    let hotkey = s.enabled.then_some(s.hotkey.as_str());
-                    let hotkey_change =
-                        (hotkey != self.hotkey_spec.as_deref()).then(|| hotkey.map(str::to_owned));
+                    let hotkey_change = self.hotkey.change(s);
                     // The drag strip follows the shelf's position (live: a change rebuilds it).
                     let edge = (s.enabled && s.hot_zone_enabled).then_some(s.position);
                     let hover_enabled = s.enabled && s.hover_open_enabled;
                     let hover_delay_ms = clamp_hover_open_delay_ms(s.hover_open_delay_ms);
                     (hotkey_change, edge, hover_enabled, hover_delay_ms)
                 });
-            if let Some(spec) = hotkey_change {
-                self.hotkey.take();
-                self.hotkey_spec = spec;
-                if let Some(spec) = &self.hotkey_spec {
-                    let ui = ui.clone();
-                    let rt = runtime.clone();
-                    match register_global_hotkey(
-                        spec,
-                        Box::new(move || {
-                            if rt.with_shelf_settings(|s| s.enabled) {
-                                ui.show(ShowReason::Hotkey);
-                            }
-                        }),
-                    ) {
-                        Ok(guard) => self.hotkey = Some(guard),
-                        Err(err) => {
-                            runtime.record_error(format!("Shelf hotkey unavailable: {err}"))
-                        }
-                    }
-                }
-            }
+            self.hotkey.apply(hotkey_change, runtime, ui);
             if edge != self.hot_zone_edge {
                 self.hot_zone.take();
                 self.hot_zone_edge = edge;

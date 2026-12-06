@@ -4,16 +4,19 @@
 //! Uses Win32 Registry APIs directly (zero subprocess spawns, zero extra RAM),
 //! and integrates natively with Windows Settings -> Apps -> Startup and Task Manager.
 
+#[cfg(any(windows, target_os = "macos"))]
 use std::path::PathBuf;
 
 use anyhow::Result;
 
+#[cfg(windows)]
 const RUN_VALUE_NAME: &str = "Cloudwind";
 
 /// Preferred executable to register for startup:
 /// 1. Installed `%LOCALAPPDATA%\Programs\Cloudwind\cloudwind-app.exe` if present
 /// 2. Sibling `cloudwind-app.exe` next to the current binary if present
 /// 3. Current executable itself (fallback)
+#[cfg(any(windows, target_os = "macos"))]
 pub fn preferred_app_exe() -> Result<PathBuf> {
     if let Some(installed) = crate::install::installed_app_exe() {
         if installed.exists() {
@@ -127,12 +130,62 @@ pub fn set_enabled(enable: bool) -> Result<()> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn launch_agent() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    Ok(PathBuf::from(home).join("Library/LaunchAgents/app.slipstream.agent.plist"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn is_enabled() -> bool {
+    launch_agent().is_ok_and(|path| path.is_file())
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_enabled(enable: bool) -> Result<()> {
+    use std::{fs, io::ErrorKind};
+
+    let path = launch_agent()?;
+    if !enable {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        };
+    }
+    let executable = preferred_app_exe()?;
+    let executable = executable
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("launch-at-login requires a Unicode executable path"))?
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+    <key>Label</key><string>app.slipstream.agent</string>
+    <key>ProgramArguments</key><array><string>{executable}</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>EnvironmentVariables</key><dict>
+        <key>SLINT_DESTROY_WINDOW_ON_HIDE</key><string>1</string>
+    </dict>
+</dict></plist>
+"#
+    );
+    fs::create_dir_all(path.parent().expect("LaunchAgents directory"))?;
+    let pending = path.with_extension("plist.tmp");
+    fs::write(&pending, plist)?;
+    fs::rename(pending, path)?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn is_enabled() -> bool {
     false
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_enabled(_enable: bool) -> Result<()> {
-    anyhow::bail!("start-at-login is currently implemented for Windows")
+    anyhow::bail!("start-at-login is unavailable on this platform")
 }

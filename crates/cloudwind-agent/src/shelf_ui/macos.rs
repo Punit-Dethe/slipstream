@@ -1,0 +1,717 @@
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use cloudwind_platform::{
+    apply_shelf_window_style, edge_rect,
+    hover::{
+        hover_deadline, AutoCloseAction, AutoCloseSample, AutoCloseState, HoverAction,
+        HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine,
+    },
+    macos, register_drop_target, register_global_hotkey, DropGuard, DropSink, Edge, HotkeyGuard,
+    HoverWindowState, IncomingDrag, Point, Rect, ShelfWindowHandle, Size, StyleOpts,
+    DEFAULT_AUTO_CLOSE_DELAY,
+};
+use cloudwind_shelf_core::{
+    clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfEdge, DEFAULT_PAUSE_HOTKEY,
+};
+use cloudwind_shelf_ui::{
+    slint::{
+        self,
+        winit_030::{winit, WinitWindowAccessor},
+        ComponentHandle, LogicalSize, Timer,
+    },
+    ShelfController, ShelfMode, ShelfWindow,
+};
+use objc2::MainThreadMarker;
+use winit::platform::macos::{
+    ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
+};
+
+use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
+use crate::{
+    runtime::Runtime,
+    shelf_api::AgentShelfApi,
+    shelf_runtime::{ShelfHotkey, ShelfUiHandle, ShowReason},
+    shelf_services::toggle_capture_pause,
+};
+
+thread_local! {
+    static HOST: RefCell<Option<Rc<Host>>> = const { RefCell::new(None) };
+}
+
+fn with_host<T>(callback: impl FnOnce(&Host) -> T) -> Option<T> {
+    let host = HOST.with_borrow(Clone::clone)?;
+    Some(callback(&host))
+}
+
+pub(crate) fn select_backend() -> Result<()> {
+    let mut builder =
+        winit::event_loop::EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+    builder
+        .with_activation_policy(ActivationPolicy::Accessory)
+        .with_default_menu(false)
+        .with_activate_ignoring_other_apps(false);
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        // softbuffer's CoreGraphics backend discards the alpha channel.
+        .renderer_name("femtovg".into())
+        .with_winit_event_loop_builder(builder)
+        .with_winit_window_attributes_hook(|attrs| {
+            attrs
+                .with_active(false)
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_theme(Some(winit::window::Theme::Dark))
+                .with_accepts_first_mouse(true)
+                .with_has_shadow(false)
+        })
+        .select()
+        .map_err(Into::into)
+}
+
+pub(super) fn dispatch(command: Command) {
+    let _ = slint::invoke_from_event_loop(move || {
+        with_host(|host| {
+            let cursor = macos::pointer();
+            let result = match command {
+                Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => {
+                    host.focus_search_shortcut()
+                }
+                Command::Toggle if host.visibility.is_open() => host.hide(false),
+                Command::Show(ShowReason::Hotkey) | Command::Toggle | Command::Drag => {
+                    host.show(cursor, false, None)
+                }
+                Command::Show(ShowReason::Hover(point)) => host.show(point, true, None),
+                Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
+                Command::Hide => host.hide(false),
+            };
+            host.report(result);
+        });
+    });
+}
+
+pub(super) fn hover_window_state() -> HoverWindowState {
+    // Native macOS hover events and the window state both stay on the UI thread.
+    HoverWindowState::default()
+}
+
+pub(crate) struct DesktopShelf {
+    _watching: Arc<()>,
+}
+
+impl DesktopShelf {
+    pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
+        let host = Rc::new(Host {
+            runtime: runtime.clone(),
+            api,
+            controller: RefCell::new(None),
+            visibility: Visibility::default(),
+            placement: Cell::new(None),
+            bounds: Cell::new(None),
+            hover: RefCell::new(HoverTriggerMachine::new(Default::default())),
+            auto_close: RefCell::new(HoverAutoCloseMachine::new(24)),
+            hover_open: Cell::new(false),
+            timer: Timer::default(),
+            close_timer: Timer::default(),
+            arrival_timer: Timer::default(),
+            previous_pid: Cell::new(None),
+            started: Instant::now(),
+            hotkey: RefCell::new(ShelfHotkey::default()),
+            pointer_monitor: RefCell::new(None),
+            drop_target: RefCell::new(None),
+            pause_hotkey: RefCell::new(None),
+            search_hotkey: RefCell::new(None),
+            pending_window: RefCell::new(None),
+        });
+        HOST.with_borrow_mut(|slot| *slot = Some(host));
+        let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
+        Timer::single_shot(Duration::ZERO, || {
+            with_host(Host::refresh_inputs);
+        });
+        let watching = Arc::new(());
+        let alive = Arc::downgrade(&watching);
+        runtime.watch_settings(move || {
+            if alive.upgrade().is_none() {
+                return false;
+            }
+            let _ = slint::invoke_from_event_loop(|| {
+                with_host(Host::refresh_inputs);
+            });
+            true
+        });
+        Self {
+            _watching: watching,
+        }
+    }
+}
+
+impl Drop for DesktopShelf {
+    fn drop(&mut self) {
+        if let Some(host) = HOST.with_borrow_mut(Option::take) {
+            host.report(host.hide(false));
+        }
+    }
+}
+
+struct Host {
+    runtime: Arc<Runtime>,
+    api: Arc<AgentShelfApi>,
+    controller: RefCell<Option<Rc<ShelfController>>>,
+    visibility: Visibility,
+    placement: Cell<Option<(Rect, Edge)>>,
+    bounds: Cell<Option<Rect>>,
+    hover: RefCell<HoverTriggerMachine>,
+    auto_close: RefCell<HoverAutoCloseMachine>,
+    hover_open: Cell<bool>,
+    timer: Timer,
+    close_timer: Timer,
+    arrival_timer: Timer,
+    previous_pid: Cell<Option<i32>>,
+    started: Instant,
+    hotkey: RefCell<ShelfHotkey>,
+    pointer_monitor: RefCell<Option<macos::PointerMonitor>>,
+    drop_target: RefCell<Option<DropGuard>>,
+    pause_hotkey: RefCell<Option<HotkeyGuard>>,
+    search_hotkey: RefCell<Option<HotkeyGuard>>,
+    pending_window: RefCell<Option<slint::JoinHandle<()>>>,
+}
+
+impl Host {
+    fn report(&self, result: Result<()>) {
+        if let Err(error) = result {
+            self.runtime.record_error(format!("Shelf: {error:#}"));
+        }
+    }
+
+    fn refresh_inputs(&self) {
+        let (enabled, hotkey_change, hover_enabled, capture) =
+            self.runtime.with_shelf_settings(|s| {
+                (
+                    s.enabled,
+                    self.hotkey.borrow().change(s),
+                    s.hover_open_enabled,
+                    s.clipboard_capture,
+                )
+            });
+        if !enabled {
+            self.report(self.hide(false));
+        }
+        if let Some(ui) = self.runtime.shelf_ui.get() {
+            self.hotkey
+                .borrow_mut()
+                .apply(hotkey_change, &self.runtime, ui);
+        }
+
+        let mut pause_hotkey = self.pause_hotkey.borrow_mut();
+        if !enabled || !capture {
+            pause_hotkey.take();
+        } else if pause_hotkey.is_none() {
+            match register_global_hotkey(
+                DEFAULT_PAUSE_HOTKEY,
+                Box::new(|| {
+                    toggle_capture_pause();
+                }),
+            ) {
+                Ok(guard) => *pause_hotkey = Some(guard),
+                Err(error) => self.report(Err(error.into())),
+            }
+        }
+        let mut monitor = self.pointer_monitor.borrow_mut();
+        if enabled && hover_enabled {
+            if monitor.is_none() {
+                let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
+                match macos::PointerMonitor::start(mtm, || {
+                    with_host(Host::pointer_changed);
+                }) {
+                    Ok(watcher) => *monitor = Some(watcher),
+                    Err(error) => self.report(Err(error.into())),
+                }
+            }
+        } else {
+            monitor.take();
+            self.timer.stop();
+            self.close_timer.stop();
+            self.hover.borrow_mut().reset();
+            self.hover_open.set(false);
+        }
+    }
+
+    fn pointer_changed(&self) {
+        let point = macos::pointer();
+        if self.visibility.is_open() {
+            if self.hover_open.get() {
+                self.update_hover_close(point);
+            }
+            return;
+        }
+        let mtm = MainThreadMarker::new().expect("AppKit event monitor");
+        let Some(screen) = macos::screen(mtm, point) else {
+            return;
+        };
+        let (edge, delay) = self.runtime.with_shelf_settings(|s| {
+            (
+                platform_edge(s.position),
+                Duration::from_millis(u64::from(clamp_hover_open_delay_ms(s.hover_open_delay_ms))),
+            )
+        });
+        let Some(edge) = screen.edges.resolve(edge) else {
+            return;
+        };
+        let work = screen.layout(edge).0;
+        let mut hover = self.hover.borrow_mut();
+        let now = self.started.elapsed();
+        let action = hover.step(
+            HoverSample {
+                cursor: point,
+                // Mount below the top system strip. Apply the same band to that safe boundary.
+                monitor: work,
+                work,
+                edge,
+                scale: 1.0,
+                button_active: macos::mouse_button_down(),
+                suppressed: false,
+                shelf_visible: false,
+            },
+            now,
+            delay,
+        );
+        if let Some(deadline) = hover_deadline(
+            hover.state(),
+            AutoCloseState::Disarmed,
+            delay,
+            DEFAULT_AUTO_CLOSE_DELAY,
+        ) {
+            if !self.timer.running() {
+                self.timer.start(
+                    slint::TimerMode::SingleShot,
+                    deadline.saturating_sub(now),
+                    || {
+                        with_host(Host::pointer_changed);
+                    },
+                );
+            }
+        } else {
+            self.timer.stop();
+        }
+        if let HoverAction::Trigger { point } = action {
+            SlintShelfUi.show(ShowReason::Hover(point));
+        }
+    }
+
+    fn update_hover_close(&self, point: Point) {
+        let engaged = macos::drag_in_progress()
+            || self.controller.borrow().as_ref().is_some_and(|controller| {
+                let ui = controller.window();
+                controller.is_dragging()
+                    || ui.get_keyboard_active()
+                    || ui.get_category_menu_open()
+                    || ui.get_pill_menu_open()
+                    || ui.get_show_about()
+                    || ui.get_mode() == cloudwind_shelf_ui::UiShelfMode::Drag
+            });
+        let Some((work, edge)) = self.placement.get() else {
+            return;
+        };
+        let now = self.started.elapsed();
+        let mut machine = self.auto_close.borrow_mut();
+        let action = machine.step(
+            AutoCloseSample {
+                cursor: point,
+                shelf_visible: self.visibility.is_open(),
+                opened_by_hover: self.hover_open.get(),
+                engaged,
+                shelf_rect: self.bounds.get(),
+                monitor_rect: Some(work),
+                edge,
+                scale: 1.0,
+            },
+            now,
+            DEFAULT_AUTO_CLOSE_DELAY,
+        );
+        if let Some(deadline) = hover_deadline(
+            HoverState::Idle,
+            machine.state(),
+            Duration::ZERO,
+            DEFAULT_AUTO_CLOSE_DELAY,
+        ) {
+            if !self.close_timer.running() {
+                self.close_timer.start(
+                    slint::TimerMode::SingleShot,
+                    deadline.saturating_sub(now),
+                    || {
+                        with_host(Host::pointer_changed);
+                    },
+                );
+            }
+        } else {
+            self.close_timer.stop();
+        }
+        drop(machine);
+        if action == AutoCloseAction::Close {
+            self.report(self.hide(false));
+        }
+    }
+
+    fn create_controller(&self) -> Result<Rc<ShelfController>> {
+        let ui = ShelfWindow::new()?;
+        ui.set_native_host(true);
+        let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
+        let ui = controller.window();
+        ui.on_request_close(|| SlintShelfUi.hide());
+        ui.on_item_picked(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                with_host(|host| host.report(host.hide(true)));
+            });
+        });
+        ui.on_request_text_focus(|| {
+            with_host(|host| {
+                host.report(host.focus_search());
+            });
+        });
+        ui.window().on_close_requested(|| {
+            SlintShelfUi.hide();
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        let resize = || {
+            Timer::single_shot(Duration::ZERO, || {
+                with_host(|host| host.report(host.fit_canvas()));
+            })
+        };
+        ui.on_menu_canvas_changed(resize);
+        controller.on_preview_canvas_changed(resize);
+        Ok(controller)
+    }
+
+    fn controller(&self) -> Result<Rc<ShelfController>> {
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            return Ok(controller.clone());
+        }
+        let controller = self.create_controller()?;
+        *self.controller.borrow_mut() = Some(controller.clone());
+        Ok(controller)
+    }
+
+    fn show(&self, point: Point, hover: bool, arrival: Option<ItemId>) -> Result<()> {
+        let settings = self.runtime.shelf_settings();
+        if !settings.enabled {
+            return Ok(());
+        }
+        if self.visibility.is_open() {
+            return Ok(());
+        }
+        let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
+        let screen = macos::screen(mtm, point).context("no display")?;
+        let edge = screen
+            .edges
+            .resolve(platform_edge(settings.position))
+            .context("no shelf edge")?;
+        let (work, search_width) = screen.layout(edge);
+        let controller = self.controller()?;
+        let ui = controller.window();
+        let (along, depth) = if edge.is_vertical() {
+            (work.height, work.width)
+        } else {
+            (work.width, work.height)
+        };
+        let shelf_edge = match edge {
+            Edge::Top => ShelfEdge::Top,
+            Edge::Bottom => ShelfEdge::Bottom,
+            Edge::Left => ShelfEdge::Left,
+            Edge::Right => ShelfEdge::Right,
+        };
+        controller.set_position(shelf_edge, along as f32, depth as f32);
+        ui.set_safe_search_width(search_width.map_or(16_777_216.0, |width| width as f32));
+        controller.set_card_size(settings.card_size);
+        controller.set_card_typography(settings.text_size, settings.text_weight);
+        controller.set_previews_enabled(settings.show_previews);
+        self.previous_pid
+            .set(macos::frontmost_pid().filter(|pid| *pid != std::process::id() as i32));
+        self.placement.set(Some((work, edge)));
+        controller.resume();
+        if arrival.is_some() {
+            controller.select_tab("quick-send");
+            self.arrival_timer
+                .start(slint::TimerMode::SingleShot, Duration::from_secs(5), || {
+                    with_host(|host| host.report(host.hide(false)));
+                });
+        }
+        self.visibility.map();
+        self.visibility.open();
+        self.runtime.set_shelf_open(true);
+        let result = (|| {
+            let size = LogicalSize::new(ui.get_shelf_canvas_width(), ui.get_shelf_canvas_height());
+            ui.window().set_size(size);
+            if native_handle(ui).is_ok() {
+                self.style_and_place(ui)?;
+            }
+            ui.show()?;
+            if native_handle(ui).is_ok() {
+                self.finish_show(ui)?;
+            } else {
+                let ui = ui.clone_strong();
+                let task = slint::spawn_local(async move {
+                    let native = ui.window().winit_window().await;
+                    with_host(|host| {
+                        host.pending_window.borrow_mut().take();
+                        let result = native
+                            .map_err(anyhow::Error::from)
+                            .and_then(|_| host.finish_show(&ui));
+                        if result.is_err() {
+                            host.report(host.hide(false));
+                        }
+                        host.report(result);
+                    });
+                })
+                .context("schedule AppKit shelf setup")?;
+                *self.pending_window.borrow_mut() = Some(task);
+            }
+            Ok(())
+        })();
+        // Use the same rollback path if opening failed after creating the renderer.
+        if result.is_err() {
+            self.report(self.hide(false));
+            return result;
+        }
+        self.hover_open.set(hover);
+        *self.auto_close.borrow_mut() = HoverAutoCloseMachine::new(24);
+        ui.invoke_focus_cards();
+        *self.search_hotkey.borrow_mut() = register_global_hotkey(
+            "Cmd+F",
+            Box::new(|| {
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_host(|host| {
+                        host.report(host.focus_search_shortcut());
+                    });
+                });
+            }),
+        )
+        .ok();
+        Ok(())
+    }
+
+    fn finish_show(&self, ui: &ShelfWindow) -> Result<()> {
+        self.style_and_place(ui)?;
+        *self.drop_target.borrow_mut() = Some(register_drop_target(
+            &native_handle(ui)?,
+            Arc::new(NativeDropTarget),
+        )?);
+        Ok(())
+    }
+
+    fn style_and_place(&self, ui: &ShelfWindow) -> Result<()> {
+        apply_shelf_window_style(&native_handle(ui)?, StyleOpts::default())?;
+        self.fit_canvas()
+    }
+
+    fn fit_canvas(&self) -> Result<()> {
+        let Some((work, edge)) = self.placement.get() else {
+            return Ok(());
+        };
+        if !self.visibility.is_mapped() {
+            return Ok(());
+        }
+        let controller = self.controller()?;
+        let ui = controller.window();
+        let size = Size {
+            width: ui.get_shelf_canvas_width().ceil() as u32,
+            height: ui.get_shelf_canvas_height().ceil() as u32,
+        };
+        let bounds = edge_rect(work, size, 1.0, edge);
+        macos::place(&native_handle(ui)?, bounds)?;
+        self.bounds.set(Some(bounds));
+        Ok(())
+    }
+
+    fn focus_search_shortcut(&self) -> Result<()> {
+        if self.visibility.is_open() {
+            self.focus_search()?;
+            self.controller()?.window().invoke_focus_search();
+        }
+        Ok(())
+    }
+
+    fn focus_search(&self) -> Result<()> {
+        if !self.visibility.is_open() {
+            return Ok(());
+        }
+        self.close_timer.stop();
+        self.arrival_timer.stop();
+        let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
+        let controller = self.controller()?;
+        let ui = controller.window();
+        macos::focus(&native_handle(ui)?, mtm)?;
+        ui.set_keyboard_active(true);
+        Ok(())
+    }
+
+    fn save_drop(&self, payload: IncomingDrag, target: String) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        let Ok(controller) = self.controller() else {
+            return;
+        };
+        if target == "quick-send" {
+            if let Some(device) = controller.selected_device() {
+                let alias = controller.window().get_selected_device_alias().to_string();
+                controller.track_send(alias, send_drop(&self.api, payload, device));
+            } else {
+                controller.show_toast_kind(
+                    cloudwind_shelf_ui::ToastKind::Error,
+                    "Pair your phone to send",
+                );
+            }
+            controller.set_mode(ShelfMode::Normal);
+            return;
+        }
+        controller.set_mode(ShelfMode::Normal);
+        let api = self.api.clone();
+        let spawned = std::thread::Builder::new()
+            .name("shelf-drop".into())
+            .spawn(move || {
+                let category = (target != "history").then(|| CategoryId(target.clone()));
+                let result = api.save_drop(&drop_input(payload, None), category);
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_host(|host| {
+                        if host.visibility.is_open() {
+                            if let Ok(controller) = host.controller() {
+                                match result {
+                                    Ok(()) => {
+                                        controller.select_tab(&target);
+                                        controller.show_toast("Saved to Shelf");
+                                    }
+                                    Err(error) => controller.show_toast_kind(
+                                        cloudwind_shelf_ui::ToastKind::Error,
+                                        format!("Drop failed: {error}"),
+                                    ),
+                                }
+                            }
+                        }
+                    });
+                });
+            });
+        self.report(spawned.map(|_| ()).map_err(Into::into));
+    }
+
+    fn hide(&self, paste: bool) -> Result<()> {
+        if !self.visibility.begin_hide() {
+            return Ok(());
+        }
+        self.close_timer.stop();
+        self.arrival_timer.stop();
+        if let Some(task) = self.pending_window.borrow_mut().take() {
+            task.abort();
+        }
+        self.drop_target.borrow_mut().take();
+        self.search_hotkey.borrow_mut().take();
+        self.hover_open.set(false);
+        self.placement.set(None);
+        self.bounds.set(None);
+        let controller = self.controller()?;
+        let ui = controller.window();
+        controller.begin_hide();
+        controller.set_mode(ShelfMode::Normal);
+        ui.set_keyboard_active(false);
+        ui.set_category_menu_open(false);
+        ui.set_pill_menu_open(false);
+        ui.set_show_about(false);
+        let mut result = Ok(());
+        finish_hide(
+            &controller,
+            &*self.api,
+            || {
+                result = ui.hide().map_err(Into::into);
+            },
+            || {},
+        );
+        self.visibility.unmap();
+        self.runtime.set_shelf_open(false);
+        if let Some(pid) = self.previous_pid.take() {
+            macos::restore_previous_app(pid);
+            if paste {
+                let sequence = macos::clipboard_change_count();
+                Timer::single_shot(Duration::from_millis(150), move || {
+                    // If focus moved to another app or Accessibility is disabled, the user
+                    // can still paste the item from the clipboard.
+                    if macos::clipboard_change_count() == sequence {
+                        macos::paste_into_previous_app(pid);
+                    }
+                });
+            }
+        }
+        result
+    }
+}
+
+fn native_handle(ui: &ShelfWindow) -> Result<ShelfWindowHandle> {
+    ShelfWindowHandle::from_window(&ui.window().window_handle()).context("AppKit window handle")
+}
+
+struct NativeDropTarget;
+
+impl DropSink for NativeDropTarget {
+    fn on_enter(&self, _: IncomingDrag) {
+        with_host(|host| {
+            if let Some(controller) = host.controller.borrow().as_ref() {
+                controller.set_mode(ShelfMode::Drag);
+                host.close_timer.stop();
+                host.arrival_timer.stop();
+            }
+        });
+    }
+
+    fn on_over(&self, point: Point) {
+        with_host(|host| {
+            if let Some(controller) = host.controller.borrow().as_ref() {
+                let ui = controller.window();
+                let scale = ui.window().scale_factor();
+                let x = point.x as f32 / scale;
+                let y = point.y as f32 / scale;
+                ui.invoke_scroll_drop_targets(x, y);
+                ui.set_hovered_drop_target(controller.drop_target_at(x, y).into());
+            }
+        });
+    }
+
+    fn on_leave(&self) {
+        with_host(|host| {
+            if let Some(controller) = host.controller.borrow().as_ref() {
+                controller.set_mode(ShelfMode::Normal);
+                controller.window().set_hovered_drop_target("".into());
+            }
+            host.update_hover_close(macos::pointer());
+        });
+    }
+
+    fn on_drop(&self, payload: IncomingDrag, point: Point) {
+        let target = Self::target_at(point);
+        if !target.is_empty() {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_host(|host| host.save_drop(payload, target));
+            });
+        }
+    }
+
+    fn accepts_drop_at(&self, point: Point) -> bool {
+        !Self::target_at(point).is_empty()
+    }
+}
+
+impl NativeDropTarget {
+    fn target_at(point: Point) -> String {
+        with_host(|host| {
+            let controller = host.controller.borrow();
+            let Some(controller) = controller.as_ref() else {
+                return String::new();
+            };
+            let scale = controller.window().window().scale_factor();
+            controller.drop_target_at(point.x as f32 / scale, point.y as f32 / scale)
+        })
+        .unwrap_or_default()
+    }
+}

@@ -33,6 +33,10 @@ export global SettingsState {
     // Where the Shelf mounts: "top" | "bottom" | "left" | "right". The drag hot zone and the
     // hover trigger follow it.
     in-out property <string> shelf-position: "top";
+    in property <bool> shelf-allow-top: true;
+    in property <bool> shelf-allow-bottom: true;
+    in property <bool> shelf-allow-left: true;
+    in property <bool> shelf-allow-right: true;
     in-out property <bool> hover-open-enabled: true;
     in-out property <string> hover-open-delay-ms: "220";
     in-out property <bool> auto-reveal: true;
@@ -297,10 +301,10 @@ export component SettingsPage inherits Rectangle {
                                 HorizontalLayout {
                                     padding: 2px;
                                     spacing: 2px;
-                                    SegChoice { label: "Top"; active: SettingsState.shelf-position == "top"; clicked => { SettingsState.set-shelf-position("top"); } }
-                                    SegChoice { label: "Bottom"; active: SettingsState.shelf-position == "bottom"; clicked => { SettingsState.set-shelf-position("bottom"); } }
-                                    SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
-                                    SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
+                                    if SettingsState.shelf-allow-top : SegChoice { label: "Top"; active: SettingsState.shelf-position == "top"; clicked => { SettingsState.set-shelf-position("top"); } }
+                                    if SettingsState.shelf-allow-bottom : SegChoice { label: "Bottom"; active: SettingsState.shelf-position == "bottom"; clicked => { SettingsState.set-shelf-position("bottom"); } }
+                                    if SettingsState.shelf-allow-left : SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
+                                    if SettingsState.shelf-allow-right : SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
                                 }
                             }
                         }

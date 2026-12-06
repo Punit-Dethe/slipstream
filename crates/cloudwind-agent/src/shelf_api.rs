@@ -208,7 +208,7 @@ impl AgentShelfApi {
         store.set_category(id, category)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub(crate) fn save_drop(
         &self,
         input: &cloudwind_shelf_core::capture::CaptureInput,
