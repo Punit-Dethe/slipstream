@@ -8,6 +8,7 @@
 import { Notch, NotchEdge } from "notch.slint";
 import { Theme } from "theme.slint";
 import { CheckIcon } from "icons.slint";
+import { SendRing } from "send_status.slint";
 
 export component StatusNotch inherits Window {
     title: "Slipstream";
@@ -18,9 +19,15 @@ export component StatusNotch inherits Window {
     in property <NotchEdge> edge: NotchEdge.top;
     // "Received from" / "Sent to" (or "Received" / "Sent" with no device name).
     in property <string> lead;
+    // 0 = check (green), 1 = queued dots (blue), 2 = error "!" (red),
+    // 3 = batch progress ring (accent), 4 = partial failure "!" (amber).
     in property <int> notice-icon: 0;
     // The device name, drawn brighter after `lead`. Empty hides it.
     in property <string> device;
+    // Optional trailing count readout for batch progress (e.g. "4/12").
+    in property <string> counter;
+    // Determinate transfer progress (0..=1) when `notice-icon == 3`.
+    in property <float> transfer-progress: 0;
     // Drives the drop-down (true) and the retract (false).
     in property <bool> shown: false;
     in property <bool> reduced-motion: false;
@@ -34,7 +41,7 @@ export component StatusNotch inherits Window {
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
     // Fixed canvas: the window never resizes while visible. The body sizes to its text inside
     // it, up to `max-content`; longer device names elide.
-    private property <length> max-content: 300px;
+    private property <length> max-content: 328px;
     // Depth of a top/bottom notch. A left/right tab is taller: the body's rounded clip needs
     // at least two 24px corners along the edge, or the software renderer clips the content away.
     private property <length> bar: root.vertical ? 48px : 36px;
@@ -43,9 +50,15 @@ export component StatusNotch inherits Window {
     preferred-width: root.canvas-width;
     preferred-height: root.canvas-height;
 
-    // Left pad + tick + gap + text + right pad.
+    // Left pad + badge + gap + text (+ optional counter) + right pad.
     private property <length> natural: 12px + 20px + 8px + row.preferred-width + 16px;
     private property <length> content: clamp(ceil(root.natural / 1px) * 1px, 140px, root.max-content);
+    // Smoothly eases width when morphing in place while already open; snaps while closed/opening.
+    private property <length> animated-content: root.content;
+    animate animated-content {
+        duration: root.reduced-motion || root.progress < 0.99 ? 0ms : 180ms;
+        easing: ease-out;
+    }
 
     // Fallback Slint animations for standalone/headless usage without StatusNotchMotion.
     // Gated on `!motion-driven` so toggling `shown` while DWM motion drives the window never
@@ -71,8 +84,8 @@ export component StatusNotch inherits Window {
     private property <float> notch-opacity: root.fade-u * root.fade-u * (3 - 2 * root.fade-u);
     private property <float> along-scale: 0.84 + 0.16 * root.progress;
     private property <float> depth-scale: 0.48 + 0.52 * root.progress;
-    private property <length> target-along: root.vertical ? root.bar : root.content;
-    private property <length> target-depth: root.vertical ? root.content : root.bar;
+    private property <length> target-along: root.vertical ? root.bar : root.animated-content;
+    private property <length> target-depth: root.vertical ? root.animated-content : root.bar;
     private property <length> content-slide: (1 - root.progress) * 6px;
     private property <float> content-u: clamp((root.progress - 0.15) / 0.70, 0, 1);
     private property <float> content-alpha: root.content-u * root.content-u * (3 - 2 * root.content-u);
@@ -94,8 +107,8 @@ export component StatusNotch inherits Window {
             clicked => { root.clicked(); }
         }
 
-        // Tick + text always run left to right, whichever edge the notch hangs from: the body is
-        // `content` wide on every edge (a left or right notch lays it across, as a tab).
+        // Badge + text always run left to right, whichever edge the notch hangs from: the body is
+        // `animated-content` wide on every edge (a left or right notch lays it across, as a tab).
         Rectangle {
             x: root.edge == NotchEdge.left ? -root.content-slide : root.edge == NotchEdge.right ? root.content-slide : 0px;
             y: root.edge == NotchEdge.top ? -root.content-slide : root.edge == NotchEdge.bottom ? root.content-slide : 0px;
@@ -107,10 +120,22 @@ export component StatusNotch inherits Window {
                 width: 20px;
                 height: 20px;
                 border-radius: 10px;
-                background: root.notice-icon == 2 ? #53232d : root.notice-icon == 1 ? #28344b : Theme.green-tint;
-                opacity: min(1, root.tick * 2.5);
+                background:
+                    root.notice-icon == 3 ? transparent :
+                    root.notice-icon == 4 ? Theme.orange-tint :
+                    root.notice-icon == 2 ? #53232d :
+                    root.notice-icon == 1 ? #28344b :
+                    Theme.green-tint;
+                opacity: root.notice-icon == 3 ? 1 : min(1, root.tick * 2.5);
 
-                // Wipe the check in from its left end so it reads as being drawn.
+                if root.notice-icon == 3 : SendRing {
+                    width: 100%;
+                    height: 100%;
+                    progress: root.transfer-progress;
+                    waiting: false;
+                    ring-color: Theme.accent;
+                    stroke: 2.2px;
+                }
                 if root.notice-icon == 1 : HorizontalLayout {
                     x: (parent.width - 11px) / 2;
                     y: (parent.height - 3px) / 2;
@@ -133,6 +158,16 @@ export component StatusNotch inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
+                if root.notice-icon == 4 : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: "!";
+                    color: Theme.orange;
+                    font-weight: 800;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                // Wipe the check in from its left end so it reads as being drawn.
                 if root.notice-icon == 0 : Rectangle {
                     x: 0px;
                     y: 0px;
@@ -174,6 +209,14 @@ export component StatusNotch inherits Window {
                     font-weight: 600;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                if root.counter != "" : Text {
+                    text: root.counter;
+                    color: Theme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
                 }
             }
         }

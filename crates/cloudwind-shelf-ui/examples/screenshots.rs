@@ -1799,6 +1799,50 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
             "Pixel 8",
             ShelfEdge::Top,
         ),
+        (
+            "66_notch_batch_receiving.png",
+            StatusNotice::BatchProgress {
+                direction: cloudwind_shelf_ui::TransferDirection::Receiving,
+                done: 4,
+                total: 12,
+                progress_permille: 375,
+            },
+            "Pixel 8",
+            ShelfEdge::Top,
+        ),
+        (
+            "67_notch_batch_sending.png",
+            StatusNotice::BatchProgress {
+                direction: cloudwind_shelf_ui::TransferDirection::Sending,
+                done: 7,
+                total: 12,
+                progress_permille: 625,
+            },
+            "Pixel 8",
+            ShelfEdge::Top,
+        ),
+        (
+            "68_notch_batch_complete.png",
+            StatusNotice::BatchComplete {
+                direction: cloudwind_shelf_ui::TransferDirection::Receiving,
+                succeeded: 12,
+                total: 12,
+                failed: 0,
+            },
+            "Pixel 8",
+            ShelfEdge::Top,
+        ),
+        (
+            "69_notch_batch_partial_failure.png",
+            StatusNotice::BatchComplete {
+                direction: cloudwind_shelf_ui::TransferDirection::Receiving,
+                succeeded: 10,
+                total: 12,
+                failed: 2,
+            },
+            "Pixel 8",
+            ShelfEdge::Top,
+        ),
     ];
     for (name, notice, device, edge) in shots {
         // Each new window becomes the one `render_edge_to_png` captures.

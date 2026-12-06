@@ -439,6 +439,20 @@ impl StatusNotchState {
         self.tick_running = true;
     }
 
+    fn morph_in_place(&mut self, reduced: bool) {
+        self.reduced = reduced;
+        if reduced {
+            self.tick = 1.0;
+            self.tick_elapsed = STATUS_NOTCH_TICK_DELAY_SECS + STATUS_NOTCH_TICK_SECS;
+            self.tick_running = false;
+            return;
+        }
+        // Replay only the icon wipe in place without touching `open` or `progress`.
+        self.tick = 0.0;
+        self.tick_elapsed = STATUS_NOTCH_TICK_DELAY_SECS;
+        self.tick_running = true;
+    }
+
     fn begin_close(&mut self) -> bool {
         self.open = false;
         self.tick_running = false;
@@ -550,6 +564,31 @@ impl StatusNotchMotion {
             self.fallback_timer.stop();
             self.last_frame.set(None);
         }
+    }
+
+    /// Replay the completion badge animation in place while keeping the notch body steady
+    /// (never restarts or interrupts the open/close body motion).
+    pub fn morph_in_place(self: &Rc<Self>, reduced_motion: bool) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let running = {
+            let mut st = self.state.borrow_mut();
+            st.morph_in_place(reduced_motion);
+            st.apply(&ui);
+            st.is_running()
+        };
+        if running {
+            self.start();
+        }
+    }
+
+    pub fn is_opening(&self) -> bool {
+        let st = self.state.borrow();
+        st.open && st.body_running
+    }
+
+    pub fn is_closing(&self) -> bool {
+        let st = self.state.borrow();
+        !st.open && st.body_running
     }
 
     pub fn close(self: &Rc<Self>) {
