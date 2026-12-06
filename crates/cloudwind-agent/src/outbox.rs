@@ -95,6 +95,14 @@ struct Item {
     /// Lowercase hex SHA-256 digest of the file payload (computed while staging or referencing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
+    /// Multi-item batch metadata so the receiving phone knows batch size and bytes up front.
+    /// Omitted on single-item sends and safely ignored by older phone clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_bytes: Option<u64>,
     kind: Kind,
     name: Option<String>,
     size: u64,
@@ -122,6 +130,9 @@ impl Item {
             text: self.text.clone(),
             sha256: self.sha256.clone(),
             created: self.created,
+            batch_id: self.batch_id.clone(),
+            batch_total: self.batch_total,
+            batch_bytes: self.batch_bytes,
         }
     }
 }
@@ -138,6 +149,12 @@ struct WireItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sha256: Option<String>,
     created: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_total: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch_bytes: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -344,6 +361,7 @@ enum StagedPayload {
 struct StagingJob {
     memory: u64,
     created: u64,
+    batch_meta: Option<(String, u32, u64)>,
     specs: Vec<StagedSourceSpec>,
 }
 
@@ -696,6 +714,10 @@ impl Inner {
             }
         }
 
+        let (job_batch_id, job_batch_total, job_batch_bytes) = match &job.batch_meta {
+            Some((id, total, bytes)) => (Some(id.clone()), Some(*total), Some(*bytes)),
+            None => (None, None, None),
+        };
         let outcome: Result<()> = (|| {
             #[cfg(windows)]
             {
@@ -729,6 +751,9 @@ impl Inner {
                                     source_path: None,
                                     source_mtime: None,
                                     sha256: None,
+                                    batch_id: job_batch_id.clone(),
+                                    batch_total: job_batch_total,
+                                    batch_bytes: job_batch_bytes,
                                     kind: *kind,
                                     name: None,
                                     size: text.len() as u64,
@@ -763,6 +788,9 @@ impl Inner {
                                     source_path: Some(path.clone()),
                                     source_mtime: *mtime,
                                     sha256: Some(sha256.clone()),
+                                    batch_id: job_batch_id.clone(),
+                                    batch_total: job_batch_total,
+                                    batch_bytes: job_batch_bytes,
                                     kind: Kind::File,
                                     name: spec.name.clone(),
                                     size,
@@ -819,6 +847,9 @@ impl Inner {
                                     source_path: None,
                                     source_mtime: None,
                                     sha256: Some(sha256.clone()),
+                                    batch_id: job_batch_id.clone(),
+                                    batch_total: job_batch_total,
+                                    batch_bytes: job_batch_bytes,
                                     kind: Kind::File,
                                     name: spec.name.clone(),
                                     size,
@@ -875,6 +906,9 @@ impl Inner {
                                     source_path: None,
                                     source_mtime: None,
                                     sha256: Some(sha256.clone()),
+                                    batch_id: job_batch_id.clone(),
+                                    batch_total: job_batch_total,
+                                    batch_bytes: job_batch_bytes,
                                     kind: Kind::File,
                                     name: spec.name.clone(),
                                     size,
@@ -1675,7 +1709,15 @@ impl Outbox {
             .staging
             .iter()
             .any(|entry| targets.contains(&entry.device_id));
+        let batch_id = new_id();
+        let batch_meta = (added_count > 1).then(|| {
+            (batch_id.clone(), added_count as u32, added_bytes)
+        });
         if !needs_worker && !follows_staging {
+            let (item_batch_id, item_batch_total, item_batch_bytes) = match &batch_meta {
+                Some((id, total, bytes)) => (Some(id.clone()), Some(*total), Some(*bytes)),
+                None => (None, None, None),
+            };
             let mut prepared = Vec::with_capacity(validated.len() * targets.len());
             for v in validated {
                 let StagedPayload::InlineText { kind, text } = v.payload else {
@@ -1689,6 +1731,9 @@ impl Outbox {
                         source_path: None,
                         source_mtime: None,
                         sha256: None,
+                        batch_id: item_batch_id.clone(),
+                        batch_total: item_batch_total,
+                        batch_bytes: item_batch_bytes,
                         kind,
                         name: None,
                         size: text.len() as u64,
@@ -1706,7 +1751,6 @@ impl Outbox {
                 .collect();
             ordered.sort_by_key(|item| item.created);
             self.inner.persist(ordered.into_iter())?;
-            let batch_id = new_id();
             let tickets = prepared.iter().map(|entry| entry.ticket.clone()).collect();
             state.pending.append(&mut prepared);
             state.pending.sort_by_key(|entry| entry.item.created);
@@ -1736,7 +1780,6 @@ impl Outbox {
             );
         }
 
-        let batch_id = new_id();
         let mut all_tickets = Vec::with_capacity(validated.len() * targets.len());
         let mut specs = Vec::with_capacity(validated.len());
         for v in validated {
@@ -1772,7 +1815,7 @@ impl Outbox {
             tickets: all_tickets,
         });
         state.staging_memory += memory;
-        state.jobs.push_back(StagingJob { memory, created, specs });
+        state.jobs.push_back(StagingJob { memory, created, batch_meta, specs });
         let need_spawn = !state.worker_running;
         self.inner.worker_cv.notify_one();
         drop(state);
@@ -2317,7 +2360,7 @@ mod tests {
         fs::write(&path, b"123").unwrap();
         let outbox = Outbox::open(dir.path()).unwrap();
         let now = now_secs();
-        outbox
+        let batch_id = outbox
             .enqueue_for_at(
                 &dev("dev-a"),
                 vec![
@@ -2345,8 +2388,8 @@ mod tests {
             json!({
                 "v": 1, "items": [
                     {"id": photo.id, "kind": "file", "name": "bad_name.jpg", "size": 3, "mime": "image/jpeg", "text": null, "sha256": sha_hex(b"123"), "created": now - 1},
-                    {"id": text.id, "kind": "text", "name": null, "size": 6, "mime": null, "text": "å🙂", "created": now},
-                    {"id": link.id, "kind": "link", "name": null, "size": 19, "mime": null, "text": "https://example.com", "created": now},
+                    {"id": text.id, "kind": "text", "name": null, "size": 6, "mime": null, "text": "å🙂", "created": now, "batch_id": batch_id, "batch_total": 2, "batch_bytes": 25},
+                    {"id": link.id, "kind": "link", "name": null, "size": 19, "mime": null, "text": "https://example.com", "created": now, "batch_id": batch_id, "batch_total": 2, "batch_bytes": 25},
                     {"id": message.id, "kind": "file", "name": "message.txt", "size": large.len(), "mime": "text/plain", "text": null, "sha256": sha_hex(large.as_bytes()), "created": now}
                 ]
             })

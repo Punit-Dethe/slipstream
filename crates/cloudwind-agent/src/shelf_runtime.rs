@@ -44,6 +44,27 @@ pub(crate) enum ShowReason {
     Arrival(ItemId),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum BatchTransferUpdate {
+    Progress {
+        batch_id: String,
+        device: String,
+        direction: cloudwind_shelf_ui::TransferDirection,
+        done: u32,
+        total: u32,
+        bytes_done: u64,
+        bytes_total: u64,
+    },
+    Complete {
+        batch_id: String,
+        device: String,
+        direction: cloudwind_shelf_ui::TransferDirection,
+        succeeded: u32,
+        total: u32,
+        failed: u32,
+    },
+}
+
 /// These calls may come from the registration thread or the tray. Implementations should
 /// queue work and return promptly.
 pub(crate) trait ShelfUiHandle: Send + Sync {
@@ -53,6 +74,8 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn toggle(&self);
     #[cfg_attr(not(windows), allow(dead_code))]
     fn enter_drag_mode(&self);
+    /// Progress or completion update for a multi-item LAN transfer notch.
+    fn batch_update(&self, _update: BatchTransferUpdate) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -298,13 +321,34 @@ impl ShelfRuntime {
                         let ShelfEvent::Added(id) = event else {
                             continue;
                         };
-                        if worker_rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
-                            && store
-                                .get(&id)
-                                .is_some_and(|item| item.lane == Lane::QuickSend)
+                        let item = store.get(&id);
+                        let is_batched = item.as_ref().is_some_and(|it| {
+                            worker_rt.incoming_batches.consume_batched_arrival(
+                                it,
+                                store.external_id_of(&id).as_deref(),
+                                Instant::now(),
+                            )
+                        });
+                        if !is_batched
+                            && worker_rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
+                            && item.is_some_and(|item| item.lane == Lane::QuickSend)
                             && !arrival_suppressed()
                         {
                             worker_ui.show(ShowReason::Arrival(id));
+                        }
+                    }
+                    if worker_rt.incoming_batches.has_active() {
+                        let stale = worker_rt.incoming_batches.sweep_stale(
+                            Instant::now(),
+                            crate::incoming_batch::INCOMING_BATCH_STALE_AFTER,
+                        );
+                        if !stale.is_empty()
+                            && worker_rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
+                            && !arrival_suppressed()
+                        {
+                            for update in stale {
+                                worker_ui.batch_update(update);
+                            }
                         }
                     }
                     let now = Instant::now();
@@ -387,6 +431,9 @@ impl ShelfRuntime {
                         if watching_devices && (!has_registry || !phone_presence.is_empty()) {
                             timeout = timeout.min(PHONE_POLL);
                         }
+                        if worker_rt.incoming_batches.has_active() {
+                            timeout = timeout.min(Duration::from_secs(2));
+                        }
                         worker_wake.wait(timeout);
                     }
                 }
@@ -429,7 +476,7 @@ pub(crate) use windows::arrival_suppressed;
 pub(crate) use windows::NativeInputs;
 
 #[cfg(not(windows))]
-fn arrival_suppressed() -> bool {
+pub(crate) fn arrival_suppressed() -> bool {
     false
 }
 

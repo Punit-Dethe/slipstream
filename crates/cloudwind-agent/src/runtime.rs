@@ -281,6 +281,8 @@ pub struct Runtime {
     pub(crate) shelf_api: OnceLock<std::sync::Weak<crate::shelf_api::AgentShelfApi>>,
     #[cfg(feature = "shelf")]
     pub(crate) outbox: OnceLock<Arc<crate::outbox::Outbox>>,
+    #[cfg(feature = "shelf")]
+    pub(crate) incoming_batches: Arc<crate::incoming_batch::IncomingBatchTracker>,
     #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
     pub(crate) shelf_ui: OnceLock<Arc<dyn crate::shelf_runtime::ShelfUiHandle>>,
 }
@@ -354,6 +356,8 @@ impl Runtime {
             shelf_api: OnceLock::new(),
             #[cfg(feature = "shelf")]
             outbox: OnceLock::new(),
+            #[cfg(feature = "shelf")]
+            incoming_batches: Arc::new(crate::incoming_batch::IncomingBatchTracker::new()),
             #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
             shelf_ui: OnceLock::new(),
         }

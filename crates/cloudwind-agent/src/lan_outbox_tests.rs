@@ -1252,3 +1252,244 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
     lan_server.unblock();
     lan_thread.join().unwrap();
 }
+
+#[test]
+fn lan_batch_transfers_emit_one_batch_stream_and_preserve_backward_compat() {
+    use crate::shelf_runtime::{BatchTransferUpdate, ShelfUiHandle, ShowReason};
+    use cloudwind_shelf_ui::TransferDirection;
+
+    struct RecordingShelfUi {
+        arrivals: Mutex<Vec<ShowReason>>,
+        batches: Mutex<Vec<BatchTransferUpdate>>,
+    }
+    impl ShelfUiHandle for RecordingShelfUi {
+        fn show(&self, reason: ShowReason) {
+            self.arrivals.lock().unwrap().push(reason);
+        }
+        fn hide(&self) {}
+        fn toggle(&self) {}
+        fn enter_drag_mode(&self) {}
+        fn batch_update(&self, update: BatchTransferUpdate) {
+            self.batches.lock().unwrap().push(update);
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.json");
+    let key = LibraryKey::generate();
+    fs::write(&config, json!({ "key": key.to_base64() }).to_string()).unwrap();
+    let state_dir = crate::state_dir(&config).unwrap();
+    let state = Arc::new(State::load(&state_dir).unwrap());
+    let drops = Arc::new(DropStore::load(&state_dir).unwrap());
+    let identity = load_or_create_identity(&state_dir).unwrap();
+    let (lan_server, addr) = start(&identity, "127.0.0.1", 0).unwrap();
+    let recv_dir = dir.path().join("received");
+    let runtime = Arc::new(Runtime::new(
+        Some(config),
+        recv_dir.clone(),
+        3600,
+        addr.port(),
+        0,
+        identity.fingerprint.clone(),
+        None,
+        String::new(),
+    ));
+    let outbox = Arc::new(Outbox::open(&state_dir).unwrap());
+    assert!(runtime.outbox.set(outbox.clone()).is_ok());
+    let paired = Arc::new(PairedDevices::load(&state_dir, Some("Pixel 8".into())).unwrap());
+    runtime.set_paired_devices(paired.clone());
+    let ui = Arc::new(RecordingShelfUi {
+        arrivals: Mutex::new(Vec::new()),
+        batches: Mutex::new(Vec::new()),
+    });
+    let _ = runtime.shelf_ui.set(ui.clone());
+    let _shelf = ShelfRuntime::start(&state_dir, runtime.clone(), drops.clone(), ui.clone()).unwrap();
+    let receiver = Arc::new(
+        Lan::new(state, &key)
+            .with_runtime(runtime.clone())
+            .with_paired_devices(paired.clone())
+            .with_drops(drops.clone(), recv_dir)
+            .with_outbox(Some(outbox.clone())),
+    );
+    let lan_thread = {
+        let server = lan_server.clone();
+        thread::spawn(move || serve(receiver, server))
+    };
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(pem_to_der(&identity.cert_pem).unwrap().into())
+        .unwrap();
+    let tls = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let client = ureq::AgentBuilder::new()
+        .tls_config(Arc::new(tls))
+        .resolver(move |_: &str| Ok(vec![addr]))
+        .timeout(Duration::from_secs(10))
+        .build();
+    let base = format!("https://cloudwind.local:{}/lan/v1", addr.port());
+    let auth = format!("Bearer {}", key.lan_auth_token());
+
+    // 1. Phone -> PC: 12-file batch via `/plan` with `batch` + 12 `PUT /file` uploads.
+    let payloads: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|i| {
+            let body = format!("batch-photo-payload-{i:02}").into_bytes();
+            let sha = hash_reader(&mut &body[..]).unwrap().0;
+            (sha, body)
+        })
+        .collect();
+    let total_bytes: u64 = payloads.iter().map(|(_, b)| b.len() as u64).sum();
+    let plan_items: Vec<Value> = payloads
+        .iter()
+        .enumerate()
+        .map(|(i, (sha, body))| {
+            json!({
+                "id": format!("j{i}"),
+                "sha256": sha,
+                "size": body.len(),
+                "delivery": "quick",
+                "client_id": format!("cid-batch-{i}"),
+            })
+        })
+        .collect();
+    let plan_reply: Value = client
+        .post(&format!("{base}/plan"))
+        .set("Authorization", &auth)
+        .set("X-Cloudwind-Device-Name", "Pixel%208")
+        .send_json(json!({
+            "batch": {
+                "id": "batch-12-items",
+                "total_items": 12,
+                "total_bytes": total_bytes,
+            },
+            "items": plan_items,
+        }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(plan_reply["want"].as_array().unwrap().len(), 12);
+
+    for (i, (sha, body)) in payloads.iter().enumerate() {
+        let resp = client
+            .put(&format!(
+                "{base}/file/{sha}?delivery=quick&client_id=cid-batch-{i}&size={}&offset=0&name=img_{i:02}.jpg&batch_id=batch-12-items&batch_total=12&batch_bytes={total_bytes}",
+                body.len()
+            ))
+            .set("Authorization", &auth)
+            .set("X-Cloudwind-Device-Name", "Pixel%208")
+            .send_bytes(body)
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    // Give shelf-runtime a moment to drain store events.
+    thread::sleep(Duration::from_millis(100));
+
+    let batches = ui.batches.lock().unwrap().clone();
+    assert!(
+        matches!(
+            batches.first(),
+            Some(BatchTransferUpdate::Progress {
+                batch_id,
+                direction: TransferDirection::Receiving,
+                done: 0,
+                total: 12,
+                ..
+            }) if batch_id == "batch-12-items"
+        ),
+        "first update must announce 12-item batch start, got {batches:?}"
+    );
+    assert_eq!(
+        batches.last(),
+        Some(&BatchTransferUpdate::Complete {
+            batch_id: "batch-12-items".into(),
+            device: "Pixel 8".into(),
+            direction: TransferDirection::Receiving,
+            succeeded: 12,
+            total: 12,
+            failed: 0,
+        })
+    );
+    // Batched drops must NOT fire 12 individual ShowReason::Arrival notches.
+    assert!(
+        ui.arrivals.lock().unwrap().is_empty(),
+        "batched drops must suppress per-item arrival notices, got {:?}",
+        ui.arrivals.lock().unwrap()
+    );
+
+    // 2. Old peer without `batch` metadata still works and emits normal Arrival events.
+    let old_body = b"legacy-single-file".to_vec();
+    let old_sha = hash_reader(&mut &old_body[..]).unwrap().0;
+    let old_plan: Value = client
+        .post(&format!("{base}/plan"))
+        .set("Authorization", &auth)
+        .send_json(json!({
+            "items": [{
+                "id": "old-1",
+                "sha256": old_sha,
+                "size": old_body.len(),
+                "delivery": "quick",
+                "client_id": "cid-old-1",
+            }]
+        }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(old_plan["want"].as_array().unwrap().len(), 1);
+    let resp = client
+        .put(&format!(
+            "{base}/file/{old_sha}?delivery=quick&client_id=cid-old-1&size={}&offset=0&name=old.txt",
+            old_body.len()
+        ))
+        .set("Authorization", &auth)
+        .send_bytes(&old_body)
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    // Wait briefly for shelf-runtime to observe ShelfEvent::Added.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while ui.arrivals.lock().unwrap().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        ui.arrivals.lock().unwrap().len(),
+        1,
+        "unbatched arrival must still trigger normal Arrival event"
+    );
+
+    // 3. PC -> Phone outbox: multi-item batch includes batch_id/batch_total/batch_bytes, single omits them.
+    let single_id = outbox
+        .enqueue_for(&[LEGACY_DEVICE_ID.to_string()], vec![outbox::Outgoing::Text("solo".into())])
+        .unwrap();
+    let _ = single_id;
+    let multi_items: Vec<outbox::Outgoing> = (0..4)
+        .map(|i| outbox::Outgoing::Text(format!("msg-{i}")))
+        .collect();
+    let multi_batch_id = outbox
+        .enqueue_for(&[LEGACY_DEVICE_ID.to_string()], multi_items)
+        .unwrap();
+    let listing: Value = client
+        .get(&format!("{base}/outbox?wait=0"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let items = listing["items"].as_array().unwrap();
+    assert_eq!(items.len(), 5);
+    // First item (solo) omits batch fields for clean single-item behavior.
+    assert!(items[0].get("batch_id").is_none());
+    assert!(items[0].get("batch_total").is_none());
+    assert!(items[0].get("batch_bytes").is_none());
+    // Next 4 items carry the shared batch_id, batch_total = 4, and total bytes (4 * 5 = 20).
+    for item in &items[1..5] {
+        assert_eq!(item["batch_id"], multi_batch_id);
+        assert_eq!(item["batch_total"], 4);
+        assert_eq!(item["batch_bytes"], 20);
+    }
+
+    outbox.shutdown();
+    runtime.request_shutdown();
+    lan_server.unblock();
+    lan_thread.join().unwrap();
+}

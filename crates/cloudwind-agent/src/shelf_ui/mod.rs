@@ -10,7 +10,7 @@ use crate::{
     outbox::Outgoing,
     runtime::trim_memory,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{ShelfUiHandle, ShowReason},
+    shelf_runtime::{BatchTransferUpdate, ShelfUiHandle, ShowReason},
 };
 
 #[cfg(windows)]
@@ -54,6 +54,13 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn enter_drag_mode(&self) {
         native::dispatch(Command::Drag);
+    }
+
+    fn batch_update(&self, update: BatchTransferUpdate) {
+        #[cfg(windows)]
+        windows::dispatch_batch(update);
+        #[cfg(not(windows))]
+        let _ = update;
     }
 
     fn hover_window_state(&self) -> HoverWindowState {
