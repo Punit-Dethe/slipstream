@@ -79,6 +79,27 @@ fn scale_len(len: u32, scale: f32) -> u32 {
 /// 3 px strip would be too hard to rest in.
 pub const INTERNAL_EDGE_HEIGHT_LOGICAL: u32 = 8;
 
+/// Hover-band geometry for a top-edge overlay shelf (macOS menu bar).
+///
+/// Keeps activation strictly to the top-center width (never the full top edge) so menu-bar items
+/// on the left and status icons on the right never trigger the shelf. On a display with a center
+/// hardware camera cutout, tightens the activation half-width to the notch itself.
+pub fn top_overlay_hover_config(
+    base: HoverBandConfig,
+    frame: Rect,
+    cutout: Option<Rect>,
+) -> HoverBandConfig {
+    let Some(cutout) = cutout.filter(|c| {
+        c.width > 0 && c.width < frame.width && c.height > 0 && c.y == frame.y
+    }) else {
+        return base;
+    };
+    HoverBandConfig {
+        half_width_logical: (cutout.width / 2).clamp(48, base.half_width_logical),
+        ..base
+    }
+}
+
 /// Top-center activation band in physical pixels on `monitor` at per-monitor `scale` (1.0 = 96 DPI).
 pub fn hover_activation_band(monitor: Rect, scale: f32, config: HoverBandConfig) -> Rect {
     hover_activation_band_on(monitor, monitor, Edge::Top, scale, config)
@@ -384,6 +405,10 @@ impl HoverTriggerMachine {
 
     pub fn is_dwelling(&self) -> bool {
         matches!(self.state, HoverState::Dwelling { .. })
+    }
+
+    pub fn set_config(&mut self, config: HoverBandConfig) {
+        self.config = config;
     }
 
     pub fn reset(&mut self) {
@@ -1298,5 +1323,76 @@ mod tests {
         assert_eq!(m.state(), AutoCloseState::Watching);
         assert_eq!(m.step(sample(1000), ms(10), CLOSE_DELAY), AutoCloseAction::None);
         assert_eq!(m.step(sample(1000), ms(410), CLOSE_DELAY), AutoCloseAction::Close);
+    }
+
+    #[test]
+    fn top_overlay_hover_zone_is_limited_to_center_or_notch_and_guards_menus() {
+        // Non-notched 1440x900 Mac: top overlay covers the menu bar, hover band is centered 300x3.
+        let frame = Rect::new(0, -900, 1440, 900);
+        let work = Rect::new(0, -875, 1440, 805);
+        let overlay = crate::top_shelf_layout(frame, work, None);
+        let cfg = top_overlay_hover_config(HoverBandConfig::default(), frame, None);
+        let band = hover_activation_band_on(frame, overlay.bounds, Edge::Top, 1.0, cfg);
+        assert_eq!(band, Rect::new(570, -900, 300, 3));
+        // Menu items on the left and status icons on the right are outside the activation band.
+        assert!(!band.contains(Point { x: 120, y: -900 }));
+        assert!(!band.contains(Point { x: 569, y: -900 }));
+        assert!(!band.contains(Point { x: 870, y: -900 }));
+        assert!(!band.contains(Point { x: 1320, y: -900 }));
+        // Top center is inside.
+        assert!(band.contains(Point { x: 720, y: -900 }));
+
+        // Notched MacBook Pro 14" (1512x982, 184x37 notch at x=664..848): band tightens to notch.
+        let mbp_frame = Rect::new(0, -982, 1512, 982);
+        let mbp_work = Rect::new(0, -945, 1512, 875);
+        let cutout = crate::screen_top_cutout(mbp_frame, 37.0, (0.0, 664.0), (848.0, 664.0));
+        let mbp_overlay = crate::top_shelf_layout(mbp_frame, mbp_work, cutout);
+        let notch_cfg = top_overlay_hover_config(HoverBandConfig::default(), mbp_frame, cutout);
+        let notch_band =
+            hover_activation_band_on(mbp_frame, mbp_overlay.bounds, Edge::Top, 1.0, notch_cfg);
+        assert_eq!(notch_band, Rect::new(664, -982, 184, 3));
+        // Menu bar items just left or right of the camera housing never enter the band.
+        assert!(!notch_band.contains(Point { x: 660, y: -982 }));
+        assert!(!notch_band.contains(Point { x: 850, y: -982 }));
+        assert!(notch_band.contains(Point { x: 756, y: -982 }));
+
+        // Passing over the notch, holding a mouse button, or having an open menu all block opening.
+        let mut m = HoverTriggerMachine::new(notch_cfg);
+        let mk = |x, y, button_active, suppressed| HoverSample {
+            cursor: Point { x, y },
+            monitor: mbp_frame,
+            work: mbp_overlay.bounds,
+            edge: Edge::Top,
+            scale: 1.0,
+            button_active,
+            suppressed,
+            shelf_visible: false,
+        };
+        // Passing over briefly (< dwell) does not open.
+        assert_eq!(m.step(mk(756, -982, false, false), ms(0), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(756, -982, false, false), ms(100), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(600, -982, false, false), ms(150), DELAY), HoverAction::None);
+        assert_eq!(m.state(), HoverState::Idle);
+        // Open menu suppresses trigger even after dwell time.
+        assert_eq!(m.step(mk(756, -982, false, true), ms(200), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(756, -982, false, true), ms(600), DELAY), HoverAction::None);
+        assert_eq!(m.state(), HoverState::SuppressedUntilExit);
+        // Leave exit band to re-arm.
+        assert_eq!(m.step(mk(756, -900, false, false), ms(650), DELAY), HoverAction::None);
+        assert_eq!(m.state(), HoverState::Idle);
+        // Mouse button down while dwelling cancels opening.
+        assert_eq!(m.step(mk(756, -982, false, false), ms(700), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(756, -982, true, false), ms(800), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(756, -982, false, false), ms(1200), DELAY), HoverAction::None);
+        assert_eq!(m.state(), HoverState::SuppressedUntilExit);
+        // Leave exit band, then dwell cleanly -> opens.
+        assert_eq!(m.step(mk(756, -900, false, false), ms(1250), DELAY), HoverAction::None);
+        assert_eq!(m.step(mk(756, -982, false, false), ms(1300), DELAY), HoverAction::None);
+        assert_eq!(
+            m.step(mk(756, -982, false, false), ms(1520), DELAY),
+            HoverAction::Trigger {
+                point: Point { x: 756, y: -982 }
+            }
+        );
     }
 }

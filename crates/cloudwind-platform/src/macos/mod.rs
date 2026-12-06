@@ -1,14 +1,16 @@
+use std::ffi::c_void;
+
 use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventMask, NSScreen, NSStatusWindowLevel, NSView, NSWindow,
+    NSApplication, NSEvent, NSEventMask, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
 
 use crate::{
-    edge_rect, top_shelf_layout, Edge, EdgeCapabilities, MonitorChoice, PlatformError, Point, Rect,
-    Result, ShelfWindowHandle, Size, StyleOpts,
+    edge_rect, screen_top_cutout, top_shelf_layout, Edge, EdgeCapabilities, MonitorChoice,
+    PlatformError, Point, Rect, Result, ShelfWindowHandle, Size, StyleOpts,
 };
 
 mod clipboard;
@@ -36,11 +38,16 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn layout(&self, edge: Edge) -> (Rect, Option<u32>) {
+    /// Placement bounds and top hardware cutout inset for `edge`.
+    ///
+    /// Top always overlays the menu bar from the physical screen top (notched or not); other
+    /// edges stay within the display's visible frame.
+    pub fn layout(&self, edge: Edge) -> (Rect, u32) {
         if edge == Edge::Top {
-            top_shelf_layout(self.frame, self.work, self.cutout)
+            let overlay = top_shelf_layout(self.frame, self.work, self.cutout);
+            (overlay.bounds, overlay.top_inset)
         } else {
-            (self.work, None)
+            (self.work, 0)
         }
     }
 }
@@ -73,19 +80,15 @@ pub fn screen(mtm: MainThreadMarker, point: Point) -> Option<Screen> {
     use objc2::sel;
     use objc2_foundation::NSObjectProtocol;
     let cutout = if screen.respondsToSelector(sel!(safeAreaInsets)) {
-        let inset = screen.safeAreaInsets().top.ceil() as u32;
+        let safe_top = screen.safeAreaInsets().top;
         let left = screen.auxiliaryTopLeftArea();
         let right = screen.auxiliaryTopRightArea();
-        let left_end = (left.origin.x + left.size.width).floor() as i32;
-        let right_start = right.origin.x.ceil() as i32;
-        // Fall back to excluding the whole top inset if AppKit omits either side area.
-        (inset != 0).then(|| {
-            if left.size.width > 0.0 && right.size.width > 0.0 && right_start > left_end {
-                Rect::new(left_end, frame.y, (right_start - left_end) as u32, inset)
-            } else {
-                Rect::new(frame.x, frame.y, frame.width, inset)
-            }
-        })
+        screen_top_cutout(
+            frame,
+            safe_top,
+            (left.origin.x, left.size.width),
+            (right.origin.x, right.size.width),
+        )
     } else {
         None
     };
@@ -165,7 +168,10 @@ pub(crate) fn apply_shelf_window_style(handle: &ShelfWindowHandle, opts: StyleOp
             | NSWindowCollectionBehavior::IgnoresCycle,
     );
     if opts.always_on_top {
-        window.setLevel(NSStatusWindowLevel);
+        // Above NSMainMenuWindowLevel (24) and NSStatusWindowLevel (25) so the top shelf
+        // overlays both the menu bar and status items cleanly across all Spaces and fullscreen.
+        window.setLevel(NSPopUpMenuWindowLevel);
+        window.orderFrontRegardless();
     }
     Ok(())
 }
@@ -191,6 +197,9 @@ pub struct PointerMonitor {
 impl PointerMonitor {
     pub fn start(_mtm: MainThreadMarker, callback: fn()) -> Result<Self> {
         let mask = NSEventMask::MouseMoved
+            | NSEventMask::LeftMouseDown
+            | NSEventMask::RightMouseDown
+            | NSEventMask::OtherMouseDown
             | NSEventMask::LeftMouseDragged
             | NSEventMask::RightMouseDragged
             | NSEventMask::OtherMouseDragged;
@@ -223,6 +232,66 @@ pub use paste::{paste_into_previous_app, restore_previous_app};
 
 pub fn mouse_button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    static kCGWindowLayer: *const c_void;
+    static kCGWindowOwnerPID: *const c_void;
+    fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFArrayGetCount(array: *const c_void) -> isize;
+    fn CFArrayGetValueAtIndex(array: *const c_void, idx: isize) -> *const c_void;
+    fn CFDictionaryGetValue(dict: *const c_void, key: *const c_void) -> *const c_void;
+    fn CFNumberGetValue(number: *const c_void, the_type: isize, value_ptr: *mut c_void) -> bool;
+    fn CFRelease(value: *const c_void);
+}
+
+/// Best-effort check for an open menu-bar dropdown, context menu, or popup menu owned by
+/// another process (window layer == `NSPopUpMenuWindowLevel`). Does not require Screen
+/// Recording permission; call only while the pointer is in/dwelling in the top hover band.
+pub fn menu_open() -> bool {
+    const K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY: u32 = 1;
+    const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+    let my_pid = std::process::id() as i32;
+    let menu_layer = NSPopUpMenuWindowLevel as i32;
+    unsafe {
+        let list = CGWindowListCopyWindowInfo(K_CG_WINDOW_LIST_OPTION_ON_SCREEN_ONLY, 0);
+        if list.is_null() {
+            return false;
+        }
+        let mut found = false;
+        let count = CFArrayGetCount(list);
+        for i in 0..count {
+            let dict = CFArrayGetValueAtIndex(list, i);
+            if dict.is_null() {
+                continue;
+            }
+            let layer_ref = CFDictionaryGetValue(dict, kCGWindowLayer);
+            let pid_ref = CFDictionaryGetValue(dict, kCGWindowOwnerPID);
+            if layer_ref.is_null() || pid_ref.is_null() {
+                continue;
+            }
+            let mut layer: i32 = 0;
+            let mut pid: i32 = 0;
+            if CFNumberGetValue(
+                layer_ref,
+                K_CF_NUMBER_SINT32_TYPE,
+                (&raw mut layer).cast(),
+            ) && CFNumberGetValue(pid_ref, K_CF_NUMBER_SINT32_TYPE, (&raw mut pid).cast())
+                && pid != my_pid
+                && layer == menu_layer
+            {
+                found = true;
+                break;
+            }
+        }
+        CFRelease(list);
+        found
+    }
 }
 
 /// The user's double-click interval (System Settings > Accessibility > Pointer Control).

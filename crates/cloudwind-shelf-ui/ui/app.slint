@@ -459,6 +459,10 @@ export component ShelfWindow inherits Window {
     in property <length> work-along: 1920px;
     in property <length> work-depth: 1040px;
     in property <length> safe-search-width: 16777216px;
+    // Reserved pure-black strip at the very top of a top-mounted shelf (macOS hardware camera
+    // cutout height on notched MacBooks; 0px everywhere else). All interactive content sits below.
+    in property <length> top-inset: 0px;
+    private property <length> effective-top-inset: root.edge == NotchEdge.top ? max(0px, root.top-inset) : 0px;
     // Room the canvas keeps around the body along the edge: flares (2 x 16 px) plus the
     // reveal spring's overshoot. Across the edge: 16 px.
     private property <length> canvas-slack: 72px;
@@ -470,8 +474,8 @@ export component ShelfWindow inherits Window {
     out property <length> side-length: clamp(root.work-along - root.canvas-slack, 320px, 1100px);
     out property <length> side-width: clamp(root.work-depth - 40px, 160px, root.side-target-width);
 
-    // 110px of chrome (search, tabs, padding) plus one card row; follows the card size.
-    out property <length> shelf-height: 110px + CardMetrics.height;
+    // 110px of chrome (search, tabs, padding) plus any top hardware cutout strip and one card row.
+    out property <length> shelf-height: 110px + root.effective-top-inset + CardMetrics.height;
     // The preview panel (ui/preview.slint) grows the canvas away from the edge by
     // `preview-reserve` while it is shown; Rust sets it and resizes the window.
     private property <length> base-canvas-width: root.vertical
@@ -525,7 +529,7 @@ export component ShelfWindow inherits Window {
         root.edge == NotchEdge.top ? root.menu-top + root.menu-height
         : root.edge == NotchEdge.bottom ? root.work-height - root.menu-top
         : 2 * max(root.work-height / 2 - root.menu-top, root.menu-top + root.menu-height - root.work-height / 2)));
-    out property <length> shelf-extra-spacing: root.shelf-height - 206px;
+    out property <length> shelf-extra-spacing: root.shelf-height - root.effective-top-inset - 206px;
     // Row body width (top/bottom).
     out property <length> shelf-width: min(root.row-max-width,
         root.mode == UiShelfMode.drag || root.total-card-count > 4
@@ -724,7 +728,7 @@ export component ShelfWindow inherits Window {
     in-out property <bool> toast-shown: false;
     private property <float> toast-opacity: root.toast-shown ? 1 : 0;
     animate toast-opacity { duration: Theme.anim-med; easing: ease-out; }
-    private property <length> toast-y: root.toast-shown ? 12px : 6px;
+    private property <length> toast-y: root.effective-top-inset + (root.toast-shown ? 12px : 6px);
     animate toast-y { duration: Theme.anim-med; easing: ease-out; }
     callback toast-action-clicked();
 
@@ -1217,7 +1221,10 @@ export component ShelfWindow inherits Window {
             // for the drop zone + Quick Send row.
             VerticalLayout {
                 visible: !root.show-about;
-                padding: 12px;
+                padding-top: 12px + root.effective-top-inset;
+                padding-right: 12px;
+                padding-bottom: 12px;
+                padding-left: 12px;
                 spacing: 0px;
 
                 // ROW 1: Search field + active-send pill + About icon. Stacked above the card
@@ -2472,6 +2479,8 @@ export component ShelfWindow inherits Window {
 
             // About overlay (required Slint Royalty-Free AboutSlint widget)
             if root.show-about : AboutOverlay {
+                y: root.effective-top-inset;
+                height: parent.height - root.effective-top-inset;
                 app-version: root.app-version;
                 brand-icon: root.about-icon();
                 close => {

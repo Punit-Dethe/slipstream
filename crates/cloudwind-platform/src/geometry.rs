@@ -88,19 +88,78 @@ impl EdgeCapabilities {
     }
 }
 
-/// Work area below a top-edge camera cutout and the width available to the search row.
-/// All coordinates use the same top-down units. No cutout leaves the work area unchanged.
-pub fn top_shelf_layout(frame: Rect, work: Rect, cutout: Option<Rect>) -> (Rect, Option<u32>) {
-    let Some(cutout) = cutout.filter(|cutout| {
-        cutout.width > 0 && cutout.height > 0 && cutout.y == frame.y
-            && cutout.right() > i64::from(work.x) && i64::from(cutout.x) < work.right()
-    }) else {
-        return (work, None);
-    };
-    let top = cutout.bottom().clamp(i64::from(work.y), work.bottom());
-    let depth = (work.bottom() - top) as u32;
-    let safe = Rect::new(work.x, top as i32, work.width, depth);
-    (safe, Some(safe.width))
+/// Placement for a top-mounted overlay shelf anchored to the physical screen top (covering
+/// the macOS menu bar) while keeping interactive content below any hardware camera cutout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TopOverlayLayout {
+    /// Area the shelf anchors to: horizontally centered on the full display `frame`, flush with
+    /// `frame.y`, extending down to `work.bottom()` so a bottom Dock is still cleared.
+    pub bounds: Rect,
+    /// Height of the reserved black strip at the very top of the shelf (`0` when there is no
+    /// cutout; equals the cutout height on notched displays). All interactive UI sits below it.
+    pub top_inset: u32,
+}
+
+/// Compute a top-down hardware camera cutout rectangle from display `frame`, `safeAreaInsets.top`,
+/// and the `(origin_x, width)` spans of `auxiliaryTopLeftArea` and `auxiliaryTopRightArea`.
+///
+/// Returns `None` on non-notched displays (`safe_top <= 0`). If `safe_top > 0` but AppKit omits
+/// either auxiliary side area, falls back to reserving the full top inset strip.
+pub fn screen_top_cutout(
+    frame: Rect,
+    safe_top: f64,
+    aux_left: (f64, f64),
+    aux_right: (f64, f64),
+) -> Option<Rect> {
+    if !safe_top.is_finite() || safe_top <= 0.0 || frame.width == 0 || frame.height == 0 {
+        return None;
+    }
+    let inset = safe_top.ceil().min(f64::from(frame.height)) as u32;
+    if inset == 0 {
+        return None;
+    }
+    let (left_x, left_w) = aux_left;
+    let (right_x, right_w) = aux_right;
+    if left_x.is_finite()
+        && left_w.is_finite()
+        && right_x.is_finite()
+        && right_w.is_finite()
+        && left_w > 0.0
+        && right_w > 0.0
+    {
+        let left_end = (left_x + left_w).floor() as i32;
+        let right_start = right_x.ceil() as i32;
+        if right_start > left_end {
+            return Some(Rect::new(
+                left_end,
+                frame.y,
+                (right_start - left_end) as u32,
+                inset,
+            ));
+        }
+    }
+    Some(Rect::new(frame.x, frame.y, frame.width, inset))
+}
+
+/// Overlay placement for a top-mounted shelf on a display whose full bounds are `frame` and whose
+/// visible frame is `work` (all top-down coordinates). Anchors to the very top of `frame` (over
+/// the menu bar on every Mac, notched or not) and reports the black cutout `top_inset` when a
+/// hardware notch is present.
+pub fn top_shelf_layout(frame: Rect, work: Rect, cutout: Option<Rect>) -> TopOverlayLayout {
+    let top = i64::from(frame.y);
+    let max_bottom = frame.bottom().max(top + 1);
+    let bottom = work.bottom().clamp(top + 1, max_bottom);
+    let bounds = Rect::new(frame.x, frame.y, frame.width, (bottom - top) as u32);
+    let top_inset = cutout
+        .filter(|c| {
+            c.width > 0
+                && c.height > 0
+                && c.y == frame.y
+                && c.right() > i64::from(bounds.x)
+                && i64::from(c.x) < bounds.right()
+        })
+        .map_or(0, |c| c.height.min(bounds.height));
+    TopOverlayLayout { bounds, top_inset }
 }
 
 #[cfg(test)]
@@ -117,17 +176,73 @@ mod edge_capability_tests {
     }
 
     #[test]
-    fn search_area_starts_below_the_cutout_and_menu_bar() {
-        let frame = Rect::new(-1600, -900, 1600, 900);
-        let cutout = Rect::new(-875, -900, 150, 40);
-        let work = Rect::new(-1600, -880, 1600, 840);
-        assert_eq!(top_shelf_layout(frame, work, None), (work, None));
+    fn top_shelf_overlays_menu_bar_on_non_notched_displays() {
+        // 1440x900 display with 25pt menu bar and 70pt bottom Dock (top-down coordinates).
+        let frame = Rect::new(0, -900, 1440, 900);
+        let work = Rect::new(0, -875, 1440, 805);
+        assert_eq!(screen_top_cutout(frame, 0.0, (0.0, 0.0), (0.0, 0.0)), None);
+        let layout = top_shelf_layout(frame, work, None);
         assert_eq!(
-            top_shelf_layout(frame, work, Some(cutout)),
-            (Rect::new(-1600, -860, 1600, 820), Some(1600))
+            layout,
+            TopOverlayLayout {
+                bounds: Rect::new(0, -900, 1440, 830),
+                top_inset: 0,
+            }
         );
-        let lower = Rect::new(-1600, -850, 1600, 810);
-        assert_eq!(top_shelf_layout(frame, lower, Some(cutout)), (lower, Some(1600)));
+        // Anchoring a 992x238 shelf puts its top flush with the physical top edge (over menu bar).
+        let placed = edge_rect(layout.bounds, Size { width: 992, height: 238 }, 1.0, Edge::Top);
+        assert_eq!(placed, Rect::new(224, -900, 992, 238));
+    }
+
+    #[test]
+    fn top_shelf_grows_out_of_hardware_notch_on_notched_macbook() {
+        // Simulated MacBook Pro 14" (1512x982 logical, 37pt notch centered at x=664..848, 70pt Dock).
+        let frame = Rect::new(0, -982, 1512, 982);
+        let work = Rect::new(0, -945, 1512, 875);
+        let cutout = screen_top_cutout(frame, 37.0, (0.0, 664.0), (848.0, 664.0));
+        assert_eq!(cutout, Some(Rect::new(664, -982, 184, 37)));
+
+        let layout = top_shelf_layout(frame, work, cutout);
+        assert_eq!(
+            layout,
+            TopOverlayLayout {
+                bounds: Rect::new(0, -982, 1512, 912),
+                top_inset: 37,
+            }
+        );
+        // Shelf is centered around the physical notch at y = frame.y, with 37pt black inset reserved.
+        let placed = edge_rect(layout.bounds, Size { width: 992, height: 275 }, 1.0, Edge::Top);
+        let cutout = cutout.unwrap();
+        assert_eq!(placed.y, frame.y);
+        assert_eq!(placed.x + (placed.width as i32) / 2, cutout.x + (cutout.width as i32) / 2);
+        assert!(placed.x < cutout.x && placed.right() > cutout.right());
+        assert_eq!(layout.top_inset, cutout.height);
+
+        // Even with a left-side Dock shifting `work.x`, the top shelf stays centered on the notch.
+        let side_dock_work = Rect::new(72, -945, 1440, 945);
+        let side_layout = top_shelf_layout(frame, side_dock_work, Some(cutout));
+        assert_eq!(side_layout.bounds, Rect::new(0, -982, 1512, 982));
+        assert_eq!(side_layout.top_inset, 37);
+
+        // Fallback when auxiliary areas are omitted still reserves the top inset.
+        let fallback = screen_top_cutout(frame, 37.0, (0.0, 0.0), (0.0, 0.0));
+        assert_eq!(fallback, Some(Rect::new(0, -982, 1512, 37)));
+        assert_eq!(top_shelf_layout(frame, work, fallback).top_inset, 37);
+    }
+
+    #[test]
+    fn top_shelf_layout_handles_negative_origin_secondary_displays() {
+        let frame = Rect::new(-1600, -900, 1600, 900);
+        let work = Rect::new(-1600, -875, 1600, 835);
+        let cutout = screen_top_cutout(frame, 40.0, (-1600.0, 725.0), (-725.0, 725.0));
+        assert_eq!(cutout, Some(Rect::new(-875, -900, 150, 40)));
+        assert_eq!(
+            top_shelf_layout(frame, work, cutout),
+            TopOverlayLayout {
+                bounds: Rect::new(-1600, -900, 1600, 860),
+                top_inset: 40,
+            }
+        );
     }
 }
 

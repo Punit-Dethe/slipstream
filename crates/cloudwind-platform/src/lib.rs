@@ -39,7 +39,8 @@ pub mod input_trace;
 
 pub use geometry::{
     anchored_rect, edge_rect, effective_work_area, hot_zone_rect, monitor_for_point,
-    top_center_rect, top_shelf_layout, work_extent_logical, Edge, EdgeCapabilities, Point, Rect, Size,
+    screen_top_cutout, top_center_rect, top_shelf_layout, work_extent_logical, Edge,
+    EdgeCapabilities, Point, Rect, Size, TopOverlayLayout,
 };
 pub use hotkey::{parse_hotkey, HotkeySpec, Modifiers};
 
@@ -58,7 +59,7 @@ pub fn native_shelf_edges() -> EdgeCapabilities {
 pub use hover::{
     hover_activation_band, hover_activation_band_on, hover_approach_band, hover_approach_band_on,
     hover_exit_band, hover_exit_band_on, hover_keep_open_rect, hover_keep_open_rect_on,
-    should_suppress_hover, HoverBandConfig, DEFAULT_AUTO_CLOSE_DELAY,
+    should_suppress_hover, top_overlay_hover_config, HoverBandConfig, DEFAULT_AUTO_CLOSE_DELAY,
 };
 
 #[cfg(windows)]
