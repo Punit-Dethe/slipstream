@@ -13,6 +13,9 @@ export global TitleBarState {
     in-out property <bool> show-caption-buttons: true;
     // Height of the top title-bar / traffic-light inset strip inside the window (36px).
     in-out property <length> bar-height: 36px;
+    // Disable native WM decorations (set true on Linux so Slint does not re-enable them).
+    // False on Windows (WS_OVERLAPPEDWINDOW + WM_NCCALCSIZE) and macOS (native traffic lights).
+    in-out property <bool> no-frame: false;
     // Invisible edge and corner resize handles for client-side frameless windows (Linux).
     in-out property <bool> show-resize-handles: false;
 

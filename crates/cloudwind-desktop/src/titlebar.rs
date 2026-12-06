@@ -131,6 +131,7 @@ pub fn attach(window: &MainWindow) {
 
     #[cfg(target_os = "linux")]
     {
+        state.set_no_frame(true);
         state.set_show_caption_buttons(true);
         state.set_bar_height(TITLEBAR_HEIGHT_LOGICAL);
         state.set_show_resize_handles(true);
