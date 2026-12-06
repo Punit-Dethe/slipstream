@@ -14,7 +14,7 @@ use std::{
 };
 
 use cloudwind_shelf_core::{thumbs::MAX_THUMBNAIL_DIMENSION, Item, ItemId, Kind, Payload};
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 const THUMB_W: u32 = 288;
 const THUMB_H: u32 = 224;
@@ -34,6 +34,16 @@ pub(crate) enum DecodeKey {
 }
 
 impl DecodeKey {
+    /// The artwork key for `item`, or `None` for kinds that never show artwork.
+    fn artwork(item: &Item) -> Option<Self> {
+        match item.kind {
+            Kind::Image | Kind::Video => {}
+            Kind::Link if item.link_meta.as_ref().is_some_and(|m| m.image.is_some()) => {}
+            _ => return None,
+        }
+        Some(Self::thumb(item))
+    }
+
     fn thumb(item: &Item) -> Self {
         Self::Thumb {
             id: item.id.clone(),
@@ -58,13 +68,50 @@ impl DecodeKey {
         }
     }
 
-    fn decode(&self) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    fn decode(&self) -> Option<Pixels> {
         match self {
             Self::Thumb {
                 preview, fallback, ..
-            } => decode_thumb_buffer(preview.as_deref(), fallback.as_deref()),
-            Self::Icon(bytes) => decode_png_buffer(bytes),
+            } => decode_thumb_buffer(preview.as_deref(), fallback.as_deref()).map(Pixels::opaque_as_rgb),
+            Self::Icon(bytes) => decode_png_buffer(bytes).map(Pixels::Rgba),
         }
+    }
+}
+
+/// Decoded artwork. Opaque thumbnails are kept as RGB8: Slint's software renderer draws an RGB8
+/// and an opaque RGBA8 texel through the same `from_rgb` path (identical pixels), and RGB8 needs
+/// a quarter less memory for every card raster the shelf holds.
+pub(crate) enum Pixels {
+    Rgba(SharedPixelBuffer<Rgba8Pixel>),
+    Rgb(SharedPixelBuffer<Rgb8Pixel>),
+}
+
+impl Pixels {
+    fn opaque_as_rgb(buffer: SharedPixelBuffer<Rgba8Pixel>) -> Self {
+        if !buffer.as_slice().iter().all(|p| p.a == u8::MAX) {
+            return Self::Rgba(buffer);
+        }
+        let mut rgb = SharedPixelBuffer::<Rgb8Pixel>::new(buffer.width(), buffer.height());
+        for (out, p) in rgb.make_mut_slice().iter_mut().zip(buffer.as_slice()) {
+            *out = Rgb8Pixel::new(p.r, p.g, p.b);
+        }
+        Self::Rgb(rgb)
+    }
+
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Rgba(b) => b.as_bytes().len(),
+            Self::Rgb(b) => b.as_bytes().len(),
+        }
+    }
+
+    fn into_image(self) -> (Image, usize) {
+        let bytes = self.byte_len();
+        let image = match self {
+            Self::Rgba(b) => Image::from_rgba8(b),
+            Self::Rgb(b) => Image::from_rgb8(b),
+        };
+        (image, bytes)
     }
 }
 
@@ -76,7 +123,7 @@ struct CachedThumb {
 
 pub(crate) struct DecodedThumb {
     pub(crate) key: DecodeKey,
-    buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    buffer: Option<Pixels>,
 }
 
 #[derive(Default)]
@@ -130,9 +177,17 @@ impl AsyncThumbDecoder {
         })
     }
 
-    fn enqueue(&mut self, key: DecodeKey) {
+    /// The worker pops from the back: visible cards go there, prefetch (`urgent == false`) to the
+    /// front so it never delays a card that is already on screen.
+    fn enqueue(&mut self, key: DecodeKey, urgent: bool) {
         if self.in_flight.insert(key.clone()) {
-            self.shared.queue.lock().unwrap().jobs.push(key);
+            let mut queue = self.shared.queue.lock().unwrap();
+            if urgent {
+                queue.jobs.push(key);
+            } else {
+                queue.jobs.insert(0, key);
+            }
+            drop(queue);
             self.shared.ready.notify_one();
         }
     }
@@ -235,18 +290,65 @@ impl ThumbnailCache {
     }
 
     pub(crate) fn install_decoded(&mut self, result: DecodedThumb, item: &Item) {
-        let image = result.buffer.map(Image::from_rgba8);
+        let decoded = result.buffer.map(Pixels::into_image);
         match result.key {
-            DecodeKey::Icon(bytes) => self.insert_icon(bytes, image),
+            DecodeKey::Icon(bytes) => self.insert_icon(bytes, decoded.map(|(image, _)| image)),
             key => {
-                let image =
-                    image.or_else(|| (item.kind != Kind::Link).then(|| generate_placeholder(item)));
-                self.insert_thumb(key, image);
+                let decoded = decoded.or_else(|| fallback_artwork(item));
+                self.insert_thumb(key, decoded);
+            }
+        }
+    }
+
+    /// Keep only the artwork and source icons that `items` show: the card window plus its
+    /// prefetch margin. Everything that scrolled further away is released at once, so the
+    /// rasters the shelf holds depend on the window size, not on how far it was scrolled.
+    pub(crate) fn retain_window(&mut self, items: &[Item]) {
+        if !self.thumbs.is_empty() {
+            let keys: HashSet<DecodeKey> = items.iter().filter_map(DecodeKey::artwork).collect();
+            self.thumbs.retain(|key, _| keys.contains(key));
+            self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
+        }
+        if !self.icons.is_empty() {
+            let icons: HashSet<&Arc<[u8]>> = items.iter().filter_map(source_icon).collect();
+            self.icons.retain(|bytes, _| icons.contains(bytes));
+        }
+    }
+
+    /// Queue background decodes for window cards whose artwork isn't cached yet (the cards
+    /// just outside the visible slice), so they arrive before the card scrolls into view.
+    /// Only with the async worker; the synchronous (screenshot) path decodes on demand.
+    pub(crate) fn prefetch(&mut self, items: &[Item]) {
+        if self.on_async_ready.is_none() {
+            return;
+        }
+        for item in items {
+            if let Some(key) = DecodeKey::artwork(item) {
+                let decodable = !matches!(
+                    &key,
+                    DecodeKey::Thumb {
+                        preview: None,
+                        fallback: None,
+                        ..
+                    }
+                );
+                if decodable && !self.thumbs.contains_key(&key) {
+                    self.queue_decode_with(key, false);
+                }
+            }
+            if let Some(bytes) = source_icon(item) {
+                if !self.icons.contains_key(bytes) {
+                    self.queue_decode_with(DecodeKey::Icon(Arc::clone(bytes)), false);
+                }
             }
         }
     }
 
     fn queue_decode(&mut self, key: DecodeKey) -> bool {
+        self.queue_decode_with(key, true)
+    }
+
+    fn queue_decode_with(&mut self, key: DecodeKey, urgent: bool) -> bool {
         let Some(ready) = &self.on_async_ready else {
             return false;
         };
@@ -254,7 +356,7 @@ impl ThumbnailCache {
             self.async_decoder = AsyncThumbDecoder::new(Arc::clone(ready));
         }
         if let Some(decoder) = &mut self.async_decoder {
-            decoder.enqueue(key);
+            decoder.enqueue(key, urgent);
         }
         true
     }
@@ -262,18 +364,13 @@ impl ThumbnailCache {
     /// Return cached artwork or schedule a decode. Screenshots use the same decoder
     /// synchronously to make the final card pixels deterministic.
     pub fn get_or_load(&mut self, item: &Item) -> Option<Image> {
-        match item.kind {
-            Kind::Image | Kind::Video => {}
-            Kind::Link if item.link_meta.as_ref().is_some_and(|m| m.image.is_some()) => {}
-            _ => return None,
-        }
-        let key = DecodeKey::thumb(item);
+        let key = DecodeKey::artwork(item)?;
         if let Some(entry) = self.thumbs.get_mut(&key) {
             self.use_seq += 1;
             entry.last_used = self.use_seq;
             return entry.image.clone();
         }
-        let image = if matches!(
+        let decoded = if matches!(
             &key,
             DecodeKey::Thumb {
                 preview: None,
@@ -285,10 +382,11 @@ impl ThumbnailCache {
         } else if self.queue_decode(key.clone()) {
             return None;
         } else {
-            key.decode().map(Image::from_rgba8)
+            key.decode().map(Pixels::into_image)
         };
-        let image = image.or_else(|| (item.kind != Kind::Link).then(|| generate_placeholder(item)));
-        self.insert_thumb(key, image.clone());
+        let decoded = decoded.or_else(|| fallback_artwork(item));
+        let image = decoded.as_ref().map(|(image, _)| image.clone());
+        self.insert_thumb(key, decoded);
         image
     }
 
@@ -311,11 +409,11 @@ impl ThumbnailCache {
         self.icons.insert(bytes, image);
     }
 
-    fn insert_thumb(&mut self, key: DecodeKey, image: Option<Image>) {
-        let bytes = image.as_ref().map_or(0, |image| {
-            let size = image.size();
-            size.width as usize * size.height as usize * 4
-        });
+    fn insert_thumb(&mut self, key: DecodeKey, decoded: Option<(Image, usize)>) {
+        let (image, bytes) = match decoded {
+            Some((image, bytes)) => (Some(image), bytes),
+            None => (None, 0),
+        };
         if let Some(prev) = self.thumbs.remove(&key) {
             self.thumb_bytes = self.thumb_bytes.saturating_sub(prev.bytes);
         }
@@ -379,8 +477,14 @@ fn decode_thumb_buffer(
             return Some(buf);
         }
     }
-    let thumb =
-        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()?;
+    let thumb = if preview.is_none() {
+        // No thumbnail yet: the original stands in. Use the bounded decoder the capture
+        // thumbnailer uses (reduced-size JPEG IDCT, streaming PNG scaler); a full decode of a
+        // 24 MP original peaked at +77 MiB (docs/perf/J-scroll-memory.md).
+        cloudwind_shelf_core::thumbs::decode_preview_image(path, max_side).ok()?
+    } else {
+        cloudwind_shelf_core::thumbs::decode_bounded_image(path, max_side, max_side).ok()?
+    };
     Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
         thumb.as_raw(),
         thumb.width(),
@@ -631,7 +735,8 @@ fn add_glow(base: [f32; 3], orb: [f32; 3], strength: f32) -> [f32; 3] {
 /// Generate a crisp deterministic procedural preview image directly into a `SharedPixelBuffer`.
 pub fn generate_placeholder(item: &Item) -> Image {
     let spec = spec_for_item(item);
-    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(THUMB_W, THUMB_H);
+    // Opaque: RGB8 (see `Pixels`).
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(THUMB_W, THUMB_H);
     let pixels = buffer.make_mut_bytes();
     let w_f = THUMB_W as f32;
     let h_f = THUMB_H as f32;
@@ -718,15 +823,24 @@ pub fn generate_placeholder(item: &Item) -> Image {
                 }
             }
 
-            let idx = ((y * THUMB_W + x) * 4) as usize;
+            let idx = ((y * THUMB_W + x) * 3) as usize;
             pixels[idx] = rgb[0].round().clamp(0.0, 255.0) as u8;
             pixels[idx + 1] = rgb[1].round().clamp(0.0, 255.0) as u8;
             pixels[idx + 2] = rgb[2].round().clamp(0.0, 255.0) as u8;
-            pixels[idx + 3] = 255;
         }
     }
 
-    Image::from_rgba8(buffer)
+    Image::from_rgb8(buffer)
+}
+
+/// The procedural artwork for an item whose file can't be decoded (links show their globe).
+fn fallback_artwork(item: &Item) -> Option<(Image, usize)> {
+    (item.kind != Kind::Link)
+        .then(|| (generate_placeholder(item), THUMB_W as usize * THUMB_H as usize * 3))
+}
+
+fn source_icon(item: &Item) -> Option<&Arc<[u8]>> {
+    item.origin.app.as_ref()?.icon_png.as_ref()
 }
 
 #[cfg(test)]
@@ -802,5 +916,47 @@ mod tests {
         let img = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
         assert_eq!((img.width(), img.height()), (256, 256));
         assert_eq!(cache.cached_thumb_bytes(), 256 * 256 * 4);
+    }
+
+    fn opaque_png(path: &Path, width: u32, height: u32) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&vec![7; (width * height * 3) as usize])
+            .unwrap();
+    }
+
+    fn image_item(id: &str, thumb: PathBuf) -> Item {
+        let mut item = Item::from_new(
+            id.into(),
+            NewItem::from_file(Lane::Clipboard, thumb.clone(), 1000, "image/png", None, Origin::pc(None), 1),
+        );
+        item.thumb = Some(thumb);
+        item
+    }
+
+    #[test]
+    fn opaque_artwork_is_rgb8_and_the_window_bounds_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let items: Vec<Item> = (0..6)
+            .map(|i| {
+                let path = dir.path().join(format!("t{i}.png"));
+                opaque_png(&path, 64, 40);
+                image_item(&format!("img-{i}"), path)
+            })
+            .collect();
+        let mut cache = ThumbnailCache::new();
+        for item in &items {
+            let pixels = cache.get_or_load(item).unwrap().to_rgba8().unwrap();
+            assert!(pixels.as_slice().iter().all(|p| p.a == 255 && p.r == 7));
+        }
+        assert_eq!(cache.cached_thumb_bytes(), 6 * 64 * 40 * 3);
+        cache.retain_window(&items[2..4]);
+        assert_eq!(cache.cached_thumb_bytes(), 2 * 64 * 40 * 3);
+        assert_eq!(cache.len(), 2);
     }
 }
