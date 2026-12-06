@@ -104,9 +104,16 @@ impl Default for ServiceOptions {
                 if let Ok(image) = decode_preview_image(path, max) {
                     return Ok(image);
                 }
-                Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(
-                    path, max,
-                )?)?)
+                #[cfg(windows)]
+                {
+                    Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(
+                        path, max,
+                    )?)?)
+                }
+                #[cfg(not(windows))]
+                {
+                    Ok(cloudwind_shelf_core::thumbs::decode_thumbnail(path, max)?)
+                }
             }),
             link_config: LinkPreviewConfig::default(),
             os_clipboard: cfg!(windows),
