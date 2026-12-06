@@ -103,7 +103,7 @@ pub(crate) fn start_drag(
 use crate::{DropSink, IncomingDrag, Point};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSDraggingDestination, NSDraggingInfo, NSPasteboardType, NSView,
-    NSWindow,
+    NSWindow, NSWindowOrderingMode,
 };
 use std::sync::Arc;
 
@@ -177,19 +177,19 @@ impl DropView {
 
 pub(crate) struct DropGuardInner {
     window: Retained<NSWindow>,
+    drop_view: Retained<DropView>,
+    previous_view_types: Retained<NSArray<NSPasteboardType>>,
     view: Retained<NSView>,
-    wrapper: Retained<DropView>,
-    previous_types: Retained<NSArray<NSPasteboardType>>,
-    previous_autoresizing: NSAutoresizingMaskOptions,
 }
 
 impl Drop for DropGuardInner {
     fn drop(&mut self) {
-        self.wrapper.unregisterDraggedTypes();
-        self.view.removeFromSuperview();
-        self.view.setAutoresizingMask(self.previous_autoresizing);
-        self.window.setContentView(Some(&self.view));
-        self.view.registerForDraggedTypes(&self.previous_types);
+        self.drop_view.unregisterDraggedTypes();
+        self.drop_view.removeFromSuperview();
+        if !self.previous_view_types.is_empty() {
+            self.view.registerForDraggedTypes(&self.previous_view_types);
+        }
+        let _ = &self.window;
     }
 }
 
@@ -201,36 +201,37 @@ pub(crate) fn register_drop_target(
         MainThreadMarker::new().ok_or(PlatformError::Unsupported("AppKit off main thread"))?;
     let window = super::window(handle)?;
     let view = super::view(handle)?.retain();
-    if !window
-        .contentView()
-        .is_some_and(|current| std::ptr::eq(&*current, &*view))
-    {
-        return Err(PlatformError::Unsupported("unexpected winit content view"));
-    }
-    let previous_types = view.registeredDraggedTypes();
-    let previous_autoresizing = view.autoresizingMask();
-    let wrapper: Retained<DropView> = unsafe {
+    // Never replace `window.contentView()`: winit's `WinitWindowDelegate::view()` unconditionally
+    // casts `contentView` to `WinitView` on resize/focus events. Instead, attach `DropView` to
+    // the frame superview behind `WinitView` so normal mouse events hit `WinitView` directly while
+    // AppKit dispatches registered drag-and-drop types to `DropView`.
+    let superview = unsafe { view.superview() }
+        .ok_or(PlatformError::Unsupported("detached AppKit content view"))?;
+    let previous_view_types = view.registeredDraggedTypes();
+    window.unregisterDraggedTypes();
+    view.unregisterDraggedTypes();
+    let drop_view: Retained<DropView> = unsafe {
         objc2::msg_send![super(DropView::alloc(mtm).set_ivars(sink)), initWithFrame: view.frame()]
     };
-    view.unregisterDraggedTypes();
-    window.setContentView(Some(&wrapper));
-    wrapper.addSubview(&view);
-    view.setFrame(wrapper.bounds());
-    view.setAutoresizingMask(
+    drop_view.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
-    wrapper.registerForDraggedTypes(&NSArray::from_slice(&[
+    drop_view.registerForDraggedTypes(&NSArray::from_slice(&[
         ns_string!("public.file-url"),
         ns_string!("public.url"),
         ns_string!("public.utf8-plain-text"),
         ns_string!("public.png"),
         ns_string!("public.tiff"),
     ]));
+    superview.addSubview_positioned_relativeTo(
+        &drop_view,
+        NSWindowOrderingMode::Below,
+        Some(&*view),
+    );
     Ok(DropGuardInner {
         window,
+        drop_view,
+        previous_view_types,
         view,
-        wrapper,
-        previous_types,
-        previous_autoresizing,
     })
 }
