@@ -44,6 +44,24 @@ impl AgentShelfApi {
         }
     }
 
+    pub(crate) fn has_device_subscribers(&self) -> bool {
+        !self
+            .device_subscribers
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .is_empty()
+    }
+
+    /// Drop any device subscribers whose receivers were already dropped (e.g. after the shelf
+    /// hides and suspends its open-shelf subscriptions) so `shelf-runtime` stops 500 ms polling.
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+    pub(crate) fn prune_device_subscribers(&self) {
+        self.device_subscribers
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .retain(|(tx, _)| !matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(()))));
+    }
+
     pub(crate) fn notify_devices(&self) {
         self.device_subscribers
             .lock()
@@ -383,6 +401,7 @@ impl ShelfApi for AgentShelfApi {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push((tx, wake));
+        self.runtime_wake.wake();
         rx
     }
 

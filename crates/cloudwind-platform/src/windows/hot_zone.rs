@@ -2,6 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     mem::size_of,
     sync::OnceLock,
+    time::{Duration, Instant},
 };
 
 use windows::{
@@ -36,7 +37,7 @@ use windows::{
 
 use crate::{
     drag::{drag_strip, foreground_is_fullscreen},
-    Edge, PlatformError, Point, Rect, Result, ShelfWindowHandle,
+    Edge, MonitorMetrics, PlatformError, Point, Rect, Result, ShelfWindowHandle,
 };
 
 use super::{
@@ -52,6 +53,11 @@ const HELD_MS: u32 = 32;
 /// `EVENT_SYSTEM_CAPTURESTART` (drag sources and `DoDragDrop` capture the mouse), so this only
 /// covers a missed event.
 const IDLE_MS: u32 = 500;
+/// Reuse monitor work-area metrics (which query `SHAppBarMessage` × 4) across clicks and 32 ms
+/// drag ticks on the same monitor.
+const MONITOR_CACHE_TTL: Duration = Duration::from_secs(15);
+/// Reuse fullscreen suppression checks while the foreground HWND and monitor are unchanged.
+const FULLSCREEN_CACHE_TTL: Duration = Duration::from_millis(500);
 
 /// Timer interval after a refresh that saw `button_held`.
 fn refresh_interval(button_held: bool) -> u32 {
@@ -119,6 +125,8 @@ struct Position {
     placed_below: Cell<HWND>,
     interval_ms: Cell<u32>,
     capture_hook: Cell<Option<HWINEVENTHOOK>>,
+    cached_monitor: Cell<Option<(HMONITOR, MonitorMetrics, Instant)>>,
+    cached_fullscreen: Cell<Option<(HWND, HMONITOR, bool, Instant)>>,
 }
 
 impl Position {
@@ -181,7 +189,7 @@ impl Position {
             unsafe { GetPhysicalCursorPos(&mut cursor) }
                 .map_err(os_error("GetPhysicalCursorPos"))?;
             let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONULL) };
-            strip_on(monitor, self.edge, self.thickness)
+            self.strip_on_cached(monitor)
         } else {
             None
         };
@@ -214,6 +222,51 @@ impl Position {
             crate::input_trace::mark("drag-strip-armed", hwnd.0 as usize);
         }
         Ok(held)
+    }
+
+    fn strip_on_cached(&self, monitor: HMONITOR) -> Option<Rect> {
+        if monitor.is_invalid() {
+            return None;
+        }
+        let now = Instant::now();
+        let metrics = match self.cached_monitor.get() {
+            Some((cached_mon, cached_metrics, at))
+                if cached_mon == monitor && now.saturating_duration_since(at) < MONITOR_CACHE_TTL =>
+            {
+                cached_metrics
+            }
+            _ => {
+                let fresh = super::monitor_metrics(monitor.0).ok()?;
+                self.cached_monitor.set(Some((monitor, fresh, now)));
+                fresh
+            }
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        let fullscreen = match self.cached_fullscreen.get() {
+            Some((cached_fg, cached_mon, cached_fs, at))
+                if cached_fg == foreground
+                    && cached_mon == monitor
+                    && now.saturating_duration_since(at) < FULLSCREEN_CACHE_TTL =>
+            {
+                cached_fs
+            }
+            _ => {
+                let fs = fullscreen_on(monitor, metrics.monitor);
+                self.cached_fullscreen
+                    .set(Some((foreground, monitor, fs, now)));
+                fs
+            }
+        };
+        if fullscreen {
+            return None;
+        }
+        drag_strip(
+            metrics.monitor,
+            metrics.work,
+            self.edge,
+            self.thickness,
+            metrics.scale,
+        )
     }
 }
 
@@ -256,6 +309,8 @@ pub(crate) fn create_hot_zone(
             placed_below: Cell::new(HWND_TOPMOST),
             interval_ms: Cell::new(0),
             capture_hook: Cell::new(None),
+            cached_monitor: Cell::new(None),
+            cached_fullscreen: Cell::new(None),
         }),
     };
     unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA) }

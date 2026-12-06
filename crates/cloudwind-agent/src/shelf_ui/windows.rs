@@ -898,6 +898,9 @@ impl DesktopWindow {
         }
         perf_probe::event("hidden", 0);
         finish_hide(&self.controller, &*self.api, || self.surface.release_buffer(), || {
+            // Closed shelf: drop the open-shelf device subscriptions so `shelf-runtime`
+            // stops its 500 ms phone poll.
+            self.api.prune_device_subscribers();
             with_host(Host::refresh_inputs);
         });
         with_host(|host| host.runtime.set_shelf_open(false));

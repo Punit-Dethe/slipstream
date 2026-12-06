@@ -76,7 +76,6 @@ export component ShelfCard inherits Rectangle {
     in property <string> shortcut-hint: "";
 
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
-    callback card-double-clicked(id: string);
     callback copy-clicked(id: string);
     callback favorite-clicked(id: string);
     callback save-clicked(id: string);
@@ -576,10 +575,6 @@ export component ShelfCard inherits Rectangle {
         width: 100%;
         height: 100%;
         mouse-cursor: pointer;
-
-        double-clicked => {
-            root.card-double-clicked(data.id);
-        }
 
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {

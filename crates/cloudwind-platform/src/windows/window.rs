@@ -236,3 +236,8 @@ fn set_legacy_accent(hwnd: HWND, state: i32) -> bool {
 pub(crate) fn foreground_app() -> Option<SourceApp> {
     super::app_source::foreground_source()?.resolve()
 }
+
+pub(crate) fn double_click_time() -> std::time::Duration {
+    let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+    std::time::Duration::from_millis(if ms == 0 { 500 } else { u64::from(ms) })
+}

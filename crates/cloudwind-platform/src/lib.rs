@@ -71,7 +71,7 @@ pub use win::{
 };
 #[cfg(windows)]
 #[doc(hidden)]
-pub use win::open_video_in_process;
+pub use win::{open_video_in_process, source_app_icon_for_path};
 
 #[cfg(not(windows))]
 mod stub;
@@ -547,6 +547,11 @@ pub fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> 
     imp::set_clipboard_mixed(text, paths)
 }
 
+/// The OS double-click interval (falls back to 250 ms where no OS query exists).
+pub fn double_click_time() -> Duration {
+    imp::double_click_time()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +586,7 @@ mod tests {
         assert!(s.no_activate && s.tool_window && s.always_on_top && s.rounded_corners);
         assert_eq!(MonitorChoice::default(), MonitorChoice::Primary);
         assert!(IncomingDrag::default().is_empty());
+        assert!(double_click_time() >= Duration::from_millis(50));
     }
 
     #[test]

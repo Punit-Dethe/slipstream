@@ -898,7 +898,9 @@ impl Lan {
                 outbox.record_seen(crate::outbox::now_secs());
             }
             if let Some(api) = self.runtime.as_ref().and_then(|rt| rt.shelf_api()) {
-                api.runtime_wake.wake();
+                if api.has_device_subscribers() {
+                    api.runtime_wake.wake();
+                }
                 if name_changed {
                     api.notify_devices();
                 }
@@ -1020,6 +1022,9 @@ impl Lan {
             _ => (404, r#"{"error":"not_found"}"#.to_string()),
         };
         req.respond_json(status, &body);
+        if let Some(rt) = &self.runtime {
+            rt.note_background_activity();
+        }
     }
 
     fn handle_put(
@@ -1561,7 +1566,15 @@ pub fn start(identity: &Identity, bind: &str, port: u16) -> Result<(Arc<crate::l
 
 /// Serve requests until [`crate::lan_http::Server::unblock`]; one lean thread per connection.
 pub fn serve(lan: Arc<Lan>, server: Arc<crate::lan_http::Server>) {
-    server.serve(Arc::new(move |req: &mut crate::lan_http::Request<'_>| lan.handle(req)));
+    let rt = lan.runtime.clone();
+    server.serve(
+        Arc::new(move |req: &mut crate::lan_http::Request<'_>| lan.handle(req)),
+        Arc::new(move || {
+            if let Some(rt) = &rt {
+                rt.note_background_activity();
+            }
+        }),
+    );
 }
 
 #[cfg(test)]

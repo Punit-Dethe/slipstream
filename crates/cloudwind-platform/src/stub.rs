@@ -97,6 +97,10 @@ pub(crate) fn foreground_app() -> Option<SourceApp> {
     None
 }
 
+pub(crate) fn double_click_time() -> Duration {
+    Duration::from_millis(250)
+}
+
 pub(crate) fn set_clipboard_text(_text: &str) -> Result<()> {
     unsupported("set_clipboard_text")
 }

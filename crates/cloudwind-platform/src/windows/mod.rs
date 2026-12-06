@@ -31,7 +31,7 @@ pub use layered::{client_area_animations, wait_for_compositor_frame, LayeredSurf
 pub use monitor::{place_notch, place_notch_top_center, shelf_monitor};
 pub(crate) use monitor::metrics as monitor_metrics;
 pub(crate) use monitor::place_top_center;
-pub(crate) use window::{apply_shelf_window_style, foreground_app};
+pub(crate) use window::{apply_shelf_window_style, double_click_time, foreground_app};
 
 mod drag_out;
 mod drop_target;
@@ -65,6 +65,11 @@ fn last_error(op: &'static str) -> PlatformError {
 
 pub(crate) fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
     thumbs::shell_thumbnail(path, max)
+}
+
+#[doc(hidden)]
+pub fn source_app_icon_for_path(path: &Path) -> Option<Image> {
+    thumbs::source_artwork(path, None).1
 }
 
 pub(crate) fn media_info(path: &Path) -> Option<crate::MediaInfo> {

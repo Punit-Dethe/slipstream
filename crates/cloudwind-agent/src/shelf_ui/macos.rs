@@ -627,7 +627,7 @@ impl Host {
             || {
                 result = ui.hide().map_err(Into::into);
             },
-            || {},
+            || self.api.prune_device_subscribers(),
         );
         self.visibility.unmap();
         self.runtime.set_shelf_open(false);

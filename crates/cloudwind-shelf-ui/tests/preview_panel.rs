@@ -370,12 +370,57 @@ fn preview_panel_state_machine() {
     assert_eq!(w.get_preview_reserve(), 0.0);
     let _ = OPEN_MS;
 
-    // A double-click's second click does not toggle the preview back off.
+    // A double-click on a card never opens an external app, copies, or hides the shelf,
+    // and its second rapid click does not toggle the preview back off.
+    let picked = Rc::new(std::cell::Cell::new(0usize));
+    {
+        let picked = picked.clone();
+        w.on_item_picked(move || picked.set(picked.get() + 1));
+    }
     ctrl.set_reduced_motion(true);
     ctrl.set_preview_double_click_interval(Duration::from_secs(5));
+    let calls_before = api.calls().len();
     ctrl.click_card(2);
     ctrl.click_card(2);
     assert!(ctrl.preview_open(), "second click of a double-click is ignored");
+    assert_eq!(api.calls().len(), calls_before, "double-click must not copy or open");
+    assert_eq!(picked.get(), 0, "double-click must not pick/hide");
+
+    // Real pointer double-click on the first card (4K image) also opens only the inline
+    // preview and never invokes api.open() or item_picked.
+    ctrl.close_preview();
+    fit(&ctrl);
+    let card0_point = slint::LogicalPosition::new(
+        w.get_list_pad() + w.get_card_width() / 2.0,
+        w.get_tab_row_y() + w.get_tab_row_height() + 20.0 + w.get_card_height() / 2.0,
+    );
+    for _ in 0..2 {
+        w.window().dispatch_event(WindowEvent::PointerPressed {
+            position: card0_point,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        w.window().dispatch_event(WindowEvent::PointerReleased {
+            position: card0_point,
+            button: slint::platform::PointerEventButton::Left,
+        });
+    }
+    assert!(ctrl.preview_open(), "pointer double-click opens inline preview");
+    assert_eq!(api.calls().len(), calls_before, "pointer double-click must not open externally");
+    assert_eq!(picked.get(), 0, "pointer double-click must not pick/hide");
+
+    // The preview header's Open button and Enter still open/copy and pick as expected.
+    w.invoke_preview_open();
+    assert!(matches!(
+        api.calls().last(),
+        Some(cloudwind_shelf_core::fake::FakeCall::Open(_))
+    ));
+    assert_eq!(picked.get(), 1);
+    w.invoke_key_enter();
+    assert!(matches!(
+        api.calls().last(),
+        Some(cloudwind_shelf_core::fake::FakeCall::CopyToClipboard(_))
+    ));
+    assert_eq!(picked.get(), 2);
 
     // Hover and hotkey reveals use the same deferred search focus. Printable
     // keys reach the search query even before the notch exposes the input.
