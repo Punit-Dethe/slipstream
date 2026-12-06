@@ -340,7 +340,7 @@ pub(crate) fn handle(
         return;
     };
     match (method, segments.as_slice()) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         ("POST", ["toggle"]) => {
             let enabled = runtime.with_shelf_settings(|settings| settings.enabled);
             let status = match runtime.shelf_ui.get() {
