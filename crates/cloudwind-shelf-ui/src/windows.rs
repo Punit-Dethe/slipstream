@@ -64,7 +64,8 @@ use windows_sys::Win32::{
             ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
             ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, CANDIDATEFORM,
             CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS,
-            GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING, ISC_SHOWUICOMPOSITIONWINDOW,
+            GCS_RESULTSTR, HIMC, IACE_DEFAULT, IME_COMPOSITION_STRING, IMN_OPENCANDIDATE,
+            ISC_SHOWUICOMPOSITIONWINDOW,
             NI_COMPOSITIONSTR,
         },
         Input::KeyboardAndMouse::{
@@ -84,7 +85,7 @@ use windows_sys::Win32::{
             PostMessageW, RegisterClassExW, SetCursor, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW,
             TranslateMessage, CW_USEDEFAULT, HWND_MESSAGE, HWND_TOPMOST, HTCLIENT, IDC_APPSTARTING, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_HELP, IDC_IBEAM, IDC_NO,
             IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, MSG,
-            GetCursorPos, WindowFromPoint, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+            GetCursorPos, WindowFromPoint, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_NOTIFY,
             WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
             MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SWP_HIDEWINDOW, SW_HIDE,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNORMAL,
@@ -629,6 +630,7 @@ struct Win32WindowAdapter {
     cursor: Cell<PCWSTR>,
     /// Caret rectangle of the focused text input, in logical window coordinates.
     ime_caret: Cell<Option<(LogicalPosition, LogicalSize)>>,
+    ime_positioning: Cell<bool>,
     ime_composing: Cell<bool>,
     tracking_mouse: Cell<bool>,
     high_surrogate: Cell<u16>,
@@ -683,6 +685,7 @@ impl Win32WindowAdapter {
             ui: RefCell::new(slint::Weak::default()),
             cursor: Cell::new(IDC_ARROW),
             ime_caret: Cell::new(None),
+            ime_positioning: Cell::new(false),
             ime_composing: Cell::new(false),
             tracking_mouse: Cell::new(false),
             high_surrogate: Cell::new(0),
@@ -902,6 +905,7 @@ impl Win32WindowAdapter {
         let Some((origin, size)) = self.ime_caret.get() else {
             return;
         };
+        self.ime_positioning.set(true);
         let scale = self.scale.get();
         let left = (origin.x * scale).round() as i32;
         let top = (origin.y * scale).round() as i32;
@@ -1334,15 +1338,22 @@ impl WindowAdapterInternal for Win32WindowAdapter {
     fn input_method_request(&self, request: InputMethodRequest) {
         match request {
             InputMethodRequest::Enable(props) | InputMethodRequest::Update(props) => {
-                if self.ime_caret.get().is_none() {
+                let previous_caret = self
+                    .ime_caret
+                    .replace(Some((props.cursor_rect_origin, props.cursor_rect_size)));
+                if previous_caret.is_none() {
+                    // Windows needs the context before it processes the first composition key.
                     unsafe { ImmAssociateContextEx(self.hwnd, ptr::null_mut(), IACE_DEFAULT) };
                 }
-                self.ime_caret
-                    .set(Some((props.cursor_rect_origin, props.cursor_rect_size)));
-                self.position_ime();
+                // The positioning APIs can load Windows text services. Store the caret
+                // until the IME actually starts composing or opens its candidate list.
+                if self.ime_positioning.get() {
+                    self.position_ime();
+                }
             }
             InputMethodRequest::Disable => {
                 self.ime_caret.set(None);
+                self.ime_positioning.set(false);
                 if self.ime_composing.get() {
                     self.with_ime_context(|himc| unsafe {
                         ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -1629,8 +1640,15 @@ unsafe extern "system" fn shelf_wnd_proc(
             return 0;
         }
         WM_IME_COMPOSITION => {
+            // Some IMEs send composition updates without a preceding STARTCOMPOSITION.
+            if !win.ime_positioning.get() {
+                win.position_ime();
+            }
             win.handle_ime_composition(lparam);
             return 0;
+        }
+        WM_IME_NOTIFY if wparam == IMN_OPENCANDIDATE as usize => {
+            win.position_ime();
         }
         WM_IME_ENDCOMPOSITION => {
             win.end_ime_composition();

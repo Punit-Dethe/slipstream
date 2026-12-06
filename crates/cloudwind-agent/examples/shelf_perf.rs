@@ -79,6 +79,7 @@ mod harness {
     const QUIT: u32 = BASE + 13;
     const DROP_WINDOW: u32 = BASE + 15;
     const QUERY_UNIT: u32 = BASE + 17;
+    const ACTIVATE: u32 = BASE + 18;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -101,6 +102,7 @@ mod harness {
         ablate: bool,
         loopback_cli: bool,
         hover_open: bool,
+        activate: bool,
         port_base: u16,
     }
 
@@ -121,6 +123,7 @@ mod harness {
             ablate: false,
             loopback_cli: false,
             hover_open: false,
+            activate: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
         };
         let mut it = std::env::args().skip(1);
@@ -145,6 +148,7 @@ mod harness {
                 "--ablate" => args.ablate = true,
                 "--loopback-cli" => args.loopback_cli = true,
                 "--hover-open" => args.hover_open = true,
+                "--activate" => args.activate = true,
                 "--port-base" => args.port_base = value()?.parse()?,
                 other => bail!("unknown argument {other}"),
             }
@@ -596,6 +600,7 @@ mod harness {
         skip_search: bool,
         skip_preview: bool,
         hover_open: bool,
+        activate: bool,
         ablate: bool,
     }
 
@@ -616,6 +621,15 @@ mod harness {
             if let Some(v) = value.filter(|v| v.is_finite()) {
                 self.timings.push((metric.into(), v));
             }
+        }
+
+        /// Record the probe's foreground, focus and text-services bits as 0/1 metrics.
+        fn flags(&mut self, state: &str) -> Result<()> {
+            let (bits, _) = self.agent.status()?;
+            for (name, bit) in [("foreground", 64), ("focus", 128), ("msctf", 256), ("tif", 512)] {
+                self.time(&format!("{state}_{name}"), Some(f64::from(u8::from(bits & bit != 0))));
+            }
+            Ok(())
         }
 
         fn trace(&mut self) -> Result<Trace> {
@@ -648,18 +662,23 @@ mod harness {
             self.sample("startup");
             std::thread::sleep(Duration::from_secs(5));
             self.sample("idle_closed_5s");
+            self.flags("idle_closed")?;
             let t = self.trace()?;
             self.time("idle_closed_frames", Some(t.frames.len() as f64));
 
             // First open (cold: creates the window, Slint tree and model).
             a.send(OPEN, usize::from(self.hover_open))?;
             a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+            if self.activate {
+                a.send(ACTIVATE, 0)?;
+            }
             let t = self.trace()?;
             let open = t.event("open").unwrap_or(0.0);
             self.time("cold_open_first_frame", t.first_frame_after(open).map(|f| f - open));
             self.time("cold_open_settled", t.last_frame_end().map(|f| f - open));
             self.frame_stats("cold_open", &t);
             self.sample("open_cold");
+            self.flags("open_cold")?;
 
             std::thread::sleep(Duration::from_secs(3));
             let t = self.trace()?;
@@ -715,6 +734,7 @@ mod harness {
             self.time("search_key_to_frame_max", Some(pct(&lat, 100.0)));
             self.frame_stats("search", &t);
             self.sample("searched");
+            self.flags("searched")?;
             a.send(CLEAR_SEARCH, 0)?;
             a.wait(300, quiet, |_| true)?;
             self.trace()?;
@@ -762,6 +782,9 @@ mod harness {
             for _ in 0..cycles {
                 a.send(OPEN, usize::from(self.hover_open))?;
                 a.wait(150, quiet, |s| s & S_SHOWN != 0)?;
+                if self.activate {
+                    a.send(ACTIVATE, 0)?;
+                }
                 a.send(HIDE, 0)?;
                 a.wait(150, quiet, |s| s & S_MAPPED == 0)?;
                 let t = self.trace()?;
@@ -787,6 +810,7 @@ mod harness {
             self.time("warm_frame_p99", Some(pct(&frame_times, 99.0)));
             std::thread::sleep(Duration::from_millis(1500));
             self.sample(&format!("closed_after_{cycles}"));
+            self.flags("closed_after")?;
             std::thread::sleep(Duration::from_secs(5));
             let t = self.trace()?;
             self.time("closed_idle_frames", Some(t.frames.len() as f64));
@@ -893,6 +917,7 @@ mod harness {
                     skip_search: args.skip.iter().any(|s| s == "search"),
                     skip_preview: args.skip.iter().any(|s| s == "preview"),
                     hover_open: args.hover_open,
+                    activate: args.activate,
                     ablate: args.ablate,
                 };
                 let result = r.scenario(args.cycles);

@@ -31,8 +31,9 @@ use windows_sys::Win32::{
         },
         Threading::{GetCurrentProcessId, GetThreadDescription, OpenThread, THREAD_QUERY_INFORMATION},
     },
+    UI::Input::KeyboardAndMouse::{GetFocus, SetActiveWindow, SetFocus},
     UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, GetWindowRect, PostMessageW, RegisterClassExW,
+        CreateWindowExW, DefWindowProcW, GetForegroundWindow, GetWindowRect, PostMessageW, RegisterClassExW,
         HWND_MESSAGE, WM_APP, WM_CHAR, WM_MOUSEWHEEL, WNDCLASSEXW,
     },
 };
@@ -69,7 +70,9 @@ const DROP_WINDOW: u32 = BASE + 15;
 /// Run the production `trim_memory` now.
 const TRIM: u32 = BASE + 16;
 const QUERY_UNIT: u32 = BASE + 17;
-const LAST: u32 = QUERY_UNIT;
+/// Locally activate and focus the shelf window (see `ACTIVATE` in `wnd_proc`).
+const ACTIVATE: u32 = BASE + 18;
+const LAST: u32 = ACTIVATE;
 
 struct Probe {
     dir: PathBuf,
@@ -157,6 +160,16 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     Reveal::Hover(cloudwind_platform::Point { x: 0, y: 0 })
                 };
                 host.reveal(reason);
+            });
+            1
+        }
+        ACTIVATE => {
+            // What a successful hover `SetForegroundWindow` does on the input desktop. The private
+            // desktop refuses foreground changes, but local activation and focus still run the
+            // same WM_ACTIVATE / WM_SETFOCUS / WM_IME_SETCONTEXT path on the UI thread.
+            with_window(|window| unsafe {
+                SetActiveWindow(window.hwnd());
+                SetFocus(window.hwnd());
             });
             1
         }
@@ -252,7 +265,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 }
 
 /// Bits: 1 shown, 2 mapped, 4 preview open, 8 status notch up, 16 shelf window exists,
-/// 32 creating. Bits 16.. hold milliseconds since the last presented frame (capped).
+/// 32 creating, 64 the shelf is the foreground window, 128 the shelf has keyboard focus,
+/// 256 `msctf.dll` loaded, 512 `TextInputFramework.dll` loaded. Bits 16.. hold milliseconds
+/// since the last presented frame (capped).
 fn status() -> LRESULT {
     let mut bits = 0isize;
     with_host(|host| {
@@ -264,6 +279,13 @@ fn status() -> LRESULT {
         }
         if let Some(window) = host.window.borrow().as_ref() {
             bits |= 16;
+            let hwnd = window.hwnd();
+            if unsafe { GetForegroundWindow() } == hwnd {
+                bits |= 64;
+            }
+            if unsafe { GetFocus() } == hwnd {
+                bits |= 128;
+            }
             if window.shown.get() {
                 bits |= 1;
             }
@@ -275,6 +297,16 @@ fn status() -> LRESULT {
             }
         }
     });
+    let loaded = |name: &str| {
+        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
+    };
+    if loaded("msctf.dll") {
+        bits |= 256;
+    }
+    if loaded("TextInputFramework.dll") {
+        bits |= 512;
+    }
     let idle = perf::last_frame_end()
         .map(|end| end.elapsed().min(Duration::from_millis(60_000)).as_millis() as isize)
         .unwrap_or(60_000);
