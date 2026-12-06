@@ -204,6 +204,10 @@ impl PreviewView {
         self.video.toggle();
     }
 
+    pub(crate) fn video_tick(&self) {
+        self.video.tick();
+    }
+
     pub(crate) fn video_toggle_mute(&self) {
         self.video.toggle_mute();
     }

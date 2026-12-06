@@ -29,6 +29,19 @@ use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer, Timer, TimerMo
 
 use crate::{PreviewVideo, ShelfWindow};
 
+/// Makes a player for (file, max width, max height); `None` = unsupported.
+pub type PlayerFactory = Rc<dyn Fn(&std::path::Path, u32, u32) -> Option<Box<dyn VideoPlayer>>>;
+
+thread_local! {
+    static FACTORY: RefCell<Option<PlayerFactory>> = const { RefCell::new(None) };
+}
+
+/// Replace the platform player (tests and screenshots: a scripted fake player). `None` restores it.
+#[doc(hidden)]
+pub fn set_player_factory(factory: Option<PlayerFactory>) {
+    FACTORY.set(factory);
+}
+
 /// Arrowing onto a video waits this long before starting its player.
 pub(crate) const FOLLOW_DEBOUNCE: Duration = Duration::from_millis(150);
 /// Keep polling this many frames after a command (its effect arrives asynchronously).
@@ -140,7 +153,11 @@ impl VideoView {
             let Some((_, path, (w, h))) = inner.target.clone() else {
                 return;
             };
-            match open_video(&path, w, h) {
+            let opened = match FACTORY.with_borrow(Clone::clone) {
+                Some(factory) => factory(&path, w, h).ok_or(()),
+                None => open_video(&path, w, h).map_err(|_| ()),
+            };
+            match opened {
                 Ok(mut player) => {
                     crate::perf::mark("video_open");
                     if play {

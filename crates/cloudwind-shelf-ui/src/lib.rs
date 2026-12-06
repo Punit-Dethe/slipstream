@@ -37,6 +37,8 @@ pub mod windows;
 
 #[cfg(windows)]
 pub use notch_motion::NotchMotion;
+#[doc(hidden)]
+pub use video_view::{set_player_factory, PlayerFactory};
 pub use notch_motion::{StatusNotchMotion, STATUS_NOTCH_CLOSE_SECS, STATUS_NOTCH_OPEN_SECS};
 
 use adapter::{
@@ -3485,6 +3487,12 @@ impl ShelfController {
     /// "playing", "ended" or "unsupported".
     pub fn preview_video_state(&self) -> String {
         self.window.get_preview_video().state.to_string()
+    }
+
+    /// Test hook: poll the video player once, as a compositor frame does.
+    #[doc(hidden)]
+    pub fn step_preview_video(&self) {
+        self.preview().video_tick();
     }
 
     /// Extra canvas depth (logical px) the preview needs right now (0 when closed).

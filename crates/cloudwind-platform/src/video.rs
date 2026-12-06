@@ -87,17 +87,26 @@ pub fn open_video(path: &Path, max_width: u32, max_height: u32) -> Result<Box<dy
     if max_width == 0 || max_height == 0 {
         return Err(PlatformError::InvalidArgument("empty video box".into()));
     }
+    // The helper is this executable: only one whose `main` routes the helper argument may start
+    // it (otherwise a test or example binary would re-run itself).
+    if !HELPER_CAPABLE.load(Ordering::Acquire) {
+        return Err(PlatformError::Unsupported("video playback in this executable"));
+    }
     crate::imp::open_video(path, max_width, max_height)
 }
 
+static HELPER_CAPABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// If this process was started as the video helper, run it and never return. Call first thing
-/// in `main` of every binary that can host the shelf. Costs one `args_os` check otherwise.
+/// in `main` of every binary that can host the shelf. Costs one `args_os` check otherwise, and
+/// marks this executable as able to host the helper ([`open_video`] refuses until then).
 pub fn run_video_helper_if_requested() {
     let mut args = std::env::args_os().skip(1);
     if args.next().is_some_and(|a| a == HELPER_ARG) {
         let rest: Vec<std::ffi::OsString> = args.collect();
         crate::imp::run_video_helper(rest);
     }
+    HELPER_CAPABLE.store(true, Ordering::Release);
 }
 
 /// Size of a `src_w` × `src_h` frame fitted into `max_w` × `max_h` (aspect kept, even sizes, never
