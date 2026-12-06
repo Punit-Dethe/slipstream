@@ -46,6 +46,9 @@ pub(crate) const MAX_BYTES_PER_DEVICE: u64 = 2 * 1024 * 1024 * 1024;
 const DEFAULT_REFERENCE_THRESHOLD: u64 = 16 * 1024 * 1024;
 /// Fixed streaming copy/hash buffer size (keeps peak staging RAM flat at 64 KiB).
 const STAGE_BUF_SIZE: usize = 64 * 1024;
+/// How long an idle staging worker stays alive waiting for follow-up files before exiting
+/// and freeing its 64 KiB streaming buffer and stack.
+const WORKER_IDLE_EXIT: Duration = Duration::from_secs(15);
 /// Maximum queued background staging batches.
 const MAX_STAGING_JOBS: usize = 64;
 const MAX_STAGING_MEMORY: u64 = 64 * 1024 * 1024;
@@ -364,6 +367,7 @@ struct State {
     staging: Vec<StagingEntry>,
     jobs: VecDeque<StagingJob>,
     active_jobs: usize,
+    worker_running: bool,
     staging_memory: u64,
     batches: VecDeque<Batch>,
     garbage: Vec<PathBuf>,
@@ -450,6 +454,21 @@ struct Inner {
     worker_cv: Condvar,
     stop: AtomicBool,
     reference_threshold: AtomicU64,
+    worker_idle_exit_ms: AtomicU64,
+}
+
+struct WorkerExitGuard {
+    inner: Arc<Inner>,
+}
+
+impl Drop for WorkerExitGuard {
+    fn drop(&mut self) {
+        let mut state = self.inner.lock();
+        if state.worker_running {
+            state.worker_running = false;
+            self.inner.worker_cv.notify_all();
+        }
+    }
 }
 
 pub(crate) struct Outbox {
@@ -991,6 +1010,7 @@ impl Outbox {
             staging: Vec::new(),
             jobs: VecDeque::new(),
             active_jobs: 0,
+            worker_running: false,
             staging_memory: 0,
             batches: VecDeque::new(),
             garbage,
@@ -1015,47 +1035,99 @@ impl Outbox {
             worker_cv: Condvar::new(),
             stop: AtomicBool::new(false),
             reference_threshold: AtomicU64::new(DEFAULT_REFERENCE_THRESHOLD),
+            worker_idle_exit_ms: AtomicU64::new(WORKER_IDLE_EXIT.as_millis() as u64),
         });
-        let worker_inner = inner.clone();
-        let worker = thread::Builder::new()
-            .name("outbox-stage".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let mut buf = vec![0u8; STAGE_BUF_SIZE];
-                loop {
-                    let job = {
-                        let mut state = worker_inner.lock();
-                        while state.jobs.is_empty() && !worker_inner.stop.load(Ordering::Acquire) {
-                            state = worker_inner
-                                .worker_cv
-                                .wait(state)
-                                .unwrap_or_else(|e| e.into_inner());
-                        }
-                        if worker_inner.stop.load(Ordering::Acquire) {
-                            break;
-                        }
-                        let job = state.jobs.pop_front();
-                        if job.is_some() {
-                            state.active_jobs += 1;
-                        }
-                        job
-                    };
-                    if let Some(job) = job {
-                        let memory = job.memory;
-                        worker_inner.run_staging_job(job, &mut buf);
-                        let mut state = worker_inner.lock();
-                        state.staging_memory = state.staging_memory.saturating_sub(memory);
-                        state.active_jobs = state.active_jobs.saturating_sub(1);
-                        worker_inner.worker_cv.notify_all();
-                    }
-                }
-            })?;
         let outbox = Self {
             inner,
-            worker: Mutex::new(Some(worker)),
+            worker: Mutex::new(None),
         };
         outbox.sweep(now_secs())?;
         Ok(outbox)
+    }
+
+    fn run_worker(worker_inner: Arc<Inner>) {
+        let _exit_guard = WorkerExitGuard {
+            inner: worker_inner.clone(),
+        };
+        let mut buf = vec![0u8; STAGE_BUF_SIZE];
+        loop {
+            let job = {
+                let mut state = worker_inner.lock();
+                let mut idle_since: Option<Instant> = None;
+                loop {
+                    if worker_inner.stop.load(Ordering::Acquire) {
+                        state.worker_running = false;
+                        worker_inner.worker_cv.notify_all();
+                        return;
+                    }
+                    if let Some(job) = state.jobs.pop_front() {
+                        state.active_jobs += 1;
+                        break job;
+                    }
+                    let idle_limit = Duration::from_millis(
+                        worker_inner.worker_idle_exit_ms.load(Ordering::Relaxed),
+                    );
+                    let start = *idle_since.get_or_insert_with(Instant::now);
+                    let Some(remaining) = idle_limit.checked_sub(start.elapsed()) else {
+                        state.worker_running = false;
+                        worker_inner.worker_cv.notify_all();
+                        return;
+                    };
+                    let (next_state, _) = worker_inner
+                        .worker_cv
+                        .wait_timeout(state, remaining)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next_state;
+                }
+            };
+            let memory = job.memory;
+            worker_inner.run_staging_job(job, &mut buf);
+            let mut state = worker_inner.lock();
+            state.staging_memory = state.staging_memory.saturating_sub(memory);
+            state.active_jobs = state.active_jobs.saturating_sub(1);
+            worker_inner.worker_cv.notify_all();
+        }
+    }
+
+    /// Spawn the staging worker on demand once a file/bytes staging job is queued,
+    /// joining any previous worker handle that exited after idling.
+    fn ensure_worker_started(&self) -> Result<()> {
+        let mut slot = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            {
+                let mut state = self.inner.lock();
+                if self.inner.stop.load(Ordering::Acquire)
+                    || state.worker_running
+                    || state.jobs.is_empty()
+                {
+                    return Ok(());
+                }
+                if slot.is_none() {
+                    state.worker_running = true;
+                    break;
+                }
+            }
+            if let Some(prev) = slot.take() {
+                let _ = prev.join();
+            }
+        }
+        let worker_inner = self.inner.clone();
+        match thread::Builder::new()
+            .name("outbox-stage".into())
+            .stack_size(256 * 1024)
+            .spawn(move || Self::run_worker(worker_inner))
+        {
+            Ok(handle) => {
+                *slot = Some(handle);
+                Ok(())
+            }
+            Err(err) => {
+                let mut state = self.inner.lock();
+                state.worker_running = false;
+                self.inner.worker_cv.notify_all();
+                Err(err.into())
+            }
+        }
     }
 
     /// Stop the background staging worker promptly and join it cleanly (idempotent).
@@ -1111,6 +1183,18 @@ impl Outbox {
         let mut state = self.inner.lock();
         state.max_items_per_device = max_items;
         state.max_bytes_per_device = max_bytes;
+    }
+
+    #[cfg(test)]
+    fn worker_is_running(&self) -> bool {
+        self.inner.lock().worker_running
+    }
+
+    #[cfg(test)]
+    fn set_worker_idle_exit(&self, d: Duration) {
+        self.inner
+            .worker_idle_exit_ms
+            .store(d.as_millis() as u64, Ordering::Relaxed);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1689,7 +1773,29 @@ impl Outbox {
         });
         state.staging_memory += memory;
         state.jobs.push_back(StagingJob { memory, created, specs });
+        let need_spawn = !state.worker_running;
         self.inner.worker_cv.notify_one();
+        drop(state);
+        if need_spawn {
+            if let Err(err) = self.ensure_worker_started() {
+                let mut state = self.lock();
+                if let Some(job) = state.jobs.pop_back() {
+                    state.staging_memory = state.staging_memory.saturating_sub(job.memory);
+                    for spec in job.specs {
+                        for (id, _, ticket, cancelled) in spec.targets {
+                            cancelled.store(true, Ordering::Relaxed);
+                            let mut p = ticket
+                                .progress
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            p.0 = Delivery::Failed(err.to_string());
+                            state.staging.retain(|entry| entry.id != id);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        }
         Ok(batch_id)
     }
 
@@ -2559,6 +2665,64 @@ mod tests {
         assert!(outbox
             .enqueue_for(&dev("dev-a"), vec![Outgoing::Text("after".into())])
             .is_err());
+    }
+
+    #[test]
+    fn lazy_worker_spawns_on_demand_exits_when_idle_and_respawns() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = Outbox::open(dir.path()).unwrap();
+        outbox.set_worker_idle_exit(Duration::from_millis(40));
+
+        assert!(!outbox.worker_is_running());
+
+        // Inline text bypasses the staging worker completely.
+        outbox
+            .enqueue_for(&dev("dev-a"), vec![Outgoing::Text("hello".into())])
+            .unwrap();
+        assert!(!outbox.worker_is_running());
+
+        // Staging a file spawns the worker and completes the job.
+        let f1 = dir.path().join("first.bin");
+        fs::write(&f1, b"first payload").unwrap();
+        outbox
+            .enqueue_for(
+                &dev("dev-a"),
+                vec![Outgoing::File {
+                    path: f1,
+                    name: "first.bin".into(),
+                    mime: "application/octet-stream".into(),
+                }],
+            )
+            .unwrap();
+        outbox.wait_staging_idle();
+        assert_eq!(outbox.list("dev-a", Duration::ZERO).unwrap().items.len(), 2);
+
+        // Once idle past worker_idle_exit, the worker exits and frees its buffer/stack.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while outbox.worker_is_running() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !outbox.worker_is_running(),
+            "staging worker should exit after idle timeout"
+        );
+
+        // A subsequent file cleanly joins the old handle and respawns the worker.
+        let f2 = dir.path().join("second.bin");
+        fs::write(&f2, b"second payload").unwrap();
+        outbox
+            .enqueue_for(
+                &dev("dev-a"),
+                vec![Outgoing::File {
+                    path: f2,
+                    name: "second.bin".into(),
+                    mime: "application/octet-stream".into(),
+                }],
+            )
+            .unwrap();
+        outbox.wait_staging_idle();
+        assert_eq!(outbox.list("dev-a", Duration::ZERO).unwrap().items.len(), 3);
+        outbox.shutdown();
     }
 
     #[test]
