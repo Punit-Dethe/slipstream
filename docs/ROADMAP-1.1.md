@@ -109,3 +109,7 @@ Sessions A–K are merged. They made the shelf and notches lighter and faster wi
 | U2 | **Text size and weight settings for the shelf.** Size: Small / Medium / Large. Weight: three tiers (e.g. Light / Regular / Bold). The default stays as it is today. About 30–35% of testers' complaints were about this. Keep it memory-conservative: don't load extra font files unless a non-default weight is chosen. | done |
 | U3 | **Colour cards show only the hex value.** Remove the RGB line. | done |
 | V1 | **Video playback in preview.** Play inline in the preview panel (play/pause, scrub, time, mute; Space plays). The player is a helper process that pre-rolls when a video preview opens and exits when it closes, so idle, closed and non-video memory don't change. Unsupported formats offer Open in player. [VIDEO_PLAYBACK](perf/VIDEO_PLAYBACK.md). | done |
+| V1b | **Loading is not "can't play".** A slow load (big file, slow or cloud drive, cold start) stays loading, with pulsing dots once Play is pressed. Only a real decode failure says "This video can't play here". Audio-only files play; a crashed helper is retried once. | done |
+| U4 | **Left/right shelves: two pill rows.** Upper row: type filters, Quick Send, Favorites (star third), with "+" at the right end. Lower row: All and the collections, the only part that scrolls, at a gentler wheel speed. Top/bottom shelves are unchanged. | done |
+
+Released as **Slipstream 0.1.1** (draft, tag `slipstream-v0.1.1`).

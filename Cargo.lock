@@ -779,7 +779,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -822,7 +822,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cloudwind-platform",
@@ -840,7 +840,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cloudwind-shelf-core",
  "png",
@@ -856,7 +856,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-shelf-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "image",
@@ -876,7 +876,7 @@ dependencies = [
 
 [[package]]
 name = "cloudwind-shelf-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cloudwind-platform",

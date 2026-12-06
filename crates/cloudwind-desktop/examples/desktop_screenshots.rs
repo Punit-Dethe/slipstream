@@ -318,7 +318,7 @@ fn populate_settings_fake(w: &MainWindow) {
     s.set_installed(true);
     s.set_install_note("Installed in C:\\Users\\punit\\AppData\\Local\\Programs\\Cloudwind and available in Start Menu.".into());
     s.set_ui_port("47616".into());
-    s.set_version("0.1.0".into());
+    s.set_version("0.1.1".into());
     s.set_lan_port("47615".into());
     s.set_config_path("C:\\Users\\punit\\.config\\cloudwind\\config.json".into());
     s.set_exe_path("C:\\Users\\punit\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into());

@@ -118,15 +118,15 @@ Grab the latest installers from **[GitHub Releases](https://github.com/Punit-Det
 
 ### Windows
 
-1. Download **`slipstream-0.1.0-windows-x64-setup.exe`** (recommended) and run it.
+1. Download **`slipstream-0.1.1-windows-x64-setup.exe`** (recommended) and run it.
    - Installs per-user into `%LOCALAPPDATA%\Programs\Slipstream` — **no administrator privileges required**.
-   - Prefer a portable folder? Download **`slipstream-0.1.0-windows-x64-portable.zip`**, extract it anywhere, and double-click `cloudwind-app.exe`.
+   - Prefer a portable folder? Download **`slipstream-0.1.1-windows-x64-portable.zip`**, extract it anywhere, and double-click `cloudwind-app.exe`.
 2. **Windows SmartScreen notice:** Slipstream is not yet code-signed, so Windows Defender SmartScreen may display *"Windows protected your PC"*. Click **More info** → **Run anyway** to run the installer. You can verify the download against `SHA256SUMS.txt` on the release page first.
 3. Launch Slipstream at the end of setup. If Windows Firewall asks for permission, allow it on **Private networks** so your phone can reach your PC over Wi-Fi.
 
 ### Android
 
-1. Download **`slipstream-0.1.0-android.apk`** on your phone from [GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest) and open it.
+1. Download **`slipstream-0.1.1-android.apk`** on your phone from [GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest) and open it.
 2. When prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
 3. Make sure your phone and PC are on the **same Wi-Fi network**.
 4. On your PC, open the Slipstream tray icon → **Settings** to display the pairing QR code.
