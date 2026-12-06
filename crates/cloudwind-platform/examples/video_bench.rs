@@ -185,6 +185,55 @@ mod imp {
         let before = sample(me, pid);
         let mods_before = module_names(me);
 
+        if mode == "stages" {
+            // Where a player's memory goes: Media Foundation alone, then a D3D11 video device
+            // and its DXGI manager, then the whole pre-rolled Media Engine (own device).
+            use windows::Win32::{
+                Graphics::{Direct3D::D3D_DRIVER_TYPE_HARDWARE, Direct3D11::*},
+                Media::MediaFoundation::{MFCreateDXGIDeviceManager, MFStartup, MFSTARTUP_FULL, MF_VERSION},
+                System::Com::{CoInitializeEx, COINIT_MULTITHREADED},
+            };
+            println!("| Stage (cumulative, this process) | Private MiB | Private WS MiB | WS MiB | Threads | Modules |");
+            println!("| --- | ---: | ---: | ---: | ---: | ---: |");
+            row("nothing", before);
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                MFStartup(MF_VERSION, MFSTARTUP_FULL).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            row("+ MFStartup", sample(me, pid));
+            let mut device = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    D3D_DRIVER_TYPE_HARDWARE,
+                    Default::default(),
+                    D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    None,
+                )
+                .unwrap();
+                let mut token = 0;
+                let mut manager = None;
+                MFCreateDXGIDeviceManager(&mut token, &mut manager).unwrap();
+                manager.as_ref().unwrap().ResetDevice(device.as_ref().unwrap(), token).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                row("+ D3D11 video device + DXGI manager", sample(me, pid));
+                drop(manager);
+            }
+            drop(device);
+            let player = cloudwind_platform::open_video_in_process(&clip, boxw, boxh).expect("open");
+            while player.status().state != VideoState::Paused {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            row("+ Media Engine pre-rolled (first device dropped)", sample(me, pid));
+            return;
+        }
+
         let t0 = Instant::now();
         let mut player: Box<dyn VideoPlayer> = match mode.as_str() {
             "inproc" => cloudwind_platform::open_video_in_process(&clip, boxw, boxh).expect("open"),
