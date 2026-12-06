@@ -27,6 +27,7 @@ pub mod adapter;
 pub mod format;
 pub mod perf;
 mod notch_motion;
+mod notch_queue;
 pub mod tab_drop;
 pub mod placeholder;
 pub mod preview;
@@ -40,6 +41,10 @@ pub use notch_motion::NotchMotion;
 #[doc(hidden)]
 pub use video_view::{set_player_factory, PlayerFactory};
 pub use notch_motion::{StatusNotchMotion, STATUS_NOTCH_CLOSE_SECS, STATUS_NOTCH_OPEN_SECS};
+pub use notch_queue::{
+    batch_progress_permille, NotchAction, NotchEvent, NotchPhase, NotchPresentation,
+    StatusNotchScheduler, NOTCH_HOLD, NOTCH_HOVER_RECHECK,
+};
 
 use adapter::{
     build_category_options, build_device_chips, build_filter_chips, build_send_status,
@@ -136,6 +141,7 @@ const ARTWORK_MARGIN: usize = 2;
 const SCROLL_REST: Duration = Duration::from_millis(1000);
 
 static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_SEND_BATCH_ID: AtomicU64 = AtomicU64::new(1);
 
 type ShelfEventSink = (
     Weak<RefCell<ControllerState>>,
@@ -197,6 +203,7 @@ struct OpenShelfEvents {
 }
 
 type SendNoticeHook = Rc<dyn Fn(StatusNotice, &str)>;
+type SendBatchHook = Rc<dyn Fn(NotchEvent)>;
 
 struct TrackedSend {
     handle: SendHandle,
@@ -209,6 +216,10 @@ struct SendQueue {
     pending: VecDeque<TrackedSend>,
     completed: usize,
     delivered: u32,
+    failed: u32,
+    completed_bytes: u64,
+    batch_id: Option<String>,
+    batch_total_items: u32,
     target: Option<String>,
     failure: Option<(SendStatusData, Option<ItemId>)>,
     waiting: bool,
@@ -391,6 +402,8 @@ struct ControllerState {
     on_send_cleared: Option<Rc<dyn Fn()>>,
     // Host hook run once when a transfer finishes successfully, with the target's name.
     on_send_notice: Option<SendNoticeHook>,
+    // Host hook receiving structured single and batch send notch events.
+    on_send_batch: Option<SendBatchHook>,
     timestamp_timer: Timer,
     open_events: Option<OpenShelfEvents>,
     toast_timer: Timer,
@@ -1689,6 +1702,10 @@ impl ControllerState {
         let idle = st.send_queue.pending.is_empty();
         if idle {
             st.send_queue = SendQueue::default();
+            st.send_queue.batch_id = Some(format!(
+                "send:{}",
+                NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed)
+            ));
         }
         let handle = match handle {
             Ok(handle) => handle,
@@ -1705,7 +1722,13 @@ impl ControllerState {
                 );
                 window.set_send_status(status.clone());
                 st.send_queue.failure = Some((status, item));
-                if let Some(hook) = &st.on_send_notice {
+                if let Some(hook) = &st.on_send_batch {
+                    hook(NotchEvent::Single {
+                        notice: StatusNotice::Failed,
+                        device: alias.clone(),
+                        item: None,
+                    });
+                } else if let Some(hook) = &st.on_send_notice {
                     hook(StatusNotice::Failed, &alias);
                 }
                 return;
@@ -1724,9 +1747,15 @@ impl ControllerState {
             let mut status = window.get_send_status();
             update_queue_label(&mut status, queue.completed, queue.pending.len());
             window.set_send_status(status);
-            if queue.failure.is_none() {
+            if queue.failure.is_none() && queue.batch_total_items <= 1 {
                 let waiting = queue.pending.len() - usize::from(!queue.waiting);
-                if let Some(hook) = &st.on_send_notice {
+                if let Some(hook) = &st.on_send_batch {
+                    hook(NotchEvent::Single {
+                        notice: StatusNotice::Queued(waiting),
+                        device: String::new(),
+                        item: None,
+                    });
+                } else if let Some(hook) = &st.on_send_notice {
                     hook(StatusNotice::Queued(waiting), "");
                 }
             }
@@ -1736,23 +1765,71 @@ impl ControllerState {
     fn poll_send(state: &Rc<RefCell<Self>>, window: &ShelfWindow) {
         let mut st = state.borrow_mut();
         let hook = st.on_send_notice.clone();
+        let batch_hook = st.on_send_batch.clone();
         let api = st.api.clone();
         let queue = &mut st.send_queue;
         while let Some(head) = queue.pending.front() {
             let progress = api.send_progress(&head.handle);
             let mut status = build_send_status(&head.alias, &progress);
+            // Measure aggregate batch totals without polling non-head handles (avoids side effects).
+            let extra_queued = (queue.pending.len() - 1) as u32;
+            let pending_items = progress.items_total.max(1).saturating_add(extra_queued);
+            let total_items = (queue.delivered + queue.failed + pending_items)
+                .max(queue.batch_total_items);
+            queue.batch_total_items = total_items;
+
             if !progress.state.is_finished() {
                 let count = queue.pending.len();
                 let waiting = progress.state == SendState::Queued;
-                if waiting && !queue.waiting && queue.failure.is_none() {
-                    if let Some(hook) = &hook {
-                        hook(StatusNotice::Queued(count), "");
+                if total_items > 1 {
+                    let batch_id = queue
+                        .batch_id
+                        .get_or_insert_with(|| {
+                            format!("send:{}", NEXT_SEND_BATCH_ID.fetch_add(1, Ordering::Relaxed))
+                        })
+                        .clone();
+                    let done_items = queue.delivered + progress.items_done;
+                    let bytes_done = queue.completed_bytes.saturating_add(progress.bytes_sent);
+                    let bytes_total = queue.completed_bytes.saturating_add(progress.bytes_total);
+                    let target = queue
+                        .target
+                        .as_deref()
+                        .unwrap_or(head.alias.as_str())
+                        .to_owned();
+                    if let Some(bh) = &batch_hook {
+                        bh(NotchEvent::BatchProgress {
+                            batch_id,
+                            direction: TransferDirection::Sending,
+                            device: target,
+                            done: done_items,
+                            total: total_items,
+                            bytes_done,
+                            bytes_total,
+                        });
+                    }
+                } else if waiting && !queue.waiting && queue.failure.is_none() {
+                    if let Some(bh) = &batch_hook {
+                        bh(NotchEvent::Single {
+                            notice: StatusNotice::Queued(count),
+                            device: String::new(),
+                            item: None,
+                        });
+                    } else if let Some(h) = &hook {
+                        h(StatusNotice::Queued(count), "");
+                    }
+                }
+                if waiting && !queue.waiting && queue.failure.is_none() && batch_hook.is_none() {
+                    if let Some(h) = &hook {
+                        h(StatusNotice::Queued(count), "");
                     }
                 }
                 queue.waiting = waiting;
                 let delay = if waiting {
                     queue.wait_polls = (queue.wait_polls + 1).min(4);
                     450 << (queue.wait_polls - 1)
+                } else if total_items > 1 && batch_hook.is_some() {
+                    queue.wait_polls = 0;
+                    250
                 } else {
                     queue.wait_polls = 0;
                     450
@@ -1780,50 +1857,106 @@ impl ControllerState {
             queue.completed += 1;
             queue.waiting = false;
             queue.wait_polls = 0;
-            if status.is_error {
-                queue.failure = Some((status.clone(), head.item));
-                if let Some(hook) = &hook {
-                    hook(StatusNotice::Failed, &head.alias);
+            let head_total = progress.items_total.max(1);
+            let head_done = progress.items_done;
+            let head_failed = if status.is_error
+                || matches!(progress.state, SendState::Expired | SendState::Cancelled)
+            {
+                head_total.saturating_sub(head_done)
+            } else {
+                0
+            };
+            queue.delivered += head_done;
+            queue.failed += head_failed;
+            queue.completed_bytes = queue.completed_bytes.saturating_add(progress.bytes_total);
+            if head_done > 0 {
+                let target_slot = queue.target.get_or_insert_with(|| head.alias.clone());
+                if *target_slot != head.alias {
+                    target_slot.clear();
                 }
             }
-            if progress.items_done > 0 {
-                queue.delivered += progress.items_done;
-                let target = queue.target.get_or_insert_with(|| head.alias.clone());
-                if *target != head.alias {
-                    target.clear();
+            if status.is_error {
+                queue.failure = Some((status.clone(), head.item));
+                if batch_hook.is_none() {
+                    if let Some(h) = &hook {
+                        h(StatusNotice::Failed, &head.alias);
+                    }
                 }
             }
             if !queue.pending.is_empty() {
                 continue;
             }
 
-            if let Some((failed, _)) = &queue.failure {
-                window.set_send_status(failed.clone());
+            let target = queue
+                .target
+                .as_deref()
+                .unwrap_or(head.alias.as_str())
+                .to_owned();
+            let batch_id = queue
+                .batch_id
+                .clone()
+                .unwrap_or_else(|| "send:0".to_owned());
+            let is_batch = queue.batch_total_items > 1;
+            if is_batch {
+                let total = queue.batch_total_items.max(queue.delivered + queue.failed);
+                let failed = queue.failed;
+                let succeeded = queue.delivered;
+                if let Some(bh) = &batch_hook {
+                    bh(NotchEvent::BatchComplete {
+                        batch_id,
+                        direction: TransferDirection::Sending,
+                        device: target.clone(),
+                        succeeded,
+                        total,
+                        failed,
+                    });
+                }
+            } else if queue.failure.is_some() {
+                if let Some(bh) = &batch_hook {
+                    bh(NotchEvent::Single {
+                        notice: StatusNotice::Failed,
+                        device: target.clone(),
+                        item: None,
+                    });
+                }
+            }
+
+            if let Some((failed_status, _)) = &queue.failure {
+                window.set_send_status(failed_status.clone());
                 return;
             }
             if queue.delivered > 0 {
-                let target = queue.target.as_deref().unwrap_or_default();
+                let pill_target = queue.target.as_deref().unwrap_or_default();
                 let notice = if queue.delivered == 1 {
                     StatusNotice::Sent
                 } else {
                     StatusNotice::SentItems(queue.delivered)
                 };
                 status = build_send_status(
-                    target,
+                    pill_target,
                     &SendProgress {
                         state: SendState::Done,
                         ..progress
                     },
                 );
-                let (lead, device) = status_notch_text(notice, target);
+                let (lead, device) = status_notch_text(notice, pill_target);
                 status.state_label = if device.is_empty() {
                     lead
                 } else {
                     format!("{lead} {device}")
                 }
                 .into();
-                if let Some(hook) = &hook {
-                    hook(notice, target);
+                if !is_batch {
+                    if let Some(bh) = &batch_hook {
+                        bh(NotchEvent::Single {
+                            notice,
+                            device: pill_target.to_owned(),
+                            item: None,
+                        });
+                    }
+                }
+                if let Some(h) = &hook {
+                    h(notice, pill_target);
                 }
             }
             window.set_send_status(status);
@@ -2000,6 +2133,7 @@ impl ShelfController {
             send_clear_timer: Timer::default(),
             on_send_cleared: None,
             on_send_notice: None,
+            on_send_batch: None,
             timestamp_timer: Timer::default(),
             open_events: None,
             toast_timer: Timer::default(),
@@ -2425,6 +2559,10 @@ impl ShelfController {
 
     pub fn on_send_notice(&self, hook: impl Fn(StatusNotice, &str) + 'static) {
         self.state.borrow_mut().on_send_notice = Some(Rc::new(hook));
+    }
+
+    pub fn on_send_batch(&self, hook: impl Fn(NotchEvent) + 'static) {
+        self.state.borrow_mut().on_send_batch = Some(Rc::new(hook));
     }
 
     pub fn show_send_failure(&self) {
@@ -3759,16 +3897,40 @@ fn discount_pending(counts: &mut Counts, pending: &[Item]) {
     }
 }
 
+/// Direction of a multi-item LAN transfer announced by the status notch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    Receiving,
+    Sending,
+}
+
 /// What the small status notch announces while the shelf is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusNotice {
-    /// Something arrived from another device.
+    /// Something arrived from another device (single item).
     Received,
-    /// A Quick Send finished.
+    /// Multiple unbatched arrivals coalesced from an older peer.
+    ReceivedItems(u32),
+    /// A Quick Send finished (single item).
     Sent,
     SentItems(u32),
     Queued(usize),
     Failed,
+    /// Multi-item transfer currently in progress, with a determinate progress ring.
+    BatchProgress {
+        direction: TransferDirection,
+        done: u32,
+        total: u32,
+        /// Smoothed progress in `0..=1000` (permille).
+        progress_permille: u16,
+    },
+    /// Multi-item transfer completion summary (all succeeded, partial failure, or all failed).
+    BatchComplete {
+        direction: TransferDirection,
+        succeeded: u32,
+        total: u32,
+        failed: u32,
+    },
 }
 
 /// The notch's two text runs: `("Received from", "Pixel 8")`, or just `("Received", "")` when the
@@ -3778,6 +3940,10 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
     let named = !device.is_empty() && device != cloudwind_shelf_core::Origin::THIS_PC;
     let (lead, bare) = match notice {
         StatusNotice::Received => ("Received from".into(), "Received".into()),
+        StatusNotice::ReceivedItems(count) => (
+            format!("Received {count} files from"),
+            format!("{count} files received"),
+        ),
         StatusNotice::Sent => ("Sent to".into(), "Sent".into()),
         StatusNotice::SentItems(count) => (
             format!("Sent {count} items to"),
@@ -3787,6 +3953,45 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             return (format!("Added to queue · {count} waiting"), String::new())
         }
         StatusNotice::Failed => ("Couldn't send to".into(), "Couldn't send".into()),
+        StatusNotice::BatchProgress {
+            direction: TransferDirection::Receiving,
+            total,
+            ..
+        } => (
+            format!("Receiving {total} files from"),
+            format!("Receiving {total} files"),
+        ),
+        StatusNotice::BatchProgress {
+            direction: TransferDirection::Sending,
+            total,
+            ..
+        } => (
+            format!("Sending {total} files to"),
+            format!("Sending {total} files"),
+        ),
+        StatusNotice::BatchComplete {
+            direction,
+            succeeded,
+            total,
+            failed,
+        } => {
+            let past = match direction {
+                TransferDirection::Receiving => "received",
+                TransferDirection::Sending => "sent",
+            };
+            let inf = match direction {
+                TransferDirection::Receiving => "receive",
+                TransferDirection::Sending => "send",
+            };
+            let text = if failed == 0 {
+                format!("All {total} files {past}")
+            } else if succeeded == 0 {
+                format!("Couldn't {inf} {total} files")
+            } else {
+                format!("{succeeded} of {total} {past}, {failed} failed")
+            };
+            return (text, String::new());
+        }
     };
     if named {
         (lead, device)
@@ -3811,11 +4016,28 @@ pub fn configure_status_notch(
         ShelfEdge::Left => NotchEdge::Left,
         ShelfEdge::Right => NotchEdge::Right,
     });
-    notch.set_notice_icon(match notice {
-        StatusNotice::Queued(_) => 1,
-        StatusNotice::Failed => 2,
-        _ => 0,
-    });
+    let (icon, counter, progress) = match notice {
+        StatusNotice::Queued(_) => (1, String::new(), 0.0),
+        StatusNotice::Failed => (2, String::new(), 0.0),
+        StatusNotice::BatchProgress {
+            done,
+            total,
+            progress_permille,
+            ..
+        } => (
+            3,
+            format!("{done}/{total}"),
+            (f32::from(progress_permille) / 1000.0).clamp(0.0, 1.0),
+        ),
+        StatusNotice::BatchComplete {
+            succeeded, failed, ..
+        } if failed > 0 && succeeded > 0 => (4, String::new(), 1.0),
+        StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, String::new(), 0.0),
+        _ => (0, String::new(), 0.0),
+    };
+    notch.set_notice_icon(icon);
+    notch.set_counter(counter.into());
+    notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());
     notch.set_reduced_motion(reduced_motion);

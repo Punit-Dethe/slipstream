@@ -29,6 +29,11 @@ fun lanAuthToken(key: ByteArray): String {
     return Crypto.hex(mac.doFinal("cloudwind/lan-auth/v1".toByteArray()))
 }
 
+@Serializable data class LanBatchInfo(
+    val id: String,
+    val total_items: Int,
+    val total_bytes: Long = 0,
+)
 @Serializable data class LanPlanItem(
     val id: String,
     val sha256: String,
@@ -71,7 +76,10 @@ fun lanAuthToken(key: ByteArray): String {
     val hasShelf: Boolean get() = "shelf" in kinds || kind == "shelf" || kind == "both"
 }
 @Serializable private data class LanErrorBody(val error: String? = null)
-@Serializable private data class LanPlanRequest(val items: List<LanPlanItem>)
+@Serializable private data class LanPlanRequest(
+    val items: List<LanPlanItem>,
+    val batch: LanBatchInfo? = null,
+)
 @Serializable private data class HaveBody(val have: Long = 0)
 @Serializable private data class PutStoredBody(val stored: Boolean = true, val duplicate: Boolean = false, val drop_id: String? = null)
 @Serializable private data class QuickTextStoredBody(
@@ -253,8 +261,8 @@ class LanClient(
         }
     }
 
-    fun plan(items: List<LanPlanItem>): LanPlan {
-        val body = json.encodeToString(LanPlanRequest.serializer(), LanPlanRequest(items)).toByteArray()
+    fun plan(items: List<LanPlanItem>, batch: LanBatchInfo? = null): LanPlan {
+        val body = json.encodeToString(LanPlanRequest.serializer(), LanPlanRequest(items, batch)).toByteArray()
         val r = http.exchange("POST", "/lan/v1/plan", auth + ("Content-Type" to "application/json"), body.size.toLong()) { it.write(body) }
         val text = r.text()
         if (r.code == 401 || r.code == 403) throwAuthError(r.code, text)
@@ -276,13 +284,22 @@ class LanClient(
         kind: String,
         text: String,
         clientId: String? = null,
+        batchId: String? = null,
+        batchTotal: Int? = null,
+        batchBytes: Long? = null,
     ): LanQuickTextResult {
         if (quickTextUnsupported) return LanQuickTextResult.Unsupported
         val cleanClientId = clientId?.trim()?.ifEmpty { null }
+        val cleanBatchId = batchId?.trim()?.ifEmpty { null }
         val payload = buildJsonObject {
             if (cleanClientId != null) put("client_id", cleanClientId)
             put("kind", kind)
             put("text", text)
+            if (cleanBatchId != null) {
+                put("batch_id", cleanBatchId)
+                if (batchTotal != null && batchTotal > 1) put("batch_total", batchTotal)
+                if (batchBytes != null && batchBytes > 0L) put("batch_bytes", batchBytes)
+            }
         }.toString().toByteArray(Charsets.UTF_8)
         val r = http.exchange(
             method = "POST",
@@ -330,13 +347,21 @@ class LanClient(
         sha256: String, size: Long, offset: Long, name: String, modified: Long?,
         open: () -> InputStream, shouldStop: () -> Boolean = { false },
         delivery: String, clientId: String? = null,
+        batchId: String? = null, batchTotal: Int? = null, batchBytes: Long? = null,
+        onBytes: (Long) -> Unit = {},
     ): LanSend {
         val cleanClientId = clientId?.trim()?.ifEmpty { null }
+        val cleanBatchId = batchId?.trim()?.ifEmpty { null }
         val q = buildString {
             append("?size=$size&offset=$offset&name=${ShelfSync.urlEncode(name)}")
             append("&delivery=${ShelfSync.urlEncode(delivery)}")
             if (cleanClientId != null) append("&client_id=${ShelfSync.urlEncode(cleanClientId)}")
             if (modified != null) append("&modified=$modified")
+            if (cleanBatchId != null) {
+                append("&batch_id=${ShelfSync.urlEncode(cleanBatchId)}")
+                if (batchTotal != null && batchTotal > 1) append("&batch_total=$batchTotal")
+                if (batchBytes != null && batchBytes > 0L) append("&batch_bytes=$batchBytes")
+            }
         }
         val r = http.exchange("PUT", "/lan/v1/file/${sha256.lowercase()}$q", auth, size - offset) { out ->
             open().use { input ->
@@ -344,11 +369,13 @@ class LanClient(
                 while (skipped < offset) { val n = input.skip(offset - skipped); if (n <= 0) throw IOException("file shorter than expected"); skipped += n }
                 val buf = ByteArray(BUF)
                 var left = size - offset
+                var sentSoFar = offset
                 while (left > 0) {
                     if (shouldStop()) throw UploadInterrupted()
                     val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
                     if (n < 0) throw IOException("file shorter than expected")
-                    out.write(buf, 0, n); left -= n
+                    out.write(buf, 0, n); left -= n; sentSoFar += n
+                    onBytes(sentSoFar)
                 }
             }
         }

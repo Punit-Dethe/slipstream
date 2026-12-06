@@ -20,8 +20,8 @@ use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
-    NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion,
-    StatusNotice, UiShelfMode,
+    NotchAction, NotchEvent, NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
+    StatusNotchMotion, StatusNotchScheduler, StatusNotice, UiShelfMode,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -41,15 +41,15 @@ use windows_sys::Win32::{
 use crate::{
     runtime::{BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
-    shelf_runtime::{arrival_suppressed, HoverStateSnapshot, NativeInputs, ShelfUiHandle, ShowReason},
+    shelf_runtime::{
+        arrival_suppressed, BatchTransferUpdate, HoverStateSnapshot, NativeInputs, ShelfUiHandle,
+        ShowReason,
+    },
 };
 
 use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
 
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
-/// How long the status notch stays down before it retracts (longer while the pointer is on it).
-const NOTCH_HOLD: Duration = Duration::from_millis(2600);
-const NOTCH_HOVER_RECHECK: Duration = Duration::from_millis(600);
 const DROP_GRACE: Duration = Duration::from_millis(180);
 const DRAG_EXIT_GRACE: Duration = Duration::from_millis(450);
 
@@ -111,6 +111,10 @@ pub(super) fn dispatch(command: Command) {
     });
 }
 
+pub(super) fn dispatch_batch(update: BatchTransferUpdate) {
+    queue(move |host| host.handle_batch_update(update));
+}
+
 pub(super) fn hover_window_state() -> HoverWindowState {
     HOVER_STATE.read()
 }
@@ -131,6 +135,7 @@ impl DesktopShelf {
                 creating: Cell::new(false),
                 inputs: RefCell::new(NativeInputs::default()),
                 notch: RefCell::new(None),
+                notch_scheduler: RefCell::new(StatusNotchScheduler::new()),
                 notch_generation: Cell::new(0),
             }));
         });
@@ -216,6 +221,7 @@ struct Host {
     creating: Cell<bool>,
     inputs: RefCell<NativeInputs>,
     notch: RefCell<Option<Rc<StatusNotchWindow>>>,
+    notch_scheduler: RefCell<StatusNotchScheduler>,
     /// Bumped on every notch show or dismissal; stale hold/retract timers see a newer value.
     notch_generation: Cell<u64>,
 }
@@ -356,46 +362,170 @@ impl Host {
             .get(&id)
             .map(|item| item.origin.device)
             .unwrap_or_default();
-        self.show_notch(StatusNotice::Received, &device, Some(id));
+        self.handle_notch_event(NotchEvent::Single {
+            notice: StatusNotice::Received,
+            device,
+            item: Some(id),
+        });
     }
 
-    /// A Quick Send finished. With the shelf open its own status pill says so.
-    fn send_notice(&self, notice: StatusNotice, alias: &str) {
+    /// A Quick Send update from the shelf controller. With the shelf open its own status pill
+    /// reports it; while closed, the status notch tracks single and batch sends cleanly.
+    fn send_batch_event(&self, event: NotchEvent) {
         if self.is_shown() || self.pending.borrow().is_some() {
             return;
         }
-        self.show_notch(notice, alias, None);
+        self.handle_notch_event(event);
+    }
+
+    /// Incoming LAN batch progress or completion (phone -> PC).
+    fn handle_batch_update(&self, update: BatchTransferUpdate) {
+        if self.is_shown() || self.pending.borrow().is_some() {
+            return;
+        }
+        let event = match update {
+            BatchTransferUpdate::Progress {
+                batch_id,
+                device,
+                direction,
+                done,
+                total,
+                bytes_done,
+                bytes_total,
+            } => NotchEvent::BatchProgress {
+                batch_id,
+                direction,
+                device,
+                done,
+                total,
+                bytes_done,
+                bytes_total,
+            },
+            BatchTransferUpdate::Complete {
+                batch_id,
+                device,
+                direction,
+                succeeded,
+                total,
+                failed,
+            } => NotchEvent::BatchComplete {
+                batch_id,
+                direction,
+                device,
+                succeeded,
+                total,
+                failed,
+            },
+        };
+        self.handle_notch_event(event);
     }
 
     fn show_notch(&self, notice: StatusNotice, device: &str, item: Option<ItemId>) {
+        self.handle_notch_event(NotchEvent::Single {
+            notice,
+            device: device.to_owned(),
+            item,
+        });
+    }
+
+    fn handle_notch_event(&self, event: NotchEvent) {
         let (enabled, edge) = self.runtime.with_shelf_settings(|s| (s.enabled, s.position));
         if !enabled || arrival_suppressed() {
             return;
         }
         let reduced = !client_area_animations();
-        let existing = self.notch.borrow().clone();
-        let notch = match existing {
-            // Already down (or retracting): retarget its text and smoothly reopen.
-            Some(notch) => {
-                configure_status_notch(&notch.ui, notice, device, edge, reduced);
-                notch.motion.open(reduced);
-                notch
+        let action = self
+            .notch_scheduler
+            .borrow_mut()
+            .push(event, Instant::now(), reduced);
+        self.apply_notch_action(action, edge, reduced);
+    }
+
+    fn apply_notch_action(&self, action: NotchAction, edge: ShelfEdge, reduced: bool) {
+        match action {
+            NotchAction::Open { presentation, hold } => {
+                // Ensure any previous finished window is gone before creating the fresh one.
+                if let Some(old) = self.notch.borrow_mut().take() {
+                    old.motion.stop();
+                    let _ = old.ui.hide();
+                }
+                match StatusNotchWindow::create(
+                    &self.runtime,
+                    presentation.notice,
+                    &presentation.device,
+                    edge,
+                    reduced,
+                ) {
+                    Ok(notch) => {
+                        notch.item.replace(presentation.item);
+                        notch.failed.set(matches!(
+                            presentation.notice,
+                            StatusNotice::Failed
+                                | StatusNotice::BatchComplete { failed: 1.., .. }
+                        ));
+                        self.notch.replace(Some(notch));
+                        self.hold_notch(hold);
+                    }
+                    Err(error) => {
+                        self.notch_scheduler.borrow_mut().dismiss_all();
+                        self.runtime
+                            .record_error(format!("Shelf notch unavailable: {error:#}"));
+                    }
+                }
             }
-            None => match StatusNotchWindow::create(&self.runtime, notice, device, edge, reduced) {
-                Ok(notch) => {
-                    self.notch.replace(Some(notch.clone()));
-                    notch
+            NotchAction::UpdateInPlace {
+                presentation,
+                reschedule_hold,
+            } => {
+                if let Some(notch) = self.notch.borrow().clone() {
+                    configure_status_notch(
+                        &notch.ui,
+                        presentation.notice,
+                        &presentation.device,
+                        edge,
+                        reduced,
+                    );
+                    notch.item.replace(presentation.item);
+                    notch.failed.set(matches!(
+                        presentation.notice,
+                        StatusNotice::Failed | StatusNotice::BatchComplete { failed: 1.., .. }
+                    ));
+                    if let Some(delay) = reschedule_hold {
+                        self.hold_notch(delay);
+                    }
                 }
-                Err(error) => {
-                    self.runtime
-                        .record_error(format!("Shelf notch unavailable: {error:#}"));
-                    return;
+            }
+            NotchAction::MorphInPlace { presentation, hold } => {
+                if let Some(notch) = self.notch.borrow().clone() {
+                    configure_status_notch(
+                        &notch.ui,
+                        presentation.notice,
+                        &presentation.device,
+                        edge,
+                        reduced,
+                    );
+                    notch.item.replace(presentation.item);
+                    notch.failed.set(matches!(
+                        presentation.notice,
+                        StatusNotice::Failed | StatusNotice::BatchComplete { failed: 1.., .. }
+                    ));
+                    notch.motion.morph_in_place(reduced);
+                    self.hold_notch(hold);
                 }
-            },
-        };
-        notch.item.replace(item);
-        notch.failed.set(notice == StatusNotice::Failed);
-        self.hold_notch(NOTCH_HOLD);
+            }
+            NotchAction::Close => {
+                self.notch_generation.set(self.notch_generation.get() + 1);
+                if let Some(notch) = self.notch.borrow().clone() {
+                    notch.motion.close();
+                } else {
+                    self.on_notch_close_finished();
+                }
+            }
+            NotchAction::HoldMore(delay) => {
+                self.hold_notch(delay);
+            }
+            NotchAction::None => {}
+        }
     }
 
     fn hold_notch(&self, delay: Duration) {
@@ -406,22 +536,50 @@ impl Host {
                 if host.notch_generation.get() != generation {
                     return;
                 }
-                let Some(notch) = host.notch.borrow().clone() else {
-                    return;
-                };
-                if notch.ui.get_hovered() {
-                    // Don't pull it away from under the pointer.
-                    host.hold_notch(NOTCH_HOVER_RECHECK);
+                let hovered = host
+                    .notch
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|notch| notch.ui.get_hovered());
+                let (enabled, edge) =
+                    host.runtime.with_shelf_settings(|s| (s.enabled, s.position));
+                if !enabled {
+                    host.dismiss_notch();
                     return;
                 }
-                notch.motion.close();
+                let reduced = !client_area_animations();
+                let action = host
+                    .notch_scheduler
+                    .borrow_mut()
+                    .on_hold_expired(Instant::now(), hovered);
+                host.apply_notch_action(action, edge, reduced);
             });
         });
+    }
+
+    fn on_notch_close_finished(&self) {
+        self.notch_generation.set(self.notch_generation.get() + 1);
+        if let Some(notch) = self.notch.borrow_mut().take() {
+            notch.motion.stop();
+            let _ = notch.ui.hide();
+        }
+        let (enabled, edge) = self.runtime.with_shelf_settings(|s| (s.enabled, s.position));
+        if !enabled || self.is_shown() || self.pending.borrow().is_some() || arrival_suppressed() {
+            self.notch_scheduler.borrow_mut().dismiss_all();
+            return;
+        }
+        let reduced = !client_area_animations();
+        let action = self
+            .notch_scheduler
+            .borrow_mut()
+            .on_close_finished(Instant::now(), reduced);
+        self.apply_notch_action(action, edge, reduced);
     }
 
     /// Destroy the notch window now (no animation): its HWND, layered DIB and Slint tree.
     fn dismiss_notch(&self) {
         self.notch_generation.set(self.notch_generation.get() + 1);
+        self.notch_scheduler.borrow_mut().dismiss_all();
         let notch = self.notch.borrow_mut().take();
         if let Some(notch) = notch {
             notch.motion.stop();
@@ -484,7 +642,7 @@ impl StatusNotchWindow {
                 if !closing {
                     return;
                 }
-                host.dismiss_notch();
+                host.on_notch_close_finished();
             });
         });
         // Queued: the click handler must not destroy the window it is running in.
@@ -582,10 +740,9 @@ impl DesktopWindow {
             });
         });
 
-        // A send the user closed the shelf on still finishes: say so with the "Sent to" notch.
-        window.controller.on_send_notice(|notice, alias| {
-            let alias = alias.to_owned();
-            queue(move |host| host.send_notice(notice, &alias));
+        // A send the user closed the shelf on still progresses/finishes: track it with the status notch.
+        window.controller.on_send_batch(|event| {
+            queue(move |host| host.send_batch_event(event));
         });
 
         // The preview panel grows or shrinks the canvas. Resize after the current event (a click

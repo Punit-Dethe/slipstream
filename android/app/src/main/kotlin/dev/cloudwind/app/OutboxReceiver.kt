@@ -385,9 +385,22 @@ class OutboxReceiver(context: Context) {
         var received = 0
         var acknowledged = 0
         var deferred = 0
-        val shown = mutableListOf<ReceivedEntry>()
+        val shownSingle = mutableListOf<ReceivedEntry>()
         val deferredEntries = mutableListOf<PendingOutboxDownload>()
         val doneOrGoneIds = HashSet<String>()
+        val touchedTrackers = LinkedHashSet<BatchTransferTracker>()
+        var interrupted = false
+
+        // Pre-classify actionable items so multi-item batches (and unbatched bursts from older PCs)
+        // get ONE in-place progress notification instead of per-item notification spam.
+        val actionable = items.filter { item ->
+            !store.isDelivered(item.id) &&
+                !(item.kind == Outbox.FILE &&
+                    !DownloadIntegrity.shouldAutoDownloadOutbox(item.size) &&
+                    !store.isDownloadApproved(item.id))
+        }
+        val plans = batchCoordinator.preparePage(actionable, settings.pcName, System.currentTimeMillis())
+
         try {
             for (item in items) {
                 if (shouldStop()) throw UploadInterrupted()
@@ -414,34 +427,67 @@ class OutboxReceiver(context: Context) {
                     }
                     continue
                 }
+
+                val batchPlan = plans[item.id] as? BatchReceiveCoordinator.ItemPlan.Batched
+                val tracker = batchPlan?.tracker
+                if (tracker != null) {
+                    touchedTrackers += tracker
+                    batchPlan.initialNotification?.let { Notifications.showBatchNotification(ctx, it) }
+                }
+
                 val entry = try {
                     when (item.kind) {
                         Outbox.TEXT, Outbox.LINK -> receiveText(item)
-                        Outbox.FILE -> receiveFile(lan, item, shouldStop, onLargeDownload)
+                        Outbox.FILE -> receiveFile(
+                            lan = lan,
+                            item = item,
+                            shouldStop = shouldStop,
+                            onLargeDownload = onLargeDownload,
+                            onBytes = { downloaded ->
+                                tracker?.onItemBytes(item.id, downloaded, System.currentTimeMillis())?.let {
+                                    Notifications.showBatchNotification(ctx, it)
+                                }
+                            },
+                        )
                         else -> null // unknown kinds are filtered by the parser; never acked
                     }
                 } catch (e: UploadInterrupted) {
+                    interrupted = true
                     throw e
                 } catch (e: LanRevoked) {
+                    interrupted = true
                     throw e
                 } catch (e: DownloadIntegrityException) {
                     store.noteFailure(item.id)
-                    FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true)
+                    if (tracker != null) {
+                        Notifications.showBatchNotification(ctx, tracker.onItemFailed(item.id, System.currentTimeMillis()))
+                    } else {
+                        FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true)
+                    }
                     Log.w(TAG, "outbox integrity failed for ${item.id}: ${e.message}")
                     null
                 } catch (e: Exception) { // IOException, or MediaStore refusing something: try again next time
                     store.noteFailure(item.id)
-                    if (e is NoSpace || store.shouldAnnounceFailure(item.id)) {
+                    if (tracker != null) {
+                        Notifications.showBatchNotification(ctx, tracker.onItemFailed(item.id, System.currentTimeMillis()))
+                    } else if (e is NoSpace || store.shouldAnnounceFailure(item.id)) {
                         FromPcNotifications.showFailure(ctx, noSpace = e is NoSpace)
                     }
-                    if (e is dev.cloudwind.core.LanUnavailable) throw e
+                    if (e is dev.cloudwind.core.LanUnavailable) {
+                        interrupted = true
+                        throw e
+                    }
                     Log.d(TAG, "outbox item failed: ${e.javaClass.simpleName}")
                     null
                 } ?: continue
                 doneOrGoneIds += item.id
                 received++
-                FromPcNotifications.show(ctx, entry, alert = shown.isEmpty())
-                shown += entry
+                if (tracker != null) {
+                    Notifications.showBatchNotification(ctx, tracker.onItemDone(item.id, item.size, System.currentTimeMillis()))
+                } else {
+                    FromPcNotifications.show(ctx, entry, alert = shownSingle.isEmpty())
+                    shownSingle += entry
+                }
                 if (ack(lan, item.id)) acknowledged++
             }
         } finally {
@@ -453,7 +499,13 @@ class OutboxReceiver(context: Context) {
                 deliveredOrGoneIds = doneOrGoneIds,
             )
             store.savePendingDownloads(reconciled)
-            if (shown.isNotEmpty()) FromPcNotifications.updateSummary(ctx)
+            if (touchedTrackers.isNotEmpty()) {
+                val hasMorePages = !interrupted && items.size >= Outbox.MAX_LISTED && acknowledged > 0
+                for (finalNotif in batchCoordinator.finalizePage(touchedTrackers, hasMorePages, interrupted, System.currentTimeMillis())) {
+                    Notifications.showBatchNotification(ctx, finalNotif)
+                }
+            }
+            if (shownSingle.isNotEmpty()) FromPcNotifications.updateSummary(ctx)
         }
         if (received > 0) Log.d(TAG, "received $received item(s) from the PC")
         return Outcome.Checked(items.size, received, acknowledged, deferred)
@@ -480,7 +532,13 @@ class OutboxReceiver(context: Context) {
         return entry
     }
 
-    private fun receiveFile(lan: LanClient, item: OutboxItem, shouldStop: () -> Boolean, onLargeDownload: () -> Unit): ReceivedEntry? {
+    private fun receiveFile(
+        lan: LanClient,
+        item: OutboxItem,
+        shouldStop: () -> Boolean,
+        onLargeDownload: () -> Unit,
+        onBytes: (Long) -> Unit = {},
+    ): ReceivedEntry? {
         val (name, mime) = ReceivedNaming.resolve(
             item.name, item.mime,
             extToMime = { MimeTypeMap.getSingleton().getMimeTypeFromExtension(it) },
@@ -513,13 +571,13 @@ class OutboxReceiver(context: Context) {
         if (!complete) {
             if (item.size - have > LARGE_BYTES) onLargeDownload()
             val ifRange = if (have > 0) Outbox.formatIfRangeEtag(store.partialEtag(item.id) ?: manifestSha) else null
-            var r = fetch(lan, item.id, uri, have, ifRange, shouldStop)
+            var r = fetch(lan, item.id, uri, have, ifRange, shouldStop, onBytes)
             if (r == OutboxFetch.RangeRejected) {
                 // File changed or offset rejected: reset partial metadata and restart cleanly from byte 0.
                 store.clearPartial(item.id)
                 store.setPartialUri(item.id, uri.toString())
                 ensureSpace(item.size)
-                r = fetch(lan, item.id, uri, 0, null, shouldStop)
+                r = fetch(lan, item.id, uri, 0, null, shouldStop, onBytes)
             }
             when (r) {
                 OutboxFetch.Gone -> {
@@ -576,12 +634,14 @@ class OutboxReceiver(context: Context) {
         offset: Long,
         ifRange: String?,
         shouldStop: () -> Boolean,
+        onBytes: (Long) -> Unit,
     ) = try {
         lan.fetchOutbox(
             id = id,
             offset = offset,
             sink = { append -> downloads.open(uri, append, offset) },
             shouldStop = shouldStop,
+            onBytes = onBytes,
             ifRange = ifRange,
             onEtag = { tag -> store.setPartialEtag(id, tag) },
         )
@@ -607,9 +667,13 @@ class OutboxReceiver(context: Context) {
         private const val LARGE_BYTES = 16L shl 20
         private const val RESERVE_BYTES = DownloadIntegrity.FREE_SPACE_RESERVE_BYTES
         private val lock = ReentrantLock()
+        private val batchCoordinator = BatchReceiveCoordinator()
 
         /** Forget the remembered PC link (after unpairing). */
-        fun reset() { LanSession.reset() }
+        fun reset() {
+            batchCoordinator.reset()
+            LanSession.reset()
+        }
     }
 }
 

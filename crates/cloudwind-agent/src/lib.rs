@@ -4,6 +4,8 @@ mod autostart;
 mod desktop_launch;
 mod drops;
 mod files;
+#[cfg(feature = "shelf")]
+mod incoming_batch;
 mod install;
 mod lan;
 mod lan_http;

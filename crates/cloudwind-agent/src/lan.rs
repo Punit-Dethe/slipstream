@@ -109,9 +109,26 @@ pub struct PlanItem {
     pub client_id: Option<String>,
 }
 
+#[derive(Deserialize, Debug, Clone)]
+pub struct PlanBatch {
+    pub id: String,
+    pub total_items: u32,
+    #[serde(default)]
+    pub total_bytes: u64,
+}
+
 #[derive(Deserialize)]
 struct PlanRequest {
+    #[serde(default)]
+    batch: Option<PlanBatch>,
     items: Vec<PlanItem>,
+}
+
+#[derive(Clone, Copy)]
+struct PutBatchMeta<'a> {
+    id: &'a str,
+    total: Option<u32>,
+    bytes: Option<u64>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq, Default)]
@@ -386,6 +403,22 @@ impl Lan {
     pub fn with_paired_devices(mut self, paired_devices: Arc<PairedDevices>) -> Self {
         #[cfg(feature = "shelf")]
         {
+            if let Some(rt) = &self.runtime {
+                let weak_rt = Arc::downgrade(rt);
+                paired_devices.on_revoke(move |dev_id| {
+                    if let Some(rt) = weak_rt.upgrade() {
+                        let updates = rt.incoming_batches.revoke_device(dev_id);
+                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                        if let Some(ui) = rt.shelf_ui.get() {
+                            for update in updates {
+                                ui.batch_update(update);
+                            }
+                        }
+                        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+                        let _ = updates;
+                    }
+                });
+            }
             if let Some(ob) = &self.outbox {
                 let weak = Arc::downgrade(ob);
                 paired_devices.on_revoke(move |dev_id| {
@@ -566,9 +599,31 @@ impl Lan {
             delivery,
             client_id,
             modified,
+            None,
             now,
             body,
         )
+    }
+
+    #[cfg(feature = "shelf")]
+    fn emit_batch_update(&self, update: crate::shelf_runtime::BatchTransferUpdate) {
+        let Some(rt) = &self.runtime else {
+            return;
+        };
+        if !rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
+            || crate::shelf_runtime::arrival_suppressed()
+        {
+            return;
+        }
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        if let Some(ui) = rt.shelf_ui.get() {
+            ui.batch_update(update);
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        let _ = update;
+        if let Some(api) = rt.shelf_api() {
+            api.runtime_wake.wake();
+        }
     }
 
     fn schedule_idle_release(&self) {
@@ -591,10 +646,13 @@ impl Lan {
         delivery: Option<&str>,
         client_id: Option<&str>,
         modified: Option<u64>,
+        batch: Option<PutBatchMeta<'_>>,
         now: u64,
         body: &mut dyn Read,
     ) -> Result<Received> {
         let _work = self.runtime.as_ref().map(Runtime::begin_background_work);
+        #[cfg(not(feature = "shelf"))]
+        let _ = batch;
         if !valid_sha(sha256) {
             bail!("bad hash");
         }
@@ -603,11 +661,38 @@ impl Lan {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let drop_key = drop_transfer_key(device_id, clean_client_id, sha256);
+        #[cfg(feature = "shelf")]
+        let batch_item_key = crate::incoming_batch::upload_item_key(clean_client_id, sha256);
+        #[cfg(feature = "shelf")]
+        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+            if let Some(update) = rt.incoming_batches.ensure_batch(
+                device_id,
+                device_name.unwrap_or("Phone"),
+                b.id,
+                b.total,
+                b.bytes,
+                Instant::now(),
+            ) {
+                self.emit_batch_update(update);
+            }
+        }
         let flight_key = if let Some(cid) = clean_client_id {
             if !valid_client_id(cid) {
                 bail!("bad client_id");
             }
             if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+                #[cfg(feature = "shelf")]
+                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                    if let Some(update) = rt.incoming_batches.on_item_done(
+                        device_id,
+                        b.id,
+                        &batch_item_key,
+                        size,
+                        Instant::now(),
+                    ) {
+                        self.emit_batch_update(update);
+                    }
+                }
                 return Ok(Received::DropStored { path: None, drop_id: existing.drop_id, duplicate: true });
             }
             format!("drop:{device_id}:{cid}")
@@ -618,6 +703,18 @@ impl Lan {
             return Ok(Received::Busy);
         };
         if let Some(existing) = clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now)) {
+            #[cfg(feature = "shelf")]
+            if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                if let Some(update) = rt.incoming_batches.on_item_done(
+                    device_id,
+                    b.id,
+                    &batch_item_key,
+                    size,
+                    Instant::now(),
+                ) {
+                    self.emit_batch_update(update);
+                }
+            }
             return Ok(Received::DropStored { path: None, drop_id: existing.drop_id, duplicate: true });
         }
         let part = self.state.lan_drop_part_path(&drop_key);
@@ -657,6 +754,18 @@ impl Lan {
                 }
                 hasher.update(&buf[..n]);
                 len += n as u64;
+                #[cfg(feature = "shelf")]
+                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                    if let Some(update) = rt.incoming_batches.on_bytes(
+                        device_id,
+                        b.id,
+                        &batch_item_key,
+                        len,
+                        Instant::now(),
+                    ) {
+                        self.emit_batch_update(update);
+                    }
+                }
             }
             if ended {
                 break; // done, or the phone dropped: keep what arrived, it can resume
@@ -695,6 +804,13 @@ impl Lan {
                             Some(cid) => format!("quick:{device_id}:{cid}"),
                             None => format!("quick:anon:{}", crate::files::random_id()),
                         };
+                        let ext_marker = batch
+                            .filter(|_| self.runtime.is_some())
+                            .map(|_| crate::incoming_batch::ext_marker(&external_id));
+                        if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
+                            rt.incoming_batches
+                                .begin_batched_place(marker.clone(), Instant::now());
+                        }
                         if let Ok((item, created)) = self.insert_quick_shelf_item(
                             &store,
                             device_name,
@@ -710,6 +826,17 @@ impl Lan {
                                     rt.record_drop(quick_activity_label(item.kind), true);
                                 }
                             }
+                            if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                                if let Some(update) = rt.incoming_batches.on_item_done(
+                                    device_id,
+                                    b.id,
+                                    &batch_item_key,
+                                    size,
+                                    Instant::now(),
+                                ) {
+                                    self.emit_batch_update(update);
+                                }
+                            }
                             self.schedule_idle_release();
                             if let Some(cid) = clean_client_id {
                                 self.quick_receipts.record(device_id, cid, &item.id.0, now);
@@ -720,6 +847,8 @@ impl Lan {
                                 });
                             }
                             return Ok(Received::TextStored { item_id: item.id.0 });
+                        } else if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
+                            rt.incoming_batches.cancel_batched_place(marker);
                         }
                     }
                 }
@@ -735,10 +864,50 @@ impl Lan {
             .map(|r| r.receive_dir())
             .or_else(|| self.receive_dir.clone())
             .unwrap_or_else(crate::drops::default_receive_dir);
-        let entry = drops.place(&recv_dir, &part, name, mode, "direct", modified, sha256)?;
+        #[cfg(feature = "shelf")]
+        let drop_marker = batch
+            .filter(|_| self.runtime.is_some())
+            .map(|_| crate::incoming_batch::sha_marker(sha256));
+        #[cfg(feature = "shelf")]
+        if let (Some(marker), Some(rt)) = (&drop_marker, &self.runtime) {
+            rt.incoming_batches
+                .begin_batched_place(marker.clone(), Instant::now());
+        }
+        let entry = match drops.place(&recv_dir, &part, name, mode, "direct", modified, sha256) {
+            Ok(entry) => entry,
+            Err(err) => {
+                #[cfg(feature = "shelf")]
+                if let (Some(marker), Some(rt)) = (&drop_marker, &self.runtime) {
+                    rt.incoming_batches.cancel_batched_place(marker);
+                    if let Some(b) = batch {
+                        if let Some(update) = rt.incoming_batches.on_item_failed(
+                            device_id,
+                            b.id,
+                            &batch_item_key,
+                            Instant::now(),
+                        ) {
+                            self.emit_batch_update(update);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
         println!("received {} (direct, {})", entry.path.display(), mode.as_str());
         if let Some(rt) = &self.runtime {
             rt.record_drop(&entry.name, mode == DropMode::Quick);
+        }
+        #[cfg(feature = "shelf")]
+        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+            if let Some(update) = rt.incoming_batches.on_item_done(
+                device_id,
+                b.id,
+                &batch_item_key,
+                size,
+                Instant::now(),
+            ) {
+                self.emit_batch_update(update);
+            }
         }
         if let Some(cid) = clean_client_id {
             self.quick_receipts.record(device_id, cid, &entry.id, now);
@@ -1011,7 +1180,24 @@ impl Lan {
                 match req.take(MAX_JSON_BODY).read_to_string(&mut buf).ok().and_then(|_| serde_json::from_str::<PlanRequest>(&buf).ok()) {
                     Some(p) if !p.items.is_empty() && p.items.iter().all(|item| DropMode::parse(item.delivery.as_deref()).is_none()) =>
                         (404, r#"{"error":"not_found"}"#.into()),
-                    Some(p) => (200, serde_json::to_string(&self.plan_for_device(&device_id, &p.items)).unwrap()),
+                    Some(p) => {
+                        let reply = self.plan_for_device(&device_id, &p.items);
+                        #[cfg(feature = "shelf")]
+                        if let (Some(batch), Some(rt)) = (&p.batch, &self.runtime) {
+                            let name = explicit_device_name.as_deref().unwrap_or("Phone");
+                            if let Some(update) = rt.incoming_batches.register_plan(
+                                &device_id,
+                                name,
+                                batch,
+                                &p.items,
+                                &reply,
+                                Instant::now(),
+                            ) {
+                                self.emit_batch_update(update);
+                            }
+                        }
+                        (200, serde_json::to_string(&reply).unwrap())
+                    }
                     None => (400, r#"{"error":"bad_request"}"#.to_string()),
                 }
             }
@@ -1053,6 +1239,16 @@ impl Lan {
         }
         let name = get("name").unwrap_or("file");
         let modified = get("modified").and_then(|v| v.parse().ok());
+        let batch_id = get("batch_id")
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_graphic()));
+        let batch_total = get("batch_total").and_then(|v| v.parse::<u32>().ok());
+        let batch_bytes = get("batch_bytes").and_then(|v| v.parse::<u64>().ok());
+        let batch = batch_id.map(|id| PutBatchMeta {
+            id,
+            total: batch_total,
+            bytes: batch_bytes,
+        });
         match self.receive_for_device_with_origin(
             device_id,
             device_name,
@@ -1063,6 +1259,7 @@ impl Lan {
             delivery,
             client_id,
             modified,
+            batch,
             crate::paired_devices::now_secs(),
             req,
         ) {
@@ -1245,6 +1442,7 @@ impl Lan {
         Ok(store.insert_external(external_id, new_item)?)
     }
 
+    #[cfg(test)]
     pub(crate) fn receive_quick_text_for_device(
         &self,
         device_id: &str,
@@ -1252,6 +1450,28 @@ impl Lan {
         requested_kind: Option<&str>,
         text: &str,
         client_id: Option<&str>,
+        now: u64,
+    ) -> Result<QuickTextReceived> {
+        self.receive_quick_text_for_device_in_batch(
+            device_id,
+            device_name,
+            requested_kind,
+            text,
+            client_id,
+            None,
+            now,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn receive_quick_text_for_device_in_batch(
+        &self,
+        device_id: &str,
+        device_name: Option<&str>,
+        requested_kind: Option<&str>,
+        text: &str,
+        client_id: Option<&str>,
+        batch: Option<PutBatchMeta<'_>>,
         now: u64,
     ) -> Result<QuickTextReceived> {
         use cloudwind_shelf_core::{ItemId, ItemStore};
@@ -1272,12 +1492,39 @@ impl Lan {
             Err(code) => return Ok(QuickTextReceived::BadRequest(code)),
         };
 
+        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+            if let Some(update) = rt.incoming_batches.ensure_batch(
+                device_id,
+                device_name.unwrap_or("Phone"),
+                b.id,
+                b.total,
+                b.bytes,
+                Instant::now(),
+            ) {
+                self.emit_batch_update(update);
+            }
+        }
+        let batch_item_key = clean_client_id
+            .map(|cid| format!("cid:{cid}"))
+            .unwrap_or_else(|| format!("quick:{}", crate::files::random_id()));
+
         let _flight = if let Some(cid) = clean_client_id {
             if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
                 let existing_kind = store
                     .get(&ItemId(existing.drop_id.clone()))
                     .map(|it| it.kind.as_str())
                     .unwrap_or(kind.as_str());
+                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                    if let Some(update) = rt.incoming_batches.on_item_done(
+                        device_id,
+                        b.id,
+                        &batch_item_key,
+                        text.len() as u64,
+                        Instant::now(),
+                    ) {
+                        self.emit_batch_update(update);
+                    }
+                }
                 return Ok(QuickTextReceived::Stored {
                     item_id: existing.drop_id,
                     kind: existing_kind,
@@ -1293,6 +1540,17 @@ impl Lan {
                     .get(&ItemId(existing.drop_id.clone()))
                     .map(|it| it.kind.as_str())
                     .unwrap_or(kind.as_str());
+                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+                    if let Some(update) = rt.incoming_batches.on_item_done(
+                        device_id,
+                        b.id,
+                        &batch_item_key,
+                        text.len() as u64,
+                        Instant::now(),
+                    ) {
+                        self.emit_batch_update(update);
+                    }
+                }
                 return Ok(QuickTextReceived::Stored {
                     item_id: existing.drop_id,
                     kind: existing_kind,
@@ -1312,12 +1570,54 @@ impl Lan {
             Some(cid) => format!("quick:{device_id}:{cid}"),
             None => format!("quick:anon:{}", crate::files::random_id()),
         };
-        let (item, created) =
-            self.insert_quick_shelf_item(&store, device_name, kind, payload, &external_id, now)?;
+        let ext_marker = batch
+            .filter(|_| self.runtime.is_some())
+            .map(|_| crate::incoming_batch::ext_marker(&external_id));
+        if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
+            rt.incoming_batches
+                .begin_batched_place(marker.clone(), Instant::now());
+        }
+        let (item, created) = match self.insert_quick_shelf_item(
+            &store,
+            device_name,
+            kind,
+            payload,
+            &external_id,
+            now,
+        ) {
+            Ok(res) => res,
+            Err(err) => {
+                if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
+                    rt.incoming_batches.cancel_batched_place(marker);
+                    if let Some(b) = batch {
+                        if let Some(update) = rt.incoming_batches.on_item_failed(
+                            device_id,
+                            b.id,
+                            &batch_item_key,
+                            Instant::now(),
+                        ) {
+                            self.emit_batch_update(update);
+                        }
+                    }
+                }
+                return Err(err);
+            }
+        };
         if created {
             println!("received quick {} (direct)", item.kind.as_str());
             if let Some(rt) = &self.runtime {
                 rt.record_drop(quick_activity_label(item.kind), true);
+            }
+        }
+        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
+            if let Some(update) = rt.incoming_batches.on_item_done(
+                device_id,
+                b.id,
+                &batch_item_key,
+                text.len() as u64,
+                Instant::now(),
+            ) {
+                self.emit_batch_update(update);
             }
         }
         if let Some(cid) = clean_client_id {
@@ -1345,6 +1645,12 @@ impl Lan {
             #[serde(default)]
             kind: Option<String>,
             text: String,
+            #[serde(default)]
+            batch_id: Option<String>,
+            #[serde(default)]
+            batch_total: Option<u32>,
+            #[serde(default)]
+            batch_bytes: Option<u64>,
         }
         if self.shelf_store().is_none() {
             return (404, r#"{"error":"not_found"}"#.into());
@@ -1380,12 +1686,23 @@ impl Lan {
             req.close_after();
             return (413, r#"{"error":"too_large"}"#.into());
         }
-        match self.receive_quick_text_for_device(
+        let batch_id = parsed
+            .batch_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| crate::incoming_batch::valid_batch_id(s));
+        let batch = batch_id.map(|id| PutBatchMeta {
+            id,
+            total: parsed.batch_total,
+            bytes: parsed.batch_bytes,
+        });
+        match self.receive_quick_text_for_device_in_batch(
             device_id,
             device_name,
             parsed.kind.as_deref(),
             &parsed.text,
             parsed.client_id.as_deref(),
+            batch,
             crate::paired_devices::now_secs(),
         ) {
             Ok(QuickTextReceived::Stored {
