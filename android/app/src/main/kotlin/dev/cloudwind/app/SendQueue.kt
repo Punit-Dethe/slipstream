@@ -14,6 +14,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.cloudwind.core.Crypto
+import dev.cloudwind.core.LanBatchInfo
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPlanItem
 import dev.cloudwind.core.LanQuickTextResult
@@ -503,11 +504,17 @@ internal fun waitingForPc(settings: Settings): String =
 
 /** Sends staged shares over pinned LAN TLS. Unfinished jobs stay on disk for WorkManager to retry. */
 internal class SendRunner(private val queue: SendQueue, private val findLan: () -> LanClient?) {
-    data class Outcome(val sent: Int, val retry: Boolean, val expired: Int = 0)
+    data class Outcome(
+        val sent: Int,
+        val retry: Boolean,
+        val expired: Int = 0,
+    )
 
     fun sendJobs(
         nowSecs: Long = System.currentTimeMillis() / 1000,
+        pcName: String? = null,
         onExpired: (List<SendJob>) -> Unit = {},
+        onBatchNotification: (BatchNotificationModel) -> Unit = {},
         shouldStop: () -> Boolean,
     ): Outcome {
         queue.cleanOrphanTemps()
@@ -529,75 +536,116 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         }
         if (ready.isEmpty() || shouldStop()) return Outcome(0, true, expired.size)
 
-        val inlineQuick = mutableListOf<Ready>()
-        val fileJobs = mutableListOf<Ready>()
-        for (r in ready) {
-            if (r.job.delivery == SendDelivery.QUICK &&
-                r.job.kind.isInlineText &&
-                r.size in 1L..SendQueue.MAX_INLINE_TEXT_BYTES
-            ) {
-                inlineQuick += r
-            } else {
-                fileJobs += r
-            }
-        }
-
-        var inlineDelivered = 0
-        for (r in inlineQuick) {
-            if (shouldStop()) break
-            when (sendQuickTextWithRetry(lan, r, shouldStop)) {
-                InlineOutcome.DELIVERED -> {
-                    queue.remove(r.job.id)
-                    inlineDelivered++
-                }
-                InlineOutcome.FALLBACK_TO_FILE -> fileJobs += r
-            }
-        }
-
-        if (fileJobs.isEmpty() || shouldStop()) {
-            return Outcome(inlineDelivered, queue.list().isNotEmpty(), expired.size)
-        }
-
-        val plan = try {
-            lan.plan(
-                fileJobs.map {
-                    LanPlanItem(
-                        id = it.job.id,
-                        sha256 = it.sha,
-                        size = it.size,
-                        delivery = it.job.delivery.wire,
-                        client_id = it.job.clientId,
-                    )
-                },
+        val totalItems = ready.size
+        val totalBytes = ready.sumOf { it.size.coerceAtLeast(0L) }
+        val batchId = if (totalItems > 1) UUID.randomUUID().toString().replace("-", "").take(16) else null
+        val batchInfo = batchId?.let { LanBatchInfo(id = it, total_items = totalItems, total_bytes = totalBytes) }
+        val tracker = batchId?.let {
+            BatchTransferTracker(
+                direction = BatchDirection.SENDING,
+                batchId = it,
+                pcName = pcName,
+                initialTotalItems = totalItems,
+                initialTotalBytes = totalBytes,
             )
-        } catch (e: LanRevoked) {
-            throw e
-        } catch (e: LanUnavailable) {
-            throw e
-        } catch (_: IOException) {
-            null // Older PCs can still accept an upload starting at byte zero.
         }
-        var alreadyDelivered = 0
-        val toSend: List<Ready>
-        val offsets: Map<String, Long>
-        if (plan != null) {
-            val haveIds = plan.have.toHashSet()
-            if (haveIds.isNotEmpty()) {
-                for (r in fileJobs) {
-                    if (r.job.id in haveIds) {
+        tracker?.let { onBatchNotification(it.onStart(System.currentTimeMillis())) }
+
+        try {
+            val inlineQuick = mutableListOf<Ready>()
+            val fileJobs = mutableListOf<Ready>()
+            for (r in ready) {
+                if (r.job.delivery == SendDelivery.QUICK &&
+                    r.job.kind.isInlineText &&
+                    r.size in 1L..SendQueue.MAX_INLINE_TEXT_BYTES
+                ) {
+                    inlineQuick += r
+                } else {
+                    fileJobs += r
+                }
+            }
+
+            var inlineDelivered = 0
+            for (r in inlineQuick) {
+                if (shouldStop()) break
+                when (sendQuickTextWithRetry(lan, r, batchInfo, shouldStop)) {
+                    InlineOutcome.DELIVERED -> {
                         queue.remove(r.job.id)
-                        alreadyDelivered++
+                        inlineDelivered++
+                        tracker?.let { onBatchNotification(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
+                    }
+                    InlineOutcome.FALLBACK_TO_FILE -> fileJobs += r
+                }
+            }
+
+            if (fileJobs.isEmpty() || shouldStop()) {
+                val hasMore = queue.list().isNotEmpty()
+                if (tracker != null && !tracker.isFinished()) {
+                    onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+                }
+                return Outcome(inlineDelivered, hasMore, expired.size)
+            }
+
+            val plan = try {
+                lan.plan(
+                    fileJobs.map {
+                        LanPlanItem(
+                            id = it.job.id,
+                            sha256 = it.sha,
+                            size = it.size,
+                            delivery = it.job.delivery.wire,
+                            client_id = it.job.clientId,
+                        )
+                    },
+                    batch = batchInfo,
+                )
+            } catch (e: LanRevoked) {
+                throw e
+            } catch (e: LanUnavailable) {
+                throw e
+            } catch (_: IOException) {
+                null // Older PCs can still accept an upload starting at byte zero.
+            }
+            var alreadyDelivered = 0
+            val toSend: List<Ready>
+            val offsets: Map<String, Long>
+            if (plan != null) {
+                val haveIds = plan.have.toHashSet()
+                if (haveIds.isNotEmpty()) {
+                    for (r in fileJobs) {
+                        if (r.job.id in haveIds) {
+                            queue.remove(r.job.id)
+                            alreadyDelivered++
+                            tracker?.let { onBatchNotification(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
+                        }
                     }
                 }
+                toSend = fileJobs.filterNot { it.job.id in haveIds }
+                offsets = plan.want.associate { it.id to it.offset }
+            } else {
+                toSend = fileJobs
+                offsets = emptyMap()
             }
-            toSend = fileJobs.filterNot { it.job.id in haveIds }
-            offsets = plan.want.associate { it.id to it.offset }
-        } else {
-            toSend = fileJobs
-            offsets = emptyMap()
+            val uploaded = if (toSend.isNotEmpty()) {
+                sendDirectAll(lan, toSend, offsets, batchInfo, tracker, onBatchNotification, shouldStop)
+            } else {
+                0
+            }
+            val hasMore = queue.list().isNotEmpty()
+            if (tracker != null && !tracker.isFinished()) {
+                onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+            }
+            return Outcome(
+                sent = inlineDelivered + alreadyDelivered + uploaded,
+                retry = hasMore,
+                expired = expired.size,
+            )
+        } catch (e: Exception) {
+            if (tracker != null && !tracker.isFinished()) {
+                onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+            }
+            throw e
         }
-        val uploaded = if (toSend.isNotEmpty()) sendDirectAll(lan, toSend, offsets, shouldStop) else 0
-        return Outcome(inlineDelivered + alreadyDelivered + uploaded, queue.list().isNotEmpty(), expired.size)
     }
 
     private enum class InlineOutcome { DELIVERED, FALLBACK_TO_FILE }
@@ -605,6 +653,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
     private fun sendQuickTextWithRetry(
         lan: LanClient,
         r: Ready,
+        batchInfo: LanBatchInfo?,
         shouldStop: () -> Boolean,
     ): InlineOutcome {
         val text = try {
@@ -616,7 +665,16 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         for (attempt in 0 until 4) {
             if (shouldStop()) throw UploadInterrupted()
             try {
-                when (lan.sendQuickText(kind = r.job.kind.wire, text = text, clientId = r.job.clientId)) {
+                when (
+                    lan.sendQuickText(
+                        kind = r.job.kind.wire,
+                        text = text,
+                        clientId = r.job.clientId,
+                        batchId = batchInfo?.id,
+                        batchTotal = batchInfo?.total_items,
+                        batchBytes = batchInfo?.total_bytes,
+                    )
+                ) {
                     is LanQuickTextResult.Stored -> return InlineOutcome.DELIVERED
                     LanQuickTextResult.Unsupported, LanQuickTextResult.TooLarge -> return InlineOutcome.FALLBACK_TO_FILE
                     LanQuickTextResult.Busy -> Thread.sleep(2000)
@@ -652,6 +710,9 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         lan: LanClient,
         ready: List<Ready>,
         offsets: Map<String, Long>,
+        batchInfo: LanBatchInfo?,
+        tracker: BatchTransferTracker?,
+        onBatchNotification: (BatchNotificationModel) -> Unit,
         shouldStop: () -> Boolean,
     ): Int {
         val next = AtomicInteger(0)
@@ -668,9 +729,13 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                 if (shouldStop()) { interrupted.set(true); return@Runnable }
                 try {
                     val offset = offsets[r.job.id]?.coerceIn(0L, r.size) ?: 0L
-                    if (sendDirect(lan, r.file, r.job, r.sha, r.size, offset, stop)) {
+                    val onBytes: (Long) -> Unit = { sentSoFar ->
+                        tracker?.onItemBytes(r.job.id, sentSoFar, System.currentTimeMillis())?.let(onBatchNotification)
+                    }
+                    if (sendDirect(lan, r.file, r.job, r.sha, r.size, offset, batchInfo, onBytes, stop)) {
                         queue.remove(r.job.id)
                         delivered.incrementAndGet()
+                        tracker?.let { onBatchNotification(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
                     }
                 } catch (_: UploadInterrupted) {
                     interrupted.set(true)
@@ -715,6 +780,8 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         sha: String,
         size: Long,
         startOffset: Long,
+        batchInfo: LanBatchInfo?,
+        onBytes: (Long) -> Unit,
         shouldStop: () -> Boolean,
     ): Boolean {
         var offset = startOffset
@@ -731,6 +798,10 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                         shouldStop = shouldStop,
                         delivery = job.delivery.wire,
                         clientId = job.clientId,
+                        batchId = batchInfo?.id,
+                        batchTotal = batchInfo?.total_items,
+                        batchBytes = batchInfo?.total_bytes,
+                        onBytes = onBytes,
                     )
                 ) {
                     is LanSend.Stored -> return true
@@ -792,12 +863,18 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         if (!SecureStore(ctx).hasPairing()) return@withContext Result.failure()
 
         var lan: LanClient? = null
+        var emittedBatch = false
         try {
             val runner = SendRunner(SendQueue(ctx)) {
                 LanSession.obtain(ctx).also { lan = it }
             }
             val outcome = runner.sendJobs(
+                pcName = settings.pcName,
                 shouldStop = { isStopped },
+                onBatchNotification = { model ->
+                    emittedBatch = true
+                    Notifications.showBatchNotification(ctx, model)
+                },
                 onExpired = { expired ->
                     val count = expired.size
                     val pc = settings.pcName ?: "your PC"
@@ -813,13 +890,13 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             if (outcome.sent > 0) OutboxScheduler.checkSoon(ctx)
             when {
                 outcome.retry -> {
-                    if (!isStopped && runAttemptCount == 0) {
+                    if (!emittedBatch && !isStopped && runAttemptCount == 0) {
                         Notifications.showSendResult(ctx, "Quick Send queued", waitingForPc(settings))
                     }
                     Result.retry()
                 }
                 else -> {
-                    if (outcome.sent > 0) {
+                    if (outcome.sent > 0 && !emittedBatch) {
                         val total = outcome.sent
                         Notifications.showSendResult(
                             ctx, "Sent $total item${if (total == 1) "" else "s"} to PC", "Sent directly over Wi-Fi",
@@ -833,7 +910,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             Result.failure()
         } catch (_: IOException) {
             lan?.let { LanSession.invalidate(it) }
-            if (!isStopped && runAttemptCount == 0) {
+            if (!emittedBatch && !isStopped && runAttemptCount == 0) {
                 Notifications.showSendResult(ctx, "Quick Send queued", waitingForPc(settings))
             }
             Result.retry()

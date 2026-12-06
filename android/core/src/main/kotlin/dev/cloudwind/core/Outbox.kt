@@ -21,6 +21,9 @@ data class OutboxItem(
     val text: String? = null,
     val created: Long = 0,
     val sha256: String? = null,
+    val batch_id: String? = null,
+    val batch_total: Int? = null,
+    val batch_bytes: Long? = null,
 )
 
 /** The PC runs an agent that predates the outbox (the endpoint answered 404). */
