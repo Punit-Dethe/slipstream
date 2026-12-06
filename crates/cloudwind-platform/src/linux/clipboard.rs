@@ -1,0 +1,501 @@
+use std::{
+    collections::{HashMap, VecDeque},
+    ffi::OsString,
+    os::unix::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    },
+};
+
+use x11rb::{
+    connection::{Connection, RequestConnection},
+    protocol::{xfixes::ConnectionExt as _, xproto::*, Event},
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+    CURRENT_TIME, NONE,
+};
+
+use crate::{
+    linux_logic::{decode_file_uri_list, encode_file_uri, preferred_target},
+    ClipboardSnapshot, Image, Result,
+};
+
+use super::{error, is_wayland, x11::Worker};
+
+const MAX_SELECTION: usize = 32 * 1024 * 1024;
+const MAX_TRANSFERS: usize = 4;
+
+x11rb::atom_manager! {
+    Atoms: AtomCookie {
+        CLIPBOARD,
+        TARGETS,
+        INCR,
+        UTF8_STRING,
+        TEXT,
+        URI_LIST: b"text/uri-list",
+        PLAIN: b"text/plain",
+        PLAIN_UTF8: b"text/plain;charset=utf-8",
+        HTML: b"text/html",
+        PNG: b"image/png",
+        GRAIN: b"application/x-grain-dictation-v1",
+        TRANSIENT: b"application/x-grain-transient-v1",
+        OWN: b"application/x-slipstream-selection",
+        SENSITIVE: b"x-kde-passwordManagerHint",
+        KEEPASS: b"application/x-keepassxc",
+        TRANSFER: b"_SLIPSTREAM_SELECTION",
+    }
+}
+
+static OWNED_WINDOW: AtomicU32 = AtomicU32::new(NONE);
+static OWNER: Mutex<Option<Worker>> = Mutex::new(None);
+
+pub(crate) struct Watch {
+    _x11: Option<Worker>,
+    _wayland: Option<super::wayland::Worker>,
+}
+
+pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Result<Watch> {
+    if is_wayland() {
+        return Ok(Watch {
+            _x11: None,
+            _wayland: Some(super::wayland::watch(cb)?),
+        });
+    }
+    let (conn, index) = x11rb::connect(None).map_err(error)?;
+    let root = conn.setup().roots[index].root;
+    let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
+    conn.xfixes_query_version(2, 0)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    conn.xfixes_select_selection_input(
+        root,
+        atoms.CLIPBOARD,
+        x11rb::protocol::xfixes::SelectionEventMask::SET_SELECTION_OWNER
+            | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_WINDOW_DESTROY
+            | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_CLIENT_CLOSE,
+    )
+    .map_err(error)?
+    .check()
+    .map_err(error)?;
+    let mut sequence = 0_u32;
+    let mut pending: Option<Read> = None;
+    let worker = Worker::start(conn, "shelf-x11-clipboard", move |conn, event| {
+        if let Event::XfixesSelectionNotify(event) = event {
+            if let Some(old) = pending.take() {
+                conn.destroy_window(old.window).map_err(error)?;
+            }
+            if event.owner != NONE && event.owner != OWNED_WINDOW.load(Ordering::Acquire) {
+                sequence = sequence.wrapping_add(1);
+                let mut read = Read {
+                    window: hidden_window(conn, root)?,
+                    time: event.timestamp,
+                    target: atoms.TARGETS,
+                    remaining: VecDeque::new(),
+                    incremental: None,
+                    snapshot: ClipboardSnapshot {
+                        sequence,
+                        source: owner_class(conn, event.owner),
+                        ..Default::default()
+                    },
+                };
+                read.request(conn, &atoms, atoms.TARGETS)?;
+                pending = Some(read);
+            }
+        } else if let Some(read) = pending.as_mut() {
+            let property = match event {
+                Event::SelectionNotify(event)
+                    if event.requestor == read.window && event.target == read.target =>
+                {
+                    Some(event.property)
+                }
+                Event::PropertyNotify(event)
+                    if event.window == read.window
+                        && event.atom == atoms.TRANSFER
+                        && event.state == Property::NEW_VALUE
+                        && read.incremental.is_some() =>
+                {
+                    Some(event.atom)
+                }
+                _ => None,
+            };
+            if let Some(property) = property {
+                let done = read.consume(conn, &atoms, property)?;
+                if done {
+                    let finished = pending.take().expect("active transfer");
+                    conn.destroy_window(finished.window).map_err(error)?;
+                    cb(finished.snapshot);
+                }
+            }
+        }
+        conn.flush().map_err(error)
+    })?;
+    Ok(Watch {
+        _x11: Some(worker),
+        _wayland: None,
+    })
+}
+
+fn hidden_window(conn: &RustConnection, root: Window) -> Result<Window> {
+    let window = conn.generate_id().map_err(error)?;
+    conn.create_window(
+        0,
+        window,
+        root,
+        0,
+        0,
+        1,
+        1,
+        0,
+        WindowClass::INPUT_ONLY,
+        0,
+        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+    )
+    .map_err(error)?
+    .check()
+    .map_err(error)?;
+    Ok(window)
+}
+
+fn owner_class(conn: &RustConnection, window: Window) -> Option<crate::SourceApp> {
+    let property = conn
+        .get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+        .ok()?
+        .reply()
+        .ok()?;
+    let class = property.value.split(|&byte| byte == 0).nth(1)?;
+    let name = std::str::from_utf8(class).ok()?;
+    (!name.is_empty()).then(|| crate::SourceApp {
+        name: name.to_owned(),
+        key: Some(format!("x11:{}", name.to_ascii_lowercase())),
+        icon_png: None,
+    })
+}
+
+struct Read {
+    window: Window,
+    time: Timestamp,
+    target: Atom,
+    remaining: VecDeque<Atom>,
+    incremental: Option<(Atom, Vec<u8>)>,
+    snapshot: ClipboardSnapshot,
+}
+
+impl Read {
+    fn request(&mut self, conn: &RustConnection, atoms: &Atoms, target: Atom) -> Result<()> {
+        self.target = target;
+        conn.convert_selection(
+            self.window,
+            atoms.CLIPBOARD,
+            target,
+            atoms.TRANSFER,
+            self.time,
+        )
+        .map_err(error)?;
+        Ok(())
+    }
+
+    fn consume(&mut self, conn: &RustConnection, atoms: &Atoms, property: Atom) -> Result<bool> {
+        if property != NONE {
+            let reply = conn
+                .get_property(
+                    true,
+                    self.window,
+                    property,
+                    AtomEnum::ANY,
+                    0,
+                    (MAX_SELECTION / 4) as u32,
+                )
+                .map_err(error)?
+                .reply()
+                .map_err(error)?;
+            if reply.bytes_after != 0 {
+                return Ok(true);
+            }
+            if reply.type_ == atoms.INCR && self.incremental.is_none() {
+                self.incremental = Some((NONE, Vec::new()));
+                return Ok(false);
+            }
+            if let Some((kind, bytes)) = self.incremental.as_mut() {
+                if !reply.value.is_empty() {
+                    if bytes.len() + reply.value.len() > MAX_SELECTION
+                        || (*kind != NONE && *kind != reply.type_)
+                    {
+                        return Ok(true);
+                    }
+                    *kind = reply.type_;
+                    bytes.extend_from_slice(&reply.value);
+                    return Ok(false);
+                }
+                let (kind, value) = self.incremental.take().expect("incremental transfer");
+                self.apply(atoms, kind, &value);
+            } else {
+                self.apply(atoms, reply.type_, &reply.value);
+            }
+        }
+        if let Some(target) = self.remaining.pop_front() {
+            self.request(conn, atoms, target)?;
+            Ok(false)
+        } else {
+            Ok(true)
+        }
+    }
+
+    fn apply(&mut self, atoms: &Atoms, kind: Atom, value: &[u8]) {
+        if self.target == atoms.TARGETS && kind == u32::from(AtomEnum::ATOM) {
+            let offered: Vec<_> = value
+                .chunks_exact(4)
+                .map(|bytes| u32::from_ne_bytes(bytes.try_into().expect("four bytes")))
+                .collect();
+            if [atoms.SENSITIVE, atoms.KEEPASS, atoms.TRANSIENT, atoms.OWN]
+                .iter()
+                .any(|target| offered.contains(target))
+            {
+                self.snapshot.excluded = true;
+                return;
+            }
+            for preferences in [
+                &[atoms.URI_LIST][..],
+                &[atoms.PNG],
+                &[
+                    atoms.UTF8_STRING,
+                    atoms.PLAIN_UTF8,
+                    atoms.PLAIN,
+                    atoms.TEXT,
+                    AtomEnum::STRING.into(),
+                ],
+                &[atoms.HTML],
+                &[atoms.GRAIN],
+            ] {
+                self.remaining
+                    .extend(preferred_target(&offered, preferences));
+            }
+        } else if self.target == atoms.URI_LIST {
+            self.snapshot.files = file_paths(value);
+        } else if self.target == atoms.PNG {
+            self.snapshot.image = decode_png(value);
+        } else if self.target == atoms.HTML {
+            self.snapshot.html = std::str::from_utf8(value).ok().map(str::to_owned);
+        } else if self.target == atoms.GRAIN {
+            if self.snapshot.text.is_some() {
+                self.snapshot.grain_dictation_id = crate::grain::parse_grain_marker(value);
+            }
+        } else if self.target != atoms.TARGETS {
+            self.snapshot.text = if kind == u32::from(AtomEnum::STRING) {
+                Some(value.iter().copied().map(char::from).collect())
+            } else {
+                std::str::from_utf8(value).ok().map(str::to_owned)
+            };
+        }
+    }
+}
+
+pub(super) fn file_paths(value: &[u8]) -> Vec<PathBuf> {
+    decode_file_uri_list(value)
+        .into_iter()
+        .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+        .collect()
+}
+
+pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
+    let mut reader =
+        image::ImageReader::with_format(std::io::Cursor::new(value), image::ImageFormat::Png);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    reader.limits(limits);
+    let rgba = reader.decode().ok()?.into_rgba8();
+    let (width, height) = rgba.dimensions();
+    Image::new(width, height, rgba.into_raw()).ok()
+}
+
+pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    let text = text.map(|text| text.as_bytes().to_vec());
+    let files = if paths.is_empty() {
+        None
+    } else {
+        let mut value = String::new();
+        for path in paths {
+            if !Path::is_absolute(path) {
+                return Err(error("clipboard file paths must be absolute"));
+            }
+            value.push_str(&encode_file_uri(path.as_os_str().as_bytes()));
+            value.push_str("\r\n");
+        }
+        Some(value.into_bytes())
+    };
+    if is_wayland() {
+        // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
+        // Keep background capture unavailable in that session.
+        match super::wayland::write(text.as_deref(), files.as_deref()) {
+            Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
+            result => return result,
+        }
+    }
+    let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (conn, index) = x11rb::connect(None).map_err(error)?;
+    let root = conn.setup().roots[index].root;
+    let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
+    let window = hidden_window(&conn, root)?;
+    let mut offered = vec![atoms.TARGETS, atoms.OWN];
+    if text.is_some() {
+        offered.extend([atoms.UTF8_STRING, atoms.PLAIN_UTF8, atoms.PLAIN, atoms.TEXT]);
+    }
+    if files.is_some() {
+        offered.push(atoms.URI_LIST);
+    }
+    let chunk = conn
+        .maximum_request_bytes()
+        .saturating_sub(64)
+        .min(64 * 1024);
+    let previous = OWNED_WINDOW.swap(window, Ordering::AcqRel);
+    let acquire = || -> Result<()> {
+        conn.set_selection_owner(window, atoms.CLIPBOARD, CURRENT_TIME)
+            .map_err(error)?
+            .check()
+            .map_err(error)?;
+        let actual = conn
+            .get_selection_owner(atoms.CLIPBOARD)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?
+            .owner;
+        if actual != window {
+            return Err(error("X11 clipboard ownership was denied"));
+        }
+        Ok(())
+    };
+    if let Err(err) = acquire() {
+        OWNED_WINDOW.store(previous, Ordering::Release);
+        return Err(err);
+    }
+    let mut transfers = HashMap::<(Window, Atom), (Atom, usize)>::new();
+    let worker = Worker::start(conn, "shelf-x11-selection", move |conn, event| {
+        let data = |target| {
+            if target == atoms.OWN {
+                Some(&[][..])
+            } else if target == atoms.URI_LIST {
+                files.as_deref()
+            } else {
+                text.as_deref()
+            }
+        };
+        match event {
+            Event::SelectionClear(_) => return Err(error("selection ownership ended")),
+            Event::SelectionRequest(request) if request.selection == atoms.CLIPBOARD => {
+                let property = if request.property == NONE {
+                    request.target
+                } else {
+                    request.property
+                };
+                let mut send = || -> Result<bool> {
+                    if request.target == atoms.TARGETS {
+                        conn.change_property32(
+                            PropMode::REPLACE,
+                            request.requestor,
+                            property,
+                            AtomEnum::ATOM,
+                            &offered,
+                        )
+                        .map_err(error)?
+                        .check()
+                        .map_err(error)?;
+                    } else if let Some(value) =
+                        data(request.target).filter(|_| offered.contains(&request.target))
+                    {
+                        let kind = if request.target == atoms.TEXT {
+                            atoms.UTF8_STRING
+                        } else {
+                            request.target
+                        };
+                        if value.len() <= chunk {
+                            conn.change_property8(
+                                PropMode::REPLACE,
+                                request.requestor,
+                                property,
+                                kind,
+                                value,
+                            )
+                            .map_err(error)?
+                            .check()
+                            .map_err(error)?;
+                        } else if transfers.len() < MAX_TRANSFERS && value.len() <= MAX_SELECTION {
+                            conn.change_window_attributes(
+                                request.requestor,
+                                &ChangeWindowAttributesAux::new().event_mask(
+                                    EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY,
+                                ),
+                            )
+                            .map_err(error)?
+                            .check()
+                            .map_err(error)?;
+                            conn.change_property32(
+                                PropMode::REPLACE,
+                                request.requestor,
+                                property,
+                                atoms.INCR,
+                                &[value.len() as u32],
+                            )
+                            .map_err(error)?
+                            .check()
+                            .map_err(error)?;
+                            transfers.insert((request.requestor, property), (kind, 0));
+                        } else {
+                            return Ok(false);
+                        }
+                    } else {
+                        return Ok(false);
+                    }
+                    Ok(true)
+                };
+                let sent = send().unwrap_or(false);
+                conn.send_event(
+                    false,
+                    request.requestor,
+                    EventMask::NO_EVENT,
+                    SelectionNotifyEvent {
+                        response_type: SELECTION_NOTIFY_EVENT,
+                        sequence: 0,
+                        time: request.time,
+                        requestor: request.requestor,
+                        selection: request.selection,
+                        target: request.target,
+                        property: if sent { property } else { NONE },
+                    },
+                )
+                .map_err(error)?;
+            }
+            Event::PropertyNotify(event) if event.state == Property::DELETE => {
+                let key = (event.window, event.atom);
+                if let Some((kind, offset)) = transfers.remove(&key) {
+                    let value = data(kind).expect("active transfer data");
+                    let end = (offset + chunk).min(value.len());
+                    let sent = conn
+                        .change_property8(
+                            PropMode::REPLACE,
+                            event.window,
+                            event.atom,
+                            kind,
+                            &value[offset..end],
+                        )
+                        .map_err(error)?
+                        .check()
+                        .is_ok();
+                    if sent && end > offset {
+                        transfers.insert(key, (kind, end));
+                    }
+                }
+            }
+            Event::DestroyNotify(event) => {
+                transfers.retain(|(window, _), _| *window != event.window)
+            }
+            _ => {}
+        }
+        conn.flush().map_err(error)
+    })?;
+    *owner = Some(worker);
+    Ok(())
+}

@@ -11,6 +11,10 @@ cloudwind-shelf-core = { path = "../cloudwind-shelf-core", features = ["thumbnai
 raw-window-handle = "0.6"
 thiserror = "2"
 
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "tiff"] }
@@ -25,10 +29,17 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std", "NSArray", "NSData", "NSDictionary", "NSGeometry", "NSObject", "NSString", "NSURL",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput"] }
+xkeysym = "0.2"
+image = { version = "0.25", default-features = false, features = ["png"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
 [target.'cfg(windows)'.dependencies]
 png = "0.18"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",

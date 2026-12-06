@@ -11,23 +11,23 @@ X1 adds the macOS shelf and the shared contracts for the X2 Linux port. See the 
 
 ## Parity
 
-The macOS column describes code type-checked from Windows. Runtime behavior and linking require a Mac.
+The macOS and Linux columns describe code type-checked from Windows. The [Linux handoff](LINUX_HANDOFF.md) covers Ubuntu builds, native-session tests, and remaining parity work.
 
 | Feature | Windows | macOS X1 | Linux X2 |
 | --- | --- | --- | --- |
-| Shelf surface | Native layered window, software renderer | Slint winit and FemtoVG with an AppKit status-level window | X11 window and Wayland layer surface |
-| Docking | Four edges in monitor work area | Four edges in the pointer display's safe work area | Probe per output and fall back to allowed edges |
-| Activation and search | Non-activating reveal with Win32 focus on demand | Accessory app and inactive winit creation. Click search or use Cmd+F for keyboard activation | Non-keyboard layer surface, request focus for search |
-| Edge hover | Adaptive Win32 pointer polling | AppKit local/global motion monitors with one-shot dwell and close deadlines | XInput2 raw motion or Wayland edge surface events |
-| Global shortcut | Win32 registration | Carbon registration and app event handler | XGrabKey or GlobalShortcuts portal |
-| Clipboard capture | Win32 change notifications | Pasteboard change count every 500 ms while capture is enabled and unpaused | XFixes or Wayland data-control events |
-| Source app | Win32 process identity and icon | Best-effort frontmost bundle identity, name and icon at capture | Best-effort X11 selection owner. Wayland may leave it unknown |
-| Copy and paste-back | Native clipboard and existing Windows behavior | Pasteboard write and targeted Cmd+V with Accessibility permission | Selection ownership. Paste-back depends on compositor support |
-| Drag out and drop in | OLE and closed-edge drag strip | AppKit drag session and pasteboard drop on the visible shelf. Closed-edge drag reveal and in-shelf card drag targets are still pending | XDND and Wayland data-device offers |
+| Shelf surface | Native layered window, software renderer | Slint winit and FemtoVG with an AppKit status-level window | Slint winit software renderer. X11 window or floating Wayland toplevel. Layer-shell pending |
+| Docking | Four edges in monitor work area | Four edges in the pointer display's safe work area | RandR output and EWMH work area on X11 with shared fallback. Floating Wayland offers no edges |
+| Activation and search | Non-activating reveal with Win32 focus on demand | Accessory app and inactive winit creation. Click search or use Cmd+F for keyboard activation | X11 input hint and explicit search focus. Wayland uses portal activation token when supplied |
+| Edge hover | Adaptive Win32 pointer polling | AppKit local/global motion monitors with one-shot dwell and close deadlines | XInput2 events and shared deadlines on X11. Wayland pending |
+| Global shortcut | Win32 registration | Carbon registration and app event handler | X11 passive grabs with Lock variants. Wayland GlobalShortcuts portal where available, with a local command for desktop custom shortcuts |
+| Clipboard capture | Win32 change notifications | Pasteboard change count every 500 ms while capture is enabled and unpaused | XFixes with TARGETS/INCR. Wayland prefers ext-data-control, then wlr-data-control, and reports unavailable capture otherwise |
+| Source app | Win32 process identity and icon | Best-effort frontmost bundle identity, name and icon at capture | X11 selection-owner WM_CLASS when present. Wayland attribution pending |
+| Copy and paste-back | Native clipboard and existing Windows behavior | Pasteboard write and targeted Cmd+V with Accessibility permission | Native selection ownership and XWayland bridge fallback for copy. Manual paste. Automatic paste-back pending |
+| Drag out and drop in | OLE and closed-edge drag strip | AppKit drag session and pasteboard drop on the visible shelf. Closed-edge drag reveal and in-shelf card drag targets are still pending | Local-file XDND drops onto the open shelf. Other payloads, drag-out, closed-edge reveal and Wayland data-device pending |
 | Thumbnails | Shared decoder and Explorer providers | Shared decoder. QuickLook deferred | Shared decoder. Evaluate native providers after measuring |
 | Inline video | Media Foundation helper | Open in player. AVFoundation pending | Open in player until the GStreamer helper lands |
 | Launch at login | Per-user registry | Per-user LaunchAgent, applied on next login | XDG autostart entry |
-| Packaging | Existing zip and installer | Unsigned `.app` build script | AppImage and/or `.deb` |
+| Packaging | Existing zip and installer | Unsigned `.app` build script | Tarball and optional `.deb` build script with application metadata and icons |
 
 ## X1 macOS decisions
 

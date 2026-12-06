@@ -22,7 +22,7 @@ mod shelf_runtime;
 mod shelf_services;
 #[cfg(feature = "shelf")]
 mod shelf_sync;
-#[cfg(all(any(windows, target_os = "macos"), feature = "shelf"))]
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
 mod shelf_ui;
 mod state;
 mod tray;
@@ -635,7 +635,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         Err(_) => rt.record_error("Phone outbox could not open".into()),
     }
 
-    #[cfg(all(any(windows, target_os = "macos"), feature = "shelf"))]
+    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
     let use_shelf_ui = !opts.no_tray && match shelf_ui::select_backend() {
         Ok(()) => true,
         Err(err) => {
@@ -648,7 +648,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let shelf = {
         rt.load_shelf_settings(cfg.shelf);
         let ui: Arc<dyn shelf_runtime::ShelfUiHandle> = Arc::new(shelf_runtime::LogShelfUi::new(&rt));
-        #[cfg(all(any(windows, target_os = "macos"), feature = "shelf"))]
+        #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
         let ui: Arc<dyn shelf_runtime::ShelfUiHandle> =
             if use_shelf_ui { Arc::new(shelf_ui::SlintShelfUi) } else { ui };
         match shelf_runtime::ShelfRuntime::start(&state_dir, rt.clone(), drop_store.clone(), ui) {
@@ -662,7 +662,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     // Clean up any expired Quick Send files on startup.
     let now_s = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let _ = drop_store.sweep_expired(quick_ttl, now_s);
-    #[cfg(all(any(windows, target_os = "macos"), feature = "shelf"))]
+    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
     let desktop_shelf = shelf.as_ref().filter(|_| use_shelf_ui).map(|shelf| {
         shelf_ui::DesktopShelf::install(rt.clone(), shelf.api())
     });
@@ -781,7 +781,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             let _ = h.join();
         }
     }
-    #[cfg(all(any(windows, target_os = "macos"), feature = "shelf"))]
+    #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
     drop(desktop_shelf);
     rt.request_shutdown();
     #[cfg(feature = "shelf")]

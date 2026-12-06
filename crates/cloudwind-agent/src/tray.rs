@@ -132,6 +132,10 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
 
 #[cfg(not(windows))]
 pub fn run(runtime: Arc<Runtime>, _has_ui: bool) -> Result<()> {
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    if runtime.shelf_ui.get().is_some() {
+        return run_shelf_loop(&runtime);
+    }
     #[cfg(all(target_os = "macos", feature = "shelf"))]
     if runtime.shelf_ui.get().is_some() {
         use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -156,7 +160,7 @@ pub fn run(runtime: Arc<Runtime>, _has_ui: bool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(feature = "shelf", any(windows, target_os = "macos")))]
+#[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
 fn run_shelf_loop(runtime: &Arc<Runtime>) -> Result<()> {
     use cloudwind_shelf_ui::slint;
 

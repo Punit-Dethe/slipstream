@@ -119,7 +119,7 @@ impl Default for ServiceOptions {
                 }
             }),
             link_config: LinkPreviewConfig::default(),
-            os_clipboard: cfg!(any(windows, target_os = "macos")),
+            os_clipboard: cfg!(any(windows, target_os = "macos", target_os = "linux")),
         }
     }
 }
@@ -128,7 +128,7 @@ struct Shared {
     runtime: Arc<Runtime>,
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     wake: Arc<Wake>,
     thumbs: Option<ThumbCache>,
     thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>>,
@@ -216,7 +216,7 @@ impl ShelfServices {
             runtime,
             store,
             capture_paused: AtomicBool::new(false),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
             wake: wake.clone(),
             thumbs,
             thumb_guards,
@@ -323,8 +323,12 @@ fn run(
     let mut previews_on = false;
     #[cfg(windows)]
     let mut native = native::Capture::default();
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = os_clipboard;
+    #[cfg(target_os = "linux")]
+    let mut clipboard = None;
+    #[cfg(target_os = "linux")]
+    let mut clipboard_active = false;
     #[cfg(target_os = "macos")]
     let mut clipboard = None;
 
@@ -343,6 +347,28 @@ fn run(
             #[cfg(windows)]
             if os_clipboard {
                 native.set(&shared, capture_on);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if os_clipboard {
+            let active = capture_on && !shared.capture_paused.load(Ordering::SeqCst);
+            if active != clipboard_active {
+                clipboard_active = active;
+                clipboard = if active {
+                    let target = shared.clone();
+                    match cloudwind_platform::watch_clipboard(Box::new(move |snapshot| {
+                        target.capture(capture_input(snapshot), &target.policy());
+                    })) {
+                        Ok(guard) => Some(guard),
+                        Err(error) => {
+                            shared.runtime.record_error(format!("Background clipboard capture unavailable: {error}"));
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
             }
         }
 
@@ -425,6 +451,8 @@ fn run(
     }
     #[cfg(windows)]
     drop(native);
+    #[cfg(target_os = "linux")]
+    drop(clipboard);
 }
 
 fn thumb_job(item: &Item) -> Option<ThumbnailJob> {
@@ -487,7 +515,7 @@ impl Shared {
 
     fn toggle_pause(&self) -> bool {
         let paused = !self.capture_paused.fetch_xor(true, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         self.wake.wake();
         self.runtime.record_info(if paused {
             format!("Clipboard capture paused ({DEFAULT_PAUSE_HOTKEY} resumes it)")

@@ -340,6 +340,18 @@ pub(crate) fn handle(
         return;
     };
     match (method, segments.as_slice()) {
+        #[cfg(target_os = "linux")]
+        ("POST", ["toggle"]) => {
+            let enabled = runtime.with_shelf_settings(|settings| settings.enabled);
+            let status = match runtime.shelf_ui.get() {
+                Some(ui) if enabled => {
+                    ui.toggle();
+                    "204 No Content"
+                }
+                _ => "503 Service Unavailable",
+            };
+            write_response(&mut stream, status, JSON, b"");
+        }
         ("GET", ["items"]) => list(&mut stream, &store, query),
         ("GET", ["events"]) => events(stream, &store, query),
         ("GET", ["devices"]) => {

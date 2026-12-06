@@ -1,0 +1,463 @@
+use std::{
+    cell::RefCell,
+    io,
+    os::{fd::AsRawFd, unix::net::UnixStream},
+    thread::{self, JoinHandle},
+};
+
+use raw_window_handle::RawWindowHandle;
+use x11rb::{
+    connection::Connection,
+    protocol::{randr, xinput, xproto::*, Event},
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+};
+use xkeysym::key;
+
+use crate::{EdgeCapabilities, HotkeySpec, Point, Rect, Result, ShelfWindowHandle};
+
+use super::error;
+
+x11rb::atom_manager! {
+    Atoms: AtomCookie {
+        _NET_CURRENT_DESKTOP,
+        _NET_WORKAREA,
+        _NET_WM_STATE,
+        _NET_WM_STATE_ABOVE,
+        _NET_WM_STATE_SKIP_TASKBAR,
+        _NET_WM_STATE_SKIP_PAGER,
+        WM_HINTS,
+    }
+}
+
+pub(super) struct Worker {
+    stop: UnixStream,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub(super) fn start(
+        conn: RustConnection,
+        name: &str,
+        mut handle: impl FnMut(&RustConnection, Event) -> Result<()> + Send + 'static,
+    ) -> Result<Self> {
+        let (stop, wake) = UnixStream::pair()?;
+        let thread = thread::Builder::new().name(name.into()).spawn(move || {
+            loop {
+                let timeout = match conn.poll_for_event() {
+                    Ok(Some(event)) => {
+                        if handle(&conn, event).is_err() {
+                            return;
+                        }
+                        0
+                    }
+                    Ok(None) => -1,
+                    Err(_) => return,
+                };
+                let mut fds = [
+                    libc::pollfd {
+                        fd: conn.stream().as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: wake.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                // While draining x11rb's buffered events, still observe the stop socket.
+                let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, timeout) };
+                if fds[1].revents != 0 || fds[0].revents & (libc::POLLERR | libc::POLLHUP) != 0 {
+                    return;
+                }
+                if ready < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    return;
+                }
+            }
+        })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.stop.shutdown(std::net::Shutdown::Both);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PointerSample {
+    pub point: Point,
+    pub work: Rect,
+    pub edges: EdgeCapabilities,
+    pub button_down: bool,
+}
+
+pub fn sample_pointer() -> Result<PointerSample> {
+    thread_local! {
+        static DISPLAY: RefCell<Option<(RustConnection, usize, Atoms)>> = const { RefCell::new(None) };
+    }
+    DISPLAY.with_borrow_mut(|display| {
+        if display.is_none() {
+            let (conn, index) = x11rb::connect(None).map_err(error)?;
+            let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
+            *display = Some((conn, index, atoms));
+        }
+        let (conn, index, atoms) = display.as_ref().expect("display initialized");
+        let sample = read_pointer(conn, *index, atoms);
+        if sample.is_err() {
+            display.take();
+        }
+        sample
+    })
+}
+
+fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<PointerSample> {
+    let screen = &conn.setup().roots[index];
+    let root = screen.root;
+    let pointer = conn
+        .query_pointer(root)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let point = Point {
+        x: pointer.root_x.into(),
+        y: pointer.root_y.into(),
+    };
+    use randr::ConnectionExt as _;
+    let output = conn
+        .randr_get_monitors(root, true)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .and_then(|reply| {
+            reply
+                .monitors
+                .into_iter()
+                .map(|m| Rect::new(m.x.into(), m.y.into(), m.width.into(), m.height.into()))
+                .find(|rect| rect.contains(point))
+        })
+        .unwrap_or_else(|| {
+            Rect::new(
+                0,
+                0,
+                screen.width_in_pixels.into(),
+                screen.height_in_pixels.into(),
+            )
+        });
+    let desktop = conn
+        .get_property(
+            false,
+            root,
+            atoms._NET_CURRENT_DESKTOP,
+            AtomEnum::CARDINAL,
+            0,
+            1,
+        )
+        .map_err(error)?
+        .reply()
+        .map_err(error)?
+        .value32()
+        .and_then(|mut values| values.next())
+        .unwrap_or(0);
+    let reserved = conn
+        .get_property(
+            false,
+            root,
+            atoms._NET_WORKAREA,
+            AtomEnum::CARDINAL,
+            desktop.saturating_mul(4),
+            4,
+        )
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let area = reserved.value32().map(Iterator::collect::<Vec<_>>);
+    let (work, edges) = crate::linux_logic::output_work_area(output, area.as_deref());
+    let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
+    Ok(PointerSample {
+        point,
+        work,
+        edges,
+        button_down: u16::from(pointer.mask & buttons) != 0,
+    })
+}
+
+pub fn window_id(handle: &ShelfWindowHandle) -> Option<u32> {
+    match handle.raw() {
+        RawWindowHandle::Xlib(handle) => u32::try_from(handle.window).ok(),
+        RawWindowHandle::Xcb(handle) => Some(handle.window.get()),
+        _ => None,
+    }
+}
+
+pub fn prepare_window(window: u32) -> Result<()> {
+    let (conn, _) = x11rb::connect(None).map_err(error)?;
+    let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
+    conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        atoms._NET_WM_STATE,
+        AtomEnum::ATOM,
+        &[
+            atoms._NET_WM_STATE_ABOVE,
+            atoms._NET_WM_STATE_SKIP_TASKBAR,
+            atoms._NET_WM_STATE_SKIP_PAGER,
+        ],
+    )
+    .map_err(error)?
+    .check()
+    .map_err(error)?;
+    // ICCCM InputHint = false. The WM can still activate the shelf on an explicit request.
+    conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        atoms.WM_HINTS,
+        atoms.WM_HINTS,
+        &[1, 0, 0, 0, 0, 0, 0, 0, 0],
+    )
+    .map_err(error)?
+    .check()
+    .map_err(error)?;
+    Ok(())
+}
+
+pub fn accept_keyboard(window: u32) -> Result<()> {
+    let (conn, _) = x11rb::connect(None).map_err(error)?;
+    let hint = u32::from(AtomEnum::WM_HINTS);
+    let reply = conn
+        .get_property(false, window, hint, hint, 0, 9)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let mut hints = [0; 9];
+    if let Some(values) = reply.value32() {
+        for (slot, value) in hints.iter_mut().zip(values) {
+            *slot = value;
+        }
+    }
+    hints[0] |= 1;
+    hints[1] = 1;
+    conn.change_property32(PropMode::REPLACE, window, hint, hint, &hints)
+        .map_err(error)?
+        .check()
+        .map_err(error)?;
+    Ok(())
+}
+
+pub fn place(window: u32, rect: Rect) -> Result<()> {
+    let (conn, _) = x11rb::connect(None).map_err(error)?;
+    conn.configure_window(window, &ConfigureWindowAux::new().x(rect.x).y(rect.y))
+        .map_err(error)?
+        .check()
+        .map_err(error)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+pub enum Input {
+    Open,
+    Pause,
+    Motion,
+}
+
+pub struct X11Inputs {
+    _worker: Worker,
+}
+
+impl X11Inputs {
+    pub fn start(
+        open: Option<&HotkeySpec>,
+        pause: Option<&HotkeySpec>,
+        hover: bool,
+        callback: impl Fn(Input) + Send + 'static,
+    ) -> Result<(Self, Vec<String>)> {
+        let (conn, index) = x11rb::connect(None).map_err(error)?;
+        let root = conn.setup().roots[index].root;
+        let mut bindings = Vec::new();
+        let mut failures = Vec::new();
+        for (spec, action) in [(open, Input::Open), (pause, Input::Pause)] {
+            if let Some(spec) = spec {
+                match grab(&conn, root, spec) {
+                    Ok(binding) => bindings.push((binding, action)),
+                    Err(err) => failures.push(format!("Shortcut {spec}: {err}")),
+                }
+            }
+        }
+        if hover {
+            use xinput::ConnectionExt as _;
+            let subscribe = || -> Result<()> {
+                conn.xinput_xi_query_version(2, 0)
+                    .map_err(error)?
+                    .reply()
+                    .map_err(error)?;
+                conn.xinput_xi_select_events(
+                    root,
+                    &[xinput::EventMask {
+                        deviceid: u16::from(xinput::Device::ALL_MASTER),
+                        mask: vec![
+                            xinput::XIEventMask::RAW_MOTION
+                                | xinput::XIEventMask::RAW_BUTTON_PRESS
+                                | xinput::XIEventMask::RAW_BUTTON_RELEASE,
+                        ],
+                    }],
+                )
+                .map_err(error)?
+                .check()
+                .map_err(error)?;
+                Ok(())
+            };
+            if let Err(err) = subscribe() {
+                failures.push(format!("Edge hover: {err}"));
+            }
+        }
+        let worker = Worker::start(conn, "shelf-x11-input", move |_, event| {
+            match event {
+                Event::KeyPress(event) => {
+                    for ((code, masks), action) in &bindings {
+                        if event.detail == *code && masks.contains(&(u16::from(event.state) & 0xff))
+                        {
+                            callback(*action);
+                        }
+                    }
+                }
+                Event::XinputRawMotion(_)
+                | Event::XinputRawButtonPress(_)
+                | Event::XinputRawButtonRelease(_) => {
+                    callback(Input::Motion);
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        Ok((Self { _worker: worker }, failures))
+    }
+}
+
+fn grab(conn: &RustConnection, root: Window, spec: &HotkeySpec) -> Result<(u8, Vec<u16>)> {
+    let setup = conn.setup();
+    let min = setup.min_keycode;
+    let count = setup.max_keycode - min + 1;
+    let mapping = conn
+        .get_keyboard_mapping(min, count)
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let width = usize::from(mapping.keysyms_per_keycode);
+    if width == 0 {
+        return Err(error("X11 keyboard map is empty"));
+    }
+    let code_for = |symbol| {
+        mapping
+            .keysyms
+            .chunks(width)
+            .position(|symbols| symbols.contains(&symbol))
+            .map(|offset| min + offset as u8)
+    };
+    let code = code_for(keysym(&spec.key))
+        .ok_or_else(|| error("key is absent from the X11 keyboard map"))?;
+    let modifier_map = conn
+        .get_modifier_mapping()
+        .map_err(error)?
+        .reply()
+        .map_err(error)?;
+    let modifier_width = modifier_map.keycodes.len() / 8;
+    let mask_for = |symbol, fallback| {
+        code_for(symbol)
+            .and_then(|code| {
+                modifier_map
+                    .keycodes
+                    .chunks_exact(modifier_width.max(1))
+                    .position(|codes| codes.contains(&code))
+                    .map(|slot| 1_u16 << slot)
+            })
+            .unwrap_or(fallback)
+    };
+    let mods = spec.modifiers;
+    let mut required = 0;
+    for (on, mask) in [
+        (mods.shift, u16::from(ModMask::SHIFT)),
+        (mods.ctrl, u16::from(ModMask::CONTROL)),
+        (mods.alt, mask_for(key::Alt_L, u16::from(ModMask::M1))),
+        (mods.win, mask_for(key::Super_L, u16::from(ModMask::M4))),
+    ] {
+        if on {
+            required |= mask;
+        }
+    }
+    let lock = u16::from(ModMask::LOCK);
+    let num = mask_for(key::Num_Lock, 0);
+    let mut masks = vec![
+        required,
+        required | lock,
+        required | num,
+        required | lock | num,
+    ];
+    masks.sort_unstable();
+    masks.dedup();
+    for (index, &mask) in masks.iter().enumerate() {
+        if let Err(err) = conn
+            .grab_key(
+                false,
+                root,
+                ModMask::from(mask),
+                code,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+            )
+            .map_err(error)?
+            .check()
+        {
+            for &grabbed in &masks[..index] {
+                let _ = conn.ungrab_key(code, root, ModMask::from(grabbed));
+            }
+            let _ = conn.flush();
+            return Err(error(err));
+        }
+    }
+    Ok((code, masks))
+}
+
+fn keysym(name: &str) -> u32 {
+    if name.len() == 1 {
+        return u32::from(name.as_bytes()[0].to_ascii_lowercase());
+    }
+    if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()) {
+        return key::F1 + number - 1;
+    }
+    match name {
+        "Space" => key::space,
+        "Tab" => key::Tab,
+        "Enter" => key::Return,
+        "Esc" => key::Escape,
+        "Backspace" => key::BackSpace,
+        "Delete" => key::Delete,
+        "Insert" => key::Insert,
+        "Home" => key::Home,
+        "End" => key::End,
+        "PageUp" => key::Page_Up,
+        "PageDown" => key::Page_Down,
+        "Up" => key::Up,
+        "Down" => key::Down,
+        "Left" => key::Left,
+        "Right" => key::Right,
+        "Backquote" => key::grave,
+        "Minus" => key::minus,
+        "Equal" => key::equal,
+        "Comma" => key::comma,
+        "Period" => key::period,
+        "Slash" => key::slash,
+        "Semicolon" => key::semicolon,
+        "Quote" => key::apostrophe,
+        "BracketLeft" => key::bracketleft,
+        "BracketRight" => key::bracketright,
+        "Backslash" => key::backslash,
+        _ => 0,
+    }
+}
