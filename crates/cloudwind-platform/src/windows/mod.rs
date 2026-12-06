@@ -67,6 +67,11 @@ pub(crate) fn shell_thumbnail(path: &Path, max: u32) -> Result<Image> {
     thumbs::shell_thumbnail(path, max)
 }
 
+#[doc(hidden)]
+pub fn source_app_icon_for_path(path: &Path) -> Option<Image> {
+    thumbs::source_artwork(path, None).1
+}
+
 pub(crate) fn media_info(path: &Path) -> Option<crate::MediaInfo> {
     thumbs::media_info(path)
 }

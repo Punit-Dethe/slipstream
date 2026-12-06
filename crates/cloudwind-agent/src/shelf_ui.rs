@@ -917,6 +917,7 @@ impl DesktopWindow {
         perf_probe::event("hidden", 0);
         self.surface.release_buffer();
         self.controller.suspend();
+        self.api.prune_device_subscribers();
         // Give SQLite's page cache back while hidden; reopening reads the few pages it needs.
         ShelfApi::store(&*self.api).release_memory();
         with_host(Host::refresh_inputs);

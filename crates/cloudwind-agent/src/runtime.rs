@@ -34,16 +34,22 @@ const MAX_RECENT: usize = 50;
 /// Quiet period after startup or a background burst finishes before releasing SQLite cache,
 /// free heap pages, and cold working set while the shelf is closed.
 pub(crate) const IDLE_RELEASE_QUIET: Duration = Duration::from_millis(2500);
-/// One-shot follow-up release after hiding the shelf: Windows threadpool workers (TSF/COM) time
-/// out and exit ~15–40 s after hide, running `DLL_THREAD_DETACH` and faulting ~0.7–0.8 MiB back
-/// into Private WS. One quiet follow-up trim at 45 s reclaims those pages without repeating.
-pub(crate) const POST_HIDE_SETTLE_QUIET: Duration = Duration::from_secs(45);
+/// One-shot follow-up release after hiding the shelf or finishing background work: Windows
+/// threadpool workers (`TppWorkerThread` from TSF/COM/Shell/DWM/WinSock) idle out and exit
+/// ~30–60 s after activity, running `DLL_THREAD_DETACH` across every loaded DLL and faulting
+/// ~0.6–1.2 MiB back into Private WS. One quiet follow-up trim at 65 s reclaims those pages
+/// without repeating or waking an already-settled idle process.
+pub(crate) const POST_HIDE_SETTLE_QUIET: Duration = Duration::from_secs(65);
 
 #[derive(Default)]
 struct IdleReleaseState {
     busy: usize,
     shelf_open: bool,
-    deadline: Option<Instant>,
+    /// Short quiet debounce (2.5 s) after background work finishes.
+    quick_deadline: Option<Instant>,
+    /// Delayed one-shot settle (65 s) after shelf hide or background work, to reclaim
+    /// late OS threadpool `DLL_THREAD_DETACH` pages. Never cancelled by short bursts.
+    settle_deadline: Option<Instant>,
 }
 
 /// RAII guard for a background operation (startup, capture, thumbnailing, link preview, LAN
@@ -689,7 +695,8 @@ impl Runtime {
     pub(crate) fn begin_background_work(self: &Arc<Self>) -> BackgroundWorkGuard {
         let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
         state.busy += 1;
-        state.deadline = None;
+        state.quick_deadline = None;
+        state.settle_deadline = None;
         drop(state);
         BackgroundWorkGuard {
             runtime: Arc::clone(self),
@@ -701,7 +708,9 @@ impl Runtime {
             let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
             state.busy = state.busy.saturating_sub(1);
             if state.busy == 0 && !state.shelf_open {
-                state.deadline = Some(Instant::now() + IDLE_RELEASE_QUIET);
+                let now = Instant::now();
+                state.quick_deadline = Some(now + IDLE_RELEASE_QUIET);
+                state.settle_deadline = Some(now + POST_HIDE_SETTLE_QUIET);
                 true
             } else {
                 false
@@ -723,11 +732,11 @@ impl Runtime {
             let was_open = state.shelf_open;
             state.shelf_open = open;
             if open {
-                state.deadline = None;
+                state.quick_deadline = None;
+                state.settle_deadline = None;
                 false
             } else if was_open && state.busy == 0 {
-                let target = Instant::now() + POST_HIDE_SETTLE_QUIET;
-                state.deadline = Some(state.deadline.map_or(target, |cur| cur.min(target)));
+                state.settle_deadline = Some(Instant::now() + POST_HIDE_SETTLE_QUIET);
                 true
             } else {
                 false
@@ -738,13 +747,16 @@ impl Runtime {
         }
     }
 
-    /// Record a short background event (e.g. a completed thumbnail write or transfer) so idle
-    /// memory release runs once work stays quiet for [`IDLE_RELEASE_QUIET`].
+    /// Record a short background event (e.g. a completed thumbnail write, LAN connection exit, or
+    /// transfer) so idle memory release runs once work stays quiet for [`IDLE_RELEASE_QUIET`],
+    /// followed by one delayed [`POST_HIDE_SETTLE_QUIET`] pass for OS threadpool exits.
     pub(crate) fn note_background_activity(&self) {
         let should_wake = {
             let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
             if state.busy == 0 && !state.shelf_open {
-                state.deadline = Some(Instant::now() + IDLE_RELEASE_QUIET);
+                let now = Instant::now();
+                state.quick_deadline = Some(now + IDLE_RELEASE_QUIET);
+                state.settle_deadline = Some(now + POST_HIDE_SETTLE_QUIET);
                 true
             } else {
                 false
@@ -778,27 +790,35 @@ impl Runtime {
         true
     }
 
-    /// Check the debounced idle-release deadline. Runs [`Self::release_closed_memory`] if due;
-    /// otherwise returns the remaining wait duration if one is armed.
+    /// Check the debounced idle-release deadlines. Runs [`Self::release_closed_memory`] if either
+    /// stage is due; returns the next remaining wait duration if another stage is still armed.
     pub(crate) fn poll_idle_release(&self, now: Instant) -> Option<Duration> {
-        let due = {
+        let (due, next_wait) = {
             let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
             if state.busy > 0 || state.shelf_open {
-                state.deadline = None;
+                state.quick_deadline = None;
+                state.settle_deadline = None;
                 return None;
             }
-            let deadline = state.deadline?;
-            if now >= deadline {
-                state.deadline = None;
-                true
-            } else {
-                return Some(deadline.saturating_duration_since(now));
+            let mut due = false;
+            if state.quick_deadline.is_some_and(|d| now >= d) {
+                state.quick_deadline = None;
+                due = true;
             }
+            if state.settle_deadline.is_some_and(|d| now >= d) {
+                state.settle_deadline = None;
+                due = true;
+            }
+            let next = match (state.quick_deadline, state.settle_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            (due, next.map(|d| d.saturating_duration_since(now)))
         };
         if due {
             self.release_closed_memory();
         }
-        None
+        next_wait
     }
 
     fn wake_maintenance(&self) {
@@ -975,10 +995,17 @@ mod tests {
             .expect("dropping last guard should arm idle release");
         assert!(remaining <= IDLE_RELEASE_QUIET);
 
-        // Once the quiet period passes, poll runs and disarms the deadline.
-        let after = Instant::now() + IDLE_RELEASE_QUIET + Duration::from_millis(10);
-        assert_eq!(rt.poll_idle_release(after), None);
-        assert_eq!(rt.poll_idle_release(after), None);
+        // Once the quick quiet period passes, poll runs it and keeps the one-shot settle armed.
+        let after_quick = Instant::now() + IDLE_RELEASE_QUIET + Duration::from_millis(10);
+        let settle_rem = rt
+            .poll_idle_release(after_quick)
+            .expect("delayed post-activity settle should remain armed after quick release");
+        assert!(settle_rem <= POST_HIDE_SETTLE_QUIET);
+
+        // Once the delayed settle passes, both stages are disarmed (zero further idle wakeups).
+        let after_settle = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
+        assert_eq!(rt.poll_idle_release(after_settle), None);
+        assert_eq!(rt.poll_idle_release(after_settle), None);
     }
 
     #[test]
@@ -1007,5 +1034,18 @@ mod tests {
         // Closing again when already closed does not re-arm.
         rt.set_shelf_open(false);
         assert_eq!(rt.poll_idle_release(Instant::now()), None);
+
+        // Short background activity right after closing keeps both quick and delayed settles armed.
+        rt.set_shelf_open(true);
+        rt.set_shelf_open(false);
+        rt.note_background_activity();
+        let after_quick = Instant::now() + IDLE_RELEASE_QUIET + Duration::from_millis(10);
+        let remaining = rt
+            .poll_idle_release(after_quick)
+            .expect("delayed settle must remain armed after short burst");
+        assert!(remaining <= POST_HIDE_SETTLE_QUIET);
+        let after_settle = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
+        assert_eq!(rt.poll_idle_release(after_settle), None);
+        assert_eq!(rt.poll_idle_release(after_settle), None);
     }
 }

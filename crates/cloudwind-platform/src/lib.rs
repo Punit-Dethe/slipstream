@@ -61,7 +61,7 @@ pub use win::{
 };
 #[cfg(windows)]
 #[doc(hidden)]
-pub use win::open_video_in_process;
+pub use win::{open_video_in_process, source_app_icon_for_path};
 
 #[cfg(not(windows))]
 mod stub;

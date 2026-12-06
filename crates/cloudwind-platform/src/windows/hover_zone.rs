@@ -55,7 +55,7 @@ use crate::{
     anchored_rect, Edge, HoverZoneConfig, HoverZoneHost, Point, Rect, Result, Size,
 };
 
-const MONITOR_CACHE_TTL: Duration = Duration::from_secs(2);
+const MONITOR_CACHE_TTL: Duration = Duration::from_secs(15);
 const MOUSE_BUTTONS: [u16; 5] = [
     VK_LBUTTON,
     VK_RBUTTON,

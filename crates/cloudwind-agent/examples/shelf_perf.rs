@@ -93,6 +93,9 @@ mod harness {
     const CAPTURE_BURST: u32 = BASE + 27;
     const VIDEO_TOGGLE: u32 = BASE + 28;
     const VIDEO_STATE: u32 = BASE + 29;
+    const SIM_HOVER_POLL: u32 = BASE + 30;
+    const SIM_CLIPBOARD_SOURCE: u32 = BASE + 31;
+    const PAIR_TEST_DEVICE: u32 = BASE + 32;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -129,6 +132,7 @@ mod harness {
         ready_thumbs: bool,
         capture_burst: bool,
         idle_watch_secs: u64,
+        idle_creep: bool,
         text_size: cloudwind_shelf_core::ShelfTextSize,
         text_weight: cloudwind_shelf_core::ShelfTextWeight,
         /// A video file added as the second-newest card; the scenario then previews it, plays
@@ -160,6 +164,7 @@ mod harness {
             ready_thumbs: false,
             capture_burst: false,
             idle_watch_secs: 0,
+            idle_creep: false,
             text_size: Default::default(),
             text_weight: Default::default(),
             video: None,
@@ -199,6 +204,7 @@ mod harness {
                 "--ready-thumbs" => args.ready_thumbs = true,
                 "--capture-burst" => args.capture_burst = true,
                 "--idle-watch" => args.idle_watch_secs = value()?.parse()?,
+                "--idle-creep" => args.idle_creep = true,
                 "--video" => args.video = Some(std::path::absolute(value()?)?),
                 "--stress-profile" => args.stress_profile = Some(value()?.into()),
                 "--port-base" => args.port_base = value()?.parse()?,
@@ -1486,6 +1492,205 @@ mod harness {
             }
             Ok(())
         }
+
+        /// Controlled closed-state idle-creep diagnostic: establishes a settled post-close
+        /// baseline (after the 45 s post-hide trim), then drives each real-world closed-shelf
+        /// background path in isolation and records Private Bytes, Private WS, Total WS and
+        /// thread counts immediately, after 5 s, and after 50 s.
+        fn idle_creep_scenario(&mut self, profile: &Path, probe_dir: &Path) -> Result<()> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
+
+            // 1. Open, search (loads TSF), preview, then hide — realistic "used then closed" state.
+            std::thread::sleep(Duration::from_secs(3));
+            self.sample("creep_startup");
+            a.send(OPEN, usize::from(self.hover_open))?;
+            a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+            if self.activate {
+                a.send(ACTIVATE, 0)?;
+            }
+            a.send(FOCUS_SEARCH, 0)?;
+            for ch in "notes".encode_utf16() {
+                a.send(CHAR, ch as usize)?;
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            a.wait(300, quiet, |_| true)?;
+            a.send(CLEAR_SEARCH, 0)?;
+            a.wait(200, quiet, |_| true)?;
+            a.send(PREVIEW, 0)?;
+            let _ = a.wait(300, Duration::from_secs(5), |s| s & S_PREVIEW != 0);
+            a.send(PREVIEW_CLOSE, 0)?;
+            std::thread::sleep(Duration::from_millis(200));
+            let _ = a.wait(300, quiet, |s| s & S_PREVIEW == 0);
+            a.send(HIDE, 0)?;
+            a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
+            std::thread::sleep(Duration::from_secs(2));
+            self.sample("creep_closed_2s");
+
+            // Wait past the 65 s one-shot post-hide settle so we start from the true post-settle floor.
+            std::thread::sleep(Duration::from_secs(70));
+            self.sample("creep_settled_70s");
+
+            // 2. Test A: hover-zone monitor refresh (SHAppBarMessage x4) + edge suppression check.
+            for _ in 0..15 {
+                a.send(SIM_HOVER_POLL, 0)?;
+                a.send(SIM_HOVER_POLL, 1)?;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            self.sample("creep_hover_raw");
+            std::thread::sleep(Duration::from_secs(5));
+            self.sample("creep_hover_5s");
+
+            // 3. Test B: hot-zone click/arm layered strip show/hide (simulating 10 clicks in other apps).
+            for _ in 0..10 {
+                a.send(SIM_HOVER_POLL, 2)?;
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            self.sample("creep_hotzone_raw");
+            std::thread::sleep(Duration::from_secs(5));
+            self.sample("creep_hotzone_5s");
+
+            // 4. Test C: clipboard excluded event + source-app Shell icon resolution.
+            a.send(SIM_CLIPBOARD_SOURCE, 1)?;
+            std::thread::sleep(Duration::from_millis(500));
+            self.sample("creep_clip_excluded_raw");
+            std::thread::sleep(Duration::from_secs(4));
+            self.sample("creep_clip_excluded_5s");
+
+            a.send(SIM_CLIPBOARD_SOURCE, 0)?;
+            std::thread::sleep(Duration::from_millis(500));
+            self.sample("creep_clip_icon_raw");
+            std::thread::sleep(Duration::from_secs(4));
+            self.sample("creep_clip_icon_5s");
+
+            // 5. Test D: paired phone LAN keepalives + TLS reconnects (/lan/v1/hello, /events, /shelf/events).
+            let paired = a.send(PAIR_TEST_DEVICE, 0)?;
+            if paired == 1 {
+                let info = fs::read_to_string(probe_dir.join("lan_test.txt"))?;
+                let mut parts = info.split_whitespace();
+                let lan_port: u16 = parts.next().context("lan port")?.parse()?;
+                let token = parts.next().context("lan token")?.to_owned();
+                let cert_pem = fs::read_to_string(profile.join("state/lan-cert.pem"))?;
+                // Re-settle before measuring LAN heartbeats so pairing write isn't mixed in.
+                std::thread::sleep(Duration::from_secs(4));
+                self.sample("creep_lan_before");
+
+                // 5a: persistent keep-alive requests (/hello + /events?wait=1 + /shelf/events?wait=1)
+                lan_heartbeat_burst(lan_port, &cert_pem, &token, false)?;
+                self.sample("creep_lan_keepalive_raw");
+                std::thread::sleep(Duration::from_secs(5));
+                self.sample("creep_lan_keepalive_5s");
+
+                // 5b: 4 fresh TLS connections (phone Wi-Fi reconnect / idle timeout -> lan-conn spawn/exit)
+                lan_heartbeat_burst(lan_port, &cert_pem, &token, true)?;
+                self.sample("creep_lan_reconnect_raw");
+                std::thread::sleep(Duration::from_secs(5));
+                self.sample("creep_lan_reconnect_5s");
+            }
+
+            // 6. Test E: Quick Send status notch while closed -> wait 3.5 s (2.5 s settle) -> wait 70 s.
+            a.send(NOTCH, 0)?;
+            let _ = a.wait(150, quiet, |s| s & S_NOTCH != 0);
+            let _ = a.wait(150, quiet, |s| s & S_NOTCH == 0);
+            std::thread::sleep(Duration::from_millis(3500));
+            self.sample("creep_notch_settled_3s");
+            std::thread::sleep(Duration::from_secs(68));
+            self.sample("creep_notch_after_70s");
+
+            // 7. Test F: Open -> Hide -> short activity at t=5 s -> does it cancel the 65 s post-hide settle?
+            a.send(OPEN, usize::from(self.hover_open))?;
+            a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+            if self.activate {
+                a.send(ACTIVATE, 0)?;
+            }
+            a.send(HIDE, 0)?;
+            a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
+            std::thread::sleep(Duration::from_secs(5));
+            let _ = a.send(CAPTURE_BURST, 2)?;
+            std::thread::sleep(Duration::from_secs(5));
+            self.sample("creep_cancel_10s");
+            std::thread::sleep(Duration::from_secs(68));
+            self.sample("creep_cancel_78s");
+
+            Ok(())
+        }
+    }
+
+    fn lan_heartbeat_burst(port: u16, cert_pem: &str, token: &str, reconnect: bool) -> Result<()> {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::sync::Arc;
+        use rustls::{
+            pki_types::{CertificateDer, ServerName},
+            ClientConfig, ClientConnection, RootCertStore, StreamOwned,
+        };
+
+        let body: String = cert_pem.lines().filter(|l| !l.starts_with("-----")).collect();
+        let der = {
+            use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine};
+            STANDARD.decode(body.trim())?
+        };
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from(der))?;
+        let cfg = Arc::new(
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_safe_default_protocol_versions()?
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+
+        let send_one = |tls: &mut StreamOwned<ClientConnection, TcpStream>, path: &str, close: bool| -> Result<()> {
+            let conn = if close { "close" } else { "keep-alive" };
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: {conn}\r\n\r\n"
+            );
+            tls.write_all(req.as_bytes())?;
+            tls.flush()?;
+            let mut head = Vec::new();
+            let mut b = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if tls.read(&mut b)? == 0 {
+                    break;
+                }
+                head.push(b[0]);
+            }
+            let head_str = String::from_utf8_lossy(&head);
+            let len: usize = head_str
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().ok()).flatten()
+                })
+                .unwrap_or(0);
+            if len > 0 {
+                let mut discard = vec![0u8; len];
+                tls.read_exact(&mut discard)?;
+            }
+            Ok(())
+        };
+
+        let connect = || -> Result<StreamOwned<ClientConnection, TcpStream>> {
+            let sock = TcpStream::connect(("127.0.0.1", port))?;
+            sock.set_nodelay(true)?;
+            sock.set_read_timeout(Some(Duration::from_secs(5)))?;
+            let conn = ClientConnection::new(cfg.clone(), ServerName::try_from("cloudwind.local")?)?;
+            Ok(StreamOwned::new(conn, sock))
+        };
+
+        if reconnect {
+            for _ in 0..4 {
+                let mut tls = connect()?;
+                send_one(&mut tls, "/lan/v1/hello", true)?;
+            }
+        } else {
+            let mut tls = connect()?;
+            for _ in 0..3 {
+                send_one(&mut tls, "/lan/v1/hello", false)?;
+            }
+            send_one(&mut tls, "/lan/v1/events?wait=1", false)?;
+            send_one(&mut tls, "/lan/v1/shelf/events?wait=1", true)?;
+        }
+        Ok(())
     }
 
     // ---------------------------------------------------------------------------------------
@@ -1631,7 +1836,9 @@ mod harness {
                     video: args.video.is_some(),
                     pages: Vec::new(),
                 };
-                let result = if args.scroll > 0 {
+                let result = if args.idle_creep {
+                    r.idle_creep_scenario(&profile, &probe_dir)
+                } else if args.scroll > 0 {
                     let opts = ScrollOpts { passes: args.scroll, notches: args.scroll_notches, max_pages: args.scroll_pages, keys: args.scroll_keys, rest_every: args.scroll_rest_every };
                     r.scroll_scenario(&opts).map(|rows| {
                         for row in rows {
@@ -1716,6 +1923,15 @@ mod harness {
         "scroll_1_end", "scroll_1_start", "scroll_2_end", "scroll_2_start", "scroll_3_end", "scroll_3_start", "searched",
         "preview_open", "preview_closed", "closed", "closed_after_", "closed_idle_5s",
         "capture_burst_raw", "capture_burst_settled", "closed_after_watch",
+        "creep_startup", "creep_closed_2s", "creep_settled_50s", "creep_settled_70s",
+        "creep_hover_raw", "creep_hover_5s",
+        "creep_hotzone_raw", "creep_hotzone_5s",
+        "creep_clip_excluded_raw", "creep_clip_excluded_5s",
+        "creep_clip_icon_raw", "creep_clip_icon_5s",
+        "creep_lan_before", "creep_lan_keepalive_raw", "creep_lan_keepalive_5s",
+        "creep_lan_reconnect_raw", "creep_lan_reconnect_5s",
+        "creep_notch_settled_3s", "creep_notch_after_48s", "creep_notch_after_70s",
+        "creep_cancel_10s", "creep_cancel_55s", "creep_cancel_78s",
         "notch_shown", "notch_gone",
     ];
     const METRIC_ORDER: &[&str] = &[

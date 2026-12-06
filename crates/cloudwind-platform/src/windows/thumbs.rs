@@ -75,14 +75,104 @@ pub(super) fn media_info(path: &Path) -> Option<crate::MediaInfo> {
 /// Resolve a small icon from an executable or a registered AppsFolder entry.
 pub(super) fn source_artwork(path: &Path, aumid: Option<&str>) -> (Option<String>, Option<Image>) {
     const SIZE: u32 = 24;
-    let package = aumid.and_then(|id| {
+    if let Some(id) = aumid {
         let name = format!(r"shell:AppsFolder\{id}");
-        ShellItem::open_name(name.as_ref()).ok()
-    });
-    let name = package.as_ref().and_then(ShellItem::display_name);
-    let icon = package.and_then(|shell| shell.image(SIZE, SIIGBF_ICONONLY).ok())
-        .or_else(|| ShellItem::open(path).ok()?.image(SIZE, SIIGBF_ICONONLY).ok());
-    (name, icon)
+        if let Ok(package) = ShellItem::open_name(name.as_ref()) {
+            let display = package.display_name();
+            let icon = package
+                .image(SIZE, SIIGBF_ICONONLY)
+                .ok()
+                .or_else(|| extract_exe_icon(path, SIZE));
+            return (display, icon);
+        }
+    }
+    // Extract icons from ordinary Win32 executables via user32 without initializing COM or
+    // loading the Windows Shell/imaging stack (+2.4 MiB permanent commit, 14+ DLLs, 2-3 threads).
+    if let Some(icon) = extract_exe_icon(path, SIZE) {
+        return (None, Some(icon));
+    }
+    let icon = ShellItem::open(path)
+        .ok()
+        .and_then(|shell| shell.image(SIZE, SIIGBF_ICONONLY).ok());
+    (None, icon)
+}
+
+/// Extract a small icon directly from a PE executable's resources via `user32::PrivateExtractIconsW`
+/// (already loaded at startup; avoids COM and the Shell/WindowsCodecs/thumbcache DLL stack).
+fn extract_exe_icon(path: &Path, size: u32) -> Option<Image> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
+    };
+
+    struct OwnedIcon(HICON);
+    impl Drop for OwnedIcon {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { DestroyIcon(self.0) };
+            }
+        }
+    }
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return None;
+    }
+    wide.push(0);
+
+    let mut raw_icon: HICON = std::ptr::null_mut();
+    let mut icon_id: u32 = 0;
+    let count = unsafe {
+        PrivateExtractIconsW(
+            wide.as_ptr(),
+            0,
+            size as i32,
+            size as i32,
+            &mut raw_icon,
+            &mut icon_id,
+            1,
+            0,
+        )
+    };
+    if count == 0 || count == u32::MAX || raw_icon.is_null() {
+        return None;
+    }
+    let icon = OwnedIcon(raw_icon);
+
+    let mut info: ICONINFO = unsafe { std::mem::zeroed() };
+    if unsafe { GetIconInfo(icon.0, &mut info) } == 0 {
+        return None;
+    }
+    let color = (!info.hbmColor.is_null()).then(|| Bitmap(HBITMAP(info.hbmColor)));
+    let mask = (!info.hbmMask.is_null()).then(|| Bitmap(HBITMAP(info.hbmMask)));
+    let color = color?;
+
+    let (w, h, mut pixels, bits_pixel) = color.read_bgra_top_down().ok()?;
+    let has_alpha = bits_pixel >= 32 && pixels.chunks_exact(4).any(|px| px[3] != 0);
+    if !has_alpha {
+        let mask_pixels = mask
+            .as_ref()
+            .and_then(|m| m.read_bgra_top_down().ok())
+            .filter(|(mw, mh, _, _)| *mw == w && *mh == h)
+            .map(|(_, _, p, _)| p);
+        if let Some(mask_px) = mask_pixels {
+            for (px, m) in pixels.chunks_exact_mut(4).zip(mask_px.chunks_exact(4)) {
+                px[3] = if m[0] == 0 { 255 } else { 0 };
+            }
+        } else {
+            for px in pixels.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+    }
+    for px in pixels.chunks_exact_mut(4) {
+        if px[3] == 0 {
+            px.fill(0);
+        } else {
+            px.swap(0, 2);
+        }
+    }
+    let thumb = Thumbnail::from_raw(w, h, pixels)?;
+    fit_thumbnail(thumb, size).ok().map(Into::into)
 }
 
 struct ComApartment(bool);
@@ -194,6 +284,59 @@ fn shell_parsing_path(path: &Path) -> io::Result<PathBuf> {
 struct Bitmap(HBITMAP);
 
 impl Bitmap {
+    fn read_bgra_top_down(&self) -> Result<(u32, u32, Vec<u8>, u16)> {
+        let mut bitmap = BITMAP::default();
+        // SAFETY: The owned handle is live and the output points at a full BITMAP structure.
+        let bytes = unsafe {
+            GetObjectW(
+                self.0.into(),
+                size_of::<BITMAP>() as i32,
+                Some((&mut bitmap as *mut BITMAP).cast()),
+            )
+        };
+        if bytes != size_of::<BITMAP>() as i32 {
+            return Err(gdi_error("GetObjectW"));
+        }
+        let width = bitmap.bmWidth;
+        let height = bitmap.bmHeight;
+        if !(1..=MAX_BITMAP_SIDE).contains(&width) || !(1..=MAX_BITMAP_SIDE).contains(&height) {
+            return Err(PlatformError::InvalidArgument(
+                "invalid Shell thumbnail dimensions".into(),
+            ));
+        }
+        // A negative biHeight requests top-down BGRA so rows are already in top-to-bottom order.
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let row_bytes = width as usize * 4;
+        let mut pixels = vec![0u8; row_bytes * height as usize];
+        let dc = MemoryDc::new()?;
+        let rows = unsafe {
+            GetDIBits(
+                dc.0,
+                self.0,
+                0,
+                height as u32,
+                Some(pixels.as_mut_ptr().cast()),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        if rows != height {
+            return Err(gdi_error("GetDIBits"));
+        }
+        Ok((width as u32, height as u32, pixels, bitmap.bmBitsPixel))
+    }
+
     fn read_rgba(&self) -> Result<Thumbnail> {
         let mut bitmap = BITMAP::default();
         // SAFETY: The owned handle is live and the output points at a full BITMAP structure.
@@ -385,6 +528,17 @@ mod tests {
             assert!(!ComApartment::initialize().unwrap().0);
         });
         thread.join().unwrap();
+    }
+
+    #[test]
+    fn extract_exe_icon_reads_system_executable() {
+        let explorer = Path::new(r"C:\Windows\explorer.exe");
+        if !explorer.is_file() {
+            return;
+        }
+        let icon = extract_exe_icon(explorer, 24).expect("explorer.exe has an embedded icon");
+        assert!((1..=24).contains(&icon.width) && (1..=24).contains(&icon.height));
+        assert!(icon.rgba.chunks_exact(4).any(|px| px[3] != 0));
     }
 }
 

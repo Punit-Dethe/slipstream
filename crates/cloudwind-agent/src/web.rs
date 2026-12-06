@@ -57,6 +57,7 @@ pub fn serve(runtime: Arc<Runtime>, drops: Arc<DropStore>, server: Arc<WebServer
             break;
         }
         if let Ok(stream) = conn {
+            let _work = runtime.begin_background_work();
             handle_conn(stream, &runtime, &drops);
         }
     }

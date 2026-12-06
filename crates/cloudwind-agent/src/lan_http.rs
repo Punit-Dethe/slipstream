@@ -83,10 +83,13 @@ impl Server {
         let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(200));
     }
 
-    /// Accept until [`Self::unblock`]; one lean thread per connection.
-    pub fn serve<H>(self: &Arc<Self>, handler: Arc<H>)
+    /// Accept until [`Self::unblock`]; one lean thread per connection. Invokes `on_close` once
+    /// each connection thread finishes so the closed agent can reclaim pages faulted by thread
+    /// exit (`DLL_THREAD_DETACH`).
+    pub fn serve<H, C>(self: &Arc<Self>, handler: Arc<H>, on_close: Arc<C>)
     where
         H: Fn(&mut Request<'_>) + Send + Sync + 'static,
+        C: Fn() + Send + Sync + 'static,
     {
         for sock in self.listener.incoming() {
             if self.stop.load(Relaxed) {
@@ -101,10 +104,11 @@ impl Server {
             }
             self.active.fetch_add(1, Relaxed);
             let slot = Slot(self.active.clone());
-            let (server, handler) = (self.clone(), handler.clone());
+            let (server, handler, on_close) = (self.clone(), handler.clone(), on_close.clone());
             let _ = thread::Builder::new().name("lan-conn".into()).stack_size(256 * 1024).spawn(move || {
                 let _slot = slot;
                 let _ = server.connection(sock, &*handler);
+                on_close();
             });
         }
     }
@@ -115,7 +119,9 @@ impl Server {
         sock.set_write_timeout(Some(IO))?;
         sock.set_read_timeout(Some(IO))?;
         let tls = ServerConnection::new(self.tls.clone()).map_err(io::Error::other)?;
-        let mut conn = BufReader::with_capacity(64 * 1024, StreamOwned::new(tls, sock));
+        // 8 KiB covers HTTP request heads; large upload bodies read directly into `BUF` (256 KiB),
+        // bypassing the BufReader buffer so idle keep-alive/long-poll connections don't hold 64 KiB.
+        let mut conn = BufReader::with_capacity(8 * 1024, StreamOwned::new(tls, sock));
         loop {
             conn.get_ref().sock.set_read_timeout(Some(IDLE))?;
             let Some(head) = read_head(&mut conn)? else { break };

@@ -94,7 +94,17 @@ const VIDEO_TOGGLE: u32 = BASE + 28;
 /// The previewed video's state: 0 none, 1 idle, 2 loading, 3 paused, 4 playing, 5 ended,
 /// 6 unsupported.
 const VIDEO_STATE: u32 = BASE + 29;
-const LAST: u32 = VIDEO_STATE;
+/// Exercise closed-state hover/hot-zone Win32 paths on the private desktop without moving the
+/// real mouse: 0 = monitor_metrics (SHAppBarMessage), 1 = suppression (SHQueryUserNotificationState
+/// + DwmGetWindowAttribute), 2 = hot-zone layered strip show/hide cycle.
+const SIM_HOVER_POLL: u32 = BASE + 30;
+/// Exercise clipboard source-app icon resolution (0) or excluded capture (1) without touching
+/// the real OS clipboard.
+const SIM_CLIPBOARD_SOURCE: u32 = BASE + 31;
+/// Register a scratch paired device for loopback LAN heartbeat testing; writes port + token to
+/// `<probe_dir>/lan_test.txt`.
+const PAIR_TEST_DEVICE: u32 = BASE + 32;
+const LAST: u32 = PAIR_TEST_DEVICE;
 
 struct Probe {
     dir: PathBuf,
@@ -318,6 +328,9 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             event("capture_burst", wparam as i64);
             inject_capture_burst(wparam) as LRESULT
         }
+        SIM_HOVER_POLL => sim_hover_poll(wparam) as LRESULT,
+        SIM_CLIPBOARD_SOURCE => sim_clipboard_source(wparam) as LRESULT,
+        PAIR_TEST_DEVICE => pair_test_device() as LRESULT,
         QUIT => {
             event("quit", 0);
             PROBE.with_borrow(|probe| {
@@ -545,6 +558,153 @@ fn inject_capture_burst(count: usize) -> usize {
         }
     }
     stored
+}
+
+/// Exercise hover-zone / hot-zone Win32 paths while closed without touching the real mouse.
+fn sim_hover_poll(mode: usize) -> usize {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS},
+        UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON},
+            Shell::SHQueryUserNotificationState,
+            WindowsAndMessaging::{
+                SetLayeredWindowAttributes, SetWindowPos, ShowWindow, HWND_TOPMOST, LWA_ALPHA,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+                WS_EX_TOOLWINDOW, WS_POPUP,
+            },
+        },
+    };
+    thread_local! {
+        static STRIP_HWND: std::cell::Cell<HWND> = const { std::cell::Cell::new(ptr::null_mut()) };
+    }
+    match mode {
+        0 => usize::from(
+            cloudwind_platform::shelf_monitor(cloudwind_platform::MonitorChoice::Primary).is_ok(),
+        ),
+        1 => unsafe {
+            let mut state = 0;
+            let _ = SHQueryUserNotificationState(&mut state);
+            let fg = GetForegroundWindow();
+            let mut rc = RECT::default();
+            if !fg.is_null() {
+                let _ = DwmGetWindowAttribute(
+                    fg,
+                    DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                    ptr::from_mut(&mut rc).cast(),
+                    std::mem::size_of::<RECT>() as u32,
+                );
+            }
+            let _ = GetAsyncKeyState(i32::from(VK_LBUTTON));
+            1
+        },
+        2 => {
+            let _ = cloudwind_platform::shelf_monitor(cloudwind_platform::MonitorChoice::Primary);
+            let _ = sim_hover_poll(1);
+            let hwnd = STRIP_HWND.with(|slot| {
+                let mut h = slot.get();
+                if h.is_null() {
+                    h = unsafe {
+                        let w = CreateWindowExW(
+                            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
+                            windows_sys::w!("STATIC"),
+                            ptr::null(),
+                            WS_POPUP,
+                            0,
+                            0,
+                            1,
+                            1,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                            GetModuleHandleW(ptr::null()),
+                            ptr::null(),
+                        );
+                        if !w.is_null() {
+                            let _ = SetLayeredWindowAttributes(w, 0, 1, LWA_ALPHA);
+                        }
+                        w
+                    };
+                    slot.set(h);
+                }
+                h
+            });
+            if hwnd.is_null() {
+                return 0;
+            }
+            unsafe {
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    320,
+                    16,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            1
+        }
+        _ => 0,
+    }
+}
+
+/// Exercise clipboard source-app Shell icon resolution (0) or an excluded clipboard event (1).
+fn sim_clipboard_source(mode: usize) -> usize {
+    match mode {
+        0 => {
+            let Ok(exe) = std::env::current_exe() else {
+                return 0;
+            };
+            usize::from(cloudwind_platform::source_app_icon_for_path(&exe).is_some())
+        }
+        1 => {
+            use cloudwind_shelf_core::{
+                capture::{execute_owned_capture, CaptureInput},
+                now_secs, CapturePolicy,
+            };
+            let (runtime, store) = match PROBE.with_borrow(|probe| {
+                let probe = probe.as_ref()?;
+                let store = probe.runtime.shelf_bridge.get()?.store().clone();
+                Some((Arc::clone(&probe.runtime), store))
+            }) {
+                Some(pair) => pair,
+                None => return 0,
+            };
+            let _work = runtime.begin_background_work();
+            let input = CaptureInput {
+                sequence: 999_999,
+                excluded: true,
+                ..CaptureInput::default()
+            };
+            let policy = CapturePolicy {
+                enabled: true,
+                paused: false,
+                ..CapturePolicy::default()
+            };
+            usize::from(execute_owned_capture(&*store, &*store, input, &policy, now_secs()).is_ok())
+        }
+        _ => 0,
+    }
+}
+
+/// Pair a scratch phone device on the running agent and write `<lan_port> <token>` to
+/// `<probe_dir>/lan_test.txt`.
+fn pair_test_device() -> usize {
+    PROBE.with_borrow(|probe| {
+        let Some(probe) = probe else { return 0 };
+        let Some(pd) = probe.runtime.paired_devices() else { return 0 };
+        let now = crate::paired_devices::now_secs();
+        let Ok(offer) = pd.create_offer(now) else { return 0 };
+        let Ok(Some((_dev, token))) = pd.redeem_offer(&offer, Some("Perf Phone"), now) else {
+            return 0;
+        };
+        let _ = std::fs::write(
+            probe.dir.join("lan_test.txt"),
+            format!("{} {token}\n", probe.runtime.lan_port),
+        );
+        1
+    })
 }
 
 /// Query resident `(private_ws_bytes, total_ws_bytes)` for a committed virtual memory range

@@ -271,14 +271,18 @@ impl ShelfRuntime {
                         worker_ui.hide();
                     }
                     was_enabled = enabled;
-                    // Read this before the signature so a device registry installed during
-                    // startup cannot be missed by the first long wait.
+                    // Only poll phone online/offline presence while something is subscribed
+                    // (i.e. while the shelf UI is open). When closed, avoid 500 ms wakeups and
+                    // per-tick Vec/String allocations even with paired phones connected.
+                    let watching_devices = worker_api.has_device_subscribers();
                     let has_registry = worker_rt.paired_devices().is_some();
-                    let current_presence = worker_api.phone_presence_signature();
-                    let phone_changed = current_presence != phone_presence;
-                    phone_presence = current_presence;
-                    if phone_changed {
-                        worker_api.notify_devices();
+                    if watching_devices {
+                        let current_presence = worker_api.phone_presence_signature();
+                        let phone_changed = current_presence != phone_presence;
+                        phone_presence = current_presence;
+                        if phone_changed {
+                            worker_api.notify_devices();
+                        }
                     }
 
                     for event in events.try_iter() {
@@ -378,10 +382,9 @@ impl ShelfRuntime {
                             next_check = next_check.min(quiet_until.min(start + RETENTION_MAX_DELAY));
                         }
                         let mut timeout = next_check.saturating_duration_since(Instant::now());
-                        // Successful LAN authentication and pairing wake an empty registry.
-                        // Keep the existing availability cadence for known phones and legacy
-                        // runtimes, where availability can change without a new request.
-                        if !has_registry || !phone_presence.is_empty() {
+                        // Poll phone presence at 500 ms only while a subscriber (open shelf) is
+                        // listening; when closed, sleep until the next maintenance deadline.
+                        if watching_devices && (!has_registry || !phone_presence.is_empty()) {
                             timeout = timeout.min(PHONE_POLL);
                         }
                         worker_wake.wait(timeout);
