@@ -54,7 +54,6 @@ impl AgentShelfApi {
 
     /// Drop any device subscribers whose receivers were already dropped (e.g. after the shelf
     /// hides and suspends its open-shelf subscriptions) so `shelf-runtime` stops 500 ms polling.
-    #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
     pub(crate) fn prune_device_subscribers(&self) {
         self.device_subscribers
             .lock()

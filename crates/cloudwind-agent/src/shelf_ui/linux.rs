@@ -671,7 +671,7 @@ impl Host {
                 || {
                     result = controller.window().hide().map_err(Into::into);
                 },
-                || {},
+                || self.api.prune_device_subscribers(),
             );
         }
         self.visibility.unmap();
