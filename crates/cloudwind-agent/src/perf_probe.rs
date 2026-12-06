@@ -72,7 +72,13 @@ const TRIM: u32 = BASE + 16;
 const QUERY_UNIT: u32 = BASE + 17;
 /// Locally activate and focus the shelf window (see `ACTIVATE` in `wnd_proc`).
 const ACTIVATE: u32 = BASE + 18;
-const LAST: u32 = ACTIVATE;
+/// First card index under the scroll offset (low 32 bits) and total cards (high 32 bits).
+const SCROLL_INFO: u32 = BASE + 19;
+/// Sum over every process heap: busy (live) KiB in the low 32 bits, committed KiB in the high.
+const HEAP_STAT: u32 = BASE + 20;
+/// Keyboard navigation step through the card row's `key-navigate` callback (wParam = delta).
+const KEY_NAV: u32 = BASE + 21;
+const LAST: u32 = KEY_NAV;
 
 struct Probe {
     dir: PathBuf,
@@ -225,6 +231,19 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             with_host(|host| host.show_notch(StatusNotice::Received, "Perf phone", None));
             1
         }
+        SCROLL_INFO => with_window(|window| {
+            let ui = window.ui();
+            let stride = ui.get_card_stride().max(1.0);
+            let first = (ui.get_card_scroll_x() / stride).round().max(0.0) as isize;
+            first | ((ui.get_total_card_count().max(0) as isize) << 32)
+        })
+        .unwrap_or(-1),
+        HEAP_STAT => heap_stat(),
+        KEY_NAV => {
+            event("key_nav", wparam as i32 as i64);
+            with_window(|window| window.ui().invoke_key_navigate(wparam as i32));
+            1
+        }
         TRACE => write_trace(wparam) as LRESULT,
         MEMDUMP => write_memdump(wparam) as LRESULT,
         DROP_WINDOW => {
@@ -311,6 +330,31 @@ fn status() -> LRESULT {
         .map(|end| end.elapsed().min(Duration::from_millis(60_000)).as_millis() as isize)
         .unwrap_or(60_000);
     bits | (idle << 16)
+}
+
+/// Live (busy) and committed bytes summed over every heap, as KiB (see `HEAP_STAT`).
+fn heap_stat() -> LRESULT {
+    let mut heaps = [ptr::null_mut(); 64];
+    let count = unsafe { GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr()) as usize };
+    let (mut busy, mut committed) = (0usize, 0usize);
+    for &heap in heaps.iter().take(count.min(heaps.len())) {
+        unsafe {
+            if HeapLock(heap) == 0 {
+                continue;
+            }
+            let mut entry: PROCESS_HEAP_ENTRY = std::mem::zeroed();
+            while HeapWalk(heap, &mut entry) != 0 {
+                let flags = entry.wFlags;
+                if flags & PROCESS_HEAP_REGION != 0 {
+                    committed += entry.Anonymous.Region.dwCommittedSize as usize;
+                } else if flags & PROCESS_HEAP_ENTRY_BUSY != 0 {
+                    busy += entry.cbData as usize;
+                }
+            }
+            HeapUnlock(heap);
+        }
+    }
+    ((busy / 1024) as isize & 0xFFFF_FFFF) | (((committed / 1024) as isize) << 32)
 }
 
 /// A wheel notch over the card row, through the real `WM_MOUSEWHEEL` path (screen point in

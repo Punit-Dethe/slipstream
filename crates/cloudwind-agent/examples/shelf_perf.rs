@@ -81,6 +81,9 @@ mod harness {
     const DROP_WINDOW: u32 = BASE + 15;
     const QUERY_UNIT: u32 = BASE + 17;
     const ACTIVATE: u32 = BASE + 18;
+    const SCROLL_INFO: u32 = BASE + 19;
+    const HEAP_STAT: u32 = BASE + 20;
+    const KEY_NAV: u32 = BASE + 21;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -106,6 +109,11 @@ mod harness {
         activate: bool,
         idle_context: bool,
         port_base: u16,
+        mix: String,
+        scroll: usize,
+        scroll_notches: u32,
+        scroll_pages: usize,
+        scroll_keys: bool,
     }
 
     fn parse_args() -> Result<Args> {
@@ -128,6 +136,11 @@ mod harness {
             activate: false,
             idle_context: false,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
+            mix: "default".into(),
+            scroll: 0,
+            scroll_notches: 6,
+            scroll_pages: 0,
+            scroll_keys: false,
         };
         let mut it = std::env::args().skip(1);
         while let Some(arg) = it.next() {
@@ -154,6 +167,11 @@ mod harness {
                 "--activate" => args.activate = true,
                 "--idle-context" => args.idle_context = true,
                 "--port-base" => args.port_base = value()?.parse()?,
+                "--mix" => args.mix = value()?,
+                "--scroll" => args.scroll = value()?.parse()?,
+                "--scroll-notches" => args.scroll_notches = value()?.parse()?,
+                "--scroll-pages" => args.scroll_pages = value()?.parse()?,
+                "--scroll-keys" => args.scroll_keys = true,
                 other => bail!("unknown argument {other}"),
             }
         }
@@ -295,6 +313,163 @@ mod harness {
         Ok(())
     }
 
+    /// Homogeneous libraries for the scroll scenario (`--mix`), so each content type's memory
+    /// can be isolated. All `n` items stay in History (no retention cut). Image files are reused
+    /// across items (64 distinct files), but every item has its own id and therefore its own
+    /// artwork cache entry, exactly like distinct captures.
+    fn seed_mix(state_dir: &Path, media: &Path, n: usize, mix: &str) -> Result<()> {
+        fs::create_dir_all(state_dir)?;
+        fs::create_dir_all(media)?;
+        let store = SqliteStore::open_in_state_dir(state_dir)?;
+        // Source icons: `files` uses 96 distinct apps (more than the 64-entry icon cache),
+        // everything else three shared icons like the mixed library.
+        let icon_count = if matches!(mix, "files" | "mixed") { 96 } else { 3 };
+        let mut icons = Vec::new();
+        for index in 0..icon_count {
+            let path = media.join(format!("icon-{index}.png"));
+            if !path.exists() {
+                write_png(&path, 32, 32, 900 + index as u32)?;
+            }
+            icons.push(SourceApp {
+                name: format!("App {index}"),
+                key: Some(format!("exe:c:\\apps\\app{index}.exe")),
+                icon_png: Some(fs::read(&path)?.into()),
+            });
+        }
+        let distinct = 64usize;
+        let (orig_w, orig_h) = if mix == "images-large" { (3840, 2160) } else { (640, 400) };
+        let image_file = |i: usize| -> Result<(PathBuf, PathBuf)> {
+            let k = i % distinct;
+            let original = media.join(format!("img-{orig_w}-{k}.png"));
+            let thumb = media.join(format!("thumb-{k}.png"));
+            if !original.exists() {
+                write_png(&original, orig_w, orig_h, k as u32)?;
+            }
+            if !thumb.exists() {
+                write_png(&thumb, 256, 160, k as u32)?;
+            }
+            Ok((original, thumb))
+        };
+        const SCRIPTS: &[&str] = &[
+            "日本語のテキストとカタカナ", "中文剪贴板历史记录", "한국어 클립보드 기록", "Русский текст буфера",
+            "النص العربي للحافظة", "हिंदी क्लिपबोर्ड इतिहास", "ελληνικό κείμενο", "emoji 🎉🚀✨🧠📎🔥",
+            "ไทย คลิปบอร์ด", "עברית לוח",
+        ];
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        for i in (0..n).rev() {
+            let created_at = now - 30 - i as u64 * 45;
+            let origin = Origin::pc(Some(icons[i % icons.len()].clone()));
+            let file_item = |kind: Kind, path: PathBuf, name: String, mime: &str, thumb: Option<PathBuf>| -> Result<NewItem> {
+                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(1);
+                Ok(NewItem {
+                    kind,
+                    lane: Lane::Clipboard,
+                    payload: Payload::File { path, name, size, mime: mime.into(), sha256: Some(format!("{i:064x}")) },
+                    origin: origin.clone(),
+                    created_at,
+                    expires_at: None,
+                    favorite: false,
+                    category: None,
+                    thumb,
+                })
+            };
+            const MIXED: [&str; 10] =
+                ["images", "links", "text", "colors", "text", "images", "links", "code", "video", "files"];
+            // The owner's target library: 40% images (25% low, 55% mid, 20% 12-48 MP originals,
+            // one in ten still without a thumbnail), the rest text, code and links.
+            const STRESS: [&str; 20] = [
+                "stress-image", "stress-image", "stress-image", "stress-image", "stress-image",
+                "stress-image", "stress-image", "stress-image", "text", "text", "text", "text",
+                "text", "text", "code", "code", "code", "links", "links", "links",
+            ];
+            let mix = match mix {
+                "mixed" => MIXED[i % 10],
+                "stress" => STRESS[i % 20],
+                other => other,
+            };
+            let item = match mix {
+                "stress-image" => {
+                    let round = i / 20;
+                    let (w, h, distinct) = match round % 20 {
+                        0 | 1 => (4000, 3000, 2),
+                        2 | 3 => (8000, 6000, 2),
+                        4..=8 => (640, 400, 16),
+                        _ => (1920, 1080, 16),
+                    };
+                    let k = (i + round) % distinct;
+                    let original = media.join(format!("big-{w}-{k}.png"));
+                    let thumb = media.join(format!("big-thumb-{w}-{k}.png"));
+                    if !original.exists() {
+                        write_png(&original, w, h, k as u32 + w)?;
+                        write_png(&thumb, 256, 256 * h / w, k as u32 + w)?;
+                    }
+                    let thumb = (round % 10 != 5).then_some(thumb);
+                    file_item(Kind::Image, original, format!("Photo {i}.png"), "image/png", thumb)?
+                }
+                "images" | "images-large" => {
+                    let (original, thumb) = image_file(i)?;
+                    file_item(Kind::Image, original, format!("Screenshot {i}.png"), "image/png", Some(thumb))?
+                }
+                "images-nothumb" => {
+                    let (original, _) = image_file(i)?;
+                    file_item(Kind::Image, original, format!("Screenshot {i}.png"), "image/png", None)?
+                }
+                "video" => {
+                    let (_, thumb) = image_file(i)?;
+                    let path = media.join(format!("clip-{}.mp4", i % distinct));
+                    if !path.exists() {
+                        fs::write(&path, [0u8; 64])?;
+                    }
+                    file_item(Kind::Video, path, format!("Clip {i}.mp4"), "video/mp4", Some(thumb))?
+                }
+                "files" => {
+                    let path = media.join(format!("doc-{}.pdf", i % distinct));
+                    if !path.exists() {
+                        fs::write(&path, [0u8; 64])?;
+                    }
+                    file_item(Kind::File, path, format!("Report {i}.pdf"), "application/pdf", None)?
+                }
+                "links" => NewItem::from_text(Lane::Clipboard, format!("https://example.com/articles/{i}/{}", WORDS[i % WORDS.len()]), origin.clone(), created_at),
+                "colors" => NewItem::from_text(Lane::Clipboard, format!("#{:06X}", (i * 2_654_435_761) & 0xFF_FFFF), origin.clone(), created_at),
+                "code" => NewItem::from_text(
+                    Lane::Clipboard,
+                    format!("fn item_{i}(input: &[u8]) -> u64 {{\n    let mut h = 0xcbf29ce484222325u64;\n    for &b in input {{ h ^= b as u64; h = h.wrapping_mul({i}); }}\n    h\n}}\n").repeat(1 + i % 40),
+                    origin.clone(),
+                    created_at,
+                ),
+                "text" => {
+                    let body = if i % 3 == 0 {
+                        format!("{} {}", SCRIPTS[i % SCRIPTS.len()], text(i, 12))
+                    } else {
+                        text(i, if i % 10 == 9 { 2400 } else { 8 + (i * 7) % 60 })
+                    };
+                    NewItem::from_text(Lane::Clipboard, body, origin.clone(), created_at)
+                }
+                other => bail!("unknown --mix {other}"),
+            };
+            let stored = store.insert(item)?;
+            if mix == "links" {
+                let (_, thumb) = image_file(i)?;
+                let favicon = media.join(format!("icon-{}.png", i % icons.len()));
+                store.set_link_meta(
+                    &stored.id,
+                    Some(cloudwind_shelf_core::LinkMeta {
+                        title: Some(format!("Article {i}: {}", text(i, 6))),
+                        description: Some(text(i + 1, 18)),
+                        image: Some(if i % 2 == 0 { thumb } else { favicon }),
+                        image_kind: if i % 2 == 0 {
+                            cloudwind_shelf_core::LinkImageKind::Preview
+                        } else {
+                            cloudwind_shelf_core::LinkImageKind::Favicon
+                        },
+                        fetched_at: created_at,
+                    }),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn copy_dir(from: &Path, to: &Path) -> Result<()> {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
@@ -329,6 +504,7 @@ mod harness {
             "hotkey": "Ctrl+Alt+Shift+F11",
             "clipboard_capture": false,
             "link_preview_opt_in": false,
+            "retention": {"clipboard_max_items": 1_000_000u64, "clipboard_max_bytes": 1u64 << 40},
         });
         if args.hover_open && !args.idle_context {
             // The probe supplies the trigger. The private desktop has no live pointer.
@@ -438,7 +614,7 @@ mod harness {
                     break hwnd as HWND;
                 }
             }
-            if start.elapsed() > Duration::from_secs(30)
+            if start.elapsed() > Duration::from_secs(120)
                 || unsafe { WaitForSingleObject(pi.hProcess, 0) } == WAIT_OBJECT_0
             {
                 unsafe {
@@ -647,6 +823,16 @@ mod harness {
             }
         }
 
+        fn dump(&mut self, state: &str) {
+            if !self.memdump {
+                return;
+            }
+            self.tag += 1;
+            let _ = self.agent.send(MEMDUMP, self.tag);
+            let dumped = self.agent.probe_dir.join(format!("mem-{}.txt", self.tag));
+            let _ = fs::rename(dumped, self.agent.probe_dir.join(format!("mem-{state}.txt")));
+        }
+
         fn time(&mut self, metric: &str, value: Option<f64>) {
             if let Some(v) = value.filter(|v| v.is_finite()) {
                 self.timings.push((metric.into(), v));
@@ -755,6 +941,95 @@ mod harness {
                 self.search()?;
             }
             self.rest(cycles)
+        }
+
+        /// Scroll scenario (`--scroll <passes>`): open, then scroll the card row to the end and
+        /// back `passes` times, one wheel message of `notches` notches per page, sampling the
+        /// process and its heaps after every page (once the animation and artwork settle).
+        fn scroll_scenario(&mut self, opts: &ScrollOpts) -> Result<Vec<ScrollRow>> {
+            let a = self.agent;
+            let quiet = Duration::from_secs(10);
+            let mut rows = Vec::new();
+            std::thread::sleep(Duration::from_secs(3));
+            self.trace()?;
+            self.cpu_mark = cpu_ms(a.process);
+            a.send(OPEN, usize::from(self.hover_open))?;
+            a.wait(300, quiet, |s| s & S_SHOWN != 0)?;
+            if self.activate {
+                a.send(ACTIVATE, 0)?;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            let mut record = |run: &mut Self, pass: usize, phase: &str, page: usize| -> Result<(usize, usize)> {
+                let s = sample(run.agent, run.cpu_mark);
+                run.cpu_mark = cpu_ms(run.agent.process);
+                let info = run.agent.send(SCROLL_INFO, 0)?;
+                let heap = run.agent.send(HEAP_STAT, 0)?;
+                let first = (info & 0xFFFF_FFFF) as usize;
+                let total = (info >> 32) as usize;
+                rows.push(ScrollRow {
+                    pass,
+                    phase: phase.into(),
+                    page,
+                    first,
+                    total,
+                    sample: s,
+                    heap_busy: (heap & 0xFFFF_FFFF) as f64 / 1024.0,
+                    heap_committed: (heap >> 32) as f64 / 1024.0,
+                });
+                Ok((first, total))
+            };
+            record(self, 0, "open", 0)?;
+            self.dump("scroll-open");
+            let trace = self.trace()?;
+            let _ = trace;
+            let mut frame_times = Vec::new();
+            let delta = 120 * opts.notches as i32;
+            for pass in 1..=opts.passes {
+                for (phase, sign) in [("fwd", -1i32), ("back", 1)] {
+                    let mut page = 0;
+                    let mut last = usize::MAX;
+                    loop {
+                        page += 1;
+                        a.send(WHEEL, (sign * delta) as u32 as usize)?;
+                        std::thread::sleep(Duration::from_millis(30));
+                        a.wait(150, quiet, |_| true)?;
+                        let (first, _) = record(self, pass, phase, page)?;
+                        let at_end = first == last || (sign > 0 && first == 0);
+                        last = first;
+                        if at_end || (opts.max_pages > 0 && page >= opts.max_pages) {
+                            break;
+                        }
+                    }
+                    frame_times.extend(self.trace()?.frame_times());
+                    self.dump(&format!("scroll-p{pass}-{phase}"));
+                }
+            }
+            if opts.keys {
+                let (_, total) = record(self, 0, "keys_start", 0)?;
+                let steps = if opts.max_pages > 0 { (opts.max_pages * 5).min(total) } else { total };
+                for (phase, dir) in [("keys_fwd", 1usize), ("keys_back", usize::MAX)] {
+                    for step in 1..=steps {
+                        a.send(KEY_NAV, dir)?;
+                        if step % 5 == 0 {
+                            a.wait(150, quiet, |_| true)?;
+                            record(self, 0, phase, step / 5)?;
+                        }
+                    }
+                }
+                self.trace()?;
+            }
+            self.time("scroll_frame_p50", Some(pct(&frame_times, 50.0)));
+            self.time("scroll_frame_p95", Some(pct(&frame_times, 95.0)));
+            self.time("scroll_frame_p99", Some(pct(&frame_times, 99.0)));
+            self.time("scroll_frames", Some(frame_times.len() as f64));
+            std::thread::sleep(Duration::from_secs(2));
+            record(self, 0, "idle_2s", 0)?;
+            a.send(HIDE, 0)?;
+            a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
+            std::thread::sleep(Duration::from_secs(1));
+            record(self, 0, "closed", 0)?;
+            self.dump("scroll-closed");
+            Ok(rows)
         }
 
         fn search(&mut self) -> Result<()> {
@@ -922,6 +1197,24 @@ mod harness {
 
     // ---------------------------------------------------------------------------------------
 
+    struct ScrollOpts {
+        passes: usize,
+        notches: u32,
+        max_pages: usize,
+        keys: bool,
+    }
+
+    struct ScrollRow {
+        pass: usize,
+        phase: String,
+        page: usize,
+        first: usize,
+        total: usize,
+        sample: Sample,
+        heap_busy: f64,
+        heap_committed: f64,
+    }
+
     struct Desktop(HDESK);
 
     impl Drop for Desktop {
@@ -957,12 +1250,17 @@ mod harness {
 
         let mut samples_csv = String::from("label,items,run,state,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,peak_commit_mib,threads,handles,gdi,user,cpu_ms\n");
         let mut timings_csv = String::from("label,items,run,metric,value\n");
+        let mut scroll_csv = String::from("label,items,mix,run,pass,phase,page,first,total,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,heap_busy_mib,heap_committed_mib,cpu_ms\n");
 
         for (set, &n) in args.items.iter().enumerate() {
-            let template = root.join(format!("template-{n}"));
-            let media = root.join(format!("media-{n}"));
+            let template = root.join(format!("template-{}-{n}", args.mix));
+            let media = root.join(format!("media-{}", args.mix));
             let started = Instant::now();
-            seed(&template.join("state"), &media, n)?;
+            if args.mix == "default" {
+                seed(&template.join("state"), &media, n)?;
+            } else {
+                seed_mix(&template.join("state"), &media, n, &args.mix)?;
+            }
             eprintln!("seeded {n} items in {:.1} s", started.elapsed().as_secs_f64());
             for run in 0..args.runs {
                 let profile = root.join(format!("p{n}-r{run}"));
@@ -988,7 +1286,22 @@ mod harness {
                     idle_context: args.idle_context,
                     ablate: args.ablate,
                 };
-                let result = r.scenario(args.cycles);
+                let result = if args.scroll > 0 {
+                    let opts = ScrollOpts { passes: args.scroll, notches: args.scroll_notches, max_pages: args.scroll_pages, keys: args.scroll_keys };
+                    r.scroll_scenario(&opts).map(|rows| {
+                        for row in rows {
+                            let s = row.sample;
+                            let _ = writeln!(
+                                scroll_csv,
+                                "{},{n},{},{run},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.1}",
+                                args.label, args.mix, row.pass, row.phase, row.page, row.first, row.total,
+                                s.private_bytes, s.private_ws, s.ws, s.peak_ws, row.heap_busy, row.heap_committed, s.cpu_ms
+                            );
+                        }
+                    })
+                } else {
+                    r.scenario(args.cycles)
+                };
                 stop(&agent);
                 result.with_context(|| format!("items {n} run {run}"))?;
                 for (state, s) in &r.samples {
@@ -1020,6 +1333,11 @@ mod harness {
 
         fs::write(args.out.join("samples.csv"), samples_csv)?;
         fs::write(args.out.join("timings.csv"), timings_csv)?;
+        if args.scroll > 0 {
+            fs::write(args.out.join("scroll.csv"), scroll_csv)?;
+            eprintln!("wrote {}", args.out.join("scroll.csv").display());
+            return Ok(());
+        }
         let md = summarize(&args.out)?;
         println!("{md}");
         eprintln!("wrote {}", args.out.display());
