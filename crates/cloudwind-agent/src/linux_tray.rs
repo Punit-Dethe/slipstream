@@ -5,15 +5,17 @@
 //! idle threads when no D-Bus session bus is present). On Ubuntu 24.04 GNOME Desktop,
 //! works natively through the default Ubuntu AppIndicators extension; on KDE Plasma,
 //! XFCE, Waybar, and Sway, works through their StatusNotifierHost implementations.
-//! On vanilla GNOME without an AppIndicator extension, degrades gracefully and waits
-//! passively (zero wakeups) for `org.kde.StatusNotifierWatcher` to appear.
+//! On vanilla GNOME without an AppIndicator extension (or headless / openbox sessions),
+//! probes `org.kde.StatusNotifierWatcher` once (plus one short retry for login autostart
+//! races) and exits cleanly so zero tray or `zbus::Connection` threads stay resident.
 
 #[cfg(all(target_os = "linux", feature = "shelf"))]
 mod imp {
     use std::{
         collections::HashMap,
-        sync::{Arc, OnceLock},
+        sync::{Arc, Condvar, Mutex, OnceLock},
         thread::{self, JoinHandle},
+        time::Duration,
     };
 
     use anyhow::Result;
@@ -40,6 +42,7 @@ mod imp {
 
     pub(crate) struct LinuxTray {
         stop: async_channel::Sender<()>,
+        stop_wait: Arc<(Mutex<bool>, Condvar)>,
         thread: Option<JoinHandle<()>>,
     }
 
@@ -50,21 +53,18 @@ mod imp {
                 return None;
             }
             let (stop, stopped) = async_channel::bounded(1);
+            let stop_wait = Arc::new((Mutex::new(false), Condvar::new()));
+            let stop_wait_thread = Arc::clone(&stop_wait);
             let thread = thread::Builder::new()
                 .name("shelf-linux-tray".into())
                 .stack_size(256 * 1024)
                 .spawn(move || {
-                    let _ = future::block_on(future::race(
-                        run_tray(runtime, has_ui),
-                        async {
-                            let _ = stopped.recv().await;
-                            Ok(())
-                        },
-                    ));
+                    run_tray_thread(runtime, has_ui, stopped, stop_wait_thread);
                 })
                 .ok()?;
             Some(Self {
                 stop,
+                stop_wait,
                 thread: Some(thread),
             })
         }
@@ -73,6 +73,13 @@ mod imp {
     impl Drop for LinuxTray {
         fn drop(&mut self) {
             self.stop.close();
+            {
+                let (lock, cv) = &*self.stop_wait;
+                if let Ok(mut done) = lock.lock() {
+                    *done = true;
+                    cv.notify_all();
+                }
+            }
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
@@ -378,14 +385,110 @@ mod imp {
         }
     }
 
-    async fn run_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
-        let service_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+    fn wait_or_stopped(stop_wait: &(Mutex<bool>, Condvar), dur: Duration) -> bool {
+        let (lock, cv) = stop_wait;
+        let guard = match lock.lock() {
+            Ok(g) => g,
+            Err(_) => return true,
+        };
+        if *guard {
+            return true;
+        }
+        match cv.wait_timeout(guard, dur) {
+            Ok((guard, _)) => *guard,
+            Err(_) => true,
+        }
+    }
+
+    async fn probe_watcher() -> Result<Option<Connection>> {
         let conn = zbus::connection::Builder::session()?
-            .name(service_name.as_str())?
-            .serve_at(ITEM_PATH, StatusNotifierItem::new(runtime.clone(), has_ui))?
-            .serve_at(MENU_PATH, DBusMenu { runtime: runtime.clone(), has_ui })?
+            .method_timeout(Duration::from_secs(2))
             .build()
             .await?;
+        let dbus = Proxy::new(
+            &conn,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .await?;
+        let has_owner: bool = dbus.call("NameHasOwner", &(WATCHER_BUS,)).await?;
+        if has_owner {
+            Ok(Some(conn))
+        } else {
+            drop(dbus);
+            drop(conn);
+            Ok(None)
+        }
+    }
+
+    fn run_tray_thread(
+        runtime: Arc<Runtime>,
+        has_ui: bool,
+        stopped: async_channel::Receiver<()>,
+        stop_wait: Arc<(Mutex<bool>, Condvar)>,
+    ) {
+        // Probe once; if no StatusNotifierWatcher owns the bus name yet, wait briefly (1.5 s)
+        // in case an autostart session beat the desktop shell's tray extension, then probe once
+        // more. If still absent, drop the D-Bus connection and exit cleanly so zero tray or
+        // zbus::Connection threads remain resident.
+        let mut active_conn = None;
+        for attempt in 0..2 {
+            let probe = future::block_on(future::race(probe_watcher(), async {
+                let _ = stopped.recv().await;
+                Ok(None)
+            }));
+            match probe {
+                Ok(Some(conn)) => {
+                    active_conn = Some(conn);
+                    break;
+                }
+                Ok(None) => {
+                    if stopped.is_closed() || attempt == 1 {
+                        break;
+                    }
+                    if wait_or_stopped(&stop_wait, Duration::from_millis(1500)) {
+                        return;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+
+        let Some(conn) = active_conn else {
+            if !stopped.is_closed() {
+                runtime.record_info(
+                    "System tray host not active (GNOME needs the AppIndicator extension); running in background".into(),
+                );
+                runtime.note_background_activity();
+            }
+            return;
+        };
+
+        let _ = future::block_on(future::race(
+            serve_tray(conn, runtime, has_ui),
+            async {
+                let _ = stopped.recv().await;
+                Ok(())
+            },
+        ));
+    }
+
+    async fn serve_tray(conn: Connection, runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
+        let service_name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
+        conn.object_server()
+            .at(ITEM_PATH, StatusNotifierItem::new(runtime.clone(), has_ui))
+            .await?;
+        conn.object_server()
+            .at(
+                MENU_PATH,
+                DBusMenu {
+                    runtime: runtime.clone(),
+                    has_ui,
+                },
+            )
+            .await?;
+        conn.request_name(service_name.as_str()).await?;
 
         let dbus = Proxy::new(
             &conn,
@@ -398,13 +501,9 @@ mod imp {
             .receive_signal_with_args("NameOwnerChanged", &[(0, WATCHER_BUS)])
             .await?;
 
-        if register_with_watcher(&conn, &service_name).await.is_err() {
-            runtime.record_info(
-                "System tray host not active yet (GNOME needs the AppIndicator extension); running in background".into(),
-            );
-        }
+        let _ = register_with_watcher(&conn, &service_name).await;
 
-        // Wait passively (0 wakeups while idle) for the tray host to appear or restart.
+        // Wait passively (0 wakeups while idle) to re-register if the shell/panel restarts.
         while let Some(signal) = owner_changes.next().await {
             if let Ok((_name, _old_owner, new_owner)) =
                 signal.body().deserialize::<(String, String, String)>()

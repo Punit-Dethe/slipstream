@@ -14,6 +14,7 @@ pub fn normalize_page(page: &str) -> &'static str {
     }
 }
 
+#[allow(dead_code)]
 pub fn page_to_code(page: &str) -> usize {
     match normalize_page(page) {
         "send" => 1,
@@ -22,6 +23,7 @@ pub fn page_to_code(page: &str) -> usize {
     }
 }
 
+#[allow(dead_code)]
 pub fn code_to_page(code: usize) -> &'static str {
     match code {
         1 => "send",
@@ -32,6 +34,7 @@ pub fn code_to_page(code: usize) -> &'static str {
 
 /// Derive a deterministic named-mutex identifier scoped to the target API endpoint
 /// (so throwaway test agents on alternate ports do not collide with the main desktop app).
+#[allow(dead_code)]
 pub fn mutex_name_for_api(api_base: &str) -> String {
     let suffix: String = api_base
         .trim()
