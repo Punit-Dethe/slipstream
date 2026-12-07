@@ -342,7 +342,7 @@ fn populate_settings_fake(w: &MainWindow) {
     s.set_start_on_login(true);
     s.set_installed(true);
     s.set_ui_port("47616".into());
-    s.set_version("0.1.1".into());
+    s.set_version("0.1.2".into());
     s.set_lan_port("47615".into());
     s.set_config_path("C:\\Users\\Sample\\.config\\cloudwind\\config.json".into());
     s.set_exe_path("C:\\Users\\Sample\\AppData\\Local\\Programs\\Cloudwind\\cloudwind-app.exe".into());

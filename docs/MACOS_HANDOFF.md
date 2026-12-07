@@ -45,7 +45,7 @@ To build a universal (`arm64` + `x86_64`) `.app` and `.dmg` (matching CI):
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
-MACOS_UNIVERSAL=1 MACOS_DMG_OUT="dist/slipstream-0.1.1-macos-universal.dmg" \
+MACOS_UNIVERSAL=1 MACOS_DMG_OUT="dist/slipstream-0.1.2-macos-universal.dmg" \
   sh packaging/package-macos.sh target/Slipstream.app
 ```
 

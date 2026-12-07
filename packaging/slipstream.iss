@@ -3,7 +3,7 @@
 ; Build via:
 ;   .\packaging\package-windows.ps1 -Shelf -Installer
 ; or directly:
-;   iscc /DMyAppVersion=0.1.1 /DStageDir=..\dist\slipstream-0.1.1-windows-x64 packaging\slipstream.iss
+;   iscc /DMyAppVersion=0.1.2 /DStageDir=..\dist\slipstream-0.1.2-windows-x64 packaging\slipstream.iss
 
 #define MyAppName "Slipstream"
 #define MyAppPublisher "Slipstream"
@@ -11,7 +11,7 @@
 #define MyAppExeName "cloudwind-app.exe"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.1"
+  #define MyAppVersion "0.1.2"
 #endif
 
 #ifndef StageDir
