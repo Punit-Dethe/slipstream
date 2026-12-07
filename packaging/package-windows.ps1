@@ -26,6 +26,10 @@ try {
     if (-not $SkipBuild) {
         $features = @()
         if ($Shelf) { $features = @("--features", "shelf") }
+        if ($Shelf -and -not $env:SLIPSTREAM_WAKE_RELAY_URL) {
+            # Compiled in as the push-wake default (docs/PUSH_WAKE_SETUP.md); config.json can still override.
+            Write-Warning "SLIPSTREAM_WAKE_RELAY_URL is not set: this build ships with Android push wake off."
+        }
 
         # Build cloudwind-agent and cloudwind-desktop separately so Cargo feature unification
         # does not leak winit/TLS/SQLite features across binaries (see docs/SIZE_MEMORY.md).

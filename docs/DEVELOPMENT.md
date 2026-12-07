@@ -64,6 +64,8 @@ Never commit keystores or `keystore.properties` (`*.jks`, `*.keystore`, and `key
    - Add `slipstream.keystoreProperties=C:/path/to/keystore.properties` to `~/.gradle/gradle.properties`.
 2. **Environment variables directly:** `SLIPSTREAM_KEYSTORE_PATH`, `SLIPSTREAM_KEYSTORE_PASSWORD`, `SLIPSTREAM_KEY_ALIAS`, and `SLIPSTREAM_KEY_PASSWORD`.
 
+For push wake, also set `SLIPSTREAM_GOOGLE_SERVICES_JSON` (path outside the repo) and `SLIPSTREAM_WAKE_RELAY_URL` (the owner's relay is `https://slipstream-wake.slipstreamconnect.workers.dev`). Without them the APK builds with push wake off. See [PUSH_WAKE_SETUP.md](PUSH_WAKE_SETUP.md).
+
 Then build and verify the release APK:
 
 ```powershell
