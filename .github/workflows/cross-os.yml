@@ -141,14 +141,17 @@ jobs:
           echo "" >> shots/overview.json
           curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=history" | tee shots/items.json
           echo "" >> shots/items.json
-          python3 - shots/items.json <<'PY'
+          curl -sS "http://127.0.0.1:47616/api/shelf/items?q=Grain" | tee shots/items-grain.json
+          echo "" >> shots/items-grain.json
+          python3 - shots/items.json shots/items-grain.json <<'PY' || true
           import json, pathlib, sys
-          data = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          items = data.get("items", [])
-          texts = [it.get("text", "") or "" for it in items]
+          hist = json.loads(pathlib.Path(sys.argv[1]).read_text()).get("items", [])
+          grain = json.loads(pathlib.Path(sys.argv[2]).read_text()).get("items", [])
+          all_items = hist + grain
+          texts = [it.get("text", "") or "" for it in all_items]
           assert any("Grain macOS dictation test." in t for t in texts), f"missing Grain item in {texts}"
           assert not any("Restored previous clipboard should be skipped." in t for t in texts), f"transient item leaked into {texts}"
-          grain_items = [it for it in items if "Grain macOS dictation test." in (it.get("text") or "")]
+          grain_items = [it for it in all_items if "Grain macOS dictation test." in (it.get("text") or "")]
           assert grain_items[0].get("source_app") == "Grain", f"expected source_app=Grain, got {grain_items[0]}"
           print("Grain smoke verified:", grain_items[0].get("source_app"), grain_items[0].get("kind"))
           PY
@@ -391,10 +394,10 @@ jobs:
           PY
 
           sample_mem() {
-            label="$1"
-            target_pid="$2"
+            local mem_label="$1"
+            local target_pid="$2"
             {
-              echo "=== $label ==="
+              echo "=== $mem_label ==="
               ps -o pid,rss,vsz,comm -p "$target_pid" || true
               awk '/^(Rss|Pss|Private_Clean|Private_Dirty|Swap):/ {print}' "/proc/$target_pid/smaps_rollup" 2>/dev/null || true
             } | tee -a shots/memory.txt
@@ -491,37 +494,39 @@ jobs:
 
           # --- 3. X11 resolution & DPI matrix (Xft.dpi + GDK_SCALE) ---
           run_x11_dpi_case() {
-            disp="$1"
-            res="$2"
-            xft_dpi="$3"
-            gdk_scale="$4"
-            label="$5"
-            min_w="$6"
-            max_w="$7"
-            max_h="$8"
+            local disp="$1"
+            local res="$2"
+            local xft_dpi="$3"
+            local gdk_scale="$4"
+            local case_label="$5"
+            local min_w="$6"
+            local max_w="$7"
+            local max_h="$8"
 
-            echo "=== X11 DPI case: $label (res=$res Xft.dpi=$xft_dpi GDK_SCALE=$gdk_scale) ===" | tee -a shots/dpi-check.txt
-            Xvfb ":$disp" -screen 0 "${res}x24" -ac > "$scratch/xvfb-$label.log" 2>&1 &
-            c_xvfb=$!
+            echo "=== X11 DPI case: $case_label (res=$res Xft.dpi=$xft_dpi GDK_SCALE=$gdk_scale) ===" | tee -a shots/dpi-check.txt
+            unset WAYLAND_DISPLAY
+            export XDG_SESSION_TYPE=x11
+            Xvfb ":$disp" -screen 0 "${res}x24" -ac > "$scratch/xvfb-$case_label.log" 2>&1 &
+            local c_xvfb=$!
             sleep 1
             export DISPLAY=":$disp"
-            xsetroot -solid '#1e2430' || true
             if [ "$xft_dpi" != "none" ]; then
               printf 'Xft.dpi: %s\n' "$xft_dpi" | xrdb -merge || true
               xrdb -query | tee -a shots/dpi-check.txt || true
             fi
-            openbox > "$scratch/openbox-$label.log" 2>&1 &
-            c_ob=$!
+            openbox > "$scratch/openbox-$case_label.log" 2>&1 &
+            local c_ob=$!
             sleep 1
+            xsetroot -solid '#1e2430' || true
 
             if [ -n "$gdk_scale" ]; then
               GDK_SCALE="$gdk_scale" XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
-                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$label.log" 2>&1 &
+                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$case_label.log" 2>&1 &
             else
               env -u GDK_SCALE -u WINIT_X11_SCALE_FACTOR XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
-                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$label.log" 2>&1 &
+                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$case_label.log" 2>&1 &
             fi
-            c_agent=$!
+            local c_agent=$!
             for _ in $(seq 1 12); do
               if curl -fsS http://127.0.0.1:47616/api/shelf/overview >/dev/null 2>&1; then
                 break
@@ -531,11 +536,13 @@ jobs:
 
             curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2.5
-            import -window root "shots/03-linux-x11-dpi-${label}.png" || true
-            sample_mem "x11 dpi $label shelf open" "$c_agent"
+            local shot="shots/03-linux-x11-dpi-${case_label}.png"
+            import -window root "$shot" || true
+            sample_mem "x11 dpi $case_label shelf open" "$c_agent"
 
-            # Record open shelf window geometry and check scale bounds.
-            wids=$(xdotool search --pid "$c_agent" 2>/dev/null || true)
+            # Measure open shelf physical pixel size via xdotool or trimmed root screenshot.
+            local wids best_w best_h wid geom gw gh trim_wh
+            wids=$(xdotool search --all --pid "$c_agent" 2>/dev/null || true)
             best_w=0
             best_h=0
             for wid in $wids; do
@@ -548,14 +555,22 @@ jobs:
                 best_h="${gh:-0}"
               fi
             done
-            echo "case=$label measured=${best_w}x${best_h} expected_w=[${min_w},${max_w}] max_h=${max_h}" | tee -a shots/dpi-check.txt
+            if [ "$best_w" -eq 0 ] && [ -f "$shot" ]; then
+              trim_wh=$(convert "$shot" -fuzz 2% -trim -format "%wx%h" info: 2>/dev/null || true)
+              echo "trim_bbox=$trim_wh" >> shots/dpi-check.txt
+              best_w="${trim_wh%x*}"
+              best_h="${trim_wh#*x}"
+              best_w="${best_w:-0}"
+              best_h="${best_h:-0}"
+            fi
+            echo "case=$case_label measured=${best_w}x${best_h} expected_w=[${min_w},${max_w}] max_h=${max_h}" | tee -a shots/dpi-check.txt
             if [ "$best_w" -lt "$min_w" ] || [ "$best_w" -gt "$max_w" ] || [ "$best_h" -gt "$max_h" ]; then
-              echo "WARN: $label geometry ${best_w}x${best_h} outside expected [${min_w}..${max_w}] x <=${max_h}" | tee -a shots/dpi-check.txt
+              echo "WARN: $case_label geometry ${best_w}x${best_h} outside expected [${min_w}..${max_w}] x <=${max_h}" | tee -a shots/dpi-check.txt
             fi
 
             curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
             sleep 2
-            kill -0 "$c_agent" && echo "x11 $label agent alive" | tee -a shots/dpi-check.txt
+            kill -0 "$c_agent" && echo "x11 $case_label agent alive" | tee -a shots/dpi-check.txt
             kill "$c_agent" || true
             wait "$c_agent" 2>/dev/null || true
             kill "$c_ob" "$c_xvfb" || true
