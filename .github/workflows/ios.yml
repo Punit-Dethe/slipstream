@@ -28,6 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios-live-agent
+          cache-on-failure: true
 
       - name: Set up XcodeGen and iPhone simulator
         run: |
@@ -50,14 +51,14 @@ jobs:
           test -d ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app/PlugIns/SlipstreamShare.appex
 
       - name: Build Rust agent for the loopback test
-        run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind-agent
+        run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind
 
       - name: Run protocol and loopback XCTest tests
         shell: bash
         run: |
           xcrun simctl bootstatus "$SIMULATOR" -b
           test_home=$(mktemp -d "$RUNNER_TEMP/slipstream-agent.XXXXXXXX")
-          agent="$GITHUB_WORKSPACE/target/debug/cloudwind-agent"
+          agent="$GITHUB_WORKSPACE/target/debug/cloudwind"
           mkdir -p "$test_home/received" "$test_home/config" "$test_home/data"
           isolated=(env HOME="$test_home" USERPROFILE="$test_home" XDG_CONFIG_HOME="$test_home/config" XDG_DATA_HOME="$test_home/data")
           "${isolated[@]}" "$agent" --config "$test_home/agent.json" init
