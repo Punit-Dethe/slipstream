@@ -110,6 +110,9 @@ pub struct SettingsSnapshot {
     pub shelf: ShelfSettings,
     #[cfg(feature = "shelf")]
     pub shelf_allowed_edges: Vec<&'static str>,
+    #[cfg(feature = "shelf")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accessibility_granted: Option<bool>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -326,9 +329,23 @@ pub fn default_device_name() -> String {
 }
 
 fn clean_host_name(raw: &str) -> String {
-    let mut name: String = raw.trim().chars().filter(|c| !c.is_control()).collect();
+    let mut trimmed = raw.trim();
+    if let Some(stripped) = trimmed
+        .strip_suffix(".local")
+        .or_else(|| trimmed.strip_suffix(".LOCAL"))
+    {
+        trimmed = stripped.trim();
+    }
+    let mut name: String = trimmed.chars().filter(|c| !c.is_control()).collect();
     name.truncate(name.floor_char_boundary(64));
-    if name.is_empty() { "My PC".into() } else { name }
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.eq_ignore_ascii_case("localhost.localdomain")
+    {
+        "My PC".into()
+    } else {
+        name
+    }
 }
 
 fn now_secs() -> u64 {
@@ -574,6 +591,17 @@ impl Runtime {
                     .filter_map(|(edge, name)| allowed.allows(edge).then_some(name))
                     .collect()
             },
+            #[cfg(feature = "shelf")]
+            accessibility_granted: {
+                #[cfg(target_os = "macos")]
+                {
+                    Some(cloudwind_platform::macos::accessibility_granted())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    None
+                }
+            },
         }
     }
 
@@ -700,9 +728,9 @@ impl Runtime {
         }
 
         if let Some(enable) = patch.start_on_login {
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             crate::autostart::set_enabled(enable, self.config_path.as_deref())?;
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             crate::autostart::set_enabled(enable)?;
             self.notify_tray_autostart_changed();
         }
@@ -988,23 +1016,27 @@ pub fn open_target(target: &str) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg(target).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let target = target.to_owned();
+        let target = std::ffi::OsString::from(target);
         let _ = std::thread::Builder::new()
             .name("open-target".into())
             .stack_size(128 * 1024)
-            .spawn(move || spawn_and_reap("xdg-open", target.as_ref()));
+            .spawn(move || spawn_and_reap("/usr/bin/open", &[target.as_os_str()]));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let target = std::ffi::OsString::from(target);
+        let _ = std::thread::Builder::new()
+            .name("open-target".into())
+            .stack_size(128 * 1024)
+            .spawn(move || spawn_and_reap("xdg-open", &[target.as_os_str()]));
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
-fn spawn_and_reap(program: &str, arg: &std::ffi::OsStr) {
+#[cfg(unix)]
+fn spawn_and_reap(program: &str, args: &[&std::ffi::OsStr]) {
     use std::process::{Command, Stdio};
     if let Ok(mut child) = Command::new(program)
-        .arg(arg)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1056,7 +1088,13 @@ pub fn reveal_in_folder(path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+        let owned = path.to_path_buf();
+        let _ = std::thread::Builder::new()
+            .name("reveal-folder".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                spawn_and_reap("/usr/bin/open", &[std::ffi::OsStr::new("-R"), owned.as_os_str()]);
+            });
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -1070,7 +1108,7 @@ pub fn reveal_in_folder(path: &Path) {
                     return;
                 }
                 if let Some(parent) = owned.parent() {
-                    spawn_and_reap("xdg-open", parent.as_os_str());
+                    spawn_and_reap("xdg-open", &[parent.as_os_str()]);
                 }
             });
     }
@@ -1171,6 +1209,10 @@ mod desktop_settings_tests {
     #[test]
     fn default_device_name_uses_a_neutral_fallback_and_valid_utf8() {
         assert_eq!(super::clean_host_name(" \t "), "My PC");
+        assert_eq!(super::clean_host_name("localhost"), "My PC");
+        assert_eq!(super::clean_host_name("localhost.localdomain"), "My PC");
+        assert_eq!(super::clean_host_name("localhost.local"), "My PC");
+        assert_eq!(super::clean_host_name("MacBook-Pro.local"), "MacBook-Pro");
         assert_eq!(super::clean_host_name("  Studio-PC  "), "Studio-PC");
         assert_eq!(super::clean_host_name(&"開".repeat(30)).len(), 63);
     }

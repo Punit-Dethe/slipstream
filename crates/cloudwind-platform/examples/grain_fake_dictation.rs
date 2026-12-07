@@ -231,7 +231,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use objc2::runtime::ProtocolObject;
+    use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting};
+    use objc2_foundation::{ns_string, NSArray, NSData, NSString};
+
+    let mut transient = false;
+    let mut id_override: Option<String> = None;
+    let mut words = Vec::new();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--transient" => transient = true,
+            "--id" => id_override = args.next(),
+            _ => words.push(arg),
+        }
+    }
+    let text = words.join(" ");
+    if text.trim().is_empty() {
+        return Err("provide the dictation text as an argument".into());
+    }
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
+    let id = id_override.unwrap_or_else(|| {
+        format!(
+            "{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}",
+            (ts & 0xffff_ffff) as u32,
+            ((ts >> 32) & 0xffff) as u16,
+            (std::process::id() & 0x0fff) as u16,
+            ((ts ^ 0x5a5a) & 0x0fff) as u16,
+            (ts.wrapping_mul(6364136223846793005)) & 0xffff_ffff_ffff
+        )
+    });
+    let marker = serde_json::to_vec(&serde_json::json!({ "v": 1, "id": id, "ts": ts }))?;
+
+    let item = NSPasteboardItem::new();
+    item.setString_forType(&NSString::from_str(&text), unsafe { NSPasteboardTypeString });
+    if transient {
+        item.setData_forType(
+            &NSData::with_bytes(b"1"),
+            ns_string!("org.nspasteboard.TransientType"),
+        );
+    } else {
+        item.setData_forType(&NSData::with_bytes(&marker), ns_string!("app.grain.dictation.v1"));
+    }
+    let writer: &ProtocolObject<dyn NSPasteboardWriting> = ProtocolObject::from_ref(&*item);
+    let board = NSPasteboard::generalPasteboard();
+    board.clearContents();
+    if !board.writeObjects(&NSArray::from_slice(&[writer])) {
+        return Err("NSPasteboard writeObjects failed".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn main() {
-    eprintln!("This example requires Windows or Linux.");
+    eprintln!("This example requires Windows, macOS, or Linux.");
 }

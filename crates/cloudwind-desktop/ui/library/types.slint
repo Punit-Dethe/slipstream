@@ -92,6 +92,7 @@ export struct LibDetail {
 
 // State of the Library page. A global so Rust can drive it while the page is shown.
 export global LibraryState {
+    in property <bool> is-macos: false;
     in property <[LibTab]> tabs;
     in property <string> type-filter: "";
     in-out property <string> search;

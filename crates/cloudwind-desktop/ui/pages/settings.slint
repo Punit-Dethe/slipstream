@@ -34,10 +34,12 @@ export global SettingsState {
     in-out property <bool> saving-shortcut;
     in-out property <string> category: "General";
     in-out property <bool> advanced-open;
+    in property <bool> is-macos: false;
     in property <bool> supports-install;
     in property <bool> supports-drag-zone;
     in property <bool> supports-hover;
     in property <bool> paste-permission;
+    in-out property <bool> accessibility-granted: false;
     in property <bool> compositor-shortcuts;
     in-out property <bool> hot-zone-enabled: true;
     // Where the Shelf mounts: "top" | "bottom" | "left" | "right". The drag hot zone and the
@@ -104,6 +106,7 @@ export global SettingsState {
     callback set-start-on-login(bool);
     callback install-app();
     callback save-ui-port(string);
+    callback open-accessibility-settings();
 
 }
 
@@ -539,7 +542,22 @@ export component SettingsPage inherits Rectangle {
                         if SettingsState.paste-permission: Hairline { }
                         if SettingsState.paste-permission: SettingRow {
                             title: "Paste into other apps";
-                            subtitle: "Allow Slipstream under Accessibility in System Settings.";
+                            subtitle: SettingsState.accessibility-granted
+                                ? "Slipstream can paste selected clips directly into the previous app."
+                                : "Automatic paste needs Accessibility permission in System Settings → Privacy & Security → Accessibility. Copying to clipboard still works without it.";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                StatusPill {
+                                    text: SettingsState.accessibility-granted ? "Allowed" : "Not allowed";
+                                    tone: SettingsState.accessibility-granted ? "green" : "orange";
+                                    y: (parent.height - self.height) / 2;
+                                }
+                                if !SettingsState.accessibility-granted: PillButton {
+                                    label: "Open Settings";
+                                    btn-height: 30px;
+                                    clicked => { SettingsState.open-accessibility-settings(); }
+                                }
+                            }
                         }
                     }
                 }
@@ -578,7 +596,11 @@ export component SettingsPage inherits Rectangle {
                             subtitle: "Where saved transfers go.";
                             HorizontalLayout {
                                 spacing: 8px;
-                                PillButton { label: "Open folder"; btn-height: 32px; clicked => { SettingsState.open-receive-dir(); } }
+                                PillButton {
+                                    label: SettingsState.is-macos ? "Open in Finder" : "Open folder";
+                                    btn-height: 32px;
+                                    clicked => { SettingsState.open-receive-dir(); }
+                                }
                                 PillButton {
                                     label: "Change";
                                     btn-height: 32px;

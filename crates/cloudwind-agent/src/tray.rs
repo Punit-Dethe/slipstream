@@ -195,35 +195,51 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
         Icon, TrayIconBuilder,
     };
 
-    let menu = Menu::new();
-    let desktop = MenuItem::new("Open Slipstream", has_ui, None);
-    let shelf = MenuItem::new("Open shelf", true, None);
-    let quit = MenuItem::new("Quit", true, None);
-    menu.append_items(&[&desktop, &shelf, &PredefinedMenuItem::separator(), &quit])?;
-    let desktop_id = desktop.id().clone();
-    let shelf_id = shelf.id().clone();
-    let quit_id = quit.id().clone();
-    let logo = image::load_from_memory(include_bytes!(
-        "../../../assets/brand/slipstream-icon-64.png"
-    ))?
-    .resize_exact(36, 36, image::imageops::FilterType::Triangle)
-    .into_rgba8();
-    let icon = Icon::from_rgba(logo.into_raw(), 36, 36)?;
-    let tray = TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("Slipstream")
-        .with_icon(icon)
-        .build()?;
-    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-        if event.id == desktop_id {
-            open_desktop(&runtime.ui_url, None);
-        } else if event.id == shelf_id {
-            if let Some(ui) = runtime.shelf_ui.get() {
-                ui.toggle();
+    let tray = objc2::rc::autoreleasepool(|_| -> Result<tray_icon::TrayIcon> {
+        let menu = Menu::new();
+        let desktop = MenuItem::new("Open Slipstream", has_ui, None);
+        let shelf = MenuItem::new("Open shelf", true, None);
+        let send = MenuItem::new("Send…", has_ui, None);
+        let quit = MenuItem::new("Quit", true, None);
+        menu.append_items(&[&desktop, &shelf, &send, &PredefinedMenuItem::separator(), &quit])?;
+        let desktop_id = desktop.id().clone();
+        let shelf_id = shelf.id().clone();
+        let send_id = send.id().clone();
+        let quit_id = quit.id().clone();
+        let logo = image::load_from_memory(include_bytes!(
+            "../../../assets/brand/slipstream-icon-64.png"
+        ))?
+        .resize_exact(36, 36, image::imageops::FilterType::Triangle)
+        .into_rgba8();
+        let icon = Icon::from_rgba(logo.into_raw(), 36, 36)?;
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("Slipstream")
+            .with_icon(icon)
+            .build()?;
+        let rt_menu = runtime.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if event.id == desktop_id {
+                if has_ui {
+                    open_desktop(&rt_menu.ui_url, Some("library"));
+                }
+            } else if event.id == shelf_id {
+                if rt_menu.with_shelf_settings(|s| s.enabled) {
+                    if let Some(ui) = rt_menu.shelf_ui.get() {
+                        ui.toggle();
+                    }
+                }
+            } else if event.id == send_id {
+                if has_ui {
+                    open_desktop(&rt_menu.ui_url, Some("send"));
+                }
+            } else if event.id == quit_id {
+                rt_menu.request_shutdown();
+                let _ = cloudwind_shelf_ui::slint::quit_event_loop();
             }
-        } else if event.id == quit_id {
-            runtime.request_shutdown();
-        }
-    })));
+        })));
+        Ok(tray)
+    })?;
+    runtime.note_background_activity();
     Ok(tray)
 }

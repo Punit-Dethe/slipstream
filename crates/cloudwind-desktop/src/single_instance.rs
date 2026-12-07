@@ -53,8 +53,8 @@ pub fn mutex_name_for_api(api_base: &str) -> String {
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
-    #[cfg(target_os = "linux")]
-    inner: linux::Guard,
+    #[cfg(unix)]
+    inner: unix::Guard,
 }
 
 #[cfg(windows)]
@@ -74,11 +74,11 @@ pub fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInsta
     {
         win::try_acquire_or_activate(api_base, page)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     {
-        linux::try_acquire_or_activate(api_base, page).map(|inner| SingleInstanceGuard { inner })
+        unix::try_acquire_or_activate(api_base, page).map(|inner| SingleInstanceGuard { inner })
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = (api_base, page);
         Some(SingleInstanceGuard {})
@@ -88,7 +88,7 @@ pub fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInsta
 #[cfg(windows)]
 pub use win::install_activate_hook;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl SingleInstanceGuard {
     /// Start listening on the per-endpoint Unix socket so secondary launches switch page and focus us.
     pub fn install_activate_hook(&mut self, on_page: impl Fn(&'static str) + Send + Sync + 'static) {
@@ -206,8 +206,8 @@ mod win {
     }
 }
 
-#[cfg(target_os = "linux")]
-mod linux {
+#[cfg(unix)]
+mod unix {
     use std::{
         fs::{self, File, OpenOptions},
         io::{Read, Write},
@@ -302,6 +302,15 @@ mod linux {
 
     fn runtime_dir() -> std::io::Result<PathBuf> {
         let uid = unsafe { libc::geteuid() };
+        #[cfg(target_os = "macos")]
+        let base = std::env::var("TMPDIR")
+            .ok()
+            .filter(|s| s.starts_with('/'))
+            .map(PathBuf::from)
+            .filter(|p| p.is_dir())
+            .map(|p| p.join("slipstream"))
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("slipstream-{uid}")));
+        #[cfg(not(target_os = "macos"))]
         let base = std::env::var("XDG_RUNTIME_DIR")
             .ok()
             .filter(|s| s.starts_with('/'))
@@ -377,7 +386,7 @@ mod linux {
         use std::sync::mpsc;
 
         #[test]
-        fn linux_single_instance_locks_and_forwards_requested_page() {
+        fn unix_single_instance_locks_and_forwards_requested_page() {
             let dir = tempfile::tempdir().unwrap();
             let mut primary = try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888", "library")
                 .expect("primary instance acquires lock");

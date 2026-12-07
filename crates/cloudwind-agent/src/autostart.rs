@@ -143,8 +143,12 @@ pub fn is_enabled() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn set_enabled(enable: bool) -> Result<()> {
-    use std::{fs, io::ErrorKind};
+pub fn set_enabled(enable: bool, config: Option<&std::path::Path>) -> Result<()> {
+    use std::{
+        fs,
+        io::{ErrorKind, Write},
+        os::unix::fs::PermissionsExt,
+    };
 
     let path = launch_agent()?;
     if !enable {
@@ -157,28 +161,67 @@ pub fn set_enabled(enable: bool) -> Result<()> {
     let executable = preferred_app_exe()?;
     let executable = executable
         .to_str()
-        .ok_or_else(|| anyhow::anyhow!("launch-at-login requires a Unicode executable path"))?
+        .ok_or_else(|| anyhow::anyhow!("launch-at-login requires a Unicode executable path"))?;
+    let default_cfg = crate::default_config_path().ok();
+    let custom_config = config.filter(|p| default_cfg.as_deref() != Some(*p));
+    let config_str = match custom_config {
+        Some(cfg) => {
+            let canonical = fs::canonicalize(cfg).unwrap_or_else(|_| cfg.to_path_buf());
+            Some(
+                canonical
+                    .to_str()
+                    .ok_or_else(|| anyhow::anyhow!("launch-at-login requires a Unicode config path"))?
+                    .to_owned(),
+            )
+        }
+        None => None,
+    };
+    let plist = build_launch_agent_plist(executable, config_str.as_deref())?;
+    let dir = path.parent().expect("LaunchAgents directory");
+    fs::create_dir_all(dir)?;
+    let mut pending = tempfile::NamedTempFile::new_in(dir)?;
+    pending.write_all(plist.as_bytes())?;
+    let _ = fs::set_permissions(pending.path(), fs::Permissions::from_mode(0o644));
+    pending.persist(path)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn xml_escape(value: &str) -> Result<String> {
+    if value.chars().any(char::is_control) {
+        anyhow::bail!("launch-at-login path contains a control character");
+    }
+    Ok(value
         .replace('&', "&amp;")
         .replace('<', "&lt;")
-        .replace('>', "&gt;");
-    let plist = format!(
+        .replace('>', "&gt;"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_launch_agent_plist(executable: &str, config: Option<&str>) -> Result<String> {
+    let executable = xml_escape(executable)?;
+    let mut args = format!("        <string>{executable}</string>\n");
+    if let Some(config) = config {
+        let escaped = xml_escape(config)?;
+        args.push_str("        <string>--config</string>\n");
+        args.push_str(&format!("        <string>{escaped}</string>\n"));
+    }
+    Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
     <key>Label</key><string>app.slipstream.agent</string>
-    <key>ProgramArguments</key><array><string>{executable}</string></array>
+    <key>ProgramArguments</key><array>
+{args}    </array>
     <key>RunAtLoad</key><true/>
+    <key>LimitLoadToSessionType</key><string>Aqua</string>
+    <key>ProcessType</key><string>Interactive</string>
     <key>EnvironmentVariables</key><dict>
         <key>SLINT_DESTROY_WINDOW_ON_HIDE</key><string>1</string>
     </dict>
 </dict></plist>
 "#
-    );
-    fs::create_dir_all(path.parent().expect("LaunchAgents directory"))?;
-    let pending = path.with_extension("plist.tmp");
-    fs::write(&pending, plist)?;
-    fs::rename(pending, path)?;
-    Ok(())
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -268,8 +311,8 @@ fn desktop_exec(path: &str) -> Result<String> {
 }
 
 #[cfg(test)]
-mod linux_tests {
-    use super::{desktop_entry_enabled, desktop_exec};
+mod unix_autostart_tests {
+    use super::{build_launch_agent_plist, desktop_entry_enabled, desktop_exec};
 
     #[test]
     fn desktop_exec_escapes_both_desktop_value_and_argument_layers() {
@@ -282,6 +325,32 @@ mod linux_tests {
         assert!(desktop_entry_enabled("[Desktop Entry]\nName=Slipstream\nX-GNOME-Autostart-enabled=true\n"));
         assert!(!desktop_entry_enabled("[Desktop Entry]\nHidden=true\n"));
         assert!(!desktop_entry_enabled("[Desktop Entry]\nX-GNOME-Autostart-enabled=false\n"));
+    }
+
+    #[test]
+    fn macos_launch_agent_plist_starts_shelf_only_and_escapes_xml() {
+        let plist = build_launch_agent_plist(
+            "/Applications/Slipstream.app/Contents/MacOS/cloudwind-app",
+            None,
+        )
+        .unwrap();
+        assert!(plist.contains("<string>app.slipstream.agent</string>"));
+        assert!(plist.contains("<string>/Applications/Slipstream.app/Contents/MacOS/cloudwind-app</string>"));
+        assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+        assert!(plist.contains("<key>LimitLoadToSessionType</key><string>Aqua</string>"));
+        assert!(plist.contains("<key>ProcessType</key><string>Interactive</string>"));
+        assert!(!plist.contains("--open"), "login item must never open the desktop window");
+        assert!(!plist.contains("--config"));
+
+        let scratch = build_launch_agent_plist(
+            "/tmp/A&B/cloudwind-app",
+            Some("/tmp/a<b/config.json"),
+        )
+        .unwrap();
+        assert!(scratch.contains("/tmp/A&amp;B/cloudwind-app"));
+        assert!(scratch.contains("<string>--config</string>"));
+        assert!(scratch.contains("/tmp/a&lt;b/config.json"));
+        assert!(build_launch_agent_plist("/tmp/bad\npath", None).is_err());
     }
 }
 

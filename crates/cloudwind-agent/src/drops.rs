@@ -113,12 +113,35 @@ pub fn default_receive_dir() -> PathBuf {
     {
         crate::xdg::default_receive_dir()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos_paths::default_receive_dir()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             return PathBuf::from(home).join("Downloads");
         }
         PathBuf::from("Cloudwind-Received")
+    }
+}
+
+/// Remove a file, retrying once after clearing a read-only attribute if removal is denied.
+fn remove_file_forcing_writable(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+            if let Ok(meta) = fs::metadata(path) {
+                let mut perms = meta.permissions();
+                if perms.readonly() {
+                    perms.set_readonly(false);
+                    let _ = fs::set_permissions(path, perms);
+                    return fs::remove_file(path);
+                }
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -698,7 +721,7 @@ impl DropStore {
         }
         let path = items[idx].path.clone();
         if items[idx].mode == DropMode::Quick && path.exists() && is_inside_temp_dir(&path) {
-            fs::remove_file(&path)?;
+            remove_file_forcing_writable(&path)?;
         }
         let mut next = items.clone();
         next.remove(idx);
@@ -755,7 +778,7 @@ impl DropStore {
                 }
                 if it.mode == DropMode::Quick && now >= it.received_at.saturating_add(ttl_secs) {
                     if is_inside_temp_dir(&it.path) {
-                        match fs::remove_file(&it.path) {
+                        match remove_file_forcing_writable(&it.path) {
                             Ok(()) => {
                                 deleted += 1;
                                 removed.push(it.id.clone());

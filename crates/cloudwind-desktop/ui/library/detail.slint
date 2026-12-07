@@ -5,7 +5,7 @@ import {
     CopyIcon, StarIcon, TrashIcon, CloseIcon, LinkIcon, FolderIcon, OpenIcon, SendIcon, ExportIcon,
     PlayIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
-import { LibDetail } from "types.slint";
+import { LibDetail, LibraryState } from "types.slint";
 
 component IconButton inherits Rectangle {
     in property <string> label;
@@ -403,7 +403,7 @@ export component DetailPanel inherits Rectangle {
                 }
                 if d.can-reveal : SecondaryButton {
                     horizontal-stretch: 1;
-                    text: "Show in folder";
+                    text: LibraryState.is-macos ? "Show in Finder" : "Show in folder";
                     clicked => { root.action("reveal", d.id, ""); }
                     FolderIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                 }

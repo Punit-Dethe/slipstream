@@ -2,7 +2,7 @@
 Type=Application
 Name=Slipstream
 Comment=Clipboard shelf and LAN transfer
-Exec=cloudwind-app --open
+Exec=cloudwind-app
 Icon=app.slipstream.agent
 Terminal=false
 StartupNotify=false

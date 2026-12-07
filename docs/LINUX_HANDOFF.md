@@ -61,7 +61,7 @@ data.update(receive_dir=sys.argv[2], lan_port=49886, ui_port=49887)
 path.write_text(json.dumps(data))
 PY
 XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
-  target/release/cloudwind-app --config "$cfg" --open >"$scratch/agent.log" 2>&1 &
+  target/release/cloudwind-app --config "$cfg" >"$scratch/agent.log" 2>&1 &
 agent_pid=$!
 ```
 

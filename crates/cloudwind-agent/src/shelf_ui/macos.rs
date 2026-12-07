@@ -134,6 +134,8 @@ impl DesktopShelf {
             pause_hotkey: RefCell::new(None),
             search_hotkey: RefCell::new(None),
             pending_window: RefCell::new(None),
+            accessibility_hint_logged: Cell::new(false),
+            hover_hint_logged: Cell::new(false),
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
@@ -186,6 +188,8 @@ struct Host {
     pause_hotkey: RefCell<Option<HotkeyGuard>>,
     search_hotkey: RefCell<Option<HotkeyGuard>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
+    accessibility_hint_logged: Cell<bool>,
+    hover_hint_logged: Cell<bool>,
 }
 
 impl Host {
@@ -196,6 +200,7 @@ impl Host {
     }
 
     fn refresh_inputs(&self) {
+        let _work = self.runtime.begin_background_work();
         let (enabled, hotkey_change, hover_enabled, capture) =
             self.runtime.with_shelf_settings(|s| {
                 (
@@ -235,8 +240,18 @@ impl Host {
                 match macos::PointerMonitor::start(mtm, || {
                     with_host(Host::pointer_changed);
                 }) {
-                    Ok(watcher) => *monitor = Some(watcher),
-                    Err(error) => self.report(Err(error.into())),
+                    Ok(watcher) => {
+                        self.hover_hint_logged.set(false);
+                        *monitor = Some(watcher);
+                    }
+                    Err(_) => {
+                        if !self.hover_hint_logged.replace(true) {
+                            self.runtime.record_error(
+                                "Edge hover unavailable: allow Slipstream in System Settings → Privacy & Security → Input Monitoring."
+                                    .into(),
+                            );
+                        }
+                    }
                 }
             }
         } else {
@@ -249,6 +264,10 @@ impl Host {
     }
 
     fn pointer_changed(&self) {
+        objc2::rc::autoreleasepool(|_| self.pointer_changed_inner());
+    }
+
+    fn pointer_changed_inner(&self) {
         let point = macos::pointer();
         if self.visibility.is_open() {
             if self.hover_open.get() {
@@ -612,6 +631,7 @@ impl Host {
         let api = self.api.clone();
         let spawned = std::thread::Builder::new()
             .name("shelf-drop".into())
+            .stack_size(256 * 1024)
             .spawn(move || {
                 let category = (target != "history").then(|| CategoryId(target.clone()));
                 let result = api.save_drop(&drop_input(payload, None), category);
@@ -651,25 +671,35 @@ impl Host {
         self.hover_open.set(false);
         self.placement.set(None);
         self.bounds.set(None);
-        let controller = self.controller()?;
-        let ui = controller.window();
-        controller.begin_hide();
-        controller.set_mode(ShelfMode::Normal);
-        ui.set_keyboard_active(false);
-        ui.set_category_menu_open(false);
-        ui.set_pill_menu_open(false);
-        ui.set_show_about(false);
         let mut result = Ok(());
-        finish_hide(
-            &controller,
-            &*self.api,
-            || {
-                result = ui.hide().map_err(Into::into);
-            },
-            || self.api.prune_device_subscribers(),
-        );
+        objc2::rc::autoreleasepool(|_| {
+            if let Some(controller) = self.controller.borrow_mut().take() {
+                let ui = controller.window();
+                controller.begin_hide();
+                controller.set_mode(ShelfMode::Normal);
+                ui.set_keyboard_active(false);
+                ui.set_category_menu_open(false);
+                ui.set_pill_menu_open(false);
+                ui.set_show_about(false);
+                finish_hide(
+                    &controller,
+                    &*self.api,
+                    || {
+                        result = ui.hide().map_err(Into::into);
+                    },
+                    || self.api.prune_device_subscribers(),
+                );
+                // Drop ShelfController, ShelfWindow, WinitWindowAdapter, and softbuffer surface
+                // inside the autoreleasepool before returning free malloc pages to macOS.
+                drop(controller);
+            }
+        });
+        crate::runtime::trim_memory();
         self.visibility.unmap();
         self.runtime.set_shelf_open(false);
+        // Schedule the 2.5 s quiet settle (and 65 s follow-up) so allocations freed
+        // asynchronously by the exiting thumbnail worker and AppKit runloop drain are returned.
+        self.runtime.note_background_activity();
         if let Some(pid) = self.previous_pid.take() {
             macos::restore_previous_app(pid);
             if paste {
@@ -678,7 +708,16 @@ impl Host {
                     // If focus moved to another app or Accessibility is disabled, the user
                     // can still paste the item from the clipboard.
                     if macos::clipboard_change_count() == sequence {
-                        macos::paste_into_previous_app(pid);
+                        if !macos::paste_into_previous_app(pid) && !macos::accessibility_granted() {
+                            with_host(|host| {
+                                if !host.accessibility_hint_logged.replace(true) {
+                                    host.runtime.record_info(
+                                        "Copied to clipboard. Allow Slipstream in System Settings → Privacy & Security → Accessibility for automatic paste."
+                                            .into(),
+                                    );
+                                }
+                            });
+                        }
                     }
                 });
             }
