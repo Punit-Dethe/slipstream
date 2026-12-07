@@ -109,3 +109,12 @@ Stop only the scratch instance with `kill "$agent_pid"; wait "$agent_pid"`.
 ### Memory and responsiveness
 
 - [ ] Run `tools/macos-shelf-memory.sh` on a real Mac desktop session (see [docs/perf/M-macos-memory.md](perf/M-macos-memory.md)) and check open/close responsiveness on 60 Hz and 120 Hz ProMotion displays, macOS 12/13 fallback frame clock, and footprint after focusing Search and previewing images.
+
+### Displays, Retina scaling, multi-monitor, and ProMotion
+
+See [docs/perf/O-dpi-refresh-monitors.md](perf/O-dpi-refresh-monitors.md) for the full audit matrix and memory/CPU budgets.
+
+- [ ] **Retina 2× vs non-Retina 1×:** Compare text sharpness, flare seams, card thumbnails, and preview windows on the built-in Retina display (`backingScaleFactor = 2.0`) and an external 1080p/1440p non-Retina monitor (`1.0`). Drag `cloudwind-desktop` between Retina and non-Retina displays and verify thumbnails sharpen when moving 1× → 2×.
+- [ ] **Mixed-DPI multi-monitor & arrangement:** Test external monitors placed to the left (negative X), above (negative Y), rotated vertically (portrait), and with the Dock moved to a non-primary display or left/right edge. Verify Top/Bottom/Left/Right hover zones work right up to the physical bottom pixel on every monitor and the shelf always opens on the monitor with the cursor.
+- [ ] **Display hotplug & scaling change while open:** While the shelf is open (and again while closed), plug/unplug an external monitor, toggle Display Scaling in System Settings, or switch Spaces/fullscreen. Confirm the shelf re-lays out cleanly within the screen bounds and never strands off-screen.
+- [ ] **ProMotion 120 Hz, mixed Hz, and memory after preview:** Test shelf open/close, card hover, and preview expand/collapse on a 120 Hz ProMotion MacBook alongside a 60 Hz external display. Confirm identical wall-clock animation speed, zero renders when idle, and that closing an image/text preview on Retina shrinks the software CG buffer back down promptly (check via `vmmap -summary` / Activity Monitor).

@@ -112,6 +112,15 @@ Extract the tarball into scratch and run its `bin/cloudwind` with the explicit c
 - [ ] **Grain integration:** Follow the [Grain contract](integrations/GRAIN.md). Use a Grain build that writes the Linux MIME marker, or run `cargo run -p cloudwind-platform --example grain_fake_dictation` (and `--transient`) on X11. Repeat one dictation UUID and expect one item. Copy a restore with the transient MIME and expect zero new items. Check the Grain category, the “Keep Grain dictations out of All” setting, search and send. Expect no background capture where data-control is absent.
 - [ ] **Autostart & `.deb` package:** Download the `linux-packages` CI artifact (`slipstream-0.1.2-linux-x86_64.deb` and `.tar.gz`), install the `.deb` with `sudo apt install ./slipstream-0.1.2-linux-x86_64.deb`, verify the app launcher appears in GNOME Overview with its icon, and test toggling **Launch at login** in scratch Settings (`$scratch/xdg/autostart/app.slipstream.agent.desktop` created with `X-GNOME-Autostart-enabled=true` and removed when disabled).
 
+### Displays, DPI, multi-monitor, and refresh rates
+
+See [docs/perf/O-dpi-refresh-monitors.md](perf/O-dpi-refresh-monitors.md) for the full audit matrix and memory/CPU budgets.
+
+- [ ] **X11 scaling (`Xft.dpi` and `GDK_SCALE`):** Test 100%, 125% (`Xft.dpi: 120`), 150% (`Xft.dpi: 144`), and 200% (`Xft.dpi: 192` and `GDK_SCALE=2` without `Xft.dpi`). Confirm crisp text, zero 1 px seams at notch flares, accurate hover-band hit width/depth when closed, and properly clamped shelf + preview bounds.
+- [ ] **Wayland integer and fractional scaling:** On GNOME Wayland (with `scale-monitor-framebuffer` experimental feature enabled) or KDE Plasma Wayland, test 100%, 125%, 150%, and 200% scaling. Move the floating shelf and desktop app between monitors of different scales (`wp_fractional_scale_v1`) and verify both resize/re-clamp cleanly without blurry text or cropped cards.
+- [ ] **Mixed-DPI multi-monitor & hotplug:** Arrange a secondary monitor at a negative origin (left or above primary), a vertical portrait monitor, and a top/bottom panel on a non-primary output. Open the shelf on each monitor, move the cursor across monitors, and unplug/replug an external monitor while the shelf is open and while closed.
+- [ ] **High refresh rate (120/144/240 Hz) & idle:** Open/close the shelf, expand a preview, and hover cards on a 120 Hz+ display (and mixed 60 Hz + 144 Hz monitors). Confirm slide/settle animations match 60 Hz wall-clock timing with smooth pacing, and verify idle wakeups remain at zero renders while open and idle.
+
 ## Memory and speed
 
 Build release and use the same synthetic workload on each session. The image-rich 5,000-item corpus takes substantial time and disk. Generate in a large scratch directory. Keep link previews and capture off for baseline runs, then run an additional capture-on sample to isolate watcher cost.

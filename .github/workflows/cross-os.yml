@@ -159,6 +159,62 @@ jobs:
           screencapture -x shots/01-macos-shelf-over-menubar.png || true
           sample_rss "shelf open"
 
+          # Verify macOS Retina / backingScaleFactor and open shelf window geometry.
+          swift - "$pid" shots/01-macos-shelf-over-menubar.png <<'SWIFT' | tee shots/macos-scale-check.txt || true
+          import AppKit
+          import CoreGraphics
+          import Foundation
+
+          let agentPid = Int32(CommandLine.arguments[1]) ?? -1
+          let shotPath = CommandLine.arguments[2]
+          let mainId = CGMainDisplayID()
+          let logW = CGDisplayPixelsWide(mainId)
+          let logH = CGDisplayPixelsHigh(mainId)
+          var modePixW = logW
+          var modePixH = logH
+          if let mode = CGDisplayCopyDisplayMode(mainId) {
+              modePixW = mode.pixelWidth
+              modePixH = mode.pixelHeight
+          }
+          let modeScale = logW > 0 ? Double(modePixW) / Double(logW) : 1.0
+          print(String(format: "CGMainDisplay logical=%dx%d pixelMode=%dx%d modeScale=%.2f", logW, logH, modePixW, modePixH, modeScale))
+
+          for (idx, s) in NSScreen.screens.enumerated() {
+              print(String(format: "NSScreen[%d] frame=(%.0f,%.0f,%.0fx%.0f) visible=(%.0f,%.0f,%.0fx%.0f) backingScaleFactor=%.2f",
+                  idx,
+                  s.frame.origin.x, s.frame.origin.y, s.frame.size.width, s.frame.size.height,
+                  s.visibleFrame.origin.x, s.visibleFrame.origin.y, s.visibleFrame.size.width, s.visibleFrame.size.height,
+                  s.backingScaleFactor))
+          }
+
+          if let data = try? Data(contentsOf: URL(fileURLWithPath: shotPath)), data.count >= 24 {
+              let pngW = Int(data[16]) << 24 | Int(data[17]) << 16 | Int(data[18]) << 8 | Int(data[19])
+              let pngH = Int(data[20]) << 24 | Int(data[21]) << 16 | Int(data[22]) << 8 | Int(data[23])
+              let shotScale = logW > 0 ? Double(pngW) / Double(logW) : 1.0
+              print(String(format: "screenshot=%dx%d effectiveScale=%.2f", pngW, pngH, shotScale))
+          }
+
+          if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+              var foundShelf = false
+              for win in list {
+                  let ownerPid = (win[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value ?? -1
+                  guard ownerPid == agentPid else { continue }
+                  let layer = (win[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+                  if let dict = win[kCGWindowBounds as String] as? NSDictionary,
+                     let rect = CGRect(dictionaryRepresentation: dict) {
+                      print(String(format: "cloudwind-app window layer=%d bounds=(%.0f,%.0f,%.0fx%.0f)",
+                          layer, rect.origin.x, rect.origin.y, rect.size.width, rect.size.height))
+                      if rect.size.width >= 300 && rect.size.height >= 120 {
+                          foundShelf = true
+                          let fits = rect.size.width <= Double(logW) + 1 && rect.size.height <= Double(logH) + 1
+                          print("shelf_fits_screen=\(fits)")
+                      }
+                  }
+              }
+              print("shelf_window_found=\(foundShelf)")
+          }
+          SWIFT
+
           # Click card 0 (the newest item = PNG image) via Quartz CGEvent to verify image preview.
           python3 - <<'PY' || true
           import ctypes, time
@@ -433,7 +489,131 @@ jobs:
           kill "$weston_pid" || true
           wait "$weston_pid" 2>/dev/null || true
 
-          cp "$scratch"/agent-*.log "$scratch"/weston.log shots/ 2>/dev/null || true
+          # --- 3. X11 resolution & DPI matrix (Xft.dpi + GDK_SCALE) ---
+          run_x11_dpi_case() {
+            disp="$1"
+            res="$2"
+            xft_dpi="$3"
+            gdk_scale="$4"
+            label="$5"
+            min_w="$6"
+            max_w="$7"
+            max_h="$8"
+
+            echo "=== X11 DPI case: $label (res=$res Xft.dpi=$xft_dpi GDK_SCALE=$gdk_scale) ===" | tee -a shots/dpi-check.txt
+            Xvfb ":$disp" -screen 0 "${res}x24" -ac > "$scratch/xvfb-$label.log" 2>&1 &
+            c_xvfb=$!
+            sleep 1
+            export DISPLAY=":$disp"
+            xsetroot -solid '#1e2430' || true
+            if [ "$xft_dpi" != "none" ]; then
+              printf 'Xft.dpi: %s\n' "$xft_dpi" | xrdb -merge || true
+              xrdb -query | tee -a shots/dpi-check.txt || true
+            fi
+            openbox > "$scratch/openbox-$label.log" 2>&1 &
+            c_ob=$!
+            sleep 1
+
+            if [ -n "$gdk_scale" ]; then
+              GDK_SCALE="$gdk_scale" XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
+                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$label.log" 2>&1 &
+            else
+              env -u GDK_SCALE -u WINIT_X11_SCALE_FACTOR XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
+                target/release/cloudwind-app --config "$cfg" > "$scratch/agent-x11-$label.log" 2>&1 &
+            fi
+            c_agent=$!
+            for _ in $(seq 1 12); do
+              if curl -fsS http://127.0.0.1:47616/api/shelf/overview >/dev/null 2>&1; then
+                break
+              fi
+              sleep 0.5
+            done
+
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 2.5
+            import -window root "shots/03-linux-x11-dpi-${label}.png" || true
+            sample_mem "x11 dpi $label shelf open" "$c_agent"
+
+            # Record open shelf window geometry and check scale bounds.
+            wids=$(xdotool search --pid "$c_agent" 2>/dev/null || true)
+            best_w=0
+            best_h=0
+            for wid in $wids; do
+              geom=$(xdotool getwindowgeometry --shell "$wid" 2>/dev/null || true)
+              echo "$geom" >> shots/dpi-check.txt
+              gw=$(echo "$geom" | awk -F= '/^WIDTH=/{print $2}')
+              gh=$(echo "$geom" | awk -F= '/^HEIGHT=/{print $2}')
+              if [ -n "$gw" ] && [ "$gw" -gt "$best_w" ] 2>/dev/null; then
+                best_w="$gw"
+                best_h="${gh:-0}"
+              fi
+            done
+            echo "case=$label measured=${best_w}x${best_h} expected_w=[${min_w},${max_w}] max_h=${max_h}" | tee -a shots/dpi-check.txt
+            if [ "$best_w" -lt "$min_w" ] || [ "$best_w" -gt "$max_w" ] || [ "$best_h" -gt "$max_h" ]; then
+              echo "WARN: $label geometry ${best_w}x${best_h} outside expected [${min_w}..${max_w}] x <=${max_h}" | tee -a shots/dpi-check.txt
+            fi
+
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 2
+            kill -0 "$c_agent" && echo "x11 $label agent alive" | tee -a shots/dpi-check.txt
+            kill "$c_agent" || true
+            wait "$c_agent" 2>/dev/null || true
+            kill "$c_ob" "$c_xvfb" || true
+            wait "$c_ob" "$c_xvfb" 2>/dev/null || true
+          }
+
+          run_x11_dpi_case 97 1366x768 120 "" "1366x768-125pct" 1050 1366 768
+          run_x11_dpi_case 96 1920x1080 144 "" "1920x1080-150pct" 1350 1920 1080
+          run_x11_dpi_case 95 2560x1440 none "2" "2560x1440-gdk2x" 1800 2560 1440
+
+          # --- 4. Headless Wayland scaled output (weston --backend=headless --scale=2) ---
+          echo "=== Wayland 2x scale check ===" | tee -a shots/dpi-check.txt
+          unset DISPLAY
+          export XDG_RUNTIME_DIR="$scratch/wayland-rt"
+          export XDG_SESSION_TYPE=wayland
+          weston --backend=headless --width=2560 --height=1440 --scale=2 --socket=wayland-2x --no-config --idle-time=0 \
+            > "$scratch/weston-2x.log" 2>&1 &
+          weston2_pid=$!
+          sleep 2
+          if [ ! -S "$XDG_RUNTIME_DIR/wayland-2x" ]; then
+            kill "$weston2_pid" 2>/dev/null || true
+            wait "$weston2_pid" 2>/dev/null || true
+            cat > "$scratch/weston-2x.ini" <<'INI'
+          [core]
+          idle-time=0
+          [output]
+          name=headless
+          mode=2560x1440
+          scale=2
+          INI
+            weston --backend=headless --width=2560 --height=1440 --socket=wayland-2x --config="$scratch/weston-2x.ini" \
+              > "$scratch/weston-2x.log" 2>&1 &
+            weston2_pid=$!
+            sleep 2
+          fi
+          if [ -S "$XDG_RUNTIME_DIR/wayland-2x" ]; then
+            export WAYLAND_DISPLAY=wayland-2x
+            XDG_CONFIG_HOME="$scratch/xdg" SLINT_DESTROY_WINDOW_ON_HIDE=1 \
+              target/release/cloudwind-app --config "$cfg" > "$scratch/agent-wayland-2x.log" 2>&1 &
+            wl2_pid=$!
+            sleep 4
+            sample_mem "wayland 2x started (closed)" "$wl2_pid"
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 2.5
+            sample_mem "wayland 2x floating shelf open" "$wl2_pid"
+            curl -fsS -X POST http://127.0.0.1:47616/api/shelf/toggle || true
+            sleep 5
+            sample_mem "wayland 2x 5s after shelf hide" "$wl2_pid"
+            kill -0 "$wl2_pid" && echo "wayland 2x agent alive" | tee -a shots/dpi-check.txt
+            kill "$wl2_pid" || true
+            wait "$wl2_pid" 2>/dev/null || true
+          else
+            echo "weston 2x headless socket did not appear" | tee -a shots/dpi-check.txt
+          fi
+          kill "$weston2_pid" || true
+          wait "$weston2_pid" 2>/dev/null || true
+
+          cp "$scratch"/agent-*.log "$scratch"/weston*.log shots/ 2>/dev/null || true
 
       - uses: actions/upload-artifact@v5
         if: always()
