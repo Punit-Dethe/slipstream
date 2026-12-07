@@ -38,7 +38,8 @@ fn active_window_xid(conn: &RustConnection, root: Window) -> Option<u32> {
         .ok()?
         .reply()
         .ok()?;
-    reply.value32()?.next().filter(|&w| w != 0)
+    let active = reply.value32()?.next().filter(|&w| w != 0);
+    active
 }
 
 pub(crate) fn current_foreground_target_id() -> Option<String> {
@@ -141,10 +142,10 @@ pub(crate) fn watch_paste_advance(
             );
             let _ = conn.flush();
 
-            let ctrl_codes = find_keycodes(&conn, &[key::Control_L.raw(), key::Control_R.raw()]);
-            let alt_codes = find_keycodes(&conn, &[key::Alt_L.raw(), key::Alt_R.raw()]);
-            let v_codes = find_keycodes(&conn, &[key::v.raw(), key::V.raw()]);
-            let esc_codes = find_keycodes(&conn, &[key::Escape.raw()]);
+            let ctrl_codes = find_keycodes(&conn, &[key::Control_L, key::Control_R]);
+            let alt_codes = find_keycodes(&conn, &[key::Alt_L, key::Alt_R]);
+            let v_codes = find_keycodes(&conn, &[key::v, key::V]);
+            let esc_codes = find_keycodes(&conn, &[key::Escape]);
             let active_atom = conn
                 .intern_atom(false, b"_NET_ACTIVE_WINDOW")
                 .ok()

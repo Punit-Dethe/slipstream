@@ -543,11 +543,12 @@ impl Host {
                     };
                     let stack = controller.paste_stack();
                     let target_id = host
-                        .previous_pid
-                        .get()
-                        .map(|pid| format!("pid:{pid}"));
+                        .previous_app
+                        .borrow()
+                        .as_ref()
+                        .map(|app| format!("pid:{}", app.pid));
                     let api: Arc<dyn cloudwind_shelf_core::ShelfApi> = host.api.clone();
-                    host.report(host.hide(false));
+                    host.report(host.hide());
                     let show_notice = Arc::new(|notice: cloudwind_shelf_ui::StatusNotice| {
                         super::notch_presenter::show_notice(notice);
                     });
