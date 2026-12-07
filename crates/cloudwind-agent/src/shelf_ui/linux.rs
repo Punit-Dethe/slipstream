@@ -884,31 +884,30 @@ fn notch_window_id(ui: &cloudwind_shelf_ui::StatusNotch) -> Option<u32> {
         .and_then(|handle| linux::window_id(&ShelfWindowHandle::new(handle.as_raw())))
 }
 
-/// X11: the status notch hangs from the shelf edge of the monitor under the pointer.
+/// X11: the status notch hangs from the top centre of the monitor under the pointer.
 fn notch_hooks() -> super::notch_presenter::Hooks {
     use cloudwind_shelf_ui::StatusNotch;
-    fn place(ui: &StatusNotch, edge: ShelfEdge) -> Result<()> {
+    fn place(ui: &StatusNotch) -> Result<()> {
         let Some(window) = notch_window_id(ui) else {
             return Ok(());
         };
         let sample = linux::sample_pointer()?;
-        let edge = sample
-            .edges
-            .resolve(platform_edge(edge))
-            .unwrap_or(Edge::Top);
         let size = Size {
             width: ui.get_canvas_width().ceil() as u32,
             height: ui.get_canvas_height().ceil() as u32,
         };
         linux::prepare_window(window)?;
-        linux::place(window, edge_rect(sample.work, size, ui.window().scale_factor(), edge))?;
+        linux::place(
+            window,
+            cloudwind_platform::top_center_rect(sample.work, size, ui.window().scale_factor()),
+        )?;
         Ok(())
     }
     super::notch_presenter::Hooks {
         place: Box::new(place),
         after_show: Box::new(|ui: &StatusNotch| {
             if notch_window_id(ui).is_some() {
-                let _ = place(ui, current_edge());
+                let _ = place(ui);
                 return;
             }
             // The X11 window appears with the first frame.
@@ -917,7 +916,7 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
                 let Some(ui) = weak.upgrade() else { return };
                 if let Ok(native) = ui.window().winit_window().await {
                     native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
-                    let _ = place(&ui, current_edge());
+                    let _ = place(&ui);
                 }
             });
         }),
@@ -941,9 +940,4 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
                 .is_some_and(|host| host.visibility.is_open())
         }),
     }
-}
-
-fn current_edge() -> ShelfEdge {
-    HOST.with_borrow(Clone::clone)
-        .map_or(ShelfEdge::Top, |host| host.runtime.with_shelf_settings(|s| s.position))
 }

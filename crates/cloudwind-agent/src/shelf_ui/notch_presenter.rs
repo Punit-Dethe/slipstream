@@ -11,7 +11,7 @@ use std::{
 };
 
 use anyhow::Result;
-use cloudwind_shelf_core::{CategoryId, ShelfEdge};
+use cloudwind_shelf_core::CategoryId;
 use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, ComponentHandle, Timer},
@@ -24,10 +24,10 @@ use crate::{
     shelf_runtime::CaptureFeedback,
 };
 
-/// Host hooks: place the notch window at the shelf edge, open a collection on click, and whether
+/// Host hooks: place the notch window at the top centre, open a collection on click, and whether
 /// the shelf itself is open.
 pub(super) struct Hooks {
-    pub(super) place: Box<dyn Fn(&StatusNotch, ShelfEdge) -> Result<()>>,
+    pub(super) place: Box<dyn Fn(&StatusNotch) -> Result<()>>,
     pub(super) open: Box<dyn Fn(Option<CategoryId>)>,
     pub(super) shelf_open: Box<dyn Fn() -> bool>,
     /// Runs once the window is shown: native styling (no activation, always on top).
@@ -112,18 +112,19 @@ pub(super) fn dismiss() {
 }
 
 impl Presenter {
-    fn edge(&self) -> Option<ShelfEdge> {
-        self.runtime
-            .with_shelf_settings(|s| s.enabled.then_some(s.position))
+    fn enabled(&self) -> bool {
+        self.runtime.with_shelf_settings(|s| s.enabled)
     }
 
     fn push(&self, event: NotchEvent) {
-        let Some(edge) = self.edge() else { return };
+        if !self.enabled() {
+            return;
+        }
         let action = self
             .scheduler
             .borrow_mut()
             .push(event, Instant::now(), false);
-        self.apply(action, edge);
+        self.apply(action);
     }
 
     fn destroy(&self) {
@@ -133,11 +134,11 @@ impl Presenter {
         }
     }
 
-    fn apply(&self, action: NotchAction, edge: ShelfEdge) {
+    fn apply(&self, action: NotchAction) {
         match action {
             NotchAction::Open { presentation, hold } => {
                 self.destroy();
-                match self.create(presentation.notice, &presentation.device, edge) {
+                match self.create(presentation.notice, &presentation.device) {
                     Ok(window) => {
                         *self.window.borrow_mut() = Some(window);
                         self.hold(hold);
@@ -158,7 +159,6 @@ impl Presenter {
                         &window.ui,
                         presentation.notice,
                         &presentation.device,
-                        edge,
                         false,
                     );
                 }
@@ -172,7 +172,6 @@ impl Presenter {
                         &window.ui,
                         presentation.notice,
                         &presentation.device,
-                        edge,
                         false,
                     );
                     window.motion.morph_in_place(false);
@@ -192,15 +191,15 @@ impl Presenter {
         }
     }
 
-    fn create(&self, notice: StatusNotice, device: &str, edge: ShelfEdge) -> Result<NotchWindow> {
+    fn create(&self, notice: StatusNotice, device: &str) -> Result<NotchWindow> {
         let work = self.runtime.begin_background_work();
         let ui = StatusNotch::new()?;
-        configure_status_notch(&ui, notice, device, edge, false);
+        configure_status_notch(&ui, notice, device, false);
         ui.window().set_size(slint::LogicalSize::new(
             ui.get_canvas_width(),
             ui.get_canvas_height(),
         ));
-        (self.hooks.place)(&ui, edge)?;
+        (self.hooks.place)(&ui)?;
         let motion = StatusNotchMotion::new(&ui, || {
             // Deferred: the motion callback must not destroy the window it runs in.
             Timer::single_shot(Duration::ZERO, close_finished);
@@ -224,9 +223,9 @@ impl Presenter {
                 if presenter.generation.get() != generation {
                     return;
                 }
-                let Some(edge) = presenter.edge() else {
+                if !presenter.enabled() {
                     return dismiss();
-                };
+                }
                 let hovered = presenter
                     .window
                     .borrow()
@@ -236,7 +235,7 @@ impl Presenter {
                     .scheduler
                     .borrow_mut()
                     .on_hold_expired(Instant::now(), hovered);
-                presenter.apply(action, edge);
+                presenter.apply(action);
             });
         });
     }
@@ -254,15 +253,15 @@ fn close_finished() {
         }
         presenter.generation.set(presenter.generation.get() + 1);
         presenter.destroy();
-        let Some(edge) = presenter.edge().filter(|_| !(presenter.hooks.shelf_open)()) else {
+        if !presenter.enabled() || (presenter.hooks.shelf_open)() {
             presenter.scheduler.borrow_mut().dismiss_all();
             return;
-        };
+        }
         let action = presenter
             .scheduler
             .borrow_mut()
             .on_close_finished(Instant::now(), false);
-        presenter.apply(action, edge);
+        presenter.apply(action);
     });
 }
 

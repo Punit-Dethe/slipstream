@@ -4156,22 +4156,15 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
     }
 }
 
-/// Fill a [`StatusNotch`] for `notice` from `device`, hanging from `edge`. The window's size is
-/// `canvas-width` x `canvas-height` (logical px), fixed for a given edge.
+/// Fill a top-centred status notch with a fixed logical canvas size.
 pub fn configure_status_notch(
     notch: &StatusNotch,
     notice: StatusNotice,
     device: &str,
-    edge: ShelfEdge,
     reduced_motion: bool,
 ) {
     let (lead, device) = status_notch_text(notice, device);
-    notch.set_edge(match edge {
-        ShelfEdge::Top => NotchEdge::Top,
-        ShelfEdge::Bottom => NotchEdge::Bottom,
-        ShelfEdge::Left => NotchEdge::Left,
-        ShelfEdge::Right => NotchEdge::Right,
-    });
+    notch.set_edge(NotchEdge::Top);
     // The ring alone shows batch progress (no "4/12" readout; owner, 2026-12-07).
     let (icon, progress) = match notice {
         StatusNotice::Queued(_) => (1, 0.0),
@@ -4212,6 +4205,40 @@ mod tests {
     };
 
     const NOW: u64 = 1_800_000_000;
+
+    #[test]
+    fn status_notch_uses_top_edge_on_open_and_update() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
+            Platform, PlatformError, WindowAdapter,
+        };
+
+        struct Headless;
+        impl Platform for Headless {
+            fn create_window_adapter(
+                &self,
+            ) -> Result<std::rc::Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer))
+            }
+        }
+
+        slint::platform::set_platform(Box::new(Headless)).unwrap();
+        let notch = StatusNotch::new().unwrap();
+        notch.set_edge(NotchEdge::Right);
+        configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", false);
+        assert_eq!(notch.get_edge(), NotchEdge::Top);
+        let canvas = (notch.get_canvas_width(), notch.get_canvas_height());
+        assert!(canvas.0 > canvas.1);
+
+        configure_status_notch(
+            &notch,
+            StatusNotice::Captured { count: 1, screenshot: false },
+            "Inspiration",
+            false,
+        );
+        assert_eq!(notch.get_edge(), NotchEdge::Top);
+        assert_eq!((notch.get_canvas_width(), notch.get_canvas_height()), canvas);
+    }
 
     #[test]
     fn collection_pill_click_and_drag_use_different_paths() {

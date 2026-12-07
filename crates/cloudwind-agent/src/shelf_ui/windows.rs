@@ -13,7 +13,7 @@ use anyhow::Result;
 use cloudwind_platform::{
     selection::ForegroundWindow,
     client_area_animations, edge_rect, place_notch, register_drop_target, register_global_hotkey,
-    shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState, IncomingDrag,
+    shelf_monitor, DropGuard, DropSink, Edge, HotkeyGuard, HoverWindowState, IncomingDrag,
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
 use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
@@ -307,7 +307,7 @@ impl Host {
         if !self.runtime.with_shelf_settings(|s| s.enabled) {
             return;
         }
-        // The shelf takes the notch's place at the same edge.
+        // Dismiss the status notch as the shelf opens.
         self.dismiss_notch();
         self.runtime.set_shelf_open(true);
         if let Some(window) = self.window.borrow().clone() {
@@ -476,7 +476,7 @@ impl Host {
     }
 
     fn handle_notch_event(&self, event: NotchEvent) {
-        let (enabled, edge) = self.runtime.with_shelf_settings(|s| (s.enabled, s.position));
+        let enabled = self.runtime.with_shelf_settings(|s| s.enabled);
         if !enabled || arrival_suppressed() {
             return;
         }
@@ -485,10 +485,10 @@ impl Host {
             .notch_scheduler
             .borrow_mut()
             .push(event, Instant::now(), reduced);
-        self.apply_notch_action(action, edge, reduced);
+        self.apply_notch_action(action, reduced);
     }
 
-    fn apply_notch_action(&self, action: NotchAction, edge: ShelfEdge, reduced: bool) {
+    fn apply_notch_action(&self, action: NotchAction, reduced: bool) {
         match action {
             NotchAction::Open { presentation, hold } => {
                 // Ensure any previous finished window is gone before creating the fresh one.
@@ -500,7 +500,6 @@ impl Host {
                     &self.runtime,
                     presentation.notice,
                     &presentation.device,
-                    edge,
                     reduced,
                 ) {
                     Ok(notch) => {
@@ -529,7 +528,6 @@ impl Host {
                         &notch.ui,
                         presentation.notice,
                         &presentation.device,
-                        edge,
                         reduced,
                     );
                     notch.item.replace(presentation.item);
@@ -548,7 +546,6 @@ impl Host {
                         &notch.ui,
                         presentation.notice,
                         &presentation.device,
-                        edge,
                         reduced,
                     );
                     notch.item.replace(presentation.item);
@@ -588,8 +585,7 @@ impl Host {
                     .borrow()
                     .as_ref()
                     .is_some_and(|notch| notch.ui.get_hovered());
-                let (enabled, edge) =
-                    host.runtime.with_shelf_settings(|s| (s.enabled, s.position));
+                let enabled = host.runtime.with_shelf_settings(|s| s.enabled);
                 if !enabled {
                     host.dismiss_notch();
                     return;
@@ -599,7 +595,7 @@ impl Host {
                     .notch_scheduler
                     .borrow_mut()
                     .on_hold_expired(Instant::now(), hovered);
-                host.apply_notch_action(action, edge, reduced);
+                host.apply_notch_action(action, reduced);
             });
         });
     }
@@ -610,7 +606,7 @@ impl Host {
             notch.motion.stop();
             let _ = notch.ui.hide();
         }
-        let (enabled, edge) = self.runtime.with_shelf_settings(|s| (s.enabled, s.position));
+        let enabled = self.runtime.with_shelf_settings(|s| s.enabled);
         if !enabled || self.is_shown() || self.pending.borrow().is_some() || arrival_suppressed() {
             self.notch_scheduler.borrow_mut().dismiss_all();
             return;
@@ -620,7 +616,7 @@ impl Host {
             .notch_scheduler
             .borrow_mut()
             .on_close_finished(Instant::now(), reduced);
-        self.apply_notch_action(action, edge, reduced);
+        self.apply_notch_action(action, reduced);
     }
 
     /// Destroy the notch window now (no animation): its HWND, layered DIB and Slint tree.
@@ -634,7 +630,7 @@ impl Host {
         }
     }
 
-    /// The notch was clicked: open the full shelf in its place.
+    /// The notch was clicked: open the full shelf at its configured edge.
     fn notch_clicked(&self) {
         let capture = self.notch_scheduler.borrow().active_presentation().and_then(|shown| {
             match shown.notice {
@@ -670,12 +666,11 @@ impl StatusNotchWindow {
         runtime: &Arc<Runtime>,
         notice: StatusNotice,
         device: &str,
-        edge: ShelfEdge,
         reduced: bool,
     ) -> Result<Rc<Self>> {
         let work = runtime.begin_background_work();
         let ui = StatusNotch::new()?;
-        configure_status_notch(&ui, notice, device, edge, reduced);
+        configure_status_notch(&ui, notice, device, reduced);
         let (width, height) = (ui.get_canvas_width(), ui.get_canvas_height());
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let native = ShelfWindowHandle::from_window(&ui.window().window_handle())?;
@@ -688,7 +683,7 @@ impl StatusNotchWindow {
                 height: height.ceil() as u32,
             },
             &metrics,
-            platform_edge(edge),
+            Edge::Top,
         )?;
         let motion = StatusNotchMotion::new(&ui, || {
             queue(|host| {

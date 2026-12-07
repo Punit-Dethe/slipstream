@@ -806,23 +806,19 @@ impl NativeDropTarget {
     }
 }
 
-/// The status notch hangs from the shelf edge of the display under the pointer.
+/// The status notch hangs from the top centre of the display under the pointer.
 fn notch_hooks() -> super::notch_presenter::Hooks {
     use cloudwind_shelf_ui::StatusNotch;
     super::notch_presenter::Hooks {
-        place: Box::new(|ui: &StatusNotch, edge: ShelfEdge| {
+        place: Box::new(|ui: &StatusNotch| {
             let mtm = MainThreadMarker::new().context("notch off the AppKit thread")?;
             let screen = macos::screen(mtm, macos::pointer()).context("no display")?;
-            let edge = screen
-                .edges
-                .resolve(platform_edge(edge))
-                .context("no shelf edge")?;
-            let (work, _) = screen.layout(edge);
+            let (work, _) = screen.layout(Edge::Top);
             let size = Size {
                 width: ui.get_canvas_width().ceil() as u32,
                 height: ui.get_canvas_height().ceil() as u32,
             };
-            let bounds = edge_rect(work, size, 1.0, edge);
+            let bounds = cloudwind_platform::top_center_rect(work, size, 1.0);
             ui.window().set_position(slint::LogicalPosition::new(
                 bounds.x as f32,
                 (bounds.y - macos::primary_top(mtm)) as f32,
