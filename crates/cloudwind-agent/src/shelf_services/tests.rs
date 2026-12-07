@@ -637,13 +637,16 @@ fn snapshot_converts_to_capture_input() {
         sequence: 7,
         grain_dictation_id: None,
         text: Some("t".into()),
-        html: None,
+        html: Some("<b>t</b>".into()),
+        rtf: Some(b"{\\rtf1 t}".to_vec()),
         files: vec![PathBuf::from("missing-file.txt")],
         image: Some(cloudwind_platform::Image::new(1, 1, vec![1, 2, 3, 4]).unwrap()),
         source: None,
         excluded: true,
     });
     assert_eq!(input.sequence, 7);
+    assert_eq!(input.html.as_deref(), Some("<b>t</b>"));
+    assert_eq!(input.rtf.as_deref(), Some(&b"{\\rtf1 t}"[..]));
     assert_eq!(input.files.len(), 1);
     assert_eq!(input.image.unwrap().rgba, vec![1, 2, 3, 4]);
     assert!(input.excluded);

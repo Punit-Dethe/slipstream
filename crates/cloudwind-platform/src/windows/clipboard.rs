@@ -193,6 +193,7 @@ struct ClipboardFormats {
     viewer_ignore: u32,
     own: u32,
     html: u32,
+    rtf: u32,
     png: u32,
     grain_dictation: u32,
 }
@@ -209,6 +210,7 @@ impl ClipboardFormats {
                 viewer_ignore: RegisterClipboardFormatW(w!("Clipboard Viewer Ignore")),
                 own: RegisterClipboardFormatW(SELF_WRITE_MARKER),
                 html: RegisterClipboardFormatW(w!("HTML Format")),
+                rtf: RegisterClipboardFormatW(w!("Rich Text Format")),
                 png: RegisterClipboardFormatW(w!("PNG")),
                 grain_dictation: RegisterClipboardFormatW(GRAIN_DICTATION_FORMAT),
             }
@@ -397,6 +399,7 @@ struct RawSnapshot {
     text: Vec<u8>,
     image: Option<(bool, Vec<u8>)>,
     html: Vec<u8>,
+    rtf: Vec<u8>,
     grain_marker: Vec<u8>,
 }
 
@@ -404,6 +407,7 @@ impl RawSnapshot {
     fn bytes(&self) -> usize {
         self.text.capacity()
             + self.html.capacity()
+            + self.rtf.capacity()
             + self.grain_marker.capacity()
             + self.image.as_ref().map_or(0, |(_, v)| v.capacity())
             + self.files.capacity() * size_of::<PathBuf>()
@@ -421,6 +425,13 @@ impl RawSnapshot {
                 decode_dib(&bytes)
             }
         });
+        let rtf = if self.rtf.is_empty() {
+            None
+        } else {
+            let slice = crate::rich_text::trim_trailing_nuls(&self.rtf);
+            (!slice.is_empty() && slice.len() <= crate::MAX_RICH_FORMAT_BYTES)
+                .then(|| slice.to_vec())
+        };
         ClipboardSnapshot {
             sequence: self.sequence,
             grain_dictation_id: text.as_ref().and_then(|_| parse_grain_marker(&self.grain_marker)),
@@ -429,6 +440,7 @@ impl RawSnapshot {
             html: (!self.html.is_empty())
                 .then(|| parse_utf8_nul(&self.html))
                 .flatten(),
+            rtf,
             image,
             source: self
                 .source
@@ -535,6 +547,8 @@ fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
             .any(|c| !c.unwrap_or(char::REPLACEMENT_CHARACTER).is_whitespace());
         if has_text {
             job.grain_marker = read_raw(formats.grain_dictation, MAX_GRAIN_ALLOCATION_BYTES);
+            job.html = read_raw(formats.html, crate::MAX_RICH_FORMAT_BYTES);
+            job.rtf = read_raw(formats.rtf, crate::MAX_RICH_FORMAT_BYTES);
         } else {
             let budget = MAX_IMAGE_RAW_BYTES
                 .min(MAX_QUEUE_BYTES - job.text.capacity() - MAX_HTML_RAW_BYTES);
@@ -1839,5 +1853,36 @@ mod tests {
         let snap = rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(snap.text.as_deref(), Some(sentinel));
         drop(guard);
+    }
+
+    #[test]
+    fn raw_snapshot_decodes_rich_html_and_rtf_with_size_cap() {
+        let html = crate::format_cf_html(b"<b>Rich</b>");
+        let rtf = crate::rich_text::format_cf_rtf(b"{\\rtf1\\ansi {\\b Rich}}");
+        let raw = RawSnapshot {
+            sequence: 7,
+            text: encode_utf16_nul("Rich"),
+            html: html.clone(),
+            rtf,
+            ..Default::default()
+        };
+        let snap = raw.decode();
+        assert_eq!(snap.text.as_deref(), Some("Rich"));
+        assert_eq!(
+            snap.html.as_deref(),
+            Some(std::str::from_utf8(&html[..html.len() - 1]).unwrap())
+        );
+        assert_eq!(snap.rtf.as_deref(), Some(&b"{\\rtf1\\ansi {\\b Rich}}"[..]));
+
+        // Oversized RTF above MAX_RICH_FORMAT_BYTES is dropped cleanly.
+        let oversized = RawSnapshot {
+            sequence: 8,
+            text: encode_utf16_nul("Big"),
+            rtf: vec![b'a'; crate::MAX_RICH_FORMAT_BYTES + 1],
+            ..Default::default()
+        };
+        let snap_big = oversized.decode();
+        assert_eq!(snap_big.text.as_deref(), Some("Big"));
+        assert!(snap_big.rtf.is_none());
     }
 }

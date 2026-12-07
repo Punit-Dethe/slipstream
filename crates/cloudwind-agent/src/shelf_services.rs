@@ -707,6 +707,7 @@ pub(crate) fn capture_input(snap: ClipboardSnapshot) -> CaptureInput {
         grain_dictation_id: snap.grain_dictation_id,
         text: snap.text,
         html: snap.html,
+        rtf: snap.rtf,
         files: snap.files.into_iter().map(CaptureFile::from_disk).collect(),
         image: snap.image.map(|image| CaptureImage {
             width: image.width,
@@ -770,6 +771,7 @@ fn fingerprint(input: &CaptureInput) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     input.text.hash(&mut hasher);
     input.html.hash(&mut hasher);
+    input.rtf.hash(&mut hasher);
     for file in &input.files {
         file.path.hash(&mut hasher);
     }

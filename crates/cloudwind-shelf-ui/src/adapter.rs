@@ -779,6 +779,7 @@ pub fn item_to_card_data(
         has_source_icon,
         source_icon: source_icon.unwrap_or_default(),
         favorite: item.lane != Lane::QuickSend && item.favorite,
+        has_rich: item.has_rich,
         category_id: item
             .category
             .as_ref()

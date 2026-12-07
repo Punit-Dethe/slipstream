@@ -24,7 +24,7 @@ pub(crate) use crate::stub::{
 };
 pub use clipboard::{clipboard_change_count, read_clipboard};
 pub(crate) use clipboard::{
-    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_text,
+    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_text, write_rich_text,
 };
 pub use drag::drag_in_progress;
 pub(crate) use drag::{register_drop_target, start_drag, DropGuardInner};

@@ -109,6 +109,14 @@ pub(crate) fn set_clipboard_text(_text: &str) -> Result<()> {
     unsupported("set_clipboard_text")
 }
 
+pub(crate) fn write_rich_text(
+    _plain: &str,
+    _html: Option<&[u8]>,
+    _rtf: Option<&[u8]>,
+) -> Result<()> {
+    unsupported("write_rich_text")
+}
+
 pub(crate) fn set_clipboard_files(_paths: &[PathBuf]) -> Result<()> {
     unsupported("set_clipboard_files")
 }

@@ -20,9 +20,13 @@ use crate::{
         Device, DeviceId, DeviceType, SendHandle, SendProgress, SendState, ShelfApi, ShelfSettings,
     },
     error::{Result, ShelfError},
-    model::{Category, CategoryId, Item, ItemId, Kind, Lane, LinkMeta, NewItem, Origin, SourceApp},
+    model::{
+        Category, CategoryId, Item, ItemId, Kind, Lane, LinkMeta, NewItem, Origin, RichFormats,
+        SourceApp,
+    },
     retention::{items_to_expire, quick_send_expires_at, RetentionPolicy},
     store::{Counts, EventWake, ItemStore, Query, ShelfEvent},
+    transforms::TransformKind,
 };
 
 #[derive(Default)]
@@ -34,6 +38,7 @@ struct State {
     subscribers: Vec<(Sender<ShelfEvent>, EventWake)>,
     next_id: u64,
     recent_grain_dictations: HashMap<String, u64>,
+    rich_formats: HashMap<ItemId, RichFormats>,
 }
 
 impl State {
@@ -273,6 +278,43 @@ impl ItemStore for FakeStore {
         Ok(())
     }
 
+    fn set_rich_formats(
+        &self,
+        id: &ItemId,
+        html: Option<&[u8]>,
+        rtf: Option<&[u8]>,
+    ) -> Result<()> {
+        let html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
+        let rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
+        let has_rich = html.is_some() || rtf.is_some();
+        let mut st = self.lock();
+        let prev = {
+            let item = st.find_mut(id)?;
+            let prev = item.has_rich;
+            item.has_rich = has_rich;
+            prev
+        };
+        if has_rich {
+            st.rich_formats
+                .insert(id.clone(), RichFormats { html, rtf });
+        } else {
+            st.rich_formats.remove(id);
+        }
+        if prev != has_rich {
+            st.emit(ShelfEvent::Changed(id.clone()));
+        }
+        Ok(())
+    }
+
+    fn get_rich_formats(&self, id: &ItemId) -> Result<RichFormats> {
+        Ok(self
+            .lock()
+            .rich_formats
+            .get(id)
+            .cloned()
+            .unwrap_or_default())
+    }
+
     fn delete(&self, id: &ItemId) -> Result<()> {
         let mut st = self.lock();
         let before = st.items.len();
@@ -280,6 +322,7 @@ impl ItemStore for FakeStore {
         if st.items.len() == before {
             return Err(ShelfError::ItemNotFound(id.0.clone()));
         }
+        st.rich_formats.remove(id);
         st.emit(ShelfEvent::Removed(id.clone()));
         st.emit(ShelfEvent::CountsChanged);
         Ok(())
@@ -344,6 +387,7 @@ impl ItemStore for FakeStore {
         }
         st.items.retain(|it| !gone.contains(&it.id));
         for id in &gone {
+            st.rich_formats.remove(id);
             st.emit(ShelfEvent::Removed(id.clone()));
         }
         st.emit(ShelfEvent::CountsChanged);
@@ -424,6 +468,8 @@ pub enum FakeCall {
     Open(ItemId),
     Reveal(ItemId),
     CopyToClipboard(ItemId),
+    CopyAsPlainText(ItemId),
+    CopyTransformed(ItemId, TransformKind),
     /// Several items copied as one clipboard entry, in order.
     CopyItemsToClipboard(Vec<ItemId>),
     Send(DeviceId, Vec<ItemId>),
@@ -681,6 +727,27 @@ impl ShelfApi for FakeShelfApi {
 
     fn copy_to_clipboard(&self, id: &ItemId) -> Result<()> {
         self.record(FakeCall::CopyToClipboard(id.clone()));
+        Ok(())
+    }
+
+    fn copy_as_plain_text(&self, id: &ItemId) -> Result<()> {
+        self.record(FakeCall::CopyAsPlainText(id.clone()));
+        Ok(())
+    }
+
+    fn copy_transformed(&self, id: &ItemId, transform: TransformKind) -> Result<()> {
+        let item = self
+            .store
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        let text = item
+            .payload
+            .as_text()
+            .ok_or_else(|| ShelfError::InvalidInput("Item cannot be transformed".into()))?;
+        transform
+            .apply(text)
+            .ok_or_else(|| ShelfError::InvalidInput("Transform not applicable".into()))?;
+        self.record(FakeCall::CopyTransformed(id.clone(), transform));
         Ok(())
     }
 

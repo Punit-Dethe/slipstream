@@ -48,6 +48,8 @@ const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const TEXT: &str = "text/plain;charset=utf-8";
 const TEXT_UPPER: &str = "text/plain;charset=UTF-8";
 const HTML: &str = "text/html";
+const RTF: &str = "text/rtf";
+const APP_RTF: &str = "application/rtf";
 const PNG: &str = "image/png";
 const GRAIN: &str = "application/x-grain-dictation-v1";
 
@@ -65,6 +67,8 @@ pub(super) fn watch(listener: Listener) -> Result<Worker> {
 
 pub(super) fn write(
     text: Option<&[u8]>,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
     files: Option<&[u8]>,
     gnome_files: Option<&[u8]>,
     transient: bool,
@@ -72,6 +76,8 @@ pub(super) fn write(
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
     let (connection, mut queue, mut state) = connect()?;
     state.text = text.map(<[u8]>::to_vec);
+    state.html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
+    state.rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
     state.files = files.map(<[u8]>::to_vec);
     state.gnome_files = gnome_files.map(<[u8]>::to_vec);
     let qh = queue.handle();
@@ -80,6 +86,9 @@ pub(super) fn write(
         transient.then_some(TRANSIENT),
         state.text.as_ref().map(|_| TEXT),
         state.text.as_ref().map(|_| "text/plain"),
+        state.html.as_ref().map(|_| HTML),
+        state.rtf.as_ref().map(|_| RTF),
+        state.rtf.as_ref().map(|_| APP_RTF),
         state.files.as_ref().map(|_| FILES),
         state.gnome_files.as_ref().map(|_| GNOME_FILES),
     ];
@@ -124,6 +133,8 @@ struct State {
     sequence: u32,
     listener: Option<Listener>,
     text: Option<Vec<u8>>,
+    html: Option<Vec<u8>>,
+    rtf: Option<Vec<u8>>,
     files: Option<Vec<u8>>,
     gnome_files: Option<Vec<u8>>,
     finished: bool,
@@ -173,6 +184,8 @@ fn connect() -> Result<(Connection, EventQueue<State>, State)> {
             sequence: 0,
             listener: None,
             text: None,
+            html: None,
+            rtf: None,
             files: None,
             gnome_files: None,
             finished: false,
@@ -306,6 +319,8 @@ macro_rules! data_control {
                             FILES => state.files.as_deref(),
                             GNOME_FILES => state.gnome_files.as_deref(),
                             TEXT | "text/plain" => state.text.as_deref(),
+                            HTML => state.html.as_deref(),
+                            RTF | APP_RTF => state.rtf.as_deref(),
                             _ => None,
                         };
                         if let Some(bytes) = bytes {
@@ -379,9 +394,18 @@ impl State {
             let grain_dictation_id = preferred_target(&offered, &[GRAIN])
                 .and_then(&mut read)
                 .and_then(|bytes| crate::grain::parse_grain_marker(&bytes));
+            let html = preferred_target(&offered, &[HTML])
+                .and_then(&mut read)
+                .filter(|bytes| bytes.len() <= crate::MAX_RICH_FORMAT_BYTES)
+                .and_then(|bytes| decode_html_bytes(&bytes));
+            let rtf = preferred_target(&offered, &[RTF, APP_RTF])
+                .and_then(&mut read)
+                .filter(|bytes| !bytes.is_empty() && bytes.len() <= crate::MAX_RICH_FORMAT_BYTES);
             listener(ClipboardSnapshot {
                 sequence: self.sequence,
                 text,
+                html,
+                rtf,
                 grain_dictation_id,
                 ..Default::default()
             });

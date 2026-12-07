@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::Result,
     health::StorageHealth,
-    model::{Category, CategoryId, Item, ItemId, Lane, NewItem, Payload},
+    model::{Category, CategoryId, Item, ItemId, Lane, NewItem, Payload, RichFormats},
     retention::RetentionPolicy,
 };
 
@@ -178,6 +178,20 @@ pub trait ItemStore: Send + Sync {
     /// Update only an item's cached thumbnail path without touching any other fields.
     /// Fails with `ShelfError::ItemNotFound` if the item does not exist. Emits `Changed`.
     fn set_thumb(&self, id: &ItemId, thumb: Option<&Path>) -> Result<()>;
+    /// Persist lazy-loaded rich formats (`html` and/or `rtf`) for an item and update its
+    /// `has_rich` flag. Passing `(None, None)` clears stored rich formats.
+    fn set_rich_formats(
+        &self,
+        _id: &ItemId,
+        _html: Option<&[u8]>,
+        _rtf: Option<&[u8]>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    /// Lazily fetch rich formats (`html` and/or `rtf`) for a single item on copy/paste.
+    fn get_rich_formats(&self, _id: &ItemId) -> Result<RichFormats> {
+        Ok(RichFormats::default())
+    }
     fn delete(&self, id: &ItemId) -> Result<()>;
     /// Categories sorted by `position`, then name.
     fn categories(&self) -> Vec<Category>;

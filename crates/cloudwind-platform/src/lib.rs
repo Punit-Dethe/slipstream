@@ -33,8 +33,10 @@ mod drag;
 pub mod geometry;
 pub mod hotkey;
 pub mod hover;
+pub mod rich_text;
 pub mod selection;
 pub mod video;
+pub use rich_text::{format_cf_html, MAX_RICH_FORMAT_BYTES};
 #[cfg(windows)]
 pub mod input_trace;
 
@@ -446,6 +448,7 @@ pub struct ClipboardSnapshot {
     pub sequence: u32,
     pub text: Option<String>,
     pub html: Option<String>,
+    pub rtf: Option<Vec<u8>>,
     pub files: Vec<PathBuf>,
     pub image: Option<Image>,
     /// The foreground app when the change happened.
@@ -555,6 +558,15 @@ pub fn set_clipboard_text(text: &str) -> Result<()> {
     return linux::set_clipboard_mixed(Some(text), &[]);
     #[cfg(not(target_os = "linux"))]
     imp::set_clipboard_text(text)
+}
+
+/// Replace the clipboard with plain Unicode text plus optional HTML and/or RTF representations
+/// in a single atomic clipboard write (with self-copy suppression).
+pub fn write_rich_text(plain: &str, html: Option<&[u8]>, rtf: Option<&[u8]>) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::write_rich_text(plain, html, rtf);
+    #[cfg(not(target_os = "linux"))]
+    imp::write_rich_text(plain, html, rtf)
 }
 
 /// Replace the clipboard with a file list for copying.

@@ -6,8 +6,9 @@ use std::{
 };
 
 use cloudwind_shelf_core::{
-    detect_kind, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Kind, Lane, Payload,
-    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings,
+    detect_kind, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Kind,
+    Lane, Payload, Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfError,
+    ShelfSettings, TransformKind,
 };
 
 use crate::{
@@ -479,11 +480,71 @@ impl ShelfApi for AgentShelfApi {
                     .ok_or_else(|| ShelfError::Other(anyhow::anyhow!("File is unavailable")))?;
                 cloudwind_platform::set_clipboard_files(&[path])
             }
+            Payload::Text(text) | Payload::Url(text) => {
+                if item.has_rich {
+                    let rich = self.store().get_rich_formats(id)?;
+                    if !rich.is_empty() {
+                        cloudwind_platform::write_rich_text(
+                            &text,
+                            rich.html.as_deref(),
+                            rich.rtf.as_deref(),
+                        )
+                    } else {
+                        cloudwind_platform::set_clipboard_text(&text)
+                    }
+                } else {
+                    cloudwind_platform::set_clipboard_text(&text)
+                }
+            }
+            Payload::Hex(text) => cloudwind_platform::set_clipboard_text(&text),
+        };
+        result.map_err(clipboard_error)
+    }
+
+    fn copy_as_plain_text(&self, id: &ItemId) -> Result<()> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item
+            .effective_expires_at()
+            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+        }
+        let result = match item.payload {
+            Payload::File { path, .. } => {
+                let path = self
+                    .file_path(id, path)
+                    .ok_or_else(|| ShelfError::Other(anyhow::anyhow!("File is unavailable")))?;
+                cloudwind_platform::set_clipboard_files(&[path])
+            }
             Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) => {
                 cloudwind_platform::set_clipboard_text(&text)
             }
         };
         result.map_err(clipboard_error)
+    }
+
+    fn copy_transformed(&self, id: &ItemId, transform: TransformKind) -> Result<()> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item
+            .effective_expires_at()
+            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+        }
+        let text = item
+            .payload
+            .as_text()
+            .ok_or_else(|| ShelfError::InvalidInput("Item cannot be transformed".into()))?;
+        let transformed = transform
+            .apply(text)
+            .ok_or_else(|| ShelfError::InvalidInput("Transform not applicable".into()))?;
+        cloudwind_platform::set_clipboard_text(&transformed).map_err(clipboard_error)
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {
@@ -678,6 +739,20 @@ mod tests {
             api.copy_to_clipboard(&expired.id).unwrap_err().to_string(),
             "Item has expired"
         );
+        assert_eq!(
+            api.copy_as_plain_text(&expired.id).unwrap_err().to_string(),
+            "Item has expired"
+        );
+        assert_eq!(
+            api.copy_transformed(&expired.id, TransformKind::Uppercase)
+                .unwrap_err()
+                .to_string(),
+            "Item has expired"
+        );
+        assert!(matches!(
+            api.copy_transformed(&missing.id, TransformKind::Uppercase),
+            Err(ShelfError::InvalidInput(_))
+        ));
 
         let text = api
             .store()

@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     error::{Result, ShelfError},
     kind::kind_for_file,
-    model::{CategoryId, Item, Kind, Lane, NewItem, Origin, Payload, SourceApp},
+    model::{CategoryId, Item, Kind, Lane, NewItem, Origin, Payload, RichFormats, SourceApp},
     store::ItemStore,
 };
 
@@ -37,6 +37,10 @@ pub const DEFAULT_PAUSE_HOTKEY: &str = "Ctrl+Shift+Alt+P";
 
 /// Default maximum UTF-8 byte length for captured text / HTML-derived text (1 MiB).
 pub const DEFAULT_MAX_TEXT_BYTES: usize = 1024 * 1024;
+
+/// Default maximum byte length per rich clipboard format (`html` or `rtf`) stored lazily in
+/// `item_formats` (2 MiB). Oversized rich payloads are dropped while plain text is still kept.
+pub const DEFAULT_MAX_RICH_FORMAT_BYTES: usize = 2 * 1024 * 1024;
 
 /// Default maximum raw RGBA byte length for captured clipboard images (64 MiB, covers up to 5K).
 pub const DEFAULT_MAX_IMAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -81,6 +85,9 @@ pub struct CapturePolicy {
     pub blocklist: Vec<String>,
     /// Maximum UTF-8 byte length of captured text or HTML-derived plain text.
     pub max_text_bytes: usize,
+    /// Maximum byte length of each rich clipboard format (`html` or `rtf`) persisted alongside
+    /// plain text. Payloads above this cap are omitted while plain text is still stored.
+    pub max_rich_format_bytes: usize,
     /// Maximum raw RGBA byte length of captured clipboard images (`width * height * 4`).
     pub max_image_bytes: usize,
     /// Copy file lists whose combined size is `<=` this limit into app-owned storage; store
@@ -95,6 +102,7 @@ impl Default for CapturePolicy {
             paused: false,
             blocklist: default_blocklist(),
             max_text_bytes: DEFAULT_MAX_TEXT_BYTES,
+            max_rich_format_bytes: DEFAULT_MAX_RICH_FORMAT_BYTES,
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             copy_files_up_to_bytes: DEFAULT_COPY_FILES_UP_TO_BYTES,
         }
@@ -247,8 +255,10 @@ pub struct CaptureInput {
     /// OS clipboard sequence number (monotonic per session).
     pub sequence: u32,
     pub text: Option<String>,
-    /// Raw HTML payload (e.g. Windows `"HTML Format"` / `CF_HTML`).
+    /// Raw HTML payload (e.g. Windows `"HTML Format"` / `CF_HTML`, macOS `public.html`, Linux `text/html`).
     pub html: Option<String>,
+    /// Raw RTF payload (e.g. Windows `"Rich Text Format"`, macOS `public.rtf`, Linux `text/rtf`).
+    pub rtf: Option<Vec<u8>>,
     pub files: Vec<CaptureFile>,
     pub image: Option<CaptureImage>,
     /// Source application that produced the clipboard update, if known.
@@ -276,6 +286,13 @@ impl fmt::Debug for CaptureInput {
                     .html
                     .as_ref()
                     .map(|s| format!("<redacted {} bytes>", s.len())),
+            )
+            .field(
+                "rtf",
+                &self
+                    .rtf
+                    .as_ref()
+                    .map(|b| format!("<redacted {} bytes>", b.len())),
             )
             .field("files", &self.files.len())
             .field("image", &self.image)
@@ -322,6 +339,12 @@ pub enum FileMode {
 pub enum PlannedItem {
     /// A text, link, or color item ready to insert directly into [`Lane::Clipboard`].
     Direct(NewItem),
+    /// A text or link item carrying optional rich HTML and/or RTF payloads stored lazily in
+    /// `item_formats` after inserting the plain-text row.
+    DirectRich {
+        item: NewItem,
+        rich: RichFormats,
+    },
     /// Encode `image` to PNG, write it into app-owned shelf storage (temp-then-rename), compute
     /// its SHA-256, and insert it as [`Kind::Image`] in [`Lane::Clipboard`].
     WritePngImage {
@@ -353,6 +376,15 @@ impl fmt::Debug for PlannedItem {
                 .field("kind", &item.kind)
                 .field("lane", &item.lane)
                 .field("payload_bytes", &item.payload.size())
+                .field("created_at", &item.created_at)
+                .finish(),
+            PlannedItem::DirectRich { item, rich } => f
+                .debug_struct("PlannedItem::DirectRich")
+                .field("kind", &item.kind)
+                .field("lane", &item.lane)
+                .field("payload_bytes", &item.payload.size())
+                .field("html_bytes", &rich.html.as_ref().map(Vec::len))
+                .field("rtf_bytes", &rich.rtf.as_ref().map(Vec::len))
                 .field("created_at", &item.created_at)
                 .finish(),
             PlannedItem::WritePngImage {
@@ -494,6 +526,17 @@ fn plan_capture_with_image(
                     }
                     _ => {}
                 }
+                return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
+            }
+            if item.kind != Kind::Color {
+                let rich = collect_rich_formats(
+                    input.html.as_deref(),
+                    input.rtf.as_deref(),
+                    policy.max_rich_format_bytes,
+                );
+                if !rich.is_empty() {
+                    return CaptureDecision::Capture(vec![PlannedItem::DirectRich { item, rich }]);
+                }
             }
             return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
         }
@@ -532,11 +575,35 @@ fn plan_capture_with_image(
         }
         if !plain.trim().is_empty() {
             let item = NewItem::from_text(Lane::Clipboard, plain, origin, now);
+            if item.kind != Kind::Color {
+                let rich = collect_rich_formats(
+                    Some(raw_html),
+                    input.rtf.as_deref(),
+                    policy.max_rich_format_bytes,
+                );
+                if !rich.is_empty() {
+                    return CaptureDecision::Capture(vec![PlannedItem::DirectRich { item, rich }]);
+                }
+            }
             return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
         }
     }
 
     CaptureDecision::Skip(SkipReason::Empty)
+}
+
+fn collect_rich_formats(
+    html: Option<&str>,
+    rtf: Option<&[u8]>,
+    max_bytes: usize,
+) -> RichFormats {
+    let html = html
+        .filter(|s| !s.trim().is_empty() && s.len() <= max_bytes)
+        .map(|s| s.as_bytes().to_vec());
+    let rtf = rtf
+        .filter(|b| !b.is_empty() && b.len() <= max_bytes)
+        .map(<[u8]>::to_vec);
+    RichFormats { html, rtf }
 }
 
 fn choose_file_mode(files: &[CaptureFile], max_copy_bytes: u64) -> FileMode {
@@ -753,6 +820,18 @@ fn execute_plan<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(
                 CaptureItemResult { item, inserted: true }
             }
             PlannedItem::Direct(item) => store_item(item, None)?,
+            PlannedItem::DirectRich { item, rich } => {
+                let mut res = store_item(item, None)?;
+                if !rich.is_empty() {
+                    store.set_rich_formats(
+                        &res.item.id,
+                        rich.html.as_deref(),
+                        rich.rtf.as_deref(),
+                    )?;
+                    res.item.has_rich = true;
+                }
+                res
+            }
             PlannedItem::WritePngImage {
                 image,
                 suggested_name,
@@ -1366,11 +1445,13 @@ mod tests {
         };
         match plan_capture(&input, &p, 20) {
             CaptureDecision::Capture(items) => {
-                let PlannedItem::Direct(n) = &items[0] else {
-                    panic!("expected Direct");
+                let PlannedItem::DirectRich { item: n, rich } = &items[0] else {
+                    panic!("expected DirectRich");
                 };
                 assert_eq!(n.kind, Kind::Text);
                 assert_eq!(n.payload, Payload::Text("Hello & world".into()));
+                assert!(rich.html.is_some());
+                assert!(rich.rtf.is_none());
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -1382,11 +1463,12 @@ mod tests {
         };
         match plan_capture(&link_html, &p, 21) {
             CaptureDecision::Capture(items) => {
-                let PlannedItem::Direct(n) = &items[0] else {
-                    panic!("expected Direct");
+                let PlannedItem::DirectRich { item: n, rich } = &items[0] else {
+                    panic!("expected DirectRich");
                 };
                 assert_eq!(n.kind, Kind::Link);
                 assert_eq!(n.payload, Payload::Url("https://rust-lang.org".into()));
+                assert!(rich.html.is_some());
             }
             other => panic!("unexpected: {other:?}"),
         }
@@ -1714,5 +1796,83 @@ mod tests {
         };
         assert!(path.starts_with(store.shelf_dir()));
         assert!(path.exists());
+    }
+
+    #[test]
+    fn plan_and_execute_capture_preserves_rich_formats_and_enforces_size_cap() {
+        let mut p = active_policy();
+        p.max_rich_format_bytes = 64;
+
+        // Plain text + HTML + RTF within cap -> DirectRich with both payloads.
+        let rich_input = CaptureInput {
+            text: Some("Bold title".into()),
+            html: Some("<b>Bold title</b>".into()),
+            rtf: Some(b"{\\rtf1\\ansi {\\b Bold title}}".to_vec()),
+            ..Default::default()
+        };
+        match plan_capture(&rich_input, &p, 100) {
+            CaptureDecision::Capture(items) => {
+                let PlannedItem::DirectRich { item, rich } = &items[0] else {
+                    panic!("expected DirectRich");
+                };
+                assert_eq!(item.payload, Payload::Text("Bold title".into()));
+                assert_eq!(rich.html.as_deref(), Some(&b"<b>Bold title</b>"[..]));
+                assert_eq!(
+                    rich.rtf.as_deref(),
+                    Some(&b"{\\rtf1\\ansi {\\b Bold title}}"[..])
+                );
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Oversized HTML dropped while RTF within cap is kept (plain text still captured).
+        let huge_html_input = CaptureInput {
+            text: Some("Normal text".into()),
+            html: Some(format!("<p>{}</p>", "x".repeat(128))),
+            rtf: Some(b"{\\rtf1 hi}".to_vec()),
+            ..Default::default()
+        };
+        match plan_capture(&huge_html_input, &p, 101) {
+            CaptureDecision::Capture(items) => {
+                let PlannedItem::DirectRich { item, rich } = &items[0] else {
+                    panic!("expected DirectRich");
+                };
+                assert_eq!(item.payload, Payload::Text("Normal text".into()));
+                assert!(rich.html.is_none(), "HTML above cap must be omitted");
+                assert_eq!(rich.rtf.as_deref(), Some(&b"{\\rtf1 hi}"[..]));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Both HTML and RTF over cap -> falls back to plain Direct item.
+        let both_oversized = CaptureInput {
+            text: Some("Still captured".into()),
+            html: Some("a".repeat(100)),
+            rtf: Some(vec![b'b'; 100]),
+            ..Default::default()
+        };
+        match plan_capture(&both_oversized, &p, 102) {
+            CaptureDecision::Capture(items) => {
+                assert!(matches!(items[0], PlannedItem::Direct(_)));
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Execute capture persists rich formats into FakeStore (and SqliteStore when enabled).
+        let fake = FakeStore::new();
+        let writer = |_name: &str, _data: &[u8]| -> Result<PathBuf> { unreachable!() };
+        let CaptureOutcome::Stored(res) =
+            execute_capture(&fake, &writer, &rich_input, &p, 103).unwrap()
+        else {
+            panic!("expected Stored");
+        };
+        assert!(res[0].inserted);
+        assert!(res[0].item.has_rich);
+        let stored_rich = fake.get_rich_formats(&res[0].item.id).unwrap();
+        assert_eq!(stored_rich.html.as_deref(), Some(&b"<b>Bold title</b>"[..]));
+        assert_eq!(
+            stored_rich.rtf.as_deref(),
+            Some(&b"{\\rtf1\\ansi {\\b Bold title}}"[..])
+        );
     }
 }

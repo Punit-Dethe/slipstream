@@ -29,6 +29,30 @@ pub(crate) fn set_clipboard_text(text: &str) -> Result<()> {
     write_formats([(CF_UNICODETEXT.0.into(), text_bytes(text)?)])
 }
 
+pub(crate) fn write_rich_text(
+    plain: &str,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+) -> Result<()> {
+    let mut formats = Vec::with_capacity(3);
+    formats.push((CF_UNICODETEXT.0.into(), text_bytes(plain)?));
+    if let Some(html) = html.filter(|b| !b.is_empty()) {
+        let cf_html = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
+        if cf_html == 0 {
+            return Err(last_error("RegisterClipboardFormatW"));
+        }
+        formats.push((cf_html, crate::rich_text::format_cf_html(html)));
+    }
+    if let Some(rtf) = rtf.filter(|b| !b.is_empty()) {
+        let cf_rtf = unsafe { RegisterClipboardFormatW(w!("Rich Text Format")) };
+        if cf_rtf == 0 {
+            return Err(last_error("RegisterClipboardFormatW"));
+        }
+        formats.push((cf_rtf, crate::rich_text::format_cf_rtf(rtf)));
+    }
+    write_formats(formats)
+}
+
 pub(crate) fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
     if paths.is_empty() {
         return Err(PlatformError::InvalidArgument(

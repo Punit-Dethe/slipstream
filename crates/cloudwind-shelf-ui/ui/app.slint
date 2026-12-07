@@ -34,6 +34,7 @@ import {
     LockIcon,
     SlashIcon,
     PaletteIcon,
+    TransformIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -561,15 +562,23 @@ export component ShelfWindow inherits Window {
         : root.edge == NotchEdge.left ? 0px : (root.work-width - root.width) / 2;
     private property <length> canvas-top: root.edge == NotchEdge.bottom ? root.work-height - root.height
         : root.edge == NotchEdge.top ? 0px : (root.work-height - root.height) / 2;
-    private property <length> menu-width: min(196px, max(1px, root.work-width - 12px));
+    private property <length> menu-width: min(212px, max(1px, root.work-width - 12px));
     private property <bool> menu-can-open: root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color;
     private property <bool> menu-can-reveal: root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video;
+    private property <bool> menu-can-copy-plain: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link;
+    private property <bool> menu-can-transform: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color;
     private property <length> main-menu-height: MenuMetrics.page-height(3
         + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
+        + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
         + (root.menu-card.can-save ? 1 : 0));
+    private property <int> transform-page-actions: 1
+        + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
+    private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions);
     private property <length> category-page-height: MenuMetrics.page-height(2 + root.categories.length);
     private property <length> menu-height: min(
-        root.category-menu-page == "main" ? root.main-menu-height : root.category-page-height,
+        root.category-menu-page == "main" ? root.main-menu-height
+            : root.category-menu-page == "transforms" ? root.transform-page-height
+            : root.category-page-height,
         540px, max(1px, root.work-height - 12px));
     private property <length> menu-left: clamp(
         root.category-menu-x + (root.category-menu-x + root.menu-width + 6px > root.work-width ? -root.menu-width : 0px),
@@ -860,6 +869,8 @@ export component ShelfWindow inherits Window {
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
     callback card-open(id: string);
     callback card-copy(id: string);
+    callback card-copy-plain(id: string);
+    callback card-transform(id: string, transform-id: string);
     callback card-favorite(id: string);
     callback card-delete(id: string);
     callback card-save(id: string);
@@ -877,6 +888,7 @@ export component ShelfWindow inherits Window {
     callback key-jump(to-end: bool);
     callback key-enter();
     callback key-enter-keep-open();
+    callback key-enter-plain();
     callback key-delete();
     // Copy the card at this model index and hand focus back (Ctrl+1..9).
     callback key-pick(index: int);
@@ -1298,8 +1310,11 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
             if ev.text == Key.Return {
-                if ev.modifiers.shift {
+                if ev.modifiers.shift && !ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta {
                     root.key-enter-keep-open();
+                } else if ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift {
+                    root.collection-keys-held = false;
+                    root.key-enter-plain();
                 } else {
                     root.key-enter();
                 }
@@ -2824,6 +2839,24 @@ export component ShelfWindow inherits Window {
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
+                        if root.menu-can-copy-plain : MenuRow {
+                            text: "Copy as plain text";
+                            detail: root.mac-keys ? "⌥↵" : "Alt+↵";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-copy-plain(id);
+                            }
+                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-can-transform : MenuRow {
+                            text: "Transform & copy";
+                            submenu: true;
+                            clicked => { root.category-menu-page = "transforms"; }
+                            TransformIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
                         MenuRow {
                             text: "Send to device";
                             enabled: root.has-sendable-device;
@@ -2862,6 +2895,107 @@ export component ShelfWindow inherits Window {
                                 root.card-delete(root.menu-card.id);
                             }
                             TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                        }
+                    }
+                }
+
+                if root.category-menu-page == "transforms" : Flickable {
+                    width: 100%;
+                    height: 100%;
+                    mouse-drag-pan-enabled: false;
+                    content-height: root.transform-page-height;
+
+                    VerticalLayout {
+                        padding: MenuMetrics.padding;
+                        spacing: MenuMetrics.spacing;
+
+                        MenuRow {
+                            text: "Transform & copy";
+                            clicked => { root.category-menu-page = "main"; }
+                            ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
+                        }
+
+                        MenuSeparator {}
+
+                        if root.menu-card.kind == CardKind.text : MenuRow {
+                            text: "UPPERCASE";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "uppercase");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.text : MenuRow {
+                            text: "lowercase";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "lowercase");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.text : MenuRow {
+                            text: "Title Case";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "title_case");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.text : MenuRow {
+                            text: "Trim & clean whitespace";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "trim_whitespace");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.text : MenuRow {
+                            text: "Join lines";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "join_lines");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.link : MenuRow {
+                            text: "Strip tracking parameters";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "strip_tracking");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.color : MenuRow {
+                            text: "Copy as HEX";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "color_hex");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.color : MenuRow {
+                            text: "Copy as RGB";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "color_rgb");
+                            }
+                        }
+
+                        if root.menu-card.kind == CardKind.color : MenuRow {
+                            text: "Copy as HSL";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.card-transform(id, "color_hsl");
+                            }
                         }
                     }
                 }
