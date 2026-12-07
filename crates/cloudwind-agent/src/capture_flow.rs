@@ -14,16 +14,20 @@
 
 use std::{sync::Arc, thread, time::Duration};
 
-use cloudwind_platform::{selection::ForegroundWindow, ClipboardSnapshot, Modifiers};
+use cloudwind_platform::{
+    selection::{ClipboardChangeWatch, ForegroundWindow},
+    ClipboardSnapshot, Modifiers,
+};
 use cloudwind_shelf_core::{
     capture::{CaptureInput, CaptureOutcome, SkipReason},
-    CategoryId,
+    CategoryId, ItemId, ShelfApi,
 };
 
 use crate::{
     runtime::Runtime,
+    shelf_api::AgentShelfApi,
     shelf_runtime::{CaptureFeedback, CaptureResult, ShelfUiHandle},
-    shelf_services::{begin_shortcut_capture, capture_input},
+    shelf_services::{begin_shortcut_capture, capture_input, last_shortcut_captured_item},
 };
 
 /// How long the copied content may take to reach the clipboard.
@@ -32,6 +36,12 @@ const COPY_WAIT: Duration = Duration::from_millis(300);
 const COPY_SETTLE: Duration = Duration::from_millis(40);
 /// How long the shortcut's own modifiers may stay held before key-ups are synthesized.
 const MODIFIER_WAIT: Duration = Duration::from_millis(150);
+/// Wait after synthesizing paste before restoring the previous clipboard (so the target app
+/// finishes reading the clipboard before we put the old clipboard back).
+const PASTE_DELIVERY_WAIT: Duration = Duration::from_millis(200);
+/// Brief settle after synthesizing paste during Shift+Enter keep-open before re-focusing the
+/// shelf window.
+const KEEP_OPEN_SETTLE_WAIT: Duration = Duration::from_millis(120);
 
 /// The OS operations the capture flow needs; [`OsSelection`] in production, fakes in tests.
 pub(crate) trait Selection {
@@ -67,8 +77,12 @@ fn has_content(snapshot: &ClipboardSnapshot) -> bool {
         || snapshot.html.as_deref().is_some_and(|html| !html.trim().is_empty())
 }
 
-/// Get the user's selection without disturbing their clipboard (see the module docs).
-pub(crate) fn grab<S: Selection>(selection: &S, hotkey: Modifiers) -> Grabbed {
+/// Get the user's selection, optionally restoring their previous clipboard afterwards (see module docs).
+pub(crate) fn grab<S: Selection>(
+    selection: &S,
+    hotkey: Modifiers,
+    restore_clipboard: bool,
+) -> Grabbed {
     let window = selection.foreground();
     let terminal = window.as_ref().is_some_and(|window| window.terminal);
     let blocked = window.as_ref().is_some_and(|window| window.input_blocked);
@@ -86,7 +100,11 @@ pub(crate) fn grab<S: Selection>(selection: &S, hotkey: Modifiers) -> Grabbed {
         return fallback();
     }
     selection.release_hotkey_modifiers(hotkey);
-    let saved = selection.save();
+    let saved = if restore_clipboard {
+        selection.save()
+    } else {
+        None
+    };
     if !selection.copy_and_wait() {
         // Nothing selected, or the app ignores the copy chord: the clipboard is untouched.
         return fallback();
@@ -95,7 +113,9 @@ pub(crate) fn grab<S: Selection>(selection: &S, hotkey: Modifiers) -> Grabbed {
     let sequence = selection.sequence();
     // Only restore over our own copy: if anything wrote to the clipboard since, keep that.
     let restored = match &saved {
-        Some(saved) if selection.sequence() == sequence => selection.restore(saved),
+        Some(saved) if restore_clipboard && selection.sequence() == sequence => {
+            selection.restore(saved)
+        }
         _ => false,
     };
     Grabbed {
@@ -227,7 +247,8 @@ pub(crate) fn capture_selection(
         let Some(gate) = begin_shortcut_capture() else {
             return;
         };
-        let grabbed = grab(&OsSelection, hotkey);
+        let restore = runtime.with_shelf_settings(|s| s.restore_clipboard_after_capture);
+        let grabbed = grab(&OsSelection, hotkey, restore);
         let result = match grabbed.snapshot {
             Some(snapshot) => result_of(gate.capture(capture_input(snapshot), target.clone()), false),
             None => CaptureResult::Failed("Couldn't read the clipboard".into()),
@@ -241,9 +262,10 @@ pub(crate) fn capture_selection(
     });
 }
 
-/// Whether a keyboard pick may paste into `app`: never into terminals or apps that cannot
-/// receive our input, only when `app` is back in front and nothing replaced the copied item.
-#[cfg_attr(not(windows), allow(dead_code))]
+/// Whether a keyboard pick may paste into `app`: never into terminals (Windows / Linux X11,
+/// where synthetic Ctrl+V can inject literal control characters) or apps that cannot receive our
+/// input (elevated apps under UIPI on Windows, or macOS without Accessibility permission), and
+/// only when `app` is back in front and nothing replaced the copied item.
 pub(crate) fn may_paste(
     app: &ForegroundWindow,
     foreground: Option<isize>,
@@ -256,13 +278,35 @@ pub(crate) fn may_paste(
         && sequence_now == sequence_at_pick
 }
 
+/// Whether the current OS session and target window allow synthetic paste-back at all.
+/// Wayland (`!can_inject_input()`), terminals (Windows/X11), elevated Windows apps, and macOS
+/// without Accessibility stay safely copy-only.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn can_paste_to(app: &ForegroundWindow) -> bool {
+    cloudwind_platform::selection::can_inject_input() && !app.terminal && !app.input_blocked
+}
+
 /// After a keyboard pick (Enter / Ctrl+1..9) copied an item and the shelf began hiding: bring
 /// `app` back, check it is in front and the clipboard still holds the pick, wait for the pick's
 /// modifiers to be released, then send the paste chord. Any failed check leaves it copy-only.
-#[cfg(windows)]
-pub(crate) fn paste_back(app: ForegroundWindow, sequence_at_pick: u64) {
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn paste_back(app: ForegroundWindow, watch: ClipboardChangeWatch) {
+    paste_back_then(app, watch, None);
+}
+
+/// Like [`paste_back`], optionally running `after(pasted)` once paste delivery settles (used by
+/// `Shift+Enter` to keep the shelf open and reclaim keyboard focus after pasting).
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn paste_back_then(
+    app: ForegroundWindow,
+    mut watch: ClipboardChangeWatch,
+    after: Option<Box<dyn FnOnce(bool) + Send>>,
+) {
     use cloudwind_platform::selection as sel;
-    if app.terminal || app.input_blocked {
+    if !can_paste_to(&app) {
+        if let Some(after) = after {
+            after(false);
+        }
         return;
     }
     spawn("shelf-paste", move || {
@@ -273,9 +317,207 @@ pub(crate) fn paste_back(app: ForegroundWindow, sequence_at_pick: u64) {
             alt: true,
             win: true,
         };
-        sel::wait_modifiers_released(all, Duration::from_millis(300), sel::held_modifiers, thread::sleep, sel::release_modifiers);
-        if may_paste(&app, sel::foreground_id(), sel::clipboard_sequence(), sequence_at_pick) {
-            let _ = sel::send_paste();
+        sel::wait_modifiers_released(
+            all,
+            Duration::from_millis(300),
+            sel::held_modifiers,
+            thread::sleep,
+            sel::release_modifiers,
+        );
+        let changed = u64::from(watch.changed());
+        let pasted = if may_paste(&app, sel::foreground_id(), changed, 0) {
+            sel::send_paste().is_ok()
+        } else {
+            false
+        };
+        if let Some(after) = after {
+            if pasted {
+                thread::sleep(KEEP_OPEN_SETTLE_WAIT);
+            }
+            after(pasted);
+        }
+    });
+}
+
+/// Operations needed by [`execute_paste_last`]; [`OsPasteLast`] in production, fakes in tests.
+pub(crate) trait PasteLastOps {
+    type Saved;
+    type Watch;
+    fn item_exists(&self, id: &ItemId) -> bool;
+    fn copy_item(&self, id: &ItemId) -> Result<(), String>;
+    fn foreground(&self) -> Option<ForegroundWindow>;
+    fn foreground_id(&self) -> Option<isize>;
+    fn can_inject(&self) -> bool;
+    fn release_hotkey_modifiers(&self, wanted: Modifiers);
+    fn save(&self) -> Option<Self::Saved>;
+    fn start_watch(&self) -> Self::Watch;
+    fn watch_changed(&self, watch: &mut Self::Watch) -> bool;
+    fn send_paste(&self) -> bool;
+    fn sleep(&self, duration: Duration);
+    fn restore(&self, saved: &Self::Saved) -> bool;
+}
+
+/// Outcome of the "Paste last shortcut capture" shortcut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PasteLastOutcome {
+    /// Pasted into the foreground app (no intrusive UI needed).
+    Pasted { restored: bool },
+    /// Left on the clipboard because auto-paste was unavailable or blocked.
+    CopiedOnly,
+    /// No capture/screenshot shortcut has saved an item yet this session.
+    NothingYet,
+    /// The last shortcut-captured item was deleted.
+    Missing,
+    /// Writing the item to the clipboard failed.
+    Failed(String),
+}
+
+/// Core testable flow for `ShortcutAction::PasteLastCapture`.
+pub(crate) fn execute_paste_last<P: PasteLastOps>(
+    ops: &P,
+    item_id: Option<&ItemId>,
+    hotkey: Modifiers,
+    restore_clipboard: bool,
+) -> PasteLastOutcome {
+    let Some(id) = item_id else {
+        return PasteLastOutcome::NothingYet;
+    };
+    if !ops.item_exists(id) {
+        return PasteLastOutcome::Missing;
+    }
+    let window = ops.foreground();
+    let can_paste = ops.can_inject()
+        && window
+            .as_ref()
+            .is_some_and(|window| !window.terminal && !window.input_blocked);
+    if !can_paste {
+        return match ops.copy_item(id) {
+            Ok(()) => PasteLastOutcome::CopiedOnly,
+            Err(error) => PasteLastOutcome::Failed(error),
+        };
+    }
+    let target = window.expect("checked above");
+    ops.release_hotkey_modifiers(hotkey);
+    let saved = if restore_clipboard { ops.save() } else { None };
+    if let Err(error) = ops.copy_item(id) {
+        return PasteLastOutcome::Failed(error);
+    }
+    let mut watch = ops.start_watch();
+    if !may_paste(&target, ops.foreground_id(), u64::from(ops.watch_changed(&mut watch)), 0) {
+        return PasteLastOutcome::CopiedOnly;
+    }
+    if !ops.send_paste() {
+        return PasteLastOutcome::CopiedOnly;
+    }
+    let restored = match &saved {
+        Some(saved) if restore_clipboard => {
+            ops.sleep(PASTE_DELIVERY_WAIT);
+            if !ops.watch_changed(&mut watch) {
+                ops.restore(saved)
+            } else {
+                false
+            }
+        }
+        _ => false,
+    };
+    PasteLastOutcome::Pasted { restored }
+}
+
+struct OsPasteLast {
+    api: Arc<AgentShelfApi>,
+}
+
+impl PasteLastOps for OsPasteLast {
+    type Saved = cloudwind_platform::selection::SavedClipboard;
+    type Watch = ClipboardChangeWatch;
+
+    fn item_exists(&self, id: &ItemId) -> bool {
+        self.api.store().get(id).is_some()
+    }
+
+    fn copy_item(&self, id: &ItemId) -> Result<(), String> {
+        self.api.copy_to_clipboard(id).map_err(|err| err.to_string())
+    }
+
+    fn foreground(&self) -> Option<ForegroundWindow> {
+        cloudwind_platform::selection::foreground()
+    }
+
+    fn foreground_id(&self) -> Option<isize> {
+        cloudwind_platform::selection::foreground_id()
+    }
+
+    fn can_inject(&self) -> bool {
+        cloudwind_platform::selection::can_inject_input()
+    }
+
+    fn release_hotkey_modifiers(&self, wanted: Modifiers) {
+        use cloudwind_platform::selection::{held_modifiers, release_modifiers, wait_modifiers_released};
+        wait_modifiers_released(wanted, MODIFIER_WAIT, held_modifiers, thread::sleep, release_modifiers);
+    }
+
+    fn save(&self) -> Option<Self::Saved> {
+        cloudwind_platform::selection::save_clipboard()
+    }
+
+    fn start_watch(&self) -> Self::Watch {
+        ClipboardChangeWatch::start()
+    }
+
+    fn watch_changed(&self, watch: &mut Self::Watch) -> bool {
+        watch.changed()
+    }
+
+    fn send_paste(&self) -> bool {
+        cloudwind_platform::selection::send_paste().is_ok()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        thread::sleep(duration);
+    }
+
+    fn restore(&self, saved: &Self::Saved) -> bool {
+        cloudwind_platform::selection::restore_clipboard(saved).is_ok()
+    }
+}
+
+/// The "Paste last shortcut capture" global shortcut.
+pub(crate) fn paste_last_capture(
+    runtime: &Arc<Runtime>,
+    ui: &Arc<dyn ShelfUiHandle>,
+    hotkey: Modifiers,
+) {
+    let runtime = runtime.clone();
+    let ui = ui.clone();
+    spawn("shelf-paste-last", move || {
+        // Gate the clipboard watcher and prevent overlapping shortcut clipboard swaps.
+        let Some(gate) = begin_shortcut_capture() else {
+            return;
+        };
+        let item_id = last_shortcut_captured_item();
+        let restore = runtime.with_shelf_settings(|s| s.restore_clipboard_after_capture);
+        let Some(api) = runtime.shelf_api() else {
+            drop(gate);
+            return;
+        };
+        let outcome = execute_paste_last(&OsPasteLast { api }, item_id.as_ref(), hotkey, restore);
+        drop(gate);
+        let feedback = match outcome {
+            // The paste itself is immediate visual feedback.
+            PasteLastOutcome::Pasted { .. } => None,
+            PasteLastOutcome::CopiedOnly => Some(CaptureResult::Copied("Copied last capture".into())),
+            PasteLastOutcome::NothingYet => Some(CaptureResult::Notice("Nothing captured yet".into())),
+            PasteLastOutcome::Missing => {
+                Some(CaptureResult::Notice("Last capture no longer exists".into()))
+            }
+            PasteLastOutcome::Failed(message) => Some(CaptureResult::Failed(message)),
+        };
+        if let Some(result) = feedback {
+            ui.capture_feedback(CaptureFeedback {
+                target: None,
+                target_name: String::new(),
+                result,
+            });
         }
     });
 }
@@ -643,13 +885,33 @@ mod tests {
             restorable: true,
             ..Fake::default()
         };
-        let grabbed = grab(&fake, hotkey());
+        let grabbed = grab(&fake, hotkey(), true);
         assert_eq!(grabbed.snapshot.unwrap().text.as_deref(), Some("selected"));
         assert!(grabbed.copied && grabbed.restored);
         assert_eq!(*fake.clipboard.borrow(), Some("previous"));
         assert_eq!(
             *fake.log.borrow(),
             ["release alt=true shift=true", "save", "copy", "restore"]
+        );
+    }
+
+    #[test]
+    fn restore_off_leaves_captured_selection_on_clipboard() {
+        let fake = Fake {
+            window: app(false, false),
+            can_inject: true,
+            clipboard: RefCell::new(Some("previous")),
+            selected: Some("selected"),
+            restorable: true,
+            ..Fake::default()
+        };
+        let grabbed = grab(&fake, hotkey(), false);
+        assert_eq!(grabbed.snapshot.unwrap().text.as_deref(), Some("selected"));
+        assert!(grabbed.copied && !grabbed.restored);
+        assert_eq!(*fake.clipboard.borrow(), Some("selected"));
+        assert_eq!(
+            *fake.log.borrow(),
+            ["release alt=true shift=true", "copy"]
         );
     }
 
@@ -663,7 +925,7 @@ mod tests {
             restorable: false,
             ..Fake::default()
         };
-        let grabbed = grab(&fake, hotkey());
+        let grabbed = grab(&fake, hotkey(), true);
         assert!(grabbed.copied && !grabbed.restored);
         assert_eq!(*fake.clipboard.borrow(), Some("selected"));
     }
@@ -679,7 +941,7 @@ mod tests {
             interloper: true,
             ..Fake::default()
         };
-        let grabbed = grab(&fake, hotkey());
+        let grabbed = grab(&fake, hotkey(), true);
         assert!(grabbed.copied && !grabbed.restored);
         assert!(!fake.log.borrow().iter().any(|entry| entry == "restore"));
     }
@@ -693,7 +955,7 @@ mod tests {
             restorable: true,
             ..Fake::default()
         };
-        let grabbed = grab(&fake, hotkey());
+        let grabbed = grab(&fake, hotkey(), true);
         assert_eq!(grabbed.snapshot.unwrap().text.as_deref(), Some("on clipboard"));
         assert!(!grabbed.copied && !grabbed.restored);
         assert!(!fake.log.borrow().iter().any(|entry| entry == "restore"));
@@ -715,7 +977,7 @@ mod tests {
                 restorable: true,
                 ..Fake::default()
             };
-            let grabbed = grab(&fake, hotkey());
+            let grabbed = grab(&fake, hotkey(), true);
             // PRIMARY (X11 / Wayland highlight) wins over the clipboard when it has text.
             assert_eq!(grabbed.snapshot.unwrap().text.as_deref(), Some("highlighted"));
             assert!(fake.log.borrow().is_empty(), "{:?}", fake.log.borrow());
@@ -728,7 +990,7 @@ mod tests {
             ..Fake::default()
         };
         assert_eq!(
-            grab(&fake, hotkey()).snapshot.unwrap().text.as_deref(),
+            grab(&fake, hotkey(), true).snapshot.unwrap().text.as_deref(),
             Some("on clipboard")
         );
     }
@@ -767,5 +1029,226 @@ mod tests {
             result_of(Err(anyhow::anyhow!("disk full")), true),
             CaptureResult::Failed(_)
         ));
+    }
+
+    #[derive(Default)]
+    struct FakePasteLast {
+        stored: RefCell<std::collections::HashMap<String, &'static str>>,
+        clipboard: RefCell<Option<&'static str>>,
+        window: Option<ForegroundWindow>,
+        foreground_now: Option<isize>,
+        can_inject: bool,
+        restorable: bool,
+        interloper_after_paste: bool,
+        paste_ok: bool,
+        sequence: Cell<u64>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl FakePasteLast {
+        fn log(&self, entry: impl Into<String>) {
+            self.log.borrow_mut().push(entry.into());
+        }
+    }
+
+    impl PasteLastOps for FakePasteLast {
+        type Saved = Option<&'static str>;
+        type Watch = u64;
+
+        fn item_exists(&self, id: &ItemId) -> bool {
+            self.stored.borrow().contains_key(&id.0)
+        }
+
+        fn copy_item(&self, id: &ItemId) -> Result<(), String> {
+            self.log(format!("copy:{}", id.0));
+            let text = self
+                .stored
+                .borrow()
+                .get(&id.0)
+                .copied()
+                .ok_or_else(|| "Item not found".to_owned())?;
+            *self.clipboard.borrow_mut() = Some(text);
+            self.sequence.set(self.sequence.get() + 1);
+            Ok(())
+        }
+
+        fn foreground(&self) -> Option<ForegroundWindow> {
+            self.window.clone()
+        }
+
+        fn foreground_id(&self) -> Option<isize> {
+            self.foreground_now.or_else(|| self.window.as_ref().map(|w| w.id))
+        }
+
+        fn can_inject(&self) -> bool {
+            self.can_inject
+        }
+
+        fn release_hotkey_modifiers(&self, wanted: Modifiers) {
+            self.log(format!("release alt={} shift={}", wanted.alt, wanted.shift));
+        }
+
+        fn save(&self) -> Option<Self::Saved> {
+            self.log("save");
+            self.restorable.then(|| *self.clipboard.borrow())
+        }
+
+        fn start_watch(&self) -> Self::Watch {
+            self.sequence.get()
+        }
+
+        fn watch_changed(&self, watch: &mut Self::Watch) -> bool {
+            self.sequence.get() != *watch
+        }
+
+        fn send_paste(&self) -> bool {
+            self.log("paste");
+            self.paste_ok
+        }
+
+        fn sleep(&self, duration: Duration) {
+            self.log(format!("sleep:{}ms", duration.as_millis()));
+            if self.interloper_after_paste {
+                *self.clipboard.borrow_mut() = Some("from-other-app");
+                self.sequence.set(self.sequence.get() + 1);
+            }
+        }
+
+        fn restore(&self, saved: &Self::Saved) -> bool {
+            self.log("restore");
+            *self.clipboard.borrow_mut() = *saved;
+            true
+        }
+    }
+
+    #[test]
+    fn paste_last_handles_empty_and_deleted_items_without_touching_clipboard() {
+        let fake = FakePasteLast {
+            clipboard: RefCell::new(Some("user ctrl-c")),
+            window: app(false, false),
+            can_inject: true,
+            restorable: true,
+            paste_ok: true,
+            ..FakePasteLast::default()
+        };
+        assert_eq!(
+            execute_paste_last(&fake, None, hotkey(), true),
+            PasteLastOutcome::NothingYet
+        );
+        assert_eq!(
+            execute_paste_last(&fake, Some(&ItemId("deleted-id".into())), hotkey(), true),
+            PasteLastOutcome::Missing
+        );
+        assert_eq!(*fake.clipboard.borrow(), Some("user ctrl-c"));
+        assert!(fake.log.borrow().is_empty());
+    }
+
+    #[test]
+    fn paste_last_pastes_captured_item_and_restores_prior_clipboard() {
+        let id = ItemId("cap-1".into());
+        let fake = FakePasteLast {
+            stored: RefCell::new(std::collections::HashMap::from([(
+                id.0.clone(),
+                "captured snippet",
+            )])),
+            clipboard: RefCell::new(Some("regular ctrl-c")),
+            window: app(false, false),
+            can_inject: true,
+            restorable: true,
+            paste_ok: true,
+            ..FakePasteLast::default()
+        };
+        assert_eq!(
+            execute_paste_last(&fake, Some(&id), hotkey(), true),
+            PasteLastOutcome::Pasted { restored: true }
+        );
+        assert_eq!(*fake.clipboard.borrow(), Some("regular ctrl-c"));
+        assert_eq!(
+            *fake.log.borrow(),
+            [
+                "release alt=true shift=true",
+                "save",
+                "copy:cap-1",
+                "paste",
+                "sleep:200ms",
+                "restore",
+            ]
+        );
+    }
+
+    #[test]
+    fn paste_last_respects_restore_off_and_interloper_guard() {
+        let id = ItemId("cap-2".into());
+        // Restore toggle off -> does not save or restore.
+        let off = FakePasteLast {
+            stored: RefCell::new(std::collections::HashMap::from([(
+                id.0.clone(),
+                "captured snippet",
+            )])),
+            clipboard: RefCell::new(Some("regular ctrl-c")),
+            window: app(false, false),
+            can_inject: true,
+            restorable: true,
+            paste_ok: true,
+            ..FakePasteLast::default()
+        };
+        assert_eq!(
+            execute_paste_last(&off, Some(&id), hotkey(), false),
+            PasteLastOutcome::Pasted { restored: false }
+        );
+        assert_eq!(*off.clipboard.borrow(), Some("captured snippet"));
+        assert!(!off.log.borrow().iter().any(|e| e == "save" || e == "restore"));
+
+        // Interloper writes to clipboard during paste delivery -> restore aborted.
+        let interloper = FakePasteLast {
+            stored: RefCell::new(std::collections::HashMap::from([(
+                id.0.clone(),
+                "captured snippet",
+            )])),
+            clipboard: RefCell::new(Some("regular ctrl-c")),
+            window: app(false, false),
+            can_inject: true,
+            restorable: true,
+            interloper_after_paste: true,
+            paste_ok: true,
+            ..FakePasteLast::default()
+        };
+        assert_eq!(
+            execute_paste_last(&interloper, Some(&id), hotkey(), true),
+            PasteLastOutcome::Pasted { restored: false }
+        );
+        assert_eq!(*interloper.clipboard.borrow(), Some("from-other-app"));
+        assert!(!interloper.log.borrow().iter().any(|e| e == "restore"));
+    }
+
+    #[test]
+    fn paste_last_falls_back_to_copy_only_when_blocked_terminal_or_focus_changed() {
+        let id = ItemId("cap-3".into());
+        for (window, can_inject, foreground_now) in [
+            (app(true, false), true, None),
+            (app(false, true), true, None),
+            (app(false, false), false, None),
+            (app(false, false), true, Some(99)),
+        ] {
+            let fake = FakePasteLast {
+                stored: RefCell::new(std::collections::HashMap::from([(
+                    id.0.clone(),
+                    "captured snippet",
+                )])),
+                clipboard: RefCell::new(Some("regular ctrl-c")),
+                window,
+                foreground_now,
+                can_inject,
+                restorable: true,
+                paste_ok: true,
+                ..FakePasteLast::default()
+            };
+            assert_eq!(
+                execute_paste_last(&fake, Some(&id), hotkey(), true),
+                PasteLastOutcome::CopiedOnly
+            );
+            assert_eq!(*fake.clipboard.borrow(), Some("captured snippet"));
+            assert!(!fake.log.borrow().iter().any(|e| e == "paste" || e == "restore"));
+        }
     }
 }

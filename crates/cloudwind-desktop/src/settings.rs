@@ -112,6 +112,10 @@ struct ShelfPayload {
     #[serde(default)]
     screenshot_hotkey: String,
     #[serde(default)]
+    paste_last_capture_hotkey: String,
+    #[serde(default = "default_true")]
+    restore_clipboard_after_capture: bool,
+    #[serde(default)]
     collection_shortcuts: BTreeMap<String, CollectionKeys>,
     #[serde(default)]
     portal_capture_slots: Vec<String>,
@@ -412,6 +416,17 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_clear_shortcut(move |target| {
             save_shortcut(weak.clone(), api.clone(), target.to_string(), String::new());
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_restore_clipboard_after_capture(move |v| {
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "restore_clipboard_after_capture": v } }),
+                "Capture clipboard behavior updated",
+            );
         });
     }
     {
@@ -858,6 +873,7 @@ fn shortcut_patch(
         "open" if !spec.is_empty() => "hotkey",
         "capture" => "capture_hotkey",
         "screenshot" => "screenshot_hotkey",
+        "paste_last" => "paste_last_capture_hotkey",
         _ => {
             let (kind, id) = target.split_once(':')?;
             let mut keys = keys.clone();
@@ -903,6 +919,8 @@ fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
 fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<CollectionPayload>, focus: Option<String>) {
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
     s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
+    s.set_paste_last_label(shortcut_label(&shelf.paste_last_capture_hotkey).into());
+    s.set_restore_clipboard_after_capture(shelf.restore_clipboard_after_capture);
     if let Some(focus) = focus {
         s.set_focus_collection(focus.into());
         s.set_category("Shortcuts".into());
@@ -1025,6 +1043,10 @@ mod card_size_tests {
         assert!(old.show_previews);
         let off: super::ShelfPayload = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
+        assert!(old.restore_clipboard_after_capture);
+        let no_restore: super::ShelfPayload =
+            serde_json::from_str(r#"{"restore_clipboard_after_capture":false}"#).unwrap();
+        assert!(!no_restore.restore_clipboard_after_capture);
     }
 
     #[test]
@@ -1065,6 +1087,14 @@ mod shortcut_tests {
         assert_eq!(
             shortcut_patch(&keys, "screenshot", ""),
             Some(serde_json::json!({ "shelf": { "screenshot_hotkey": "" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_last", " Alt+V "),
+            Some(serde_json::json!({ "shelf": { "paste_last_capture_hotkey": "Alt+V" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_last", ""),
+            Some(serde_json::json!({ "shelf": { "paste_last_capture_hotkey": "" } }))
         );
         // The open-shelf shortcut cannot be turned off.
         assert_eq!(shortcut_patch(&keys, "open", ""), None);

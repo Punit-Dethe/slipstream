@@ -130,6 +130,9 @@ struct Shared {
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
     gate: CaptureGate,
+    /// Last item saved (or deduped) by any Slipstream capture/screenshot shortcut.
+    /// Never updated by passive clipboard monitoring; stores only a tiny `ItemId`.
+    last_shortcut_captured_item: Mutex<Option<ItemId>>,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     wake: Arc<Wake>,
     thumbs: Option<ThumbCache>,
@@ -154,6 +157,18 @@ pub(crate) fn toggle_capture_pause() -> Option<bool> {
 pub(crate) fn capture_paused() -> Option<bool> {
     let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
     Some(shared.upgrade()?.capture_paused.load(Ordering::SeqCst))
+}
+
+/// The last item saved by any Slipstream capture or screenshot shortcut (`None` if none yet
+/// or if the services are stopped). Never updated by passive clipboard monitoring.
+pub(crate) fn last_shortcut_captured_item() -> Option<ItemId> {
+    let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    shared
+        .upgrade()?
+        .last_shortcut_captured_item
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
 }
 
 pub(crate) struct ShelfServices {
@@ -219,6 +234,7 @@ impl ShelfServices {
             store,
             capture_paused: AtomicBool::new(false),
             gate: CaptureGate::default(),
+            last_shortcut_captured_item: Mutex::new(None),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             wake: wake.clone(),
             thumbs,
@@ -274,6 +290,16 @@ impl ShelfServices {
     #[cfg(test)]
     fn capture(&self, input: &CaptureInput) -> Option<CaptureOutcome> {
         self.shared.capture(input.clone(), &self.shared.policy())
+    }
+
+    /// Last item saved by a capture or screenshot shortcut. Exposed for tests.
+    #[cfg(test)]
+    pub(crate) fn last_shortcut_captured_item(&self) -> Option<ItemId> {
+        self.shared
+            .last_shortcut_captured_item
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -707,11 +733,18 @@ const CLAIM_WINDOW: Duration = Duration::from_secs(3);
 /// (docs/research/FAST_CAPTURE_RETRIEVE.md §3.4): while a shortcut's synthetic copy and restore
 /// run the watcher skips everything, afterwards it skips the same content for a few seconds, and
 /// while a screenshot is armed it leaves images to the shortcut.
+#[derive(Clone, Copy)]
+struct Claimed {
+    fingerprint: u64,
+    sequence: Option<u32>,
+    at: std::time::Instant,
+}
+
 #[derive(Default)]
 struct CaptureGate {
     busy: AtomicBool,
     screenshot_armed: AtomicBool,
-    claimed: Mutex<Option<(u64, std::time::Instant)>>,
+    claimed: Mutex<Option<Claimed>>,
 }
 
 impl CaptureGate {
@@ -723,8 +756,10 @@ impl CaptureGate {
             return true;
         }
         let claimed = *self.claimed.lock().unwrap_or_else(|e| e.into_inner());
-        claimed.is_some_and(|(print, at)| {
-            at.elapsed() < CLAIM_WINDOW && print == fingerprint(input)
+        claimed.is_some_and(|c| {
+            c.fingerprint == fingerprint(input)
+                && (c.at.elapsed() < CLAIM_WINDOW
+                    || c.sequence.is_some_and(|seq| seq == input.sequence))
         })
     }
 }
@@ -776,8 +811,13 @@ impl ShortcutCapture {
         input: CaptureInput,
         category: Option<cloudwind_shelf_core::CategoryId>,
     ) -> anyhow::Result<CaptureOutcome> {
-        *self.shared.gate.claimed.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some((fingerprint(&input), std::time::Instant::now()));
+        let sequence = (cfg!(any(windows, target_os = "macos")) && input.sequence != 0)
+            .then_some(input.sequence);
+        *self.shared.gate.claimed.lock().unwrap_or_else(|e| e.into_inner()) = Some(Claimed {
+            fingerprint: fingerprint(&input),
+            sequence,
+            at: std::time::Instant::now(),
+        });
         let policy = CapturePolicy {
             enabled: true,
             paused: false,
@@ -793,6 +833,13 @@ impl ShortcutCapture {
             category,
         )?;
         if let CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } = &outcome {
+            if let Some(last) = items.last() {
+                *self
+                    .shared
+                    .last_shortcut_captured_item
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(last.item.id.clone());
+            }
             for result in items.iter().filter(|result| !result.inserted) {
                 self.shared.request_link_preview(&result.item);
             }

@@ -741,6 +741,11 @@ mod tests {
         assert_eq!(get(&settings_url)["shelf"]["hover_open_enabled"], true);
         assert_eq!(get(&settings_url)["shelf"]["card_size"], "default");
         assert_eq!(get(&settings_url)["shelf"]["show_previews"], true);
+        assert_eq!(get(&settings_url)["shelf"]["restore_clipboard_after_capture"], true);
+        assert_eq!(
+            get(&settings_url)["shelf"]["paste_last_capture_hotkey"],
+            cloudwind_shelf_core::DEFAULT_PASTE_LAST_CAPTURE_HOTKEY
+        );
         assert_eq!(
             get(&settings_url)["shelf"]["hover_open_delay_ms"],
             cloudwind_shelf_core::DEFAULT_HOVER_OPEN_DELAY_MS
@@ -759,6 +764,8 @@ mod tests {
                     "hover_open_enabled": false, "hover_open_delay_ms": 50,
                     "retention": {"clipboard_max_items": 42}, "card_size": "large", "text_size": "large", "text_weight": "bold",
                     "show_previews": false,
+                    "restore_clipboard_after_capture": false,
+                    "paste_last_capture_hotkey": "Alt+V",
                     "style": "floating", "appearance": "system", "shelf_size": "extra_large",
                 }
             }))
@@ -770,6 +777,8 @@ mod tests {
         assert_eq!(updated["shelf"]["text_size"], "large");
         assert_eq!(updated["shelf"]["text_weight"], "bold");
         assert_eq!(updated["shelf"]["show_previews"], false);
+        assert_eq!(updated["shelf"]["restore_clipboard_after_capture"], false);
+        assert_eq!(updated["shelf"]["paste_last_capture_hotkey"], "Alt+V");
         assert_eq!(updated["shelf"]["style"], "floating");
         assert_eq!(updated["shelf"]["appearance"], "system");
         assert_eq!(updated["shelf"]["shelf_size"], "extra_large");
@@ -790,6 +799,8 @@ mod tests {
         assert_eq!(reloaded.text_size, cloudwind_shelf_core::ShelfTextSize::Large);
         assert_eq!(reloaded.text_weight, cloudwind_shelf_core::ShelfTextWeight::Bold);
         assert!(!reloaded.show_previews);
+        assert!(!reloaded.restore_clipboard_after_capture);
+        assert_eq!(reloaded.paste_last_capture_hotkey, "Alt+V");
         assert_eq!(reloaded.style, cloudwind_shelf_core::ShelfStyle::Floating);
         assert_eq!(reloaded.appearance, cloudwind_shelf_core::ShelfAppearance::System);
         assert_eq!(reloaded.shelf_size, cloudwind_shelf_core::ShelfSize::ExtraLarge);

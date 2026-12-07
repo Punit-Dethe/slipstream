@@ -12,9 +12,10 @@ use std::{
 use anyhow::Result;
 use cloudwind_platform::{
     bump_display_epoch, client_area_animations, edge_rect, place_notch, register_drop_target,
-    register_global_hotkey, selection::ForegroundWindow, shelf_monitor, DropGuard, DropSink, Edge,
-    HotkeyGuard, HoverWindowState, IncomingDrag, MonitorChoice, MonitorMetrics, Point,
-    ShelfWindowHandle, Size,
+    register_global_hotkey,
+    selection::{ClipboardChangeWatch, ForegroundWindow},
+    shelf_monitor, DropGuard, DropSink, Edge, HotkeyGuard, HoverWindowState, IncomingDrag,
+    MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
 use cloudwind_shelf_core::{
     CardSize, CategoryId, ItemId, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSize, ShelfStyle,
@@ -773,6 +774,8 @@ struct DesktopWindow {
     placed_metrics: Cell<Option<MonitorMetrics>>,
     /// The app in front when the shelf opened: a keyboard pick pastes back into it.
     previous_app: RefCell<Option<ForegroundWindow>>,
+    /// Number of Shift+Enter keep-open pastes currently in flight (suppresses blur-to-hide).
+    paste_in_flight: Cell<u32>,
 }
 
 impl DesktopWindow {
@@ -821,6 +824,7 @@ impl DesktopWindow {
             placed_edge: Cell::new(None),
             placed_metrics: Cell::new(None),
             previous_app: RefCell::new(None),
+            paste_in_flight: Cell::new(0),
         });
 
         // A Quick Send dropped in drag mode shows its result in the drag view; once the status
@@ -867,18 +871,56 @@ impl DesktopWindow {
         });
         ui.on_item_picked(|| {
             // Enter or Ctrl+1..9 also pastes into the app that was in front (copy-only for
-            // terminals and elevated apps); a mouse pick only copies.
-            let paste = with_window(|window| {
+            // terminals and elevated apps); Shift+Enter pastes without closing the shelf; a mouse
+            // pick only copies.
+            let Some((keep_open, paste)) = with_window(|window| {
                 let keyboard = window.ui().get_pick_from_keyboard();
+                let keep_open = window.ui().get_pick_keep_open();
                 window.ui().set_pick_from_keyboard(false);
-                keyboard.then(|| window.previous_app.borrow().clone()).flatten()
-            })
-            .flatten();
-            let sequence = cloudwind_platform::selection::clipboard_sequence();
+                window.ui().set_pick_keep_open(false);
+                let app = keyboard
+                    .then(|| window.previous_app.borrow().clone())
+                    .flatten();
+                (keep_open, app)
+            }) else {
+                return;
+            };
+            let watch = ClipboardChangeWatch::start();
+            if keep_open {
+                if let Some(app) = paste.filter(crate::capture_flow::can_paste_to) {
+                    with_window(|window| {
+                        window.paste_in_flight.set(window.paste_in_flight.get() + 1);
+                    });
+                    crate::capture_flow::paste_back_then(
+                        app,
+                        watch,
+                        Some(Box::new(|pasted| {
+                            queue(move |_| {
+                                with_window(|window| {
+                                    window
+                                        .paste_in_flight
+                                        .set(window.paste_in_flight.get().saturating_sub(1));
+                                    if window.paste_in_flight.get() == 0 {
+                                        window.reclaim_focus_after_paste();
+                                    }
+                                    if !pasted && window.visibility.is_open() {
+                                        window.controller.show_toast("Copied");
+                                    }
+                                });
+                            });
+                        })),
+                    );
+                } else {
+                    with_window(|window| {
+                        window.controller.show_toast("Copied");
+                    });
+                }
+                return;
+            }
             queue(move |host| {
                 host.hide();
                 if let Some(app) = paste {
-                    crate::capture_flow::paste_back(app, sequence);
+                    crate::capture_flow::paste_back(app, watch);
                 }
             });
         });
@@ -1248,6 +1290,7 @@ impl DesktopWindow {
         self.input_timer.stop();
         self.search_hotkey.borrow_mut().take();
         self.arrival_idle.set(None);
+        self.paste_in_flight.set(0);
         self.clear_drop_hover();
         self.drag_over_open.set(false);
         self.ui().set_keyboard_active(false);
@@ -1297,6 +1340,23 @@ impl DesktopWindow {
         HOVER_STATE.set_engaged(self.is_engaged());
     }
 
+    fn reclaim_focus_after_paste(&self) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        self.surface.raise();
+        let current = foreground();
+        if current != self.hwnd() {
+            // Use the AttachThreadInput fallback so the shelf can reclaim focus from the app we
+            // just pasted into after Shift+Enter.
+            let _ = activate_foreground(self.hwnd(), current, true);
+        }
+        self.arrival_idle.set(None);
+        self.ui().set_keyboard_active(true);
+        self.ui().invoke_focus_cards();
+        HOVER_STATE.set_engaged(self.is_engaged());
+    }
+
     fn is_engaged(&self) -> bool {
         let ui = self.ui();
         // Hover grants keyboard focus automatically. The pointer can still dismiss the shelf.
@@ -1312,6 +1372,7 @@ impl DesktopWindow {
             || self.controller.is_dragging()
             || self.outside_press.get()
             || self.drop_pending.get()
+            || self.paste_in_flight.get() > 0
             || self.drag_position.get().is_some()
     }
 
@@ -1384,6 +1445,7 @@ impl DesktopWindow {
             return;
         }
         if !drag
+            && self.paste_in_flight.get() == 0
             && input.mouse == 0
             && self.ui().get_keyboard_active()
             && foreground() != self.hwnd()

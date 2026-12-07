@@ -876,15 +876,19 @@ export component ShelfWindow inherits Window {
     callback key-navigate(delta: int);
     callback key-jump(to-end: bool);
     callback key-enter();
+    callback key-enter-keep-open();
     callback key-delete();
     // Copy the card at this model index and hand focus back (Ctrl+1..9).
     callback key-pick(index: int);
     callback request-close();
     callback request-text-focus();
     callback item-picked();
-    // Set just before `item-picked` when Enter or Ctrl+1..9 picked (the host may paste into the
-    // previous app); mouse picks leave it false. The host clears it.
+    // Set just before `item-picked` when Enter, Shift+Enter or Ctrl+1..9 picked (the host may
+    // paste into the previous app); mouse picks leave it false. The host clears it.
     in-out property <bool> pick-from-keyboard: false;
+    // Set just before `item-picked` when Shift+Enter picked (paste into the previous app without
+    // closing the shelf). The host clears it.
+    in-out property <bool> pick-keep-open: false;
     callback drop-on-history();
     callback drop-on-category(category-id: string);
     callback select-device(device-id: string);
@@ -1294,7 +1298,11 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
             if ev.text == Key.Return {
-                root.key-enter();
+                if ev.modifiers.shift {
+                    root.key-enter-keep-open();
+                } else {
+                    root.key-enter();
+                }
                 return accept;
             }
             if ev.text == Key.Delete || ev.text == Key.Backspace {

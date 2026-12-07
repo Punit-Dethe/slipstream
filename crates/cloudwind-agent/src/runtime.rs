@@ -156,6 +156,7 @@ impl SettingsPatch {
                 || patch.clipboard_capture.is_some()
                 || patch.capture_hotkey.is_some()
                 || patch.screenshot_hotkey.is_some()
+                || patch.paste_last_capture_hotkey.is_some()
                 || patch.collection_shortcuts.is_some()
                 || patch.portal_capture_slots.is_some()
         })
@@ -184,9 +185,11 @@ pub struct ShelfSettingsPatch {
     style: Option<ShelfStyle>,
     appearance: Option<ShelfAppearance>,
     shelf_size: Option<ShelfSize>,
-    /// Global capture / screenshot shortcuts; an empty string turns one off.
+    /// Global capture / screenshot / paste-last shortcuts; an empty string turns one off.
     capture_hotkey: Option<String>,
     screenshot_hotkey: Option<String>,
+    paste_last_capture_hotkey: Option<String>,
+    restore_clipboard_after_capture: Option<bool>,
     /// Replaces the per-collection shortcut map.
     collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
     /// Wayland portal capture slots (collection IDs; empty = All).
@@ -219,11 +222,15 @@ impl ShelfSettingsPatch {
         for (field, slot) in [
             (self.capture_hotkey, &mut s.capture_hotkey),
             (self.screenshot_hotkey, &mut s.screenshot_hotkey),
+            (self.paste_last_capture_hotkey, &mut s.paste_last_capture_hotkey),
         ] {
             if let Some(spec) = field {
                 *slot = checked_shortcut(&spec)?;
             }
         }
+        s.restore_clipboard_after_capture = self
+            .restore_clipboard_after_capture
+            .unwrap_or(s.restore_clipboard_after_capture);
         if let Some(mut map) = self.collection_shortcuts {
             for shortcuts in map.values_mut() {
                 for kind in cloudwind_shelf_core::ShortcutKind::ALL {

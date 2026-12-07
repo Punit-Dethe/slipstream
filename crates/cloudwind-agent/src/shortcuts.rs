@@ -148,6 +148,9 @@ pub(crate) fn run(
         Binding::Action(ShortcutAction::Screenshot(target)) => {
             crate::capture_flow::screenshot(runtime, ui, target.clone())
         }
+        Binding::Action(ShortcutAction::PasteLastCapture) => {
+            crate::capture_flow::paste_last_capture(runtime, ui, spec.modifiers)
+        }
     }
 }
 
@@ -317,6 +320,8 @@ mod tests {
         keys.open = Some("Ctrl+Alt+1".into());
         // Same chord as the default capture shortcut: reported, the default keeps it.
         keys.capture = Some(settings.capture_hotkey.clone());
+        // Same chord as paste-last-capture: also reported.
+        keys.screenshot = Some(settings.paste_last_capture_hotkey.clone());
         settings.collection_shortcuts = BTreeMap::from([("insp".into(), keys)]);
 
         let (list, problems) = wanted(&settings, true, names);
@@ -328,12 +333,15 @@ mod tests {
                 Binding::Pause,
                 Binding::Action(ShortcutAction::Capture(None)),
                 Binding::Action(ShortcutAction::Screenshot(None)),
+                Binding::Action(ShortcutAction::PasteLastCapture),
                 Binding::Action(ShortcutAction::Open(CategoryId("insp".into()))),
             ]
         );
-        assert_eq!(problems.len(), 1);
+        assert_eq!(problems.len(), 2);
         assert!(problems[0].contains("Capture to All"));
         assert!(problems[0].contains("Capture to #insp"));
+        assert!(problems[1].contains("Paste last capture"));
+        assert!(problems[1].contains("Screenshot to #insp"));
 
         // Pause only while capture is on (and only where the host asks for it).
         settings.clipboard_capture = false;
@@ -350,7 +358,8 @@ mod tests {
         // Turned-off defaults are skipped; a disabled shelf registers nothing.
         settings.capture_hotkey.clear();
         settings.screenshot_hotkey.clear();
-        assert_eq!(wanted(&settings, false, names).0.len(), 3);
+        settings.paste_last_capture_hotkey.clear();
+        assert_eq!(wanted(&settings, false, names).0.len(), 4);
         settings.enabled = false;
         assert!(wanted(&settings, true, names).0.is_empty());
     }
