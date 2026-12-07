@@ -4160,17 +4160,10 @@ pub fn configure_status_notch(
     notch.set_reduced_motion(reduced_motion);
 }
 
-/// Apply shelf theme (`Dark`/`Light`) and floating style (`floating`, `edge_gap` logical px)
-/// to a [`StatusNotch`] window so status notifications match the shelf's own appearance.
-pub fn configure_status_notch_appearance(
-    notch: &StatusNotch,
-    theme: ThemeMode,
-    floating: bool,
-    edge_gap: f32,
-) {
+/// Apply the shelf theme (`Dark`/`Light`) to a [`StatusNotch`] window so status notifications
+/// match the shelf's colour palette without altering the notch's position or docked shape.
+pub fn configure_status_notch_theme(notch: &StatusNotch, theme: ThemeMode) {
     notch.global::<Theme>().set_variant(theme.into());
-    notch.set_floating(floating);
-    notch.set_edge_gap(if floating { edge_gap.max(0.0) } else { 0.0 });
 }
 
 /// Show the shelf window and run the Slint event loop until it closes. Must be called on the

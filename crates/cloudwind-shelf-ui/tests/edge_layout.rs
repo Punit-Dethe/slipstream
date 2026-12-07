@@ -12,7 +12,7 @@ use cloudwind_shelf_core::{
     fake::FakeShelfApi, CardSize, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize,
 };
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_appearance,
+    configure_status_notch, configure_status_notch_theme,
     slint::{
         platform::{Key, PointerEventButton, WindowEvent},
         ComponentHandle, LogicalPosition, LogicalSize, Model,
@@ -590,20 +590,12 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
     ctrl.set_shelf_style(false, 0.0);
     ctrl.set_shelf_size(ShelfSize::Medium);
 
-    // 9. StatusNotch supports light mode and floating gap cleanly on every edge.
+    // 9. StatusNotch follows the shelf's Light/Dark theme without altering its docked geometry.
     let notch = StatusNotch::new().expect("create StatusNotch");
-    for edge in EDGES {
-        configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", edge, true);
-        configure_status_notch_appearance(&notch, ThemeMode::Light, false, 0.0);
-        let dw = notch.get_canvas_width();
-        let dh = notch.get_canvas_height();
-        configure_status_notch_appearance(&notch, ThemeMode::Light, true, 12.0);
-        if edge.is_vertical() {
-            assert_eq!(notch.get_canvas_width(), dw + 12.0);
-            assert_eq!(notch.get_canvas_height(), dh);
-        } else {
-            assert_eq!(notch.get_canvas_width(), dw);
-            assert_eq!(notch.get_canvas_height(), dh + 12.0);
-        }
-    }
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
+    let dw = notch.get_canvas_width();
+    let dh = notch.get_canvas_height();
+    configure_status_notch_theme(&notch, ThemeMode::Light);
+    assert_eq!(notch.get_canvas_width(), dw);
+    assert_eq!(notch.get_canvas_height(), dh);
 }

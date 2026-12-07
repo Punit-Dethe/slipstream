@@ -20,7 +20,7 @@ use cloudwind_shelf_core::{
     ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_appearance,
+    configure_status_notch, configure_status_notch_theme,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
     NotchAction, NotchEvent, NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
@@ -292,10 +292,7 @@ impl Host {
             }
         }
         if let Some(notch) = self.notch.borrow().as_ref() {
-            let floating = self
-                .runtime
-                .with_shelf_settings(|s| s.style == ShelfStyle::Floating);
-            configure_status_notch_appearance(&notch.ui, theme, floating, default_edge_gap_logical());
+            configure_status_notch_theme(&notch.ui, theme);
             notch.ui.window().request_redraw();
         }
     }
@@ -652,15 +649,10 @@ impl StatusNotchWindow {
     ) -> Result<Rc<Self>> {
         let work = runtime.begin_background_work();
         let ui = StatusNotch::new()?;
-        let (style, appearance) = runtime.with_shelf_settings(|s| (s.style, s.appearance));
+        let appearance = runtime.with_shelf_settings(|s| s.appearance);
         let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
         configure_status_notch(&ui, notice, device, edge, reduced);
-        configure_status_notch_appearance(
-            &ui,
-            theme,
-            style == ShelfStyle::Floating,
-            default_edge_gap_logical(),
-        );
+        configure_status_notch_theme(&ui, theme);
         let (width, height) = (ui.get_canvas_width(), ui.get_canvas_height());
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let native = ShelfWindowHandle::from_window(&ui.window().window_handle())?;

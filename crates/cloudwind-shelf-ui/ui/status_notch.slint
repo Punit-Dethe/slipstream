@@ -17,8 +17,6 @@ export component StatusNotch inherits Window {
     always-on-top: true;
 
     in property <NotchEdge> edge: NotchEdge.top;
-    in property <bool> floating: false;
-    in property <length> edge-gap: 0px;
     // "Received from" / "Sent to" (or "Received" / "Sent" with no device name).
     in property <string> lead;
     // 0 = check (green), 1 = queued dots (blue), 2 = error "!" (red),
@@ -39,15 +37,14 @@ export component StatusNotch inherits Window {
     callback clicked();
 
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
-    out property <length> near-offset: root.floating ? (root.edge-gap > 0px ? root.edge-gap : 16px) : 0px;
     // Fixed canvas: the window never resizes while visible. The body sizes to its text inside
     // it, up to `max-content`; longer device names elide.
     private property <length> max-content: 328px;
     // Depth of a top/bottom notch. A left/right tab is taller: the body's rounded clip needs
     // at least two 24px corners along the edge, or the software renderer clips the content away.
     private property <length> bar: root.vertical ? 48px : 36px;
-    out property <length> canvas-width: root.vertical ? root.near-offset + root.max-content + 16px : root.max-content + 72px;
-    out property <length> canvas-height: root.vertical ? root.bar + 72px : root.near-offset + root.bar + 16px;
+    out property <length> canvas-width: root.vertical ? root.max-content + 16px : root.max-content + 72px;
+    out property <length> canvas-height: root.vertical ? root.bar + 72px : root.bar + 16px;
     preferred-width: root.canvas-width;
     preferred-height: root.canvas-height;
 
@@ -95,8 +92,6 @@ export component StatusNotch inherits Window {
         width: 100%;
         height: 100%;
         edge: root.edge;
-        floating: root.floating;
-        edge-gap: root.edge-gap;
         body-along: root.target-along * root.along-scale;
         body-depth: root.target-depth * root.depth-scale;
         layout-along: root.target-along;

@@ -23,7 +23,7 @@ use cloudwind_shelf_core::{
     CardSize, CategoryId, ItemId, ItemStore, ShelfSize, ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_appearance, CardMetrics, ShelfController,
+    configure_status_notch, configure_status_notch_theme, CardMetrics, ShelfController,
     ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion, StatusNotice, ThemeMode,
 };
 use slint::{
@@ -2479,17 +2479,17 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     render_edge_to_png(&out_dir.join("81_light_floating_drag.png"), true, ShelfEdge::Top)?;
     ctrl.set_mode(ShelfMode::Normal);
 
-    // 82: Light + Floating StatusNotch
+    // 82: Light StatusNotch (docked top-centre; status notch stays top-centre regardless of shelf style)
     let notch = StatusNotch::new()?;
     configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
-    configure_status_notch_appearance(&notch, ThemeMode::Light, true, 12.0);
+    configure_status_notch_theme(&notch, ThemeMode::Light);
     notch.window().set_size(LogicalSize::new(
         notch.get_canvas_width(),
         notch.get_canvas_height(),
     ));
     notch.show()?;
     notch.set_shown(true);
-    render_edge_to_png(&out_dir.join("82_light_floating_status_notch.png"), true, ShelfEdge::Top)?;
+    render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
