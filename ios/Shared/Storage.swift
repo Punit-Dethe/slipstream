@@ -1,0 +1,305 @@
+import Darwin
+import Foundation
+import Security
+import UniformTypeIdentifiers
+
+struct Category: Codable, Identifiable, Hashable {
+    var id, name: String
+    var color: String?
+    var order: Int
+    var updated: Int64
+}
+
+struct Clip: Codable, Identifiable {
+    var id, kind: String
+    var category, text, title, url, color, name, mime, source: String?
+    var size, created, updated: Int64
+    var favorite, has_file, has_thumb: Bool
+
+    var label: String { title ?? name ?? text ?? url ?? "Item" }
+    var link: URL? { webURL(url ?? text) }
+    var subtitle: String? {
+        if has_file && ["file", "image"].contains(kind) {
+            return ByteCountFormatter.string(fromByteCount: size, countStyle: .file)
+        }
+        return source
+    }
+}
+
+struct Changes: Decodable {
+    struct Deleted: Decodable {
+        var categories, items: [String]
+    }
+    var cursor: String
+    var full, more: Bool
+    var categories: [Lossy<Category>]
+    var items: [Lossy<Clip>]
+    var deleted: Deleted
+}
+
+struct Shelf: Codable {
+    var cursor: String?
+    var categories: [String: Category] = [:]
+    var items: [String: Clip] = [:]
+    var ordered: [Category] {
+        categories.values.sorted { ($0.order, $0.name, $0.id) < ($1.order, $1.name, $1.id) }
+    }
+
+    mutating func apply(_ page: Changes) {
+        if page.full { self = Shelf() }
+        let removed = Set(page.deleted.categories)
+        for id in removed { categories[id] = nil }
+        for id in page.deleted.items { items[id] = nil }
+        items = items.filter { !removed.contains($0.value.category ?? "") }
+        for category in page.categories.compactMap(\.value) { categories[category.id] = category }
+        for item in page.items.compactMap(\.value) { items[item.id] = item }
+        cursor = page.cursor
+    }
+}
+
+struct Received: Codable, Identifiable {
+    var item: OutboxItem
+    var filename: String?
+    var id: String { item.id }
+    var label: String {
+        if let filename { return filename }
+        let one = (item.text ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return one.count <= 80 ? one : String(one.prefix(79)) + "…"
+    }
+}
+
+struct Inbox: Codable {
+    var received: [Received] = []
+    var delivered: [String: Date] = [:]
+    var pending: [OutboxItem] = []
+    var approved: Set<String> = []
+
+    mutating func record(_ entry: Received, now: Date = Date()) {
+        delivered[entry.id] = now
+        delivered = Dictionary(uniqueKeysWithValues: delivered
+            .filter { now.timeIntervalSince($0.value) <= 30 * 86400 }
+            .sorted { $0.value > $1.value }.prefix(2000).map { ($0.key, $0.value) })
+        received = Array(([entry] + received.filter { $0.id != entry.id }).prefix(50))
+        pending.removeAll { $0.id == entry.id }
+        approved.remove(entry.id)
+    }
+
+    mutating func reconcile(_ listing: [OutboxItem]) {
+        let listed = Set(listing.map(\.id))
+        if listing.count < 100 {
+            pending.removeAll { !listed.contains($0.id) }
+            approved.formIntersection(listed)
+        }
+        for item in listing where item.isLarge && delivered[item.id] == nil {
+            pending.removeAll { $0.id == item.id }
+            pending.append(item)
+        }
+        pending.sort { $0.created > $1.created }
+    }
+}
+
+enum SharedConfig {
+    static var appGroup: String {
+        Bundle.main.object(forInfoDictionaryKey: "SlipstreamAppGroup") as? String ?? "group.app.slipstream"
+    }
+
+    static var sharedContainer: URL? {
+        guard Bundle.main.object(forInfoDictionaryKey: "SlipstreamStandalone") as? Bool != true else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+    }
+
+    private static var defaults: UserDefaults {
+        if sharedContainer != nil, let shared = UserDefaults(suiteName: appGroup) { return shared }
+        return .standard
+    }
+
+    static var keychainGroup: String? {
+        sharedContainer == nil ? nil : appGroup
+    }
+
+    static var deviceName: String {
+        get { defaults.string(forKey: "phoneName") ?? "iPhone" }
+        set {
+            let value = newValue.components(separatedBy: .controlCharacters).joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(value.isEmpty ? "iPhone" : String(value.prefix(64)), forKey: "phoneName")
+        }
+    }
+}
+
+enum PairingStore {
+    private static var query: [String: Any] {
+        var result: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "app.slipstream.ios.pairing",
+            kSecAttrAccount as String: "paired-pc"
+        ]
+        if let group = SharedConfig.keychainGroup, !group.isEmpty {
+            result[kSecAttrAccessGroup as String] = group
+        }
+        return result
+    }
+
+    static func load() -> Pairing? {
+        var q = query
+        q[kSecReturnData as String] = true
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(Pairing.self, from: data)
+    }
+
+    static func save(_ pairing: Pairing) throws {
+        let data = try JSONEncoder().encode(pairing)
+        let update = [kSecValueData as String: data]
+        var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
+        if status == errSecItemNotFound {
+            var entry = query.merging(update) { _, new in new }
+            entry[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(entry as CFDictionary, nil)
+        }
+        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
+    }
+
+    static func clear() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard [errSecSuccess, errSecItemNotFound].contains(status) else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+    }
+}
+
+enum Incoming {
+    case text(String)
+    case file(URL, name: String, mime: String)
+
+    var size: Int64 {
+        switch self {
+        case .text(let value): Int64(value.utf8.count)
+        case .file(let url, _, _): fileSize(url)
+        }
+    }
+
+    static func file(_ url: URL, type: UTType? = nil) -> Incoming {
+        let mime = type?.preferredMIMEType ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+        return .file(url, name: url.lastPathComponent, mime: mime ?? "application/octet-stream")
+    }
+}
+
+struct JobItem: Codable {
+    var id, name, mime, sha256: String
+    var size: Int64
+    var text: String?
+}
+
+struct Mutation: Codable {
+    var path: String
+    var body: Data?
+}
+
+struct Job: Codable {
+    var id = UUID().uuidString.lowercased()
+    var created = Date()
+    var category: String?
+    var items: [JobItem] = []
+    var mutation: Mutation?
+    var batch: Batch? {
+        guard category == nil, items.count > 1 else { return nil }
+        return Batch(id: id, total_items: items.count, total_bytes: items.reduce(0) { $0 + $1.size })
+    }
+}
+
+struct Disk {
+    static let categoryLimit: Int64 = 50 * 1024 * 1024
+    let root: URL
+
+    init(pairing: Pairing) throws {
+        if let container = SharedConfig.sharedContainer {
+            try self.init(root: container.appendingPathComponent(pairing.storageID.uuidString, isDirectory: true))
+        } else {
+            let container = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+            try self.init(root: container.appendingPathComponent(pairing.storageID.uuidString, isDirectory: true))
+        }
+    }
+
+    init(root: URL) throws {
+        self.root = root
+        for name in ["jobs", "received", "partials", "cache"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: true)
+        }
+    }
+
+    func load<T: Decodable>(_ type: T.Type, _ filename: String, fallback: T) -> T {
+        let file = root.appendingPathComponent(filename)
+        guard let data = try? Data(contentsOf: file), let value = try? JSONDecoder().decode(type, from: data) else { return fallback }
+        return value
+    }
+
+    func save<T: Encodable>(_ value: T, _ filename: String) throws {
+        try JSONEncoder().encode(value).write(to: root.appendingPathComponent(filename), options: .atomic)
+    }
+
+    func receivedFile(_ entry: Received) -> URL? {
+        entry.filename.map { root.appendingPathComponent("received").appendingPathComponent(entry.id).appendingPathComponent($0) }
+    }
+
+    func jobDirectory(_ id: String) -> URL { root.appendingPathComponent("jobs").appendingPathComponent(id) }
+
+    @discardableResult
+    func enqueue(_ input: [Incoming], category: String? = nil, mutation: Mutation? = nil) throws -> Job {
+        if category != nil, input.contains(where: { $0.size > Self.categoryLimit }) {
+            throw LANError(status: 413, code: "too_large")
+        }
+        var job = Job(category: category, mutation: mutation)
+        let staging = root.appendingPathComponent(".staging-\(job.id)")
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: staging) }
+        for input in input {
+            try Task.checkCancellation()
+            let id = UUID().uuidString.lowercased()
+            let file = staging.appendingPathComponent(id)
+            let name: String
+            let mime: String
+            var text: String?
+            switch input {
+            case .file(let source, let original, let type):
+                name = safeName(original)
+                mime = type
+                try FileManager.default.copyItem(at: source, to: file)
+            case .text(let raw):
+                let normalized = normalizedShare(raw)
+                guard !normalized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                text = normalized.text
+                name = normalized.kind == "link" ? "Shared link.txt" : "Shared note.txt"
+                mime = "text/plain"
+                if category != nil, normalized.text.utf8.count > 1024 * 1024 {
+                    throw LANError(status: 413, code: "too_large")
+                }
+                try Data(normalized.text.utf8).write(to: file)
+            }
+            let digest = try fileDigest(file)
+            if category != nil, digest.size > Self.categoryLimit { throw LANError(status: 413, code: "too_large") }
+            job.items.append(JobItem(id: id, name: name, mime: mime, sha256: digest.sha, size: digest.size, text: text))
+        }
+        guard !job.items.isEmpty || mutation != nil else { throw LANError(status: 400, code: "empty_share") }
+        guard !Task.isCancelled else { throw CancellationError() }
+        try JSONEncoder().encode(job).write(to: staging.appendingPathComponent("job.json"), options: .atomic)
+        try FileManager.default.moveItem(at: staging, to: jobDirectory(job.id))
+        return job
+    }
+
+    func queued() throws -> [Job] {
+        try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("jobs"), includingPropertiesForKeys: nil)
+            .map { try JSONDecoder().decode(Job.self, from: Data(contentsOf: $0.appendingPathComponent("job.json"))) }
+            .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
+    }
+
+    func drainLock() -> Int32? {
+        let fd = open(root.appendingPathComponent("sending.lock").path, O_CREAT | O_RDWR, 0o600)
+        guard fd >= 0 else { return nil }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { close(fd); return nil }
+        return fd
+    }
+}

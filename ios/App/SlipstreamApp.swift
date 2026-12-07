@@ -1,0 +1,357 @@
+import CoreTransferable
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main
+@MainActor
+struct SlipstreamApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var model: ShelfModel
+
+    init() {
+        #if DEBUG
+        let demo = ProcessInfo.processInfo.arguments.dropFirst().first { $0.hasPrefix("--screenshot-") }
+        #else
+        let demo: String? = nil
+        #endif
+        _model = StateObject(wrappedValue: ShelfModel(demo: demo))
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            ShelfHome(model: model)
+                .preferredColorScheme(.dark)
+                .tint(.primary)
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    model.setActive(phase != .background)
+                }
+        }
+    }
+}
+
+private enum Route: Hashable {
+    case settings, inbox, favorites, category(String)
+}
+
+struct ShelfHome: View {
+    @ObservedObject var model: ShelfModel
+    @State private var path: [Route] = []
+    @State private var scanning = false
+    @State private var composing = false
+    @State private var importer = false
+    @State private var photos = false
+    @State private var selectedPhotos: [PhotosPickerItem] = []
+    @State private var newCategory = false
+    @State private var categoryName = ""
+    @State private var note = ""
+    @State private var destination: String?
+    @State private var sendInput: PendingShare?
+    @State private var tooLarge = false
+    @State private var received: Received?
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                if model.pairing == nil {
+                    Section {
+                        if model.pairingInProgress {
+                            ProgressView("Connecting to PC…")
+                        } else {
+                            Button { scanning = true } label: { Label("Pair a PC", systemImage: "qrcode.viewfinder") }
+                        }
+                    } footer: {
+                        Text("Open pairing on the PC to show its QR code.")
+                    }
+                } else {
+                    Section {
+                        Button {
+                            path.append(.settings)
+                        } label: {
+                            HStack {
+                                Label(model.pairing?.pcName ?? "Home PC", systemImage: "desktopcomputer")
+                                Spacer()
+                                Text(model.connected ? "Connected" : "Offline").font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        if model.queued > 0 {
+                            Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
+                        }
+                    }
+                    Section("From PC") {
+                        if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
+                            Text("Received items appear here.").foregroundStyle(.secondary)
+                        }
+                        ForEach(model.inbox.pending.prefix(2)) { pending in
+                            pendingRow(pending)
+                        }
+                        ForEach(model.inbox.received.prefix(3)) { entry in
+                            receivedRow(entry)
+                        }
+                        if model.inbox.received.count > 3 || model.inbox.pending.count > 2 {
+                            NavigationLink("See all", value: Route.inbox)
+                        }
+                    }
+                    Section("Shelf") {
+                        NavigationLink(value: Route.favorites) {
+                            Label("Favorites", systemImage: "star")
+                        }
+                        ForEach(model.shelf.ordered) { category in
+                            NavigationLink(value: Route.category(category.id)) {
+                                Label {
+                                    Text(category.name)
+                                } icon: {
+                                    Image(systemName: "folder.fill").foregroundStyle(swatch(category.color) ?? .secondary)
+                                }
+                            }
+                        }
+                        Button { newCategory = true } label: { Label("New Category", systemImage: "plus") }
+                    }
+                }
+            }
+            .navigationTitle("Slipstream")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { path.append(.settings) } label: { Image(systemName: "gearshape").accessibilityLabel("Settings") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    if model.pairing != nil { sendMenu(category: nil) }
+                }
+            }
+            .refreshable { model.syncNow() }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .settings:
+                    SettingsView(model: model, scan: { scanning = true })
+                case .inbox:
+                    List {
+                        ForEach(model.inbox.pending) { pendingRow($0) }
+                        ForEach(model.inbox.received) { receivedRow($0) }
+                    }
+                    .navigationTitle("From PC")
+                case .favorites:
+                    ClipGrid(model: model, category: nil, favorites: true)
+                case .category(let id):
+                    ClipGrid(model: model, category: model.shelf.categories[id], favorites: false)
+                        .toolbar { ToolbarItem(placement: .topBarTrailing) { sendMenu(category: id) } }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let progress = model.progress {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(progress.title).font(.subheadline)
+                        if let fraction = progress.fraction { ProgressView(value: fraction) }
+                        else { ProgressView() }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.regularMaterial)
+                    .id(progress.id)
+                }
+            }
+        }
+        .onAppear {
+            switch model.demo {
+            case "--screenshot-category": path = [.category("ideas")]
+            case "--screenshot-settings": path = [.settings]
+            default: break
+            }
+        }
+        .sheet(isPresented: $scanning) {
+            ScannerScreen { code in
+                scanning = false
+                Task { await model.pair(code) }
+            }
+        }
+        .sheet(isPresented: $composing) {
+            NavigationStack {
+                TextEditor(text: $note)
+                    .padding(.horizontal, 14)
+                    .navigationTitle(destination == nil ? "Quick Send" : "Add Note")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { composing = false } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(destination == nil ? "Send" : "Add") {
+                                composing = false
+                                send([.text(note)], to: destination)
+                                note = ""
+                            }
+                            .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                    }
+            }
+        }
+        .sheet(item: $received) { entry in
+            ItemDetail(model: model, received: entry)
+        }
+        .fileImporter(isPresented: $importer, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            do {
+                let urls = try result.get()
+                let accessed = urls.filter { $0.startAccessingSecurityScopedResource() }
+                send(urls.map { Incoming.file($0) }, to: destination, scoped: accessed)
+            } catch { model.message = error.localizedDescription }
+        }
+        .photosPicker(isPresented: $photos, selection: $selectedPhotos, matching: .any(of: [.images, .videos]))
+        .onChange(of: selectedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            let category = destination
+            selectedPhotos = []
+            Task {
+                var files: [URL] = []
+                do {
+                    for item in items {
+                        guard let asset = try await item.loadTransferable(type: PickerFile.self) else {
+                            throw LANError(status: 0, code: "unreadable_photo")
+                        }
+                        files.append(asset.url)
+                    }
+                    send(files.map { Incoming.file($0) }, to: category, temporary: files)
+                } catch {
+                    files.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) }
+                    model.message = error.localizedDescription
+                }
+            }
+        }
+        .alert("New Category", isPresented: $newCategory) {
+            TextField("Name", text: $categoryName)
+            Button("Create") { model.createCategory(categoryName); categoryName = "" }
+            Button("Cancel", role: .cancel) { categoryName = "" }
+        }
+        .alert("Item Too Large", isPresented: $tooLarge) {
+            Button("Quick Send Instead") {
+                if let pending = sendInput { deliver(pending, category: nil) }
+            }
+            Button("Cancel", role: .cancel) {
+                sendInput?.release()
+                sendInput = nil
+            }
+        } message: { Text("Category uploads are limited to 50 MB per file.") }
+        .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
+            Button("OK") { model.message = nil }
+        } message: { Text(model.message ?? "") }
+    }
+
+    private func sendMenu(category: String?) -> some View {
+        Menu {
+            Button { destination = category; photos = true } label: { Label("Photos and Videos", systemImage: "photo.on.rectangle") }
+            Button { destination = category; importer = true } label: { Label("Files", systemImage: "folder") }
+            Button { destination = category; composing = true } label: { Label("Note or Link", systemImage: "text.alignleft") }
+        } label: {
+            Image(systemName: category == nil ? "paperplane" : "plus")
+                .accessibilityLabel(category == nil ? "Quick Send" : "Add to Category")
+        }
+    }
+
+    private func pendingRow(_ item: OutboxItem) -> some View {
+        Button { model.approve(item) } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(item.name ?? "File", systemImage: "arrow.down.circle")
+                    .lineLimit(1)
+                Text("Download · \(ByteCountFormatter.string(fromByteCount: item.size, countStyle: .file))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func receivedRow(_ entry: Received) -> some View {
+        Button { received = entry } label: {
+            Label(entry.label, systemImage: clipIcon(entry.item.kind, entry.item.mime))
+                .lineLimit(2)
+        }
+    }
+
+    private struct PendingShare {
+        var input: [Incoming]
+        var scoped: [URL]
+        var temporary: [URL]
+
+        func release() {
+            scoped.forEach { $0.stopAccessingSecurityScopedResource() }
+            temporary.forEach { try? FileManager.default.removeItem(at: $0.deletingLastPathComponent()) }
+        }
+    }
+
+    private func send(_ input: [Incoming], to category: String?, scoped: [URL] = [], temporary: [URL] = []) {
+        deliver(PendingShare(input: input, scoped: scoped, temporary: temporary), category: category)
+    }
+
+    private func deliver(_ pending: PendingShare, category: String?) {
+        Task {
+            do {
+                try await model.enqueue(pending.input, category: category)
+                pending.release()
+                sendInput = nil
+            } catch let error as LANError where error.status == 413 && category != nil {
+                sendInput = pending
+                tooLarge = true
+            } catch {
+                pending.release()
+                sendInput = nil
+                model.message = error.localizedDescription
+            }
+        }
+    }
+}
+
+struct PickerFile: Transferable {
+    var url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try copy($0.file) }
+        FileRepresentation(importedContentType: .movie) { try copy($0.file) }
+    }
+
+    private static func copy(_ file: URL) throws -> PickerFile {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let output = directory.appendingPathComponent(safeName(file.lastPathComponent))
+        try FileManager.default.copyItem(at: file, to: output)
+        return PickerFile(url: output)
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var model: ShelfModel
+    var scan: () -> Void
+    @State private var editing = false
+    @State private var name = ""
+    @State private var removing = false
+
+    var body: some View {
+        Form {
+            Section("This iPhone") {
+                Button {
+                    name = model.phoneName
+                    editing = true
+                } label: {
+                    LabeledContent("Device Name", value: model.phoneName)
+                }
+            }
+            Section("Home PC") {
+                if let pairing = model.pairing {
+                    LabeledContent(pairing.pcName ?? "PC", value: model.connected ? "Connected" : "Offline")
+                    if let lastSync = model.lastSync {
+                        LabeledContent("Last Sync") { Text(lastSync, style: .relative).foregroundStyle(.secondary) }
+                    }
+                    Button("Sync Now") { model.syncNow() }
+                    Button("Unpair", role: .destructive) { removing = true }
+                } else {
+                    Button("Scan Pairing Code", action: scan)
+                }
+            }
+            Section("About") {
+                LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
+            }
+        }
+        .navigationTitle("Settings")
+        .alert("Device Name", isPresented: $editing) {
+            TextField("Name", text: $name)
+            Button("Save") { model.phoneName = name; model.rename() }
+            Button("Cancel", role: .cancel) {}
+        }
+        .confirmationDialog("Unpair this iPhone?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Unpair", role: .destructive) { model.unpair() }
+        }
+    }
+}
