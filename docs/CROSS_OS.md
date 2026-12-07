@@ -72,3 +72,8 @@ For distribution, use a Developer ID Application certificate and the hardened ru
 - Measure idle and open memory, hidden memory after 20 cycles and time to first present. Validate inline video falls back to the system player.
 
 The later macOS video session should add the AVFoundation helper behind the shared video interface. Share the POSIX frame ring with Linux, use `AVPlayerItemVideoOutput` for BGRA frames and a display-link clock, and keep QuickLook thumbnail evaluation separate. See the [video audit](perf/CROSS_PLATFORM.md#video-playback-round-4-v1).
+## Tray and menu-bar clicks
+
+- Windows opens the desktop window on left-click and shows the tray menu on right-click.
+- macOS opens the desktop window on left-click and shows the menu on right-click or Control-click.
+- On Linux, Slipstream opens the desktop window when the StatusNotifierItem host sends `Activate` and supplies a D-Bus menu for context clicks. Some hosts, including configurations of GNOME's AppIndicator extension, open the menu on left-click. On those hosts use **Open Slipstream** from the menu.

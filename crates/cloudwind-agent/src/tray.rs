@@ -61,6 +61,7 @@ pub fn run(runtime: Arc<Runtime>, has_ui: bool) -> Result<()> {
 
     let _tray = TrayIconBuilder::new()
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("Slipstream")
         .with_icon(icon)
         .build()?;
@@ -190,9 +191,10 @@ fn run_shelf_loop(runtime: &Arc<Runtime>) -> Result<()> {
 #[cfg(all(target_os = "macos", feature = "shelf"))]
 fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon> {
     use crate::desktop_launch::open_desktop;
+    use objc2_app_kit::{NSEvent, NSEventModifierFlags};
     use tray_icon::{
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-        Icon, TrayIconBuilder,
+        Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent,
     };
 
     let tray = objc2::rc::autoreleasepool(|_| -> Result<tray_icon::TrayIcon> {
@@ -214,6 +216,7 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
         let icon = Icon::from_rgba(logo.into_raw(), 36, 36)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip("Slipstream")
             .with_icon(icon)
             .build()?;
@@ -238,6 +241,17 @@ fn macos_tray(runtime: Arc<Runtime>, has_ui: bool) -> Result<tray_icon::TrayIcon
                 let _ = cloudwind_shelf_ui::slint::quit_event_loop();
             }
         })));
+        let rt_click = runtime.clone();
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if has_ui
+                && matches!(event, TrayIconEvent::Click {
+                    button: MouseButton::Left, button_state: MouseButtonState::Down, ..
+                })
+                && !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control)
+            {
+                open_desktop(&rt_click.ui_url, Some("library"));
+            }
+        }));
         Ok(tray)
     })?;
     runtime.note_background_activity();

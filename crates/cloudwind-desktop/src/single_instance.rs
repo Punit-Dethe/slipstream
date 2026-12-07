@@ -1,8 +1,6 @@
 //! Single-instance guard and window activation for `cloudwind-desktop`.
 //!
-//! Uses a per-API-endpoint Windows named mutex so clicking "Open Cloudwind" or "Send…"
-//! while the desktop app is already open brings the existing window to the front and
-//! switches it to the requested page instead of opening a duplicate window.
+//! A second launch activates the existing window and switches to the requested page.
 
 /// Normalize a requested page argument into one of the active top-level pages.
 /// Legacy `"devices"` requests route into `"settings"`, where Devices now lives.
@@ -32,23 +30,9 @@ pub fn code_to_page(code: usize) -> &'static str {
     }
 }
 
-/// Derive a deterministic named-mutex identifier scoped to the target API endpoint
-/// (so throwaway test agents on alternate ports do not collide with the main desktop app).
-#[allow(dead_code)]
-pub fn mutex_name_for_api(api_base: &str) -> String {
-    let suffix: String = api_base
-        .trim()
-        .trim_end_matches('/')
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .take(64)
-        .collect();
-    if suffix.is_empty() {
-        "Local\\CloudwindDesktopSingleInstance".to_string()
-    } else {
-        format!("Local\\CloudwindDesktopSingleInstance_{suffix}")
-    }
-}
+// Keep the name used by the previous release for the default endpoint.
+#[cfg(windows)]
+const DESKTOP_MUTEX_NAME: &str = "Local\\CloudwindDesktopSingleInstance_http___127_0_0_1_47616";
 
 pub struct SingleInstanceGuard {
     #[cfg(windows)]
@@ -66,21 +50,21 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-/// Try to become the sole `cloudwind-desktop` instance for `api_base`.
+/// Try to become the sole `cloudwind-desktop` instance in this session.
 /// If another instance is already running, bring its window to the front, ask it to
 /// switch to `page`, and return `None`.
-pub fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInstanceGuard> {
+pub fn try_acquire_or_activate(page: &str) -> Option<SingleInstanceGuard> {
     #[cfg(windows)]
     {
-        win::try_acquire_or_activate(api_base, page)
+        win::try_acquire_or_activate(page)
     }
     #[cfg(unix)]
     {
-        unix::try_acquire_or_activate(api_base, page).map(|inner| SingleInstanceGuard { inner })
+        unix::try_acquire_or_activate(page).map(|inner| SingleInstanceGuard { inner })
     }
     #[cfg(not(any(windows, unix)))]
     {
-        let _ = (api_base, page);
+        let _ = page;
         Some(SingleInstanceGuard {})
     }
 }
@@ -90,7 +74,7 @@ pub use win::install_activate_hook;
 
 #[cfg(unix)]
 impl SingleInstanceGuard {
-    /// Start listening on the per-endpoint Unix socket so secondary launches switch page and focus us.
+    /// Start listening on the Unix socket so secondary launches switch page and focus us.
     pub fn install_activate_hook(&mut self, on_page: impl Fn(&'static str) + Send + Sync + 'static) {
         self.inner.install_activate_hook(on_page);
     }
@@ -98,23 +82,24 @@ impl SingleInstanceGuard {
 
 #[cfg(windows)]
 mod win {
-    use std::sync::{Arc, OnceLock};
+    use std::{sync::{Arc, OnceLock}, time::Duration};
 
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HWND, LPARAM, LRESULT, WPARAM},
-        System::Threading::CreateMutexW,
+        System::Threading::{CreateMutexExW, SYNCHRONIZATION_SYNCHRONIZE},
         UI::{
             Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
             WindowsAndMessaging::{
-                FindWindowW, IsIconic, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
+                FindWindowExW, GetPropW, IsIconic, PostMessageW, RegisterWindowMessageW, RemovePropW,
+                SetForegroundWindow, SetPropW,
                 ShowWindow, WM_NCDESTROY, SW_RESTORE, SW_SHOW,
             },
         },
     };
 
-    use super::{code_to_page, mutex_name_for_api, page_to_code, SingleInstanceGuard};
+    use super::{code_to_page, DESKTOP_MUTEX_NAME, page_to_code, SingleInstanceGuard};
 
-    const WINDOW_TITLE: &str = "Slipstream";
+    const WINDOW_PROPERTY: &str = "CloudwindDesktopWindow";
     const SUBCLASS_ID: usize = 0x4357_4432; // "CWD2"
 
     static ACTIVATE_MSG: OnceLock<u32> = OnceLock::new();
@@ -131,14 +116,12 @@ mod win {
         s.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    pub(super) fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<SingleInstanceGuard> {
-        let name = wide(&mutex_name_for_api(api_base));
+    pub(super) fn try_acquire_or_activate(page: &str) -> Option<SingleInstanceGuard> {
+        let name = wide(DESKTOP_MUTEX_NAME);
         unsafe {
-            let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            let h = CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, SYNCHRONIZATION_SYNCHRONIZE);
             if h.is_null() {
-                return Some(SingleInstanceGuard {
-                    handle: std::ptr::null_mut(),
-                });
+                return None;
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(h);
@@ -150,22 +133,26 @@ mod win {
     }
 
     fn focus_existing_window(page: &str) {
-        let title = wide(WINDOW_TITLE);
+        let property = wide(WINDOW_PROPERTY);
         let msg = activate_message_id();
         let code = page_to_code(page);
-        unsafe {
-            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-            if !hwnd.is_null() {
-                if IsIconic(hwnd) != 0 {
-                    ShowWindow(hwnd, SW_RESTORE);
-                } else {
-                    ShowWindow(hwnd, SW_SHOW);
-                }
-                let _ = SetForegroundWindow(hwnd);
-                if msg != 0 {
-                    let _ = PostMessageW(hwnd, msg, code, 0);
+        // The first launch owns the mutex before its window and activation hook are ready.
+        for _ in 0..40 {
+            unsafe {
+                let mut hwnd = std::ptr::null_mut();
+                loop {
+                    hwnd = FindWindowExW(std::ptr::null_mut(), hwnd, std::ptr::null(), std::ptr::null());
+                    if hwnd.is_null() {
+                        break;
+                    }
+                    if !GetPropW(hwnd, property.as_ptr()).is_null() {
+                        let _ = SetForegroundWindow(hwnd);
+                        let _ = PostMessageW(hwnd, msg, code, 0);
+                        return;
+                    }
                 }
             }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -174,7 +161,9 @@ mod win {
         let _ = activate_message_id();
         let _ = ON_ACTIVATE.set(Arc::new(on_page));
         unsafe {
-            let _ = SetWindowSubclass(hwnd as HWND, Some(activate_subclass_proc), SUBCLASS_ID, 0);
+            if SetWindowSubclass(hwnd as HWND, Some(activate_subclass_proc), SUBCLASS_ID, 0) != 0 {
+                SetPropW(hwnd as HWND, wide(WINDOW_PROPERTY).as_ptr(), std::ptr::dangling_mut());
+            }
         }
     }
 
@@ -200,6 +189,7 @@ mod win {
             return 0;
         }
         if msg == WM_NCDESTROY {
+            RemovePropW(hwnd, wide(WINDOW_PROPERTY).as_ptr());
             let _ = RemoveWindowSubclass(hwnd, Some(activate_subclass_proc), subclass_id);
         }
         DefSubclassProc(hwnd, msg, wparam, lparam)
@@ -285,21 +275,6 @@ mod unix {
         }
     }
 
-    fn endpoint_key(api_base: &str) -> String {
-        let suffix: String = api_base
-            .trim()
-            .trim_end_matches('/')
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-            .take(64)
-            .collect();
-        if suffix.is_empty() {
-            "default".to_owned()
-        } else {
-            suffix
-        }
-    }
-
     fn runtime_dir() -> std::io::Result<PathBuf> {
         let uid = unsafe { libc::geteuid() };
         #[cfg(target_os = "macos")]
@@ -341,10 +316,9 @@ mod unix {
         Ok(base)
     }
 
-    pub(super) fn try_acquire_in_dir(dir: &Path, api_base: &str, page: &str) -> Option<Guard> {
-        let key = endpoint_key(api_base);
-        let lock_path = dir.join(format!("desktop-{key}.lock"));
-        let sock_path = dir.join(format!("desktop-{key}.sock"));
+    pub(super) fn try_acquire_in_dir(dir: &Path, page: &str) -> Option<Guard> {
+        let lock_path = dir.join("desktop.lock");
+        let sock_path = dir.join("desktop.sock");
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -354,10 +328,16 @@ mod unix {
             .ok()?;
         let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc != 0 {
-            if let Ok(mut stream) = UnixStream::connect(&sock_path) {
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
-                let _ = stream.write_all(normalize_page(page).as_bytes());
-                let _ = stream.flush();
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock {
+                // A secondary launch can arrive between acquiring the lock and binding its socket.
+                for _ in 0..20 {
+                    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+                        let _ = stream.set_write_timeout(Some(Duration::from_millis(200)));
+                        let _ = stream.write_all(normalize_page(page).as_bytes());
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                }
             }
             return None;
         }
@@ -375,9 +355,9 @@ mod unix {
         })
     }
 
-    pub(super) fn try_acquire_or_activate(api_base: &str, page: &str) -> Option<Guard> {
+    pub(super) fn try_acquire_or_activate(page: &str) -> Option<Guard> {
         let dir = runtime_dir().ok()?;
-        try_acquire_in_dir(&dir, api_base, page)
+        try_acquire_in_dir(&dir, page)
     }
 
     #[cfg(test)]
@@ -388,25 +368,21 @@ mod unix {
         #[test]
         fn unix_single_instance_locks_and_forwards_requested_page() {
             let dir = tempfile::tempdir().unwrap();
-            let mut primary = try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888", "library")
+            let mut primary = try_acquire_in_dir(dir.path(), "library")
                 .expect("primary instance acquires lock");
             let (tx, rx) = mpsc::channel();
             primary.install_activate_hook(move |page| {
                 let _ = tx.send(page);
             });
 
-            // Secondary launch for same endpoint returns None and activates the primary on "send".
-            assert!(try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888/", "send").is_none());
+            // The secondary launch activates the primary on "send".
+            assert!(try_acquire_in_dir(dir.path(), "send").is_none());
             assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "send");
 
-            // Different endpoint does not collide.
-            let other = try_acquire_in_dir(dir.path(), "http://127.0.0.1:49889", "settings");
-            assert!(other.is_some());
-            drop(other);
             drop(primary);
 
             // Re-acquiring after drop succeeds.
-            assert!(try_acquire_in_dir(dir.path(), "http://127.0.0.1:49888", "library").is_some());
+            assert!(try_acquire_in_dir(dir.path(), "library").is_some());
         }
     }
 }
@@ -426,13 +402,4 @@ mod tests {
         assert_eq!(code_to_page(99), "library");
     }
 
-    #[test]
-    fn mutex_name_is_scoped_per_api_endpoint() {
-        let a = mutex_name_for_api("http://127.0.0.1:47616");
-        let b = mutex_name_for_api("http://127.0.0.1:47716/");
-        let a2 = mutex_name_for_api("http://127.0.0.1:47616/");
-        assert_eq!(a, a2);
-        assert_ne!(a, b);
-        assert!(a.starts_with("Local\\CloudwindDesktopSingleInstance_"));
-    }
 }

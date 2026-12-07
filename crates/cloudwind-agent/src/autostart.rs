@@ -13,12 +13,10 @@ use anyhow::Result;
 const RUN_VALUE_NAME: &str = "Cloudwind";
 
 /// Preferred executable to register for startup:
-/// 1. Installed `%LOCALAPPDATA%\Programs\Cloudwind\cloudwind-app.exe` if present
-/// 2. Sibling `cloudwind-app.exe` next to the current binary if present
-/// 3. Current executable itself (fallback)
+/// Use the installed agent on Windows, or the agent beside the current executable.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub fn preferred_app_exe() -> Result<PathBuf> {
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(windows)]
     if let Some(installed) = crate::install::installed_app_exe() {
         if installed.exists() {
             return Ok(installed);
@@ -31,7 +29,7 @@ pub fn preferred_app_exe() -> Result<PathBuf> {
             return Ok(app);
         }
     }
-    Ok(cur)
+    anyhow::bail!("could not find cloudwind-app beside {}", cur.display())
 }
 
 #[cfg(windows)]
@@ -100,15 +98,7 @@ pub fn set_enabled(enable: bool) -> Result<()> {
 
         let res = if enable {
             let exe = preferred_app_exe()?;
-            let is_cli = exe
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("cloudwind"));
-            let cmd = if is_cli {
-                format!("\"{}\" run", exe.display())
-            } else {
-                format!("\"{}\"", exe.display())
-            };
+            let cmd = format!("\"{}\"", exe.display());
             let val = wide(&cmd);
             let bytes = std::slice::from_raw_parts(val.as_ptr() as *const u8, val.len() * 2);
             let rc = RegSetValueExW(hkey, name.as_ptr(), 0, REG_SZ, bytes.as_ptr(), bytes.len() as u32);

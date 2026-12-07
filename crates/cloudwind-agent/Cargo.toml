@@ -23,7 +23,7 @@ default = []
 shelf = [
     "dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails",
     "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui",
-    "dep:rand", "dep:objc2", "dep:image", "dep:raw-window-handle", "dep:async-channel",
+    "dep:rand", "dep:objc2", "dep:objc2-app-kit", "dep:image", "dep:raw-window-handle", "dep:async-channel",
     "dep:futures-lite", "dep:zbus", "dep:softbuffer",
 ]
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
@@ -52,6 +52,7 @@ rand = { version = "0.8", optional = true }
 cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, features = ["backend-winit"] }
 softbuffer = { version = "0.4.8", default-features = false, features = ["appkit-premultiplied"], optional = true }
 objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEvent"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 tray-icon = { version = "0.27", default-features = false }
 

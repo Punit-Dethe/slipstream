@@ -2,7 +2,7 @@ import { NotificationToast, NotificationState } from "notification.slint";
 // Slipstream desktop app shell. Pages live in ui/pages/*.slint.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
 import { GridIcon, SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
-import { ButtonFocus, PathDisplay } from "settings/controls.slint";
+import { ButtonFocus, PathDisplay, PillButton } from "settings/controls.slint";
 import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
 import { LibraryPage, LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
@@ -101,6 +101,9 @@ export component MainWindow inherits Window {
     // "library" | "send" | "settings"
     in-out property <string> page: "library";
     callback page-changed(string);
+    in property <bool> agent-offline: false;
+    in property <string> agent-message: "Start Slipstream to use the clipboard library and send files.";
+    callback start-agent();
 
     HorizontalLayout {
         x: 0px;
@@ -154,7 +157,7 @@ export component MainWindow inherits Window {
                 }
 
                 // Navigation links
-                VerticalLayout {
+                if !root.agent-offline: VerticalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
                     padding-top: 10px;
@@ -199,9 +202,35 @@ export component MainWindow inherits Window {
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
-                if root.page == "library": LibraryPage { window-width: root.width; window-height: root.height; }
-                if root.page == "send": SendPage { }
-                if root.page == "settings": SettingsPage { }
+                if !root.agent-offline && root.page == "library": LibraryPage { window-width: root.width; window-height: root.height; }
+                if !root.agent-offline && root.page == "send": SendPage { }
+                if !root.agent-offline && root.page == "settings": SettingsPage { }
+                if root.agent-offline: VerticalLayout {
+                    alignment: center;
+                    spacing: 12px;
+                    padding: 24px;
+                    Text {
+                        text: "Slipstream isn't running";
+                        color: Theme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 24px;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: root.agent-message;
+                        color: Theme.ink-2;
+                        wrap: word-wrap;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        PillButton {
+                            label: "Start Slipstream";
+                            variant: "primary";
+                            clicked => { root.start-agent(); }
+                        }
+                    }
+                }
                 NotificationToast { pane-width: parent.width; pane-height: parent.height; }
             }
         }

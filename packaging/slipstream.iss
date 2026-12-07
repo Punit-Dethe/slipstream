@@ -9,6 +9,7 @@
 #define MyAppPublisher "Slipstream"
 #define MyAppURL "https://github.com/Punit-Dethe/slipstream"
 #define MyAppExeName "cloudwind-app.exe"
+#define FirewallKey "Software\Slipstream\Installer"
 
 #ifndef MyAppVersion
   #define MyAppVersion "0.1.2"
@@ -62,6 +63,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+Name: "privatefirewall"; Description: "Allow phone transfers on Private networks (Windows will ask for administrator approval)"; Flags: unchecked
+
 [Files]
 Source: "{#StageDir}\cloudwind.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#StageDir}\cloudwind-app.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -81,6 +84,82 @@ Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Description: "{cm:Launch
 Type: files; Name: "{app}\*.old.exe"
 
 [Code]
+{ Encode paths as UTF-16 code units so the elevated PowerShell command treats them only as data. }
+function PowerShellPath(const Path: String): String;
+var
+  I: Integer;
+  CodeUnits: String;
+begin
+  CodeUnits := '';
+  for I := 1 to Length(Path) do
+  begin
+    if I > 1 then
+      CodeUnits := CodeUnits + ',';
+    CodeUnits := CodeUnits + IntToStr(Ord(Path[I]));
+  end;
+  Result := '(-join ([char[]]@(' + CodeUnits + ')))';
+end;
+
+function ConfigurePrivateFirewall(const ProgramPath, PreviousPath: String): Boolean;
+var
+  Script, SystemDir: String;
+  ResultCode: Integer;
+begin
+  SystemDir := ExpandConstant('{sys}');
+  Script :=
+    '$ErrorActionPreference = ''Stop''; $env:PSModulePath = Join-Path $PSHOME ''Modules''; ' +
+    '$program = ' + PowerShellPath(ProgramPath) + '; ' +
+    '$previous = ' + PowerShellPath(PreviousPath) + '; ' +
+    '$group = ''Slipstream installer LAN''; ' +
+    'try { ' +
+    '  $old = @(Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object ' +
+    '    { $_.Group -eq $group -and ($_.DisplayName -eq (''Slipstream LAN ('' + $previous + '')'') ' +
+    '      -or $_.DisplayName -eq (''Slipstream LAN ('' + $program + '')'')) }); ' +
+    '  if ($program) { ' +
+    '    $null = New-NetFirewallRule -PolicyStore PersistentStore -Group $group ' +
+    '      -DisplayName (''Slipstream LAN ('' + $program + '')'') -Program $program ' +
+    '      -Direction Inbound -Action Allow -Enabled True -Profile Private ' +
+    '      -Protocol TCP -LocalPort 47615 -RemoteAddress LocalSubnet }; ' +
+    '  $old | Remove-NetFirewallRule; exit 0 ' +
+    '} catch { exit 1 }';
+
+  Result := ShellExec('runas', SystemDir + '\WindowsPowerShell\v1.0\powershell.exe',
+    '-NoProfile -NonInteractive -Command "' + Script + '"', SystemDir,
+    SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := Result and (ResultCode = 0);
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ProgramPath, PreviousPath: String;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  ProgramPath := ExpandConstant('{app}\{#MyAppExeName}');
+  PreviousPath := '';
+  RegQueryStringValue(HKEY_CURRENT_USER, '{#FirewallKey}', 'FirewallProgram', PreviousPath);
+
+  if WizardSilent then
+  begin
+    if (PreviousPath <> '') and (CompareText(PreviousPath, ProgramPath) <> 0) then
+      Log('Slipstream firewall path changed. Run Setup interactively to update the Private rule.');
+    Exit;
+  end;
+  if not WizardIsTaskSelected('privatefirewall') then
+  begin
+    if (PreviousPath = '') or (CompareText(PreviousPath, ProgramPath) = 0) then
+      Exit;
+    if MsgBox('Update the Slipstream firewall rule to the new install location? Windows will ask for administrator approval.',
+      mbConfirmation, MB_YESNO) <> IDYES then
+      Exit;
+  end;
+  if ConfigurePrivateFirewall(ProgramPath, PreviousPath) then
+    RegWriteStringValue(HKEY_CURRENT_USER, '{#FirewallKey}', 'FirewallProgram', ProgramPath)
+  else
+    MsgBox('Slipstream is installed. To allow phone transfers, run Setup again and approve the Private network firewall option. See Settings > General for manual steps.',
+      mbInformation, MB_OK);
+end;
+
 procedure StopSlipstreamInDir(const Dir: String);
 var
   EscDir, Params: String;
@@ -127,12 +206,25 @@ end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  InstallDir: String;
+  InstallDir, FirewallProgram: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
     InstallDir := ExpandConstant('{app}');
     StopSlipstreamInDir(InstallDir);
+    if RegQueryStringValue(HKEY_CURRENT_USER, '{#FirewallKey}', 'FirewallProgram', FirewallProgram) then
+    begin
+      if not UninstallSilent then
+      begin
+        if ConfigurePrivateFirewall('', FirewallProgram) then
+          RegDeleteValue(HKEY_CURRENT_USER, '{#FirewallKey}', 'FirewallProgram')
+        else
+          MsgBox('To finish firewall cleanup, open Windows Defender Firewall with Advanced Security > Inbound Rules and delete Slipstream LAN (' +
+            FirewallProgram + '). Administrator approval is required.', mbInformation, MB_OK);
+      end
+      else
+        Log('Remove the Slipstream LAN inbound rule as administrator after silent uninstall: ' + FirewallProgram);
+    end;
     RemoveStartupEntryIfInDir('Cloudwind', InstallDir);
     RemoveStartupEntryIfInDir('Slipstream', InstallDir);
   end;

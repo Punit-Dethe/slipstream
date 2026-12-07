@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     let page = single_instance::normalize_page(&page).to_string();
 
     #[allow(unused_mut)]
-    let Some(mut _single_guard) = single_instance::try_acquire_or_activate(&api_base, &page) else {
+    let Some(mut _single_guard) = single_instance::try_acquire_or_activate(&page) else {
         return Ok(());
     };
 
@@ -98,6 +98,19 @@ fn main() -> anyhow::Result<()> {
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
     let api = api::Api::new(api_base);
     let window = MainWindow::new()?;
+    window.set_agent_offline(!api.is_agent_reachable());
+    {
+        let weak = window.as_weak();
+        window.on_start_agent(move || {
+            if let Some(window) = weak.upgrade() {
+                let message = match start_agent() {
+                    Ok(()) => "Waiting for Slipstream to start...".into(),
+                    Err(err) => format!("Could not start Slipstream. {err}"),
+                };
+                window.set_agent_message(message.into());
+            }
+        });
+    }
     notifications::attach(&window);
     apply_motion_preference(&window);
     window.set_page(page.into());
@@ -113,6 +126,7 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         window.on_page_changed(move |next| {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_agent_offline() { return; }
             w.global::<SettingsState>().set_recording(false);
             match next.as_str() {
                 "send" => send::refresh(&w),
@@ -134,6 +148,20 @@ fn main() -> anyhow::Result<()> {
         let weak = window.as_weak();
         poll_timer.start(TimerMode::Repeated, Duration::from_secs(2), move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_agent_offline() {
+                let api = api.clone();
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    if api.is_agent_reachable() {
+                        let _ = weak.upgrade_in_event_loop(|w| {
+                            w.set_agent_offline(false);
+                            library::refresh_after_reconnect();
+                            w.invoke_page_changed(w.get_page());
+                        });
+                    }
+                });
+                return;
+            }
             match w.get_page().as_str() {
                 "send" => send::refresh(&w),
                 "settings" => {
@@ -285,4 +313,19 @@ fn apply_motion_preference(window: &MainWindow) {
             });
         });
     }
+}
+
+
+fn start_agent() -> anyhow::Result<()> {
+    let mut exe = std::env::current_exe()?;
+    exe.set_file_name(if cfg!(windows) { "cloudwind-app.exe" } else { "cloudwind-app" });
+    let child = std::process::Command::new(exe).spawn()?;
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    drop(child);
+    Ok(())
 }
