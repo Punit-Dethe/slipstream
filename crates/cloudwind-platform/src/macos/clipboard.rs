@@ -368,10 +368,11 @@ mod tests {
         assert!(!snap.excluded);
         assert_eq!(snap.files.len(), 1);
         assert_eq!(
-            snap.files[0].file_name(),
-            file_path.file_name(),
-            "decoded file URL must preserve special characters"
+            std::fs::canonicalize(&snap.files[0]).unwrap(),
+            std::fs::canonicalize(&file_path).unwrap(),
+            "decoded file URL must resolve to the exact file on disk (even across APFS NFD/NFC)"
         );
+        assert_eq!(std::fs::read(&snap.files[0]).unwrap(), b"payload");
 
         // 5. Grain dictation marker
         let uuid = "3f2b9c1e-1111-4222-8333-444455556666";
