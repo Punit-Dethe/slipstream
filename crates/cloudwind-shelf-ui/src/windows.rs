@@ -1682,8 +1682,8 @@ unsafe extern "system" fn shelf_wnd_proc(
                 return 0;
             }
         }
-        // Alt+key reaches Slint as a key press (Alt+digit jumps to a collection). The shelf has no
-        // menu, so the default mnemonic lookup would only beep.
+        // Alt+key reaches Slint as a key press (e.g. Alt+S / Alt+Shift+P for Paste Stack).
+        // The shelf has no menu, so the default mnemonic lookup would only beep.
         WM_SYSCHAR => return 0,
         // Composition is drawn inline by Slint; the IME keeps its own candidate list.
         WM_IME_SETCONTEXT => {

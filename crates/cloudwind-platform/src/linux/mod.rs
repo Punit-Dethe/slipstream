@@ -1,6 +1,7 @@
 //! Linux display and clipboard bindings.
 
 mod clipboard;
+mod paste_watch;
 mod wayland;
 mod x11;
 pub(crate) mod selection;
@@ -9,6 +10,9 @@ pub use x11::{accept_keyboard, place, prepare_window, release_display, window_id
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
 
 pub(crate) use clipboard::{set_clipboard_mixed, watch_clipboard, Watch};
+pub(crate) use paste_watch::{
+    current_foreground_target_id, watch_paste_advance, PasteWatchGuardInner,
+};
 
 pub fn is_wayland() -> bool {
     crate::linux_logic::prefer_wayland(

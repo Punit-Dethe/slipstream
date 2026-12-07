@@ -21,6 +21,7 @@ pub(crate) struct HotZoneInner;
 pub(crate) struct HotkeyGuardInner;
 pub(crate) struct ClipGuardInner;
 pub(crate) struct HoverZoneInner;
+pub(crate) struct PasteWatchGuardInner;
 
 impl HoverZoneInner {
     pub(crate) fn set_open_delay(&self, _delay: Duration) {}
@@ -115,6 +116,17 @@ pub(crate) fn set_clipboard_files(_paths: &[PathBuf]) -> Result<()> {
 
 pub(crate) fn set_clipboard_mixed(_text: Option<&str>, _paths: &[PathBuf]) -> Result<()> {
     unsupported("set_clipboard_mixed")
+}
+
+pub(crate) fn current_foreground_target_id() -> Option<String> {
+    None
+}
+
+pub(crate) fn watch_paste_advance(
+    _target_id: String,
+    _on_event: Arc<dyn Fn(crate::PasteWatchEvent) + Send + Sync>,
+) -> Result<PasteWatchGuardInner> {
+    unsupported("watch_paste_advance")
 }
 
 /// No player on this OS yet: the shelf offers "Open in player" (docs/perf/CROSS_PLATFORM.md).

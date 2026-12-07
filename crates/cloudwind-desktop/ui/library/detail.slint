@@ -3,7 +3,7 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
     CopyIcon, StarIcon, TrashIcon, CloseIcon, LinkIcon, FolderIcon, OpenIcon, SendIcon, ExportIcon,
-    PlayIcon,
+    PlayIcon, EditIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibDetail, LibraryState } from "types.slint";
 
@@ -144,6 +144,11 @@ export component DetailPanel inherits Rectangle {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
+                IconButton {
+                    label: root.text-like ? "Edit clip" : "Rename title";
+                    clicked => { LibraryState.open-edit-clip(d.id); }
+                    EditIcon { x: 8px; y: 8px; width: 14px; height: 14px; icon-color: Theme.ink-2; }
+                }
                 if !d.is-quick-send: IconButton {
                     label: d.favorite ? "Unstar" : "Star";
                     clicked => { root.action(d.favorite ? "unfavorite" : "favorite", d.id, ""); }
@@ -159,6 +164,15 @@ export component DetailPanel inherits Rectangle {
                     clicked => { root.close(); }
                     CloseIcon { x: 8px; y: 8px; width: 14px; height: 14px; icon-color: Theme.ink-2; }
                 }
+            }
+
+            if d.custom-title != "" : Text {
+                text: d.custom-title;
+                color: Theme.ink;
+                font-family: Theme.font-sans;
+                font-size: 15px;
+                font-weight: 650;
+                wrap: word-wrap;
             }
 
             // Preview

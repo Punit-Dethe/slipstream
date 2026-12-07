@@ -168,6 +168,15 @@ pub(super) fn sync_link_metadata(tx: &rusqlite::Transaction<'_>) -> rusqlite::Re
     ))
 }
 
+pub(super) fn sync_custom_title(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch("DROP TRIGGER IF EXISTS sync_items_au;")?;
+    tx.execute_batch(&item_update_trigger_sql(
+        "OR old.link_description IS NOT new.link_description
+         OR old.link_image_kind IS NOT new.link_image_kind
+         OR old.custom_title IS NOT new.custom_title",
+    ))
+}
+
 /// Ensure existing v3 databases have the current delete triggers (`WHEN old.rev > 0`) so rows
 /// hidden (moved to History/private or category privatized) and then deleted before a reader
 /// catches up still leave a tombstone. No-op when triggers are already up to date.

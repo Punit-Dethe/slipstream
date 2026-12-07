@@ -177,6 +177,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
+        super::paste_stack_host::disarm_silent();
         super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide(false));
@@ -445,6 +446,33 @@ impl Host {
                 host.report(host.focus_search());
             });
         });
+        ui.on_stack_arm(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                with_host(|host| {
+                    let Some(controller) = host.controller.borrow().clone() else {
+                        return;
+                    };
+                    let stack = controller.paste_stack();
+                    let target_id = host
+                        .previous_pid
+                        .get()
+                        .map(|pid| format!("pid:{pid}"));
+                    let api: Arc<dyn cloudwind_shelf_core::ShelfApi> = host.api.clone();
+                    host.report(host.hide(false));
+                    let show_notice = Arc::new(|notice: cloudwind_shelf_ui::StatusNotice| {
+                        super::notch_presenter::show_notice(notice);
+                    });
+                    let on_sync = Box::new(|| {
+                        with_host(|host| {
+                            if let Some(controller) = host.controller.borrow().as_ref() {
+                                controller.sync_paste_stack();
+                            }
+                        });
+                    });
+                    let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+                });
+            });
+        });
         ui.window().on_close_requested(|| {
             SlintShelfUi.hide();
             slint::CloseRequestResponse::KeepWindowShown
@@ -504,6 +532,7 @@ impl Host {
         if self.visibility.is_open() {
             return Ok(());
         }
+        super::paste_stack_host::disarm_silent();
         super::notch_presenter::dismiss();
         let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
         let screen = macos::screen(mtm, point).context("no display")?;

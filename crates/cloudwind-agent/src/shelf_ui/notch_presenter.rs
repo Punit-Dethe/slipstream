@@ -105,6 +105,17 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
+/// Show a standalone status notice (e.g. Paste Stack armed / progress / done).
+pub(super) fn show_notice(notice: StatusNotice) {
+    with_presenter(|presenter| {
+        presenter.push(NotchEvent::Single {
+            notice,
+            device: String::new(),
+            item: None,
+        });
+    });
+}
+
 /// The shelf opened: the notch makes way at once.
 pub(super) fn dismiss() {
     with_presenter(|presenter| {

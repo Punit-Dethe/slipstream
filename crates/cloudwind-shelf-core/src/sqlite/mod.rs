@@ -93,7 +93,7 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id"
+            "link_image_kind, link_description, grain_dictation_id, custom_title"
         )
     };
 }
@@ -337,16 +337,20 @@ fn decode_item(
         } else {
             None
         },
+        custom_title: r.get(o + 26)?,
     })
 }
 
 /// Lowercased searchable text, mirroring `store::search_matches` field by field.
 fn search_body(it: &Item) -> String {
-    let mut parts: Vec<&str> = Vec::with_capacity(4);
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(match &it.payload {
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
         Payload::File { name, .. } => name,
     });
+    if let Some(title) = it.custom_title.as_deref() {
+        parts.push(title);
+    }
     if let Some(t) = it.link_meta.as_ref().and_then(|m| m.title.as_deref()) {
         parts.push(t);
     }
@@ -1141,9 +1145,9 @@ impl SqliteStore {
     }
 
     /// Replace every stored field of an existing item (kind, lane, payload, origin, times,
-    /// favorite, category, thumbnail, link preview) except its id. Emits `Changed` and
-    /// `CountsChanged`. Used by the DropStore bridge (promote) and for link previews (WP-J).
-    pub fn update_item(&self, item: &Item) -> Result<()> {
+    /// favorite, category, thumbnail, link preview, custom title) except its id. Emits `Changed`
+    /// and `CountsChanged`.
+    pub fn replace_item(&self, item: &Item) -> Result<()> {
         let res = (|| {
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
@@ -1158,7 +1162,8 @@ impl SqliteStore {
                         link_present=?19, link_title=?20, link_image=?21, link_fetched_at=?22,
                         dedupe_key=?23, search_body=?24, is_code=?25,
                         thumb_bytes=?26, link_image_bytes=?27, app_key=?28,
-                        link_image_kind=?29, link_description=?30, grain_dictation_id=?31
+                        link_image_kind=?29, link_description=?30, grain_dictation_id=?31,
+                        custom_title=?32
                      WHERE id=?1",
                     params![
                         item.id.0,
@@ -1192,6 +1197,7 @@ impl SqliteStore {
                         link.is_some_and(|m| m.image_kind == crate::LinkImageKind::Favicon),
                         link.and_then(|m| m.description.as_deref()),
                         item.origin.grain_dictation_id,
+                        item.custom_title,
                     ],
                 )
                 .db()?;
@@ -1775,9 +1781,9 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id)
+            external_id, is_code, app_key, grain_dictation_id, custom_title)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
     )
     .db()?;
     insert
@@ -1807,6 +1813,7 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
             library::payload_is_code(&item.payload),
             item.origin.app.as_ref().and_then(|a| a.key.as_deref()),
             item.origin.grain_dictation_id,
+            item.custom_title,
         ])
         .db()?;
     Ok(item)
@@ -2240,6 +2247,59 @@ impl ItemStore for SqliteStore {
             }
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
+        })();
+        self.observe(res, true)
+    }
+
+    fn update_item(
+        &self,
+        id: &ItemId,
+        text: Option<String>,
+        custom_title: Option<Option<String>>,
+    ) -> Result<Item> {
+        let res = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let mut item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
+                .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if let Some(new_text) = text {
+                if !matches!(item.payload, Payload::Text(_)) {
+                    return Err(ShelfError::InvalidInput(
+                        "Only text clips can edit their body".into(),
+                    ));
+                }
+                if new_text.trim().is_empty() {
+                    return Err(ShelfError::InvalidInput(
+                        "Clip text cannot be empty".into(),
+                    ));
+                }
+                item.payload = Payload::Text(new_text);
+            }
+            if let Some(title) = custom_title {
+                item.custom_title = crate::model::normalize_custom_title(title);
+            }
+            let c = Cols::of(&item)?;
+            tx.execute(
+                "UPDATE items
+                    SET text = ?2,
+                        custom_title = ?3,
+                        dedupe_key = ?4,
+                        search_body = ?5,
+                        is_code = ?6
+                  WHERE id = ?1",
+                params![
+                    item.id.0,
+                    c.text,
+                    item.custom_title,
+                    dedupe_key(&item.payload),
+                    search_body(&item),
+                    library::payload_is_code(&item.payload),
+                ],
+            )
+            .db()?;
+            tx.commit().db()?;
+            self.emit([ShelfEvent::Changed(item.id.clone())]);
+            Ok(item)
         })();
         self.observe(res, true)
     }

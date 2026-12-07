@@ -179,6 +179,7 @@ impl DesktopShelf {
             dropped_files: RefCell::new(Vec::new()),
             pending_window: RefCell::new(None),
             portal_prefers_light: Cell::new(None),
+            previous_target: RefCell::new(None),
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
@@ -205,6 +206,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
+        super::paste_stack_host::disarm_silent();
         super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide());
@@ -242,6 +244,7 @@ struct Host {
     dropped_files: RefCell<Vec<PathBuf>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
     portal_prefers_light: Cell<Option<bool>>,
+    previous_target: RefCell<Option<String>>,
 }
 
 impl Host {
@@ -545,6 +548,30 @@ impl Host {
         });
         ui.on_item_picked(|| SlintShelfUi.hide());
         ui.on_request_text_focus(|| with_host(|host| host.report(host.focus(false))));
+        ui.on_stack_arm(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                with_host(|host| {
+                    let Some(controller) = host.controller.borrow().clone() else {
+                        return;
+                    };
+                    let stack = controller.paste_stack();
+                    let target_id = host.previous_target.borrow().clone();
+                    let api: Arc<dyn cloudwind_shelf_core::ShelfApi> = host.api.clone();
+                    SlintShelfUi.hide();
+                    let show_notice = Arc::new(|notice: cloudwind_shelf_ui::StatusNotice| {
+                        super::notch_presenter::show_notice(notice);
+                    });
+                    let on_sync = Box::new(|| {
+                        with_host(|host| {
+                            if let Some(controller) = host.controller.borrow().as_ref() {
+                                controller.sync_paste_stack();
+                            }
+                        });
+                    });
+                    let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+                });
+            });
+        });
         ui.window().on_close_requested(|| {
             SlintShelfUi.hide();
             slint::CloseRequestResponse::KeepWindowShown
@@ -632,7 +659,9 @@ impl Host {
         if !settings.enabled || self.visibility.is_open() {
             return Ok(());
         }
+        super::paste_stack_host::disarm_silent();
         super::notch_presenter::dismiss();
+        *self.previous_target.borrow_mut() = cloudwind_platform::current_foreground_target_id();
         let sample = if linux::is_wayland() {
             None
         } else {

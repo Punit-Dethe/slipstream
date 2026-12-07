@@ -3,7 +3,7 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
     SearchIcon, PlusIcon, CloseIcon, CopyIcon, OpenIcon, FolderIcon, SendIcon, StarIcon,
-    ExportIcon, TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon,
+    ExportIcon, TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon, EditIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibraryState, LibCard, LibTab, LibOption } from "../library/types.slint";
 import { LibraryCard } from "../library/card.slint";
@@ -291,14 +291,20 @@ export component LibraryPage inherits Rectangle {
                 search.select-all();
                 return accept;
             }
+            if (LibraryState.is-macos ? e.modifiers.meta : e.modifiers.control) && (e.text == "n" || e.text == "N") && !LibraryState.editor-open {
+                root.close-menu();
+                LibraryState.open-new-clip();
+                return accept;
+            }
             if e.text == Key.Escape {
+                if LibraryState.editor-open { LibraryState.cancel-editor(); return accept; }
                 if root.drag-id != "" { root.drag-id = ""; return accept; }
                 if root.menu-mode != "" { root.close-menu(); return accept; }
                 LibraryState.key("escape");
                 fs.focus();
                 return accept;
             }
-            if root.menu-mode != "" { return reject; }
+            if LibraryState.editor-open || root.menu-mode != "" { return reject; }
             if e.text == Key.UpArrow { LibraryState.key("up"); return accept; }
             if e.text == Key.DownArrow { LibraryState.key("down"); return accept; }
             if e.text == Key.LeftArrow { LibraryState.key("left"); return accept; }
@@ -373,6 +379,32 @@ export component LibraryPage inherits Rectangle {
                 if !root.narrow : TypeChipRow {
                     alignment: end;
                     chosen => { fs.focus(); }
+                }
+                Rectangle {
+                    y: 3px;
+                    height: 30px;
+                    width: new-clip-row.preferred-width;
+                    border-radius: 15px;
+                    background: new-clip-ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
+                    accessible-role: button;
+                    accessible-label: "New clip";
+                    new-clip-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LibraryState.open-new-clip(); }
+                    }
+                    new-clip-row := HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 13px;
+                        spacing: 5px;
+                        PlusIcon { y: 8.5px; width: 13px; height: 13px; icon-color: #ffffff; }
+                        Text {
+                            text: "New clip";
+                            color: #ffffff;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
             // Narrow windows: type filter gets its own row.
@@ -701,6 +733,15 @@ export component LibraryPage inherits Rectangle {
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     MenuRow {
+                        text: root.menu-card.kind == "text" || root.menu-card.kind == "code" ? "Edit clip" : "Rename title";
+                        clicked => {
+                            let id = root.menu-item-id;
+                            root.close-menu();
+                            LibraryState.open-edit-clip(id);
+                        }
+                        EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    MenuRow {
                         text: "Send to device";
                         submenu: true;
                         clicked => { root.menu-mode = "send"; LibraryState.load-devices(); }
@@ -804,6 +845,235 @@ export component LibraryPage inherits Rectangle {
                         text: "Delete category";
                         danger: true;
                         clicked => { LibraryState.delete-category(root.menu-tab-id); root.close-menu(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Clip editor modal overlay (New clip / Edit clip / Rename title)
+    if LibraryState.editor-open : lib-editor := Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #00000088;
+
+        private property <bool> body-editable: LibraryState.editor-mode == "new" || LibraryState.editor-mode == "edit";
+        private property <bool> can-save: !self.body-editable || LibraryState.editor-body != "";
+
+        function try-save() {
+            if self.can-save {
+                LibraryState.save-editor(
+                    LibraryState.editor-mode,
+                    LibraryState.editor-item-id,
+                    LibraryState.editor-title,
+                    LibraryState.editor-body,
+                );
+            }
+        }
+
+        TouchArea {
+            clicked => { LibraryState.cancel-editor(); }
+        }
+
+        Rectangle {
+            width: min(520px, root.width - 32px);
+            height: lib-editor.body-editable ? min(360px, root.height - 48px) : 168px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 16px;
+            background: #141416;
+            border-width: 1px;
+            border-color: Theme.popup-border;
+            drop-shadow-blur: 32px;
+            drop-shadow-color: #000000aa;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    spacing: 8px;
+                    Text {
+                        text: LibraryState.editor-mode == "new" ? "New clip"
+                            : LibraryState.editor-mode == "edit" ? "Edit clip"
+                            : "Rename title";
+                        color: Theme.ink;
+                        font-size: 15px;
+                        font-weight: 650;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: lib-ed-close.has-hover ? Theme.chip-hover : transparent;
+                        lib-ed-close := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { LibraryState.cancel-editor(); }
+                        }
+                        CloseIcon { x: 8px; y: 8px; width: 12px; height: 12px; icon-color: Theme.ink-2; }
+                    }
+                }
+
+                Rectangle {
+                    height: 36px;
+                    border-radius: 10px;
+                    background: Theme.chip-bg;
+                    border-width: 1px;
+                    border-color: lib-ed-title.has-focus ? Theme.accent : Theme.card-border;
+
+                    if LibraryState.editor-title == "" : Text {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: 100%;
+                        text: LibraryState.editor-mode == "rename" ? "Custom title (leave blank to clear)" : "Title (optional)";
+                        color: Theme.ink-3;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+
+                    lib-ed-title := TextInput {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: 100%;
+                        text <=> LibraryState.editor-title;
+                        color: Theme.ink;
+                        font-size: 13px;
+                        vertical-alignment: center;
+                        single-line: true;
+                        init => {
+                            if LibraryState.editor-mode == "rename" {
+                                self.focus();
+                                self.select-all();
+                            }
+                        }
+                        accepted => {
+                            if LibraryState.editor-mode == "rename" {
+                                lib-editor.try-save();
+                            }
+                        }
+                        key-pressed(ev) => {
+                            if ev.text == Key.Escape { LibraryState.cancel-editor(); return accept; }
+                            if (ev.modifiers.control || ev.modifiers.meta) && ev.text == Key.Return {
+                                lib-editor.try-save();
+                                return accept;
+                            }
+                            reject
+                        }
+                    }
+                }
+
+                if lib-editor.body-editable : Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: Theme.chip-bg;
+                    border-width: 1px;
+                    border-color: lib-ed-body.has-focus ? Theme.accent : Theme.card-border;
+                    clip: true;
+
+                    if LibraryState.editor-body == "" : Text {
+                        x: 12px;
+                        y: 10px;
+                        text: "Type or paste clip text…";
+                        color: Theme.ink-3;
+                        font-size: 13px;
+                    }
+
+                    Flickable {
+                        x: 12px;
+                        y: 8px;
+                        width: parent.width - 24px;
+                        height: parent.height - 16px;
+                        content-width: self.width;
+                        content-height: max(self.height, lib-ed-body.preferred-height + 10px);
+
+                        lib-ed-body := TextInput {
+                            width: parent.width;
+                            height: max(parent.height, self.preferred-height);
+                            text <=> LibraryState.editor-body;
+                            color: Theme.ink;
+                            font-size: 13px;
+                            single-line: false;
+                            wrap: word-wrap;
+                            init => {
+                                if LibraryState.editor-mode != "rename" {
+                                    self.focus();
+                                }
+                            }
+                            key-pressed(ev) => {
+                                if ev.text == Key.Escape { LibraryState.cancel-editor(); return accept; }
+                                if (ev.modifiers.control || ev.modifiers.meta) && ev.text == Key.Return {
+                                    lib-editor.try-save();
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 34px;
+                    spacing: 8px;
+                    alignment: end;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: LibraryState.editor-mode == "rename"
+                            ? "Enter to save · Esc to cancel"
+                            : (LibraryState.is-macos ? "⌘Enter to save · Esc to cancel" : "Ctrl+Enter to save · Esc to cancel");
+                        color: Theme.ink-3;
+                        font-size: 11.5px;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        width: 80px;
+                        height: 34px;
+                        border-radius: 10px;
+                        background: lib-ed-cancel.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                        lib-ed-cancel := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { LibraryState.cancel-editor(); }
+                        }
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Cancel";
+                            color: Theme.ink;
+                            font-size: 12.5px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        width: 84px;
+                        height: 34px;
+                        border-radius: 10px;
+                        background: !lib-editor.can-save ? Theme.chip-bg
+                            : lib-ed-save.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
+                        opacity: lib-editor.can-save ? 1 : 0.45;
+                        lib-ed-save := TouchArea {
+                            enabled: lib-editor.can-save;
+                            mouse-cursor: self.enabled ? pointer : default;
+                            clicked => { lib-editor.try-save(); }
+                        }
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Save";
+                            color: lib-editor.can-save ? #ffffff : Theme.ink-3;
+                            font-size: 12.5px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }

@@ -27,6 +27,8 @@ mod linux;
 mod linux_portal;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod notch_presenter;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod paste_stack_host;
 #[cfg(target_os = "linux")]
 pub(crate) use linux_portal::portal_screenshot;
 #[cfg(target_os = "linux")]

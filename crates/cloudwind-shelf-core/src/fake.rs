@@ -266,6 +266,35 @@ impl ItemStore for FakeStore {
         Ok(())
     }
 
+    fn update_item(
+        &self,
+        id: &ItemId,
+        text: Option<String>,
+        custom_title: Option<Option<String>>,
+    ) -> Result<Item> {
+        let mut st = self.lock();
+        let item = st.find_mut(id)?;
+        if let Some(new_text) = text {
+            if !matches!(item.payload, crate::Payload::Text(_)) {
+                return Err(ShelfError::InvalidInput(
+                    "Only text clips can edit their body".into(),
+                ));
+            }
+            if new_text.trim().is_empty() {
+                return Err(ShelfError::InvalidInput(
+                    "Clip text cannot be empty".into(),
+                ));
+            }
+            item.payload = crate::Payload::Text(new_text);
+        }
+        if let Some(title) = custom_title {
+            item.custom_title = crate::model::normalize_custom_title(title);
+        }
+        let updated = item.clone();
+        st.emit(ShelfEvent::Changed(id.clone()));
+        Ok(updated)
+    }
+
     fn set_thumb(&self, id: &ItemId, thumb: Option<&Path>) -> Result<()> {
         let mut st = self.lock();
         st.find_mut(id)?.thumb = thumb.map(Path::to_path_buf);

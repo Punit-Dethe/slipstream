@@ -78,6 +78,7 @@ pub(crate) fn search_matches(item: &Item, needle: &str) -> bool {
         Payload::File { name, .. } => hit(name),
     };
     payload_hit
+        || item.custom_title.as_deref().is_some_and(hit)
         || item
             .link_meta
             .as_ref()
@@ -175,6 +176,19 @@ pub trait ItemStore: Send + Sync {
     fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)>;
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()>;
     fn set_favorite(&self, id: &ItemId, fav: bool) -> Result<()>;
+    /// Edit a text item's payload text and/or any item's custom title.
+    ///
+    /// - `text`: when `Some`, replaces the body text of a text item (rejected for non-text items
+    ///   or blank strings).
+    /// - `custom_title`: `None` leaves the title unchanged; `Some(None)` clears it;
+    ///   `Some(Some(t))` sets it (trimmed, blank clears it).
+    /// Recomputes searchable text and bumps shared-category sync revisions. Emits `Changed`.
+    fn update_item(
+        &self,
+        id: &ItemId,
+        text: Option<String>,
+        custom_title: Option<Option<String>>,
+    ) -> Result<Item>;
     /// Update only an item's cached thumbnail path without touching any other fields.
     /// Fails with `ShelfError::ItemNotFound` if the item does not exist. Emits `Changed`.
     fn set_thumb(&self, id: &ItemId, thumb: Option<&Path>) -> Result<()>;
