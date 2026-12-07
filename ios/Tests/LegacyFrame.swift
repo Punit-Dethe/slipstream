@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+@testable import Slipstream
 
 // Compatibility reader for the retired CWND container. Live LAN files use pinned TLS.
 enum LegacyFrame {
