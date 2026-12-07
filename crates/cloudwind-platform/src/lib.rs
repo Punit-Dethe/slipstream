@@ -88,7 +88,7 @@ use macos as imp;
 pub mod linux;
 #[cfg(any(target_os = "linux", test))]
 mod linux_logic;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod grain;
 
 /// Errors from the platform layer.

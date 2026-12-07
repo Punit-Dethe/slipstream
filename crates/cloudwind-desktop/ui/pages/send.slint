@@ -42,6 +42,7 @@ export struct ReceivedItemView {
 }
 
 export global SendState {
+    in property <bool> is-macos: false;
     in-out property <[SendTarget]> targets: [];
     in-out property <string> selected-target-id: "";
     in-out property <string> selected-target-name: "";
@@ -731,7 +732,7 @@ export component SendPage inherits Rectangle {
                         }
 
                         folder-btn := ActionPill {
-                            label: "Open folder";
+                            label: SendState.is-macos ? "Open in Finder" : "Open folder";
                             tone: "secondary";
                             pill-height: Theme.tab-height;
                             hpad: 11px;
@@ -826,7 +827,7 @@ export component SendPage inherits Rectangle {
                                     clicked => { SendState.open-drop(item.card.id); }
                                 }
                                 if item.card.file-ext != "" && SendState.confirm-delete != item.card.id: ActionPill {
-                                    label: "Show in folder";
+                                    label: SendState.is-macos ? "Show in Finder" : "Show in folder";
                                     clicked => { SendState.reveal-drop(item.card.id); }
                                 }
                                 if item.card.can-save && SendState.confirm-delete != item.card.id: ActionPill {

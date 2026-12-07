@@ -249,7 +249,11 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
         .as_secs();
 
     let lan_info = if data.this_pc.lan_ips.is_empty() {
-        "No suitable LAN address. Connect the PC to Wi-Fi or Ethernet.".into()
+        if cfg!(target_os = "macos") {
+            "No suitable LAN address. Connect this Mac to Wi-Fi or Ethernet.".into()
+        } else {
+            "No suitable LAN address. Connect the PC to Wi-Fi or Ethernet.".into()
+        }
     } else {
         format!("{} : {}", data.this_pc.lan_ips.join(", "), data.this_pc.lan_port)
     };

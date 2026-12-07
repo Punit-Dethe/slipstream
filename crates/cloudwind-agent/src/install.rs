@@ -58,12 +58,12 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
         copy_replacing(&src_desktop, &dst_desktop)?;
     }
 
-    // Create Start Menu shortcut pointing to `cloudwind-app.exe --open`
+    // Create Start Menu shortcut pointing to `cloudwind-app.exe` (background agent and shelf only).
     if let Some(lnk) = start_menu_shortcut() {
         if let Some(parent) = lnk.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        create_shortcut(&lnk, &dst_app, "--open", &dir, "Slipstream")?;
+        create_shortcut(&lnk, &dst_app, "", &dir, "Slipstream")?;
         let _ = fs::remove_file(lnk.with_file_name("Cloudwind.lnk"));
     }
 

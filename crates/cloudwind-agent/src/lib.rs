@@ -10,6 +10,7 @@ mod install;
 mod lan;
 mod lan_http;
 mod linux_tray;
+mod macos_paths;
 mod os_memory;
 #[cfg(feature = "shelf")]
 mod outbox;
@@ -80,9 +81,6 @@ enum Cmd {
         /// Do not show the system tray icon (run in terminal only).
         #[arg(long)]
         no_tray: bool,
-        /// Open the Slipstream desktop app on startup.
-        #[arg(long)]
-        open: bool,
     },
     /// Install Slipstream into Windows Apps & Start Menu (per-user, no admin required).
     Install {
@@ -150,10 +148,27 @@ impl Config {
 /// Write a brand-new config. Never replaces an existing file: its key could not be recovered.
 fn create_config(path: &Path, cfg: &Config) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("could not create {parent:?}"))?;
+        create_private_dir(parent).with_context(|| format!("could not create {parent:?}"))?;
     }
     write_private(path, &serde_json::to_vec_pretty(cfg)?)
         .with_context(|| format!("could not create {path:?}"))
+}
+
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        if !dir.exists() {
+            fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        } else {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(dir)
+    }
 }
 
 /// First run of the portable app: create the default config when there is none, returning `true`
@@ -182,7 +197,11 @@ fn default_config_path() -> Result<PathBuf> {
     {
         xdg::default_config_path()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_paths::default_config_path()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
         Ok(PathBuf::from(home.context("no home directory")?).join(".config/cloudwind/config.json"))
@@ -378,7 +397,8 @@ fn is_virtual_or_vpn_interface(name: &str) -> bool {
     }
     const VIRTUAL_PREFIXES: &[&str] = &[
         "tap", "tun", "utun", "wg", "br-", "cni", "flannel", "calico", "ppp", "lo",
-        "dummy", "vnet", "p2p-",
+        "dummy", "vnet", "p2p-", "awdl", "llw", "bridge", "anpi", "ap", "ipsec", "feth",
+        "gif", "stf", "xhc", "vmenet",
     ];
     VIRTUAL_PREFIXES.iter().any(|p| {
         n == *p
@@ -521,13 +541,13 @@ fn pairing_code_for_cli(
     source.encode(pair_token, &pc_name, &local_addrs())
 }
 
-/// Holds an OS single-instance lock (Windows named mutex, Linux `flock` in `$XDG_RUNTIME_DIR`)
-/// so launching the app while it's already running opens the desktop app instead of starting a
-/// duplicate instance.
+/// Holds an OS single-instance lock (Windows named mutex, Unix `flock` in the per-user runtime
+/// directory) so launching the app while it's already running exits quietly instead of starting a
+/// duplicate instance or opening the desktop app.
 struct SingleInstanceGuard {
     #[cfg(windows)]
     handle: windows_sys::Win32::Foundation::HANDLE,
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     _lock: std::fs::File,
 }
 
@@ -541,7 +561,7 @@ impl Drop for SingleInstanceGuard {
 }
 
 /// Try to acquire an exclusive non-blocking `flock` at `path`.
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn try_flock_path(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -591,13 +611,41 @@ fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
         };
         match try_flock_path(&dir.join("agent.lock")) {
             Ok(Some(file)) => Some(SingleInstanceGuard { _lock: file }),
-            Ok(None) => None,
-            Err(_) => None,
+            Ok(None) | Err(_) => None,
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(dir) = macos_paths::runtime_dir() else {
+            return None;
+        };
+        match try_flock_path(&dir.join("agent.lock")) {
+            Ok(Some(file)) => Some(SingleInstanceGuard { _lock: file }),
+            Ok(None) | Err(_) => None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Some(SingleInstanceGuard {})
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SingleInstanceOutcome<T> {
+    Start(Option<T>),
+    ExitQuietly,
+}
+
+fn resolve_single_instance<T>(
+    enforce: bool,
+    acquire: impl FnOnce() -> Option<T>,
+) -> SingleInstanceOutcome<T> {
+    if !enforce {
+        return SingleInstanceOutcome::Start(None);
+    }
+    match acquire() {
+        Some(guard) => SingleInstanceOutcome::Start(Some(guard)),
+        None => SingleInstanceOutcome::ExitQuietly,
     }
 }
 
@@ -639,7 +687,6 @@ struct RunOpts<'a> {
     ui_port: Option<u16>,
     no_ui: bool,
     no_tray: bool,
-    open: bool,
     enforce_single_instance: bool,
 }
 
@@ -648,18 +695,12 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
 
     let ui_port = opts.ui_port.or(cfg.ui_port).unwrap_or(web::DEFAULT_UI_PORT);
 
-    let _single_guard = if opts.enforce_single_instance {
-        match try_acquire_single_instance() {
-            Some(g) => Some(g),
-            None => {
-                if opts.open && !opts.no_ui {
-                    desktop_launch::open_desktop(&format!("http://127.0.0.1:{ui_port}"), None);
-                }
-                return Ok(());
-            }
-        }
-    } else {
-        None
+    let _single_guard = match resolve_single_instance(
+        opts.enforce_single_instance,
+        try_acquire_single_instance,
+    ) {
+        SingleInstanceOutcome::Start(guard) => guard,
+        SingleInstanceOutcome::ExitQuietly => return Ok(()),
     };
 
     let state = Arc::new(state::State::load(&state_dir)?);
@@ -672,6 +713,8 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let (lan_server, addr) = lan::start(&identity, opts.bind, port).with_context(|| {
         if cfg!(windows) {
             format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by Windows network policy.")
+        } else if cfg!(target_os = "macos") {
+            format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use, or allow Slipstream in System Settings → Network → Firewall and Privacy & Security → Local Network.")
         } else if cfg!(target_os = "linux") {
             format!("Could not start the LAN listener on TCP port {port}. Check whether the port is already in use or blocked by your firewall (e.g. `sudo ufw allow {port}/tcp`).")
         } else {
@@ -799,10 +842,6 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             .spawn(move || web::serve(rt_web, dr_web, srv_web))?;
     }
 
-    if opts.open && !ui_url.is_empty() {
-        desktop_launch::open_desktop(&ui_url, None);
-    }
-
     let rt_maintenance = rt.clone();
     let drops_maintenance = drop_store.clone();
     let maintenance_handle = std::thread::Builder::new()
@@ -823,10 +862,11 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                     .duration_since(UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
-                // Detect system suspend/resume: on Linux `Instant` (`CLOCK_MONOTONIC`) pauses
-                // while suspended, so a wall-clock jump >= 120 s triggers an immediate expiry sweep
-                // and wakes `shelf-runtime` to expire SQLite Quick Send items too.
-                let resumed = now_wall_s.saturating_sub(last_wall_s) >= 120;
+                // Detect system suspend/resume: on Linux (`CLOCK_MONOTONIC`) and macOS
+                // (`mach_absolute_time`), `Instant` pauses while asleep, so a wall-clock jump
+                // >= 120 s triggers an immediate expiry sweep and wakes `shelf-runtime` to expire
+                // SQLite Quick Send items too.
+                let resumed = is_suspend_resume_jump(last_wall_s, now_wall_s);
                 if now >= next_periodic || resumed {
                     let mut did_work = false;
                     if resumed || last_partial_sweep.elapsed() >= Duration::from_secs(3600) {
@@ -915,25 +955,47 @@ pub fn init_process_memory() {
     os_memory::init_allocator();
 }
 
-/// Entry point for the windowless desktop launcher (`cloudwind-app.exe`).
-pub fn run_desktop_app() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
-    let mut open = false;
+#[derive(Debug, PartialEq, Eq)]
+enum DesktopAppAction {
+    Run { config: Option<PathBuf> },
+    Uninstall,
+}
+
+fn parse_desktop_app_args<I, S>(args: I) -> Result<DesktopAppAction>
+where
+    I: IntoIterator<Item = S>,
+    S: Into<std::ffi::OsString>,
+{
+    let mut args = args.into_iter().map(Into::into);
     let mut config = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
-            Some("--uninstall") => return install::uninstall(),
-            Some("--open") => open = true,
-            Some("--config") => config = Some(PathBuf::from(args.next().context("--config requires a path")?)),
+            Some("--uninstall") => return Ok(DesktopAppAction::Uninstall),
+            Some("--config") => {
+                config = Some(PathBuf::from(args.next().context("--config requires a path")?));
+            }
+            // Ignore unknown flags (including legacy `--open` from older shortcuts): launching the
+            // agent always starts only the background agent and shelf, never the desktop window.
             _ => {}
         }
     }
+    Ok(DesktopAppAction::Run { config })
+}
+
+fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
+    now_wall_s.saturating_sub(last_wall_s) >= 120
+}
+
+/// Entry point for the windowless desktop launcher (`cloudwind-app`).
+pub fn run_desktop_app() -> Result<()> {
+    let config = match parse_desktop_app_args(std::env::args_os().skip(1))? {
+        DesktopAppAction::Uninstall => return install::uninstall(),
+        DesktopAppAction::Run { config } => config,
+    };
     let custom_config = config.is_some();
     let path = config.map_or_else(default_config_path, Ok)?;
-    // A double-clicked portable copy needs no terminal: create the defaults `init` would, then
-    // show the desktop window once so the user sees Cloudwind started.
-    if !custom_config && ensure_default_config(&path)? {
-        open = true;
+    if !custom_config {
+        ensure_default_config(&path)?;
     }
     let (cfg, key) = load(&path)?;
     daemon(
@@ -947,7 +1009,6 @@ pub fn run_desktop_app() -> Result<()> {
             ui_port: None,
             no_ui: false,
             no_tray: false,
-            open,
             enforce_single_instance: !custom_config,
         },
     )
@@ -963,7 +1024,6 @@ pub fn run_cli() -> Result<()> {
         ui_port: None,
         no_ui: false,
         no_tray: false,
-        open: false,
     });
     match cmd {
         Cmd::Init => {
@@ -1007,7 +1067,7 @@ pub fn run_cli() -> Result<()> {
             }
             println!("{qr}\nScan this with the Slipstream app (if it won't scan, try `cloudwind pair --light`). Keep this pairing code private.\n\nOr paste this code into the app:\n{code}");
         }
-        Cmd::Run { bind, port, ui_port, no_ui, no_tray, open } => {
+        Cmd::Run { bind, port, ui_port, no_ui, no_tray } => {
             let (cfg, key) = load(&path)?;
             let custom_ports = port.is_some() || ui_port.is_some();
             let custom_config = cli.config.is_some();
@@ -1022,7 +1082,6 @@ pub fn run_cli() -> Result<()> {
                     ui_port,
                     no_ui,
                     no_tray,
-                    open,
                     enforce_single_instance: !custom_ports && !custom_config,
                 },
             )?;
@@ -1128,17 +1187,93 @@ mod tests {
             select_lan_addrs(&linux_candidates, Some(ip("192.168.1.50"))),
             vec!["192.168.1.50", "10.0.0.25"]
         );
+
+        // Typical macOS interfaces: physical en0 / en5 win; Apple-internal and virtual NICs excluded.
+        let macos_candidates = vec![
+            ("lo0".into(), ip("127.0.0.1")),
+            ("utun0".into(), ip("10.8.0.2")),
+            ("utun4".into(), ip("100.64.1.9")),
+            ("awdl0".into(), ip("169.254.1.2")),
+            ("llw0".into(), ip("10.200.1.2")),
+            ("bridge0".into(), ip("192.168.2.1")),
+            ("bridge100".into(), ip("192.168.64.1")),
+            ("anpi0".into(), ip("10.10.10.1")),
+            ("ap1".into(), ip("192.168.4.1")),
+            ("ipsec0".into(), ip("10.11.12.13")),
+            ("feth0".into(), ip("10.99.0.2")),
+            ("gif0".into(), ip("10.99.0.3")),
+            ("stf0".into(), ip("10.99.0.4")),
+            ("vmenet0".into(), ip("192.168.65.1")),
+            ("en0".into(), ip("192.168.1.88")),
+            ("en5".into(), ip("10.0.0.88")),
+        ];
+        assert_eq!(
+            select_lan_addrs(&macos_candidates, Some(ip("192.168.1.88"))),
+            vec!["192.168.1.88", "10.0.0.88"]
+        );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn linux_config_keeps_0600_mode_after_persist_and_single_instance_flock_blocks_second() {
+    fn desktop_app_args_parse_config_uninstall_and_ignore_removed_open_flag() {
+        assert_eq!(
+            parse_desktop_app_args(std::iter::empty::<&str>()).unwrap(),
+            DesktopAppAction::Run { config: None }
+        );
+        // Legacy shortcuts passing `--open` must still launch quietly without failing.
+        assert_eq!(
+            parse_desktop_app_args(["--open"]).unwrap(),
+            DesktopAppAction::Run { config: None }
+        );
+        assert_eq!(
+            parse_desktop_app_args(["--open", "--config", "/tmp/scratch/config.json"]).unwrap(),
+            DesktopAppAction::Run {
+                config: Some(PathBuf::from("/tmp/scratch/config.json")),
+            }
+        );
+        assert_eq!(
+            parse_desktop_app_args(["--uninstall"]).unwrap(),
+            DesktopAppAction::Uninstall
+        );
+        assert!(parse_desktop_app_args(["--config"]).is_err());
+    }
+
+    #[test]
+    fn cli_run_rejects_removed_open_flag() {
+        assert!(Cli::try_parse_from(["cloudwind", "run"]).is_ok());
+        assert!(Cli::try_parse_from(["cloudwind", "run", "--open"]).is_err());
+    }
+
+    #[test]
+    fn single_instance_second_launch_exits_quietly_and_wall_jump_triggers_resume() {
+        assert_eq!(
+            resolve_single_instance(false, || -> Option<()> { panic!("must not lock") }),
+            SingleInstanceOutcome::Start(None)
+        );
+        assert_eq!(
+            resolve_single_instance(true, || Some(42u32)),
+            SingleInstanceOutcome::Start(Some(42u32))
+        );
+        assert_eq!(
+            resolve_single_instance(true, || -> Option<u32> { None }),
+            SingleInstanceOutcome::ExitQuietly
+        );
+
+        assert!(!is_suspend_resume_jump(1000, 1060));
+        assert!(is_suspend_resume_jump(1000, 1120));
+        assert!(!is_suspend_resume_jump(1000, 900));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_config_keeps_0600_mode_after_persist_and_single_instance_flock_blocks_second() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
-        let cfg_path = dir.path().join("config.json");
+        let cfg_dir = dir.path().join("private");
+        let cfg_path = cfg_dir.join("config.json");
         let cfg = Config::new();
         create_config(&cfg_path, &cfg).unwrap();
+        assert_eq!(fs::metadata(&cfg_dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777, 0o600);
 
         persist_config(&cfg_path, &cfg).unwrap();
@@ -1155,9 +1290,9 @@ mod tests {
         assert!(try_flock_path(&lock_path).unwrap().is_some(), "lock succeeds after release");
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(unix)]
     #[test]
-    fn linux_quick_send_expiry_deletes_open_and_readonly_files_and_reconciles_on_restart() {
+    fn unix_quick_send_expiry_deletes_open_and_readonly_files_and_reconciles_on_restart() {
         use std::io::Read;
         use std::os::unix::fs::PermissionsExt;
 

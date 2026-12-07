@@ -696,7 +696,7 @@ export component LibraryPage inherits Rectangle {
                         OpenIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     if root.menu-card.kind == "file" || root.menu-card.kind == "image" || root.menu-card.kind == "video" : MenuRow {
-                        text: "Show in folder";
+                        text: LibraryState.is-macos ? "Show in Finder" : "Show in folder";
                         clicked => { root.act("reveal", ""); }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }

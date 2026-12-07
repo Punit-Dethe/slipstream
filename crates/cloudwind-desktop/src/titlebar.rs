@@ -218,37 +218,57 @@ pub fn install_macos_chrome(window: &slint::winit_030::winit::window::Window) {
 }
 
 #[cfg(target_os = "macos")]
+pub fn raise_macos_window(window: &slint::winit_030::winit::window::Window) {
+    macos::raise(window);
+}
+
+#[cfg(target_os = "macos")]
 mod macos {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{
-        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication, NSColor,
-        NSView, NSWindowStyleMask, NSWindowTitleVisibility,
+        NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua, NSApplication,
+        NSApplicationActivationPolicy, NSColor, NSView, NSWindowStyleMask,
+        NSWindowTitleVisibility,
     };
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-    pub fn install(winit_window: &slint::winit_030::winit::window::Window) {
-        let Some(mtm) = MainThreadMarker::new() else {
-            return;
-        };
-        let Ok(handle) = winit_window.window_handle() else {
-            return;
-        };
+    fn ns_window(
+        winit_window: &slint::winit_030::winit::window::Window,
+    ) -> Option<(MainThreadMarker, objc2::rc::Retained<objc2_app_kit::NSWindow>)> {
+        let mtm = MainThreadMarker::new()?;
+        let handle = winit_window.window_handle().ok()?;
         let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
-            return;
+            return None;
         };
         // Safety: winit owns the live NSView on the main AppKit thread.
         let view = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
-        let Some(ns_window) = view.window() else {
+        Some((mtm, view.window()?))
+    }
+
+    pub fn install(winit_window: &slint::winit_030::winit::window::Window) {
+        let Some((mtm, ns_window)) = ns_window(winit_window) else {
             return;
         };
+        let app = NSApplication::sharedApplication(mtm);
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         if let Some(dark) = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua }) {
-            NSApplication::sharedApplication(mtm).setAppearance(Some(&dark));
+            app.setAppearance(Some(&dark));
             ns_window.setAppearance(Some(&dark));
         }
         ns_window.setTitlebarAppearsTransparent(true);
         ns_window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         ns_window.setStyleMask(ns_window.styleMask() | NSWindowStyleMask::FullSizeContentView);
         ns_window.setBackgroundColor(Some(&NSColor::blackColor()));
+    }
+
+    pub fn raise(winit_window: &slint::winit_030::winit::window::Window) {
+        let Some((mtm, ns_window)) = ns_window(winit_window) else {
+            return;
+        };
+        #[allow(deprecated)]
+        NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+        ns_window.deminiaturize(None);
+        ns_window.makeKeyAndOrderFront(None);
     }
 }
 

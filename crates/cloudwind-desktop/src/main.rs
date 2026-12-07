@@ -51,10 +51,22 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         use slint::winit_030::winit::{
-            platform::macos::WindowAttributesExtMacOS, window::Theme,
+            event_loop::EventLoop,
+            platform::macos::{
+                ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
+            },
+            window::Theme,
         };
+        // The background agent runs as an LSUIElement menu-bar app, while the on-demand desktop
+        // window runs as a Regular app so it appears in the Dock only while open.
+        let mut builder = EventLoop::<slint::winit_030::SlintEvent>::with_user_event();
+        builder
+            .with_activation_policy(ActivationPolicy::Regular)
+            .with_default_menu(true)
+            .with_activate_ignoring_other_apps(true);
         slint::BackendSelector::new()
             .backend_name("winit".into())
+            .with_winit_event_loop_builder(builder)
             .with_winit_window_attributes_hook(|attrs| {
                 attrs
                     .with_theme(Some(Theme::Dark))
@@ -183,21 +195,25 @@ fn main() -> anyhow::Result<()> {
     {
         use slint::winit_030::{EventResult, WinitWindowAccessor};
 
-        // Linux: a second launch raises this window over the single-instance socket.
-        #[cfg(target_os = "linux")]
+        // Unix (Linux & macOS): a second launch raises this window over the single-instance socket.
+        #[cfg(unix)]
         {
-        let weak_act = window.as_weak();
-        _single_guard.install_activate_hook(move |target_page| {
-            let weak = weak_act.clone();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = weak.upgrade() {
-                    w.set_page(target_page.into());
-                    w.invoke_page_changed(target_page.into());
-                    w.window().set_minimized(false);
-                    w.window().with_winit_window(|ww| ww.focus_window());
-                }
+            let weak_act = window.as_weak();
+            _single_guard.install_activate_hook(move |target_page| {
+                let weak = weak_act.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_page(target_page.into());
+                        w.invoke_page_changed(target_page.into());
+                        w.window().set_minimized(false);
+                        w.window().with_winit_window(|ww| {
+                            #[cfg(target_os = "macos")]
+                            titlebar::raise_macos_window(ww);
+                            ww.focus_window();
+                        });
+                    }
+                });
             });
-        });
         }
 
         let weak = window.as_weak();
@@ -225,8 +241,9 @@ fn main() -> anyhow::Result<()> {
                         _ => {}
                     }
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 match event {
+                    #[cfg(target_os = "linux")]
                     slint::winit_030::winit::event::WindowEvent::Resized(_) => {
                         let maximized = w.window().is_maximized();
                         w.global::<TitleBarState>().set_maximized(maximized);

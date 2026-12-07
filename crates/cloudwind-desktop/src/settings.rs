@@ -40,6 +40,8 @@ struct SettingsPayload {
     shelf: Option<ShelfPayload>,
     #[serde(default)]
     shelf_allowed_edges: Option<Vec<String>>,
+    #[serde(default)]
+    accessibility_granted: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -153,11 +155,14 @@ pub fn configure_platform(window: &MainWindow) {
     let wayland = cloudwind_platform::linux::is_wayland();
     #[cfg(not(target_os = "linux"))]
     let wayland = false;
+    state.set_is_macos(cfg!(target_os = "macos"));
     state.set_supports_install(cfg!(windows));
     state.set_supports_drag_zone(cfg!(windows));
     state.set_supports_hover(!wayland);
     state.set_paste_permission(cfg!(target_os = "macos"));
     state.set_compositor_shortcuts(wayland);
+    window.global::<crate::SendState>().set_is_macos(cfg!(target_os = "macos"));
+    window.global::<crate::LibraryState>().set_is_macos(cfg!(target_os = "macos"));
 }
 
 pub fn attach(window: &MainWindow, api: Api) {
@@ -385,6 +390,28 @@ pub fn attach(window: &MainWindow, api: Api) {
                 "Local API port saved (applies next restart)",
             ),
             Err(_) => crate::notifications::show(&weak, "Enter a port between 1024 and 65535", true),
+        });
+    }
+    {
+        s.on_open_accessibility_settings(move || {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = thread::Builder::new()
+                    .name("open-accessibility".into())
+                    .stack_size(128 * 1024)
+                    .spawn(|| {
+                        use std::process::{Command, Stdio};
+                        if let Ok(mut child) = Command::new("/usr/bin/open")
+                            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                        {
+                            let _ = child.wait();
+                        }
+                    });
+            }
         });
     }
 
@@ -617,6 +644,9 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
     s.set_exe_path(snap.exe_path.into());
     s.set_version(snap.version.into());
     s.set_installed(snap.installed);
+    if let Some(granted) = snap.accessibility_granted {
+        s.set_accessibility_granted(granted);
+    }
 
     match snap.shelf {
         Some(shelf) => {

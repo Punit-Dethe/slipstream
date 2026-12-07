@@ -15,6 +15,12 @@ unsafe extern "C" {
     fn CFRelease(value: *const c_void);
 }
 
+/// Read-only check for macOS Accessibility permission (required for automatic paste-back).
+/// Never displays a system prompt.
+pub fn accessibility_granted() -> bool {
+    unsafe { CGPreflightPostEventAccess() }
+}
+
 pub fn restore_previous_app(pid: i32) {
     if super::frontmost_pid() == Some(std::process::id() as i32) {
         if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {

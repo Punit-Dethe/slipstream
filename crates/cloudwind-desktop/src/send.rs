@@ -1017,14 +1017,23 @@ fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
 
 #[cfg(target_os = "macos")]
 fn pick_files_dialog() -> anyhow::Result<Vec<PathBuf>> {
-    picker_output(std::process::Command::new("/usr/bin/osascript")
-        .args(["-e", r#"set selected to choose file with multiple selections allowed
+    use std::process::{Command, Stdio};
+    picker_output(
+        Command::new("/usr/bin/osascript")
+            .stdin(Stdio::null())
+            .args([
+                "-e",
+                r#"set selected to choose file with prompt "Choose files to send" with multiple selections allowed
 set output to ""
 repeat with selectedFile in selected
     set output to output & POSIX path of selectedFile & character id 0
 end repeat
-return output"#])
-        .output(), 1, '\0')
+return output"#,
+            ])
+            .output(),
+        1,
+        '\0',
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -1051,9 +1060,18 @@ fn picker_output(
         }
         anyhow::bail!("Could not open a file picker. You can drop files into Send.");
     }
-    let paths = String::from_utf8(output.stdout)?;
-    Ok(paths.trim_end_matches('\n').split(separator)
-        .filter(|path| !path.is_empty()).map(PathBuf::from).collect())
+    parse_picker_stdout(&output.stdout, separator)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn parse_picker_stdout(stdout: &[u8], separator: char) -> anyhow::Result<Vec<PathBuf>> {
+    let paths = String::from_utf8(stdout.to_vec())?;
+    Ok(paths
+        .trim_end_matches('\n')
+        .split(separator)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .collect())
 }
 
 /// Read Unicode text from the Windows clipboard without logging any content.
@@ -1094,7 +1112,13 @@ fn read_clipboard_text() -> Option<String> {
 
 #[cfg(target_os = "macos")]
 fn read_clipboard_text() -> Option<String> {
-    let output = std::process::Command::new("/usr/bin/pbpaste").output().ok()?;
+    use std::process::{Command, Stdio};
+    let output = Command::new("/usr/bin/pbpaste")
+        .env("LANG", "en_US.UTF-8")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
@@ -1208,5 +1232,18 @@ mod tests {
         assert_eq!(fmt_ago(None, 1000), "Never connected");
         assert_eq!(fmt_ago(Some(980), 1000), "Just now");
         assert_eq!(fmt_ago(Some(700), 1000), "5 min ago");
+    }
+
+    #[test]
+    fn parses_nul_and_newline_file_picker_output() {
+        let mac = parse_picker_stdout(b"/Users/tester/My File #1.pdf\0/Users/tester/caf\xc3\xa9.png\0\n", '\0').unwrap();
+        assert_eq!(
+            mac,
+            vec![
+                PathBuf::from("/Users/tester/My File #1.pdf"),
+                PathBuf::from("/Users/tester/café.png"),
+            ]
+        );
+        assert!(parse_picker_stdout(b"\n", '\0').unwrap().is_empty());
     }
 }

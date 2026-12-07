@@ -238,7 +238,7 @@ impl Drop for PointerMonitor {
 }
 
 mod paste;
-pub use paste::{paste_into_previous_app, restore_previous_app};
+pub use paste::{accessibility_granted, paste_into_previous_app, restore_previous_app};
 
 pub fn mouse_button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0

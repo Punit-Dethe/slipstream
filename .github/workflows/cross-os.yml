@@ -30,22 +30,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
 
-      - name: Bundle Slipstream.app
+      - name: Bundle Slipstream.app (universal) and DMG
         run: |
-          sh packaging/package-macos.sh target/Slipstream.app
-          # Unsigned arm64 code does not run at all; ad-hoc signing makes it launchable
-          # (Gatekeeper still asks testers to "Open Anyway").
-          codesign --force --deep --sign - target/Slipstream.app
-          codesign --verify --deep --strict target/Slipstream.app
+          set -euo pipefail
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
           mkdir -p dist
-          ditto -c -k --keepParent target/Slipstream.app "dist/slipstream-${version}-macos-arm64.zip"
-          ls -l dist target/release/cloudwind-app
+          MACOS_UNIVERSAL=1 MACOS_DMG_OUT="dist/slipstream-${version}-macos-universal.dmg" \
+            sh packaging/package-macos.sh target/Slipstream.app
+          lipo -info target/Slipstream.app/Contents/MacOS/cloudwind-app
+          lipo -info target/Slipstream.app/Contents/MacOS/cloudwind-desktop
+          test -f target/Slipstream.app/Contents/Resources/Slipstream.icns
+          grep -q NSLocalNetworkUsageDescription target/Slipstream.app/Contents/Info.plist
+          ls -lh dist target/Slipstream.app/Contents/MacOS/
 
       - name: Smoke run with a scratch profile
         continue-on-error: true
@@ -56,6 +58,7 @@ jobs:
           mkdir -p "$scratch/receive" shots
           cfg="$scratch/config.json"
           cargo build --release -p cloudwind-agent --features shelf --bin cloudwind
+          cargo build --release -p cloudwind-platform --example grain_fake_dictation
           target/release/cloudwind --config "$cfg" init
           # Enable clipboard capture and isolate receive_dir inside scratch.
           python3 - "$cfg" "$scratch/receive" <<'PY'
@@ -108,6 +111,10 @@ jobs:
           SLINT_DESTROY_WINDOW_ON_HIDE=1 "$app" --config "$cfg" > "$scratch/agent.log" 2>&1 &
           pid=$!
           sleep 6
+          # Shelf-only launch: starting the agent must never launch the desktop window.
+          if pgrep -x cloudwind-desktop >/dev/null 2>&1; then
+            echo "ERROR: cloudwind-desktop started unexpectedly on agent launch" | tee -a shots/memory.txt
+          fi
           sample_rss "started (desktop closed)"
 
           # Seed clipboard items through the real macOS pasteboard (poll interval is 500ms).
@@ -116,6 +123,11 @@ jobs:
           printf '%s' 'https://example.com/slipstream-macos-smoke' | pbcopy
           sleep 1.5
           osascript -e "set the clipboard to (read (POSIX file \"$scratch/sample.png\") as «class PNGf»)" || true
+          sleep 1.5
+          # Verify Grain dictation marker capture and transient restore exclusion on macOS.
+          target/release/examples/grain_fake_dictation "Grain macOS dictation test." || true
+          sleep 1.5
+          target/release/examples/grain_fake_dictation --transient "Restored previous clipboard should be skipped." || true
           sleep 1.5
           curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json || true
           echo "" >> shots/overview.json
@@ -204,7 +216,7 @@ jobs:
       - uses: actions/upload-artifact@v5
         with:
           name: macos-app
-          path: dist/*.zip
+          path: dist/*.dmg
 
   linux:
     runs-on: ubuntu-24.04
@@ -223,6 +235,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast

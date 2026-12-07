@@ -548,7 +548,34 @@ pub(crate) fn enable_tcp_keepalive(sock: &TcpStream) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub(crate) fn enable_tcp_keepalive(sock: &TcpStream) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+
+    let fd = sock.as_raw_fd();
+    let set = |level: libc::c_int, opt: libc::c_int, val: libc::c_int| -> io::Result<()> {
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                opt,
+                (&val as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPALIVE, 20)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 5)?;
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3)?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn enable_tcp_keepalive(_sock: &TcpStream) -> io::Result<()> {
     Ok(())
 }
@@ -585,7 +612,7 @@ mod tests {
             assert_eq!(rc, 0);
             assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on LAN socket");
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
             let mut val: libc::c_int = 0;
@@ -600,7 +627,7 @@ mod tests {
                 )
             };
             assert_eq!(rc, 0);
-            assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on Linux LAN socket");
+            assert_ne!(val, 0, "SO_KEEPALIVE must be enabled on Unix LAN socket");
         }
         drop(client);
     }
