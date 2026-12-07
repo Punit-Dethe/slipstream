@@ -17,6 +17,36 @@ pub fn is_wayland() -> bool {
     )
 }
 
+/// Bridge `GDK_SCALE` to `WINIT_X11_SCALE_FACTOR` on X11 when neither `WINIT_X11_SCALE_FACTOR`
+/// nor `Xft.dpi` is configured (winit 0.30 ignores `GDK_SCALE` natively).
+///
+/// Must be called early in `main` before spawning background threads.
+pub fn init_x11_scale_env() {
+    if is_wayland() {
+        return;
+    }
+    let winit_env = std::env::var("WINIT_X11_SCALE_FACTOR").ok();
+    let gdk_scale = std::env::var("GDK_SCALE").ok();
+    // Skip any X11 query when GDK_SCALE isn't set or WINIT_X11_SCALE_FACTOR already wins.
+    if winit_env.as_deref().map(str::trim).is_some_and(|s| !s.is_empty())
+        || gdk_scale.as_deref().map(str::trim).is_none_or(str::is_empty)
+    {
+        return;
+    }
+    let xft_dpi = x11::query_xft_dpi_once();
+    if let Some(scale) = crate::linux_logic::gdk_scale_fallback_for_winit(
+        winit_env.as_deref(),
+        xft_dpi,
+        gdk_scale.as_deref(),
+    ) {
+        // Safety: invoked at the start of `main` before worker threads start.
+        #[allow(unused_unsafe)]
+        unsafe {
+            std::env::set_var("WINIT_X11_SCALE_FACTOR", format!("{scale}"));
+        }
+    }
+}
+
 pub fn shelf_edges() -> crate::EdgeCapabilities {
     if is_wayland() {
         return crate::EdgeCapabilities::NONE;

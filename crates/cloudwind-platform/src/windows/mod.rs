@@ -6,7 +6,22 @@
 
 mod thumbs;
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static DISPLAY_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+/// Notify platform monitor caches (hover zone, drag hot zone) that display topology, DPI, or
+/// work-area bounds changed so they re-query immediately instead of waiting for their TTL.
+pub fn bump_display_epoch() {
+    DISPLAY_EPOCH.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn display_epoch() -> u64 {
+    DISPLAY_EPOCH.load(Ordering::Acquire)
+}
 
 use crate::{Image, PlatformError, Result, ShelfWindowHandle};
 use windows_sys::Win32::Foundation::{GetLastError, HWND};

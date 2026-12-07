@@ -38,9 +38,11 @@ pub mod video;
 pub mod input_trace;
 
 pub use geometry::{
-    anchored_rect, edge_rect, effective_work_area, hot_zone_rect, monitor_for_point,
-    screen_top_cutout, top_center_rect, top_shelf_layout, work_extent_logical, Edge,
-    EdgeCapabilities, Point, Rect, Size, TopOverlayLayout,
+    anchored_rect, clamp_point_to_rect, clamp_window_size_logical, cocoa_point_to_top_down,
+    cocoa_rect_to_top_down, edge_rect, effective_work_area, hot_zone_rect, monitor_for_point,
+    resolve_screen_and_point, screen_top_cutout, shelf_buffer_bytes, top_center_rect,
+    top_shelf_layout, work_extent_logical, Edge, EdgeCapabilities, Point, Rect, Size,
+    TopOverlayLayout,
 };
 pub use hotkey::{parse_hotkey, HotkeySpec, Modifiers};
 
@@ -69,8 +71,8 @@ mod win;
 use win as imp;
 #[cfg(windows)]
 pub use win::{
-    client_area_animations, place_notch, place_notch_top_center, shelf_monitor,
-    wait_for_compositor_frame, LayeredSurface,
+    bump_display_epoch, client_area_animations, place_notch, place_notch_top_center,
+    shelf_monitor, wait_for_compositor_frame, LayeredSurface,
 };
 #[cfg(windows)]
 #[doc(hidden)]

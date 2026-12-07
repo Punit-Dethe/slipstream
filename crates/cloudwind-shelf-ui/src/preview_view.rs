@@ -9,7 +9,7 @@
 //!   the extra canvas; no thread, timer or decoder stays alive while the panel is closed.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::{Rc, Weak},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -94,6 +94,7 @@ struct Inner {
     double_click: Duration,
     panel: PanelSize,
     reserve: f32,
+    animating: bool,
 }
 
 /// The preview controller attached to one shelf window.
@@ -101,6 +102,7 @@ pub(crate) struct PreviewView {
     window: slint::Weak<ShelfWindow>,
     inner: RefCell<Inner>,
     timer: Timer,
+    compositor_backed: Cell<Option<bool>>,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
     /// Inline playback for video previews (src/video_view.rs).
     video: Rc<VideoView>,
@@ -133,8 +135,10 @@ impl PreviewView {
                     height: 0.0,
                 },
                 reserve: 0.0,
+                animating: false,
             }),
             timer: Timer::default(),
+            compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
             this: this.clone(),
         })
@@ -323,6 +327,7 @@ impl PreviewView {
                 footer,
             });
             inner.motion.request(size.height);
+            inner.animating = !inner.reduced_motion;
             inner.pending = Some(info);
             inner.pending_ready = false;
             inner.zoom_load = job.as_ref().filter(|job| job.kind == PreviewKind::Image).cloned();
@@ -403,6 +408,7 @@ impl PreviewView {
             // Playback stops at once; the poster slides away with the panel.
             self.video.stop();
             inner.motion.close();
+            inner.animating = !inner.reduced_motion;
             inner.generation += 1;
             inner.pending = None;
             inner.loader.queued = None;
@@ -418,6 +424,7 @@ impl PreviewView {
         self.video.stop();
         let mut inner = self.inner.borrow_mut();
         inner.shelf_hiding = true;
+        inner.animating = false;
         inner.pending = None;
         inner.loader = Loader::default();
         inner.last_tick = None;
@@ -451,6 +458,7 @@ impl PreviewView {
                 && !inner.shown.active;
             inner.generation += 1;
             inner.motion = PreviewMotion::default();
+            inner.animating = false;
             Self::handle_step(
                 &mut inner,
                 &window,
@@ -485,6 +493,7 @@ impl PreviewView {
             let size = panel_size(&layout, target.spec, target.footer);
             inner.panel = size;
             inner.motion.resize(size.height);
+            inner.animating = !inner.reduced_motion;
             inner.reserve = inner.reserve.max(layout.reserve_for(size));
         }
         self.after_change(&window);
@@ -533,37 +542,86 @@ impl PreviewView {
     }
 
     fn ensure_timer(&self) {
-        let needs = {
+        let (animating, loading) = {
             let inner = self.inner.borrow();
-            let animating = !inner.reduced_motion
-                && (inner.motion.is_open() || !inner.motion.is_closed());
-            animating || inner.loader.in_flight.is_some()
+            let animating = !inner.reduced_motion && inner.animating;
+            (animating, inner.loader.in_flight.is_some())
         };
-        if !needs {
+        if !animating && !loading {
+            self.timer.stop();
+            self.inner.borrow_mut().last_tick = None;
+            return;
+        }
+        if animating && self.compositor_backed.get().is_none() {
+            if let Some(window) = self.window.upgrade() {
+                self.compositor_backed.set(Some(self.register(&window)));
+            }
+        }
+        let compositor = self.compositor_backed.get() == Some(true);
+        if animating && compositor {
+            {
+                let mut inner = self.inner.borrow_mut();
+                if inner.last_tick.is_none() {
+                    inner.last_tick = Some(Instant::now());
+                }
+            }
+            #[cfg(windows)]
+            if let Some(window) = self.window.upgrade() {
+                if let Ok(handle) =
+                    cloudwind_platform::ShelfWindowHandle::from_window(&window.window().window_handle())
+                {
+                    crate::windows::request_frame_for_handle(&handle);
+                }
+            }
+        }
+        // Run the fallback timer when not compositor-backed (macOS/Linux/tests) OR while waiting
+        // on a background decode without active animation (so we never spin the compositor clock).
+        let needs_timer = loading || (animating && !compositor);
+        if !needs_timer {
             self.timer.stop();
             return;
         }
         if self.timer.running() {
             return;
         }
-        self.inner.borrow_mut().last_tick = Some(Instant::now());
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.last_tick.is_none() {
+                inner.last_tick = Some(Instant::now());
+            }
+        }
         let this = self.this.clone();
         self.timer
             .start(TimerMode::Repeated, Duration::from_millis(16), move || {
                 if let Some(view) = this.upgrade() {
-                    view.on_frame();
+                    view.on_frame_at(Instant::now());
                 }
             });
     }
 
-    fn on_frame(&self) {
+    #[cfg(windows)]
+    fn register(&self, window: &ShelfWindow) -> bool {
+        let Ok(handle) =
+            cloudwind_platform::ShelfWindowHandle::from_window(&window.window().window_handle())
+        else {
+            return false;
+        };
+        let weak: Weak<dyn crate::notch_motion::FrameDriver> = self.this.clone();
+        crate::windows::register_frame_driver(&handle, weak)
+    }
+
+    #[cfg(not(windows))]
+    fn register(&self, _window: &ShelfWindow) -> bool {
+        false
+    }
+
+    fn on_frame_at(&self, now: Instant) {
         let Some(window) = self.window.upgrade() else {
             self.timer.stop();
             return;
         };
-        let (keep, canvas) = {
+        let (running, loading, canvas) = {
             let mut inner = self.inner.borrow_mut();
-            let now = Instant::now();
             let dt = inner
                 .last_tick
                 .replace(now)
@@ -571,12 +629,17 @@ impl PreviewView {
                 .unwrap_or(16.0);
             let dt = if inner.reduced_motion { 1.0e9 } else { dt };
             let (running, canvas) = self.tick_inner(&mut inner, &window, dt);
-            (running || inner.loader.in_flight.is_some(), canvas)
+            inner.animating = running && !inner.reduced_motion;
+            if !running && inner.loader.in_flight.is_none() {
+                inner.last_tick = None;
+            }
+            (inner.animating, inner.loader.in_flight.is_some(), canvas)
         };
         if canvas {
             self.notify_canvas();
         }
-        if !keep {
+        let compositor = self.compositor_backed.get() == Some(true);
+        if !loading && (!running || compositor) {
             self.timer.stop();
         }
     }
@@ -688,12 +751,16 @@ impl PreviewView {
                     let size = panel_size(layout, target.spec, target.footer);
                     inner.panel = size;
                     inner.motion.resize(size.height);
+            inner.animating = !inner.reduced_motion;
                     inner.reserve = inner.reserve.max(layout.reserve_for(size));
                 }
             }
         }
         inner.pending_ready = true;
         inner.motion.content_ready();
+        if !inner.reduced_motion {
+            inner.animating = true;
+        }
     }
 
     fn apply(inner: &Inner, window: &ShelfWindow) {
@@ -709,6 +776,18 @@ impl PreviewView {
         if let Some(hook) = hook {
             hook();
         }
+    }
+}
+
+#[cfg(windows)]
+impl crate::notch_motion::FrameDriver for PreviewView {
+    fn is_running(&self) -> bool {
+        let inner = self.inner.borrow();
+        !inner.shelf_hiding && !inner.reduced_motion && inner.animating
+    }
+
+    fn advance_frame(&self, now: Instant) {
+        self.on_frame_at(now);
     }
 }
 

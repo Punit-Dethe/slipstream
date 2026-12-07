@@ -289,6 +289,10 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         let len = self.width * self.height;
         let buffer = if self.premultiplied {
             self.render_buffer.resize(len, 0);
+            // Release excess capacity when the window shrinks (e.g. closing the preview panel on Retina).
+            if self.render_buffer.capacity() > len.saturating_mul(2) {
+                self.render_buffer.shrink_to_fit();
+            }
             None
         } else {
             Some(util::PixelBuffer(vec![0; len]))

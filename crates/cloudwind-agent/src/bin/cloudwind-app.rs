@@ -11,6 +11,8 @@ fn main() {
     unsafe {
         std::env::set_var("SLINT_DESTROY_WINDOW_ON_HIDE", "1");
     }
+    #[cfg(all(target_os = "linux", feature = "shelf"))]
+    cloudwind_platform::linux::init_x11_scale_env();
     cloudwind_agent::init_process_memory();
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]

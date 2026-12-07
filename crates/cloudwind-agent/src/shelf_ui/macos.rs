@@ -305,7 +305,7 @@ impl Host {
             return;
         }
         let mtm = MainThreadMarker::new().expect("AppKit event monitor");
-        let Some(screen) = macos::screen(mtm, point) else {
+        let Some((screen, point)) = macos::screen_and_point(mtm, point) else {
             return;
         };
         let (edge, delay) = self.runtime.with_shelf_settings(|s| {
@@ -456,9 +456,17 @@ impl Host {
         ui.on_menu_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
-            if let WindowEvent::ThemeChanged(theme) = event {
-                let is_light = matches!(theme, winit::window::Theme::Light);
-                with_host(|host| host.system_theme_changed(is_light));
+            match event {
+                WindowEvent::ThemeChanged(theme) => {
+                    let is_light = matches!(theme, winit::window::Theme::Light);
+                    with_host(|host| host.system_theme_changed(is_light));
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    Timer::single_shot(Duration::ZERO, || {
+                        with_host(|host| host.report(host.relayout_current_screen()));
+                    });
+                }
+                _ => {}
             }
             EventResult::Propagate
         });
@@ -643,6 +651,45 @@ impl Host {
         macos::place(&native_handle(ui)?, bounds)?;
         self.bounds.set(Some(bounds));
         Ok(())
+    }
+
+    fn relayout_current_screen(&self) -> Result<()> {
+        if !self.visibility.is_open() {
+            return Ok(());
+        }
+        let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
+        let anchor = self.bounds.get().map_or_else(macos::pointer, |r| Point {
+            x: r.x + (r.width / 2) as i32,
+            y: r.y + (r.height / 2) as i32,
+        });
+        let Some(screen) = macos::screen(mtm, anchor) else {
+            return Ok(());
+        };
+        let settings = self.runtime.shelf_settings();
+        let Some(edge) = screen.edges.resolve(platform_edge(settings.position)) else {
+            return Ok(());
+        };
+        let (work, top_inset) = screen.layout(edge);
+        if self.placement.get() == Some((work, edge)) {
+            return self.fit_canvas();
+        }
+        let controller = self.controller()?;
+        let ui = controller.window();
+        let (along, depth) = if edge.is_vertical() {
+            (work.height, work.width)
+        } else {
+            (work.width, work.height)
+        };
+        let shelf_edge = match edge {
+            Edge::Top => ShelfEdge::Top,
+            Edge::Bottom => ShelfEdge::Bottom,
+            Edge::Left => ShelfEdge::Left,
+            Edge::Right => ShelfEdge::Right,
+        };
+        controller.set_position(shelf_edge, along as f32, depth as f32);
+        ui.set_top_inset(top_inset as f32);
+        self.placement.set(Some((work, edge)));
+        self.fit_canvas()
     }
 
     fn focus_search_shortcut(&self) -> Result<()> {

@@ -86,13 +86,13 @@ use windows_sys::Win32::{
             IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, IDC_WAIT, MSG,
             GetCursorPos, WindowFromPoint, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
             WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION,
-            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SWP_HIDEWINDOW, SW_HIDE,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_SHOWNORMAL,
-            WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP,
-            WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-            WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN,
-            WM_SYSKEYUP, WNDCLASSEXW,
+            MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SPI_GETWHEELSCROLLLINES, SPI_SETWORKAREA,
+            SWP_HIDEWINDOW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+            SWP_SHOWWINDOW, SW_SHOWNORMAL, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE,
+            WM_DISPLAYCHANGE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
+            WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+            WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
@@ -288,6 +288,15 @@ impl NotchSurface {
     pub fn set_bounds(&self, bounds: Rect) {
         if let Some(adapter) = self.adapter.upgrade() {
             adapter.set_bounds(bounds);
+        }
+    }
+
+    /// Register a callback invoked (coalesced, queued off WndProc) when monitor DPI, display
+    /// topology (`WM_DISPLAYCHANGE`), or the work area (`WM_SETTINGCHANGE`/`SPI_SETWORKAREA`)
+    /// changes.
+    pub fn on_display_change(&self, cb: impl Fn() + 'static) {
+        if let Some(adapter) = self.adapter.upgrade() {
+            *adapter.on_display_change.borrow_mut() = Some(Box::new(cb));
         }
     }
 
@@ -647,6 +656,8 @@ struct Win32WindowAdapter {
     surface: RefCell<Option<LayeredSurface>>,
     on_error: RefCell<Option<ErrorHandler>>,
     on_system_theme_changed: RefCell<Option<ThemeChangeHandler>>,
+    on_display_change: RefCell<Option<Box<dyn Fn()>>>,
+    display_change_queued: Cell<bool>,
     /// Screen bounds (physical) the next frame moves and resizes the window to, in the same
     /// `UpdateLayeredWindowIndirect` call (see [`NotchSurface::set_bounds`]).
     pending_bounds: Cell<Option<Rect>>,
@@ -702,6 +713,8 @@ impl Win32WindowAdapter {
             surface: RefCell::new(None),
             on_error: RefCell::new(None),
             on_system_theme_changed: RefCell::new(None),
+            on_display_change: RefCell::new(None),
+            display_change_queued: Cell::new(false),
             pending_bounds: Cell::new(None),
         });
         adapter
@@ -758,7 +771,7 @@ impl Win32WindowAdapter {
         self.is_visible() && (self.redraw_needed.get() || self.has_running_driver())
     }
 
-    fn sync_client_geometry(&self) -> PhysicalSize {
+    fn sync_dpi(&self) -> f32 {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         if dpi > 0 {
             let new_scale = dpi as f32 / 96.0;
@@ -768,8 +781,34 @@ impl Win32WindowAdapter {
                     .dispatch_event(WindowEvent::ScaleFactorChanged {
                         scale_factor: new_scale,
                     });
+                self.position_ime();
             }
         }
+        self.scale.get()
+    }
+
+    fn notify_display_change(&self) {
+        if self.display_change_queued.replace(true) {
+            return;
+        }
+        let hwnd = self.hwnd as isize;
+        self.shared
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(Box::new(move || {
+                if let Some(win) = find_window(hwnd as HWND) {
+                    win.display_change_queued.set(false);
+                    if let Some(cb) = win.on_display_change.borrow().as_ref() {
+                        cb();
+                    }
+                }
+            }));
+        self.shared.wake();
+    }
+
+    fn sync_client_geometry(&self) -> PhysicalSize {
+        let scale = self.sync_dpi();
         let mut rect = RECT::default();
         unsafe { GetClientRect(self.hwnd, &mut rect) };
         let width = (rect.right - rect.left).max(0) as u32;
@@ -778,7 +817,7 @@ impl Win32WindowAdapter {
         if width > 0 && height > 0 && current != self.size.get() {
             self.size.set(current);
             self.window.dispatch_event(WindowEvent::Resized {
-                size: current.to_logical(self.scale.get()),
+                size: current.to_logical(scale),
             });
         }
         self.size.get()
@@ -790,7 +829,17 @@ impl Win32WindowAdapter {
         // origin and the new frame in one UpdateLayeredWindowIndirect below.
         let pending = self.pending_bounds.take();
         let phys = match pending {
-            Some(bounds) => PhysicalSize::new(bounds.width, bounds.height),
+            Some(bounds) => {
+                let scale = self.sync_dpi();
+                let phys = PhysicalSize::new(bounds.width, bounds.height);
+                if phys != self.size.get() {
+                    self.size.set(phys);
+                    self.window.dispatch_event(WindowEvent::Resized {
+                        size: phys.to_logical(scale),
+                    });
+                }
+                phys
+            }
             None => self.sync_client_geometry(),
         };
         if phys.width == 0 || phys.height == 0 {
@@ -1678,9 +1727,25 @@ unsafe extern "system" fn shelf_wnd_proc(
                     .dispatch_event(WindowEvent::ScaleFactorChanged {
                         scale_factor: scale,
                     });
+                win.position_ime();
+                win.notify_display_change();
                 win.request_redraw();
             }
             return 0;
+        }
+        WM_DISPLAYCHANGE => {
+            win.notify_display_change();
+            return 0;
+        }
+        WM_SETTINGCHANGE => {
+            if is_immersive_color_set(lparam) {
+                if let Some(cb) = win.on_system_theme_changed.borrow().as_ref() {
+                    cb();
+                }
+            } else if wparam == SPI_SETWORKAREA as usize || wparam == 0 {
+                win.notify_display_change();
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         WM_SIZE => {
             let width = (lparam & 0xFFFF) as u32;
@@ -1694,14 +1759,6 @@ unsafe extern "system" fn shelf_wnd_proc(
                 win.request_redraw();
             }
             return 0;
-        }
-        WM_SETTINGCHANGE => {
-            if is_immersive_color_set(lparam) {
-                if let Some(cb) = win.on_system_theme_changed.borrow().as_ref() {
-                    cb();
-                }
-            }
-            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
         }
         WM_CLOSE => {
             win.window.dispatch_event(WindowEvent::CloseRequested);

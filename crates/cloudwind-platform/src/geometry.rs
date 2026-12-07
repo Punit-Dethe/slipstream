@@ -414,6 +414,112 @@ pub fn monitor_for_point(monitors: &[Rect], p: Point) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Clamp a point to lie inside `rect`'s half-open `[x, right) x [y, bottom)` bounds.
+/// Useful when an OS reports an exact outer edge coordinate (e.g. macOS `mouseLocation.y == top`).
+pub fn clamp_point_to_rect(p: Point, r: Rect) -> Point {
+    if r.width == 0 || r.height == 0 {
+        return p;
+    }
+    let max_x = (r.right() - 1).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let max_y = (r.bottom() - 1).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    Point {
+        x: p.x.clamp(r.x, max_x),
+        y: p.y.clamp(r.y, max_y),
+    }
+}
+
+/// Convert a Cocoa bottom-up rectangle (y increases upward, primary screen origin at `(0, 0)`)
+/// into top-down coordinates (y increases downward, primary screen top at `-height`).
+pub fn cocoa_rect_to_top_down(origin_x: f64, origin_y: f64, width: f64, height: f64) -> Rect {
+    let x = if origin_x.is_finite() {
+        origin_x.ceil() as i32
+    } else {
+        0
+    };
+    let y = if origin_y.is_finite() && height.is_finite() {
+        (-origin_y - height).ceil() as i32
+    } else {
+        0
+    };
+    let w = if width.is_finite() && width > 0.0 {
+        width.floor().min(f64::from(u32::MAX)) as u32
+    } else {
+        0
+    };
+    let h = if height.is_finite() && height > 0.0 {
+        height.floor().min(f64::from(u32::MAX)) as u32
+    } else {
+        0
+    };
+    Rect::new(x, y, w, h)
+}
+
+/// Convert a Cocoa bottom-up pointer location (`NSEvent.mouseLocation`) into top-down integer
+/// coordinates matching [`cocoa_rect_to_top_down`].
+///
+/// Cocoa's vertical interval `[origin_y, origin_y + height)` maps onto top-down
+/// `[-(origin_y + height), -origin_y)`. Using `-(y.floor()) - 1` keeps the bottom-most row
+/// (`y == origin_y`, e.g. `0.0` on primary) inside the half-open rect (`-1`, inside `[-H, 0)`),
+/// instead of landing on the exclusive bottom boundary `0`.
+pub fn cocoa_point_to_top_down(x: f64, y: f64) -> Point {
+    let px = if x.is_finite() { x.floor() as i32 } else { 0 };
+    let py = if y.is_finite() {
+        -(y.floor() as i32) - 1
+    } else {
+        0
+    };
+    Point { x: px, y: py }
+}
+
+/// Resolve which screen contains (or is nearest to) `point`, and clamp `point` inside that
+/// screen when it sits on an outer boundary pixel (such as macOS reporting `mouseLocation.y == H`
+/// at the top edge of the highest display).
+pub fn resolve_screen_and_point(screens: &[Rect], point: Point) -> Option<(usize, Point)> {
+    let idx = monitor_for_point(screens, point)?;
+    let screen = screens[idx];
+    let resolved = if screen.contains(point) {
+        point
+    } else {
+        clamp_point_to_rect(point, screen)
+    };
+    Some((idx, resolved))
+}
+
+/// Clamp a desktop window's initial logical size so it always fits inside `work_logical` (e.g.,
+/// on 1366x768 laptops at 125% or 150% DPI where logical work height is 480-576 px).
+pub fn clamp_window_size_logical(preferred: Size, min_size: Size, work_logical: Size) -> Size {
+    let fit = |pref: u32, min: u32, avail: u32| -> u32 {
+        if avail == 0 {
+            return pref.max(min);
+        }
+        let max_fit = avail.saturating_sub(24).max(avail.min(min));
+        pref.min(max_fit).max(min.min(avail))
+    };
+    Size {
+        width: fit(preferred.width, min_size.width, work_logical.width),
+        height: fit(preferred.height, min_size.height, work_logical.height),
+    }
+}
+
+/// Software-renderer surface memory in bytes for an open shelf canvas (`canvas_logical` in logical
+/// px, `scale` factor, `buffers` count: 1 on Windows DIB / X11 SHM, 2 on macOS CGImage snapshot +
+/// retained buffer and Wayland double-buffered shm, `pow2_pool`: true for Wayland `softbuffer`
+/// pools which round each buffer up to the next power of two).
+pub fn shelf_buffer_bytes(canvas_logical: Size, scale: f32, buffers: u32, pow2_pool: bool) -> u64 {
+    let phys_w = u64::from(scale_len(canvas_logical.width, scale));
+    let phys_h = u64::from(scale_len(canvas_logical.height, scale));
+    let single = phys_w.saturating_mul(phys_h).saturating_mul(4);
+    if single == 0 || buffers == 0 {
+        return 0;
+    }
+    let per_buf = if pow2_pool {
+        single.checked_next_power_of_two().unwrap_or(single)
+    } else {
+        single
+    };
+    per_buf.saturating_mul(u64::from(buffers))
+}
+
 /// The hot-zone strip on `edge` of `monitor` (full monitor bounds, not the work area, so it sits on
 /// the very edge): `thickness_px` deep, `length_px` long, centered along the edge. Both are
 /// physical pixels and are clamped to the monitor.
@@ -731,5 +837,229 @@ mod tests {
         );
         // Degenerate input keeps a 1 px area.
         assert_eq!(effective_work_area(monitor, monitor, [600, 600, 0, 0]).height, 1);
+    }
+
+    #[test]
+    fn cocoa_coordinate_flip_keeps_bottom_edge_and_stacked_monitors_inside() {
+        // Primary MacBook 1440x900 (origin 0,0) + external 1920x1080 stacked above (origin 0,900)
+        // + vertical 1080x1920 to the left (origin -1080, 0).
+        let primary = cocoa_rect_to_top_down(0.0, 0.0, 1440.0, 900.0);
+        let above = cocoa_rect_to_top_down(0.0, 900.0, 1920.0, 1080.0);
+        let left = cocoa_rect_to_top_down(-1080.0, 0.0, 1080.0, 1920.0);
+        assert_eq!(primary, Rect::new(0, -900, 1440, 900));
+        assert_eq!(above, Rect::new(0, -1980, 1920, 1080));
+        assert_eq!(left, Rect::new(-1080, -1920, 1080, 1920));
+        let screens = [primary, above, left];
+
+        // Bottom edge of primary (Cocoa y = 0.0): must stay inside primary, NOT outside at y=0!
+        let bottom_pt = cocoa_point_to_top_down(720.0, 0.0);
+        assert_eq!(bottom_pt, Point { x: 720, y: -1 });
+        assert!(primary.contains(bottom_pt));
+        assert_eq!(resolve_screen_and_point(&screens, bottom_pt), Some((0, bottom_pt)));
+
+        // Top Retina sub-pixel of primary (Cocoa y = 899.5): top row -900 of primary.
+        let top_primary = cocoa_point_to_top_down(720.0, 899.5);
+        assert_eq!(top_primary, Point { x: 720, y: -900 });
+        assert_eq!(resolve_screen_and_point(&screens, top_primary), Some((0, top_primary)));
+
+        // Bottom edge of upper monitor (Cocoa y = 900.0): bottom row -901 of upper monitor.
+        let bottom_above = cocoa_point_to_top_down(720.0, 900.0);
+        assert_eq!(bottom_above, Point { x: 720, y: -901 });
+        assert_eq!(resolve_screen_and_point(&screens, bottom_above), Some((1, bottom_above)));
+
+        // Exact top boundary of highest monitor (Cocoa y = 1980.0): clamps onto upper monitor's top row!
+        let exact_top = cocoa_point_to_top_down(960.0, 1980.0);
+        assert_eq!(
+            resolve_screen_and_point(&screens, exact_top),
+            Some((1, Point { x: 960, y: -1980 }))
+        );
+
+        // Single-display top boundary (Cocoa y = 900.0): clamps onto primary's top row -900.
+        let single_top = cocoa_point_to_top_down(720.0, 900.0);
+        assert_eq!(
+            resolve_screen_and_point(&[primary], single_top),
+            Some((0, Point { x: 720, y: -900 }))
+        );
+    }
+
+    #[test]
+    fn simulated_monitor_matrix_all_scales_resolutions_and_arrangements() {
+        struct SimMonitor {
+            name: &'static str,
+            monitor: Rect,
+            work: Rect,
+            scale: f32,
+        }
+
+        let matrix = [
+            SimMonitor {
+                name: "1366x768 @ 100%",
+                monitor: Rect::new(0, 0, 1366, 768),
+                work: Rect::new(0, 0, 1366, 720),
+                scale: 1.0,
+            },
+            SimMonitor {
+                name: "1366x768 @ 125%",
+                monitor: Rect::new(0, 0, 1366, 768),
+                work: Rect::new(0, 0, 1366, 708),
+                scale: 1.25,
+            },
+            SimMonitor {
+                name: "1366x768 @ 150%",
+                monitor: Rect::new(0, 0, 1366, 768),
+                work: Rect::new(0, 0, 1366, 696),
+                scale: 1.5,
+            },
+            SimMonitor {
+                name: "1920x1080 @ 100% left negative origin",
+                monitor: Rect::new(-1920, 0, 1920, 1080),
+                work: Rect::new(-1920, 40, 1920, 1040),
+                scale: 1.0,
+            },
+            SimMonitor {
+                name: "2560x1440 @ 125% above negative origin",
+                monitor: Rect::new(0, -1440, 2560, 1440),
+                work: Rect::new(0, -1440, 2560, 1380),
+                scale: 1.25,
+            },
+            SimMonitor {
+                name: "2560x1440 @ 175%",
+                monitor: Rect::new(0, 0, 2560, 1440),
+                work: Rect::new(0, 0, 2560, 1356),
+                scale: 1.75,
+            },
+            SimMonitor {
+                name: "3840x2160 4K @ 150%",
+                monitor: Rect::new(0, 0, 3840, 2160),
+                work: Rect::new(0, 0, 3840, 2088),
+                scale: 1.5,
+            },
+            SimMonitor {
+                name: "3840x2160 4K @ 200%",
+                monitor: Rect::new(0, 0, 3840, 2160),
+                work: Rect::new(0, 0, 3840, 2064),
+                scale: 2.0,
+            },
+            SimMonitor {
+                name: "3840x2160 4K @ 250%",
+                monitor: Rect::new(0, 0, 3840, 2160),
+                work: Rect::new(0, 0, 3840, 2040),
+                scale: 2.5,
+            },
+            SimMonitor {
+                name: "5120x2880 5K @ 200%",
+                monitor: Rect::new(0, 0, 5120, 2880),
+                work: Rect::new(0, 0, 5120, 2784),
+                scale: 2.0,
+            },
+            SimMonitor {
+                name: "5120x1440 32:9 ultrawide @ 100%",
+                monitor: Rect::new(0, 0, 5120, 1440),
+                work: Rect::new(0, 0, 5120, 1392),
+                scale: 1.0,
+            },
+            SimMonitor {
+                name: "7680x2160 32:9 dual-4K @ 150%",
+                monitor: Rect::new(0, 0, 7680, 2160),
+                work: Rect::new(0, 0, 7680, 2088),
+                scale: 1.5,
+            },
+            SimMonitor {
+                name: "1080x1920 vertical @ 125% right of primary",
+                monitor: Rect::new(1920, -420, 1080, 1920),
+                work: Rect::new(1920, -420, 1080, 1860),
+                scale: 1.25,
+            },
+            SimMonitor {
+                name: "1080x1920 vertical @ 200%",
+                monitor: Rect::new(1920, 0, 1080, 1920),
+                work: Rect::new(1920, 0, 1080, 1824),
+                scale: 2.0,
+            },
+        ];
+
+        for m in &matrix {
+            for edge in EDGES {
+                let (along, depth) = work_extent_logical(m.work, m.scale, edge);
+                assert!(along > 0.0 && depth > 0.0, "{} {edge:?}", m.name);
+                // Mirror ShelfWindow's clamped canvas formula.
+                let canvas = if edge.is_vertical() {
+                    let side_w = (depth - 40.0).clamp(160.0, 284.0) + 16.0;
+                    let side_l = (along - 72.0).clamp(320.0, 1100.0) + 72.0;
+                    Size {
+                        width: side_w.ceil() as u32,
+                        height: side_l.ceil() as u32,
+                    }
+                } else {
+                    let row_w = (along - 72.0).clamp(320.0, 920.0) + 72.0;
+                    Size {
+                        width: row_w.ceil() as u32,
+                        height: 238,
+                    }
+                };
+                let placed = edge_rect(m.work, canvas, m.scale, edge);
+                assert!(
+                    inside(placed, m.work),
+                    "{} {edge:?}: placed {placed:?} outside work {:?}",
+                    m.name,
+                    m.work
+                );
+                assert!(
+                    inside(placed, m.monitor),
+                    "{} {edge:?}: placed {placed:?} outside monitor {:?}",
+                    m.name,
+                    m.monitor
+                );
+                // Flush with its mounted work-area edge (no off-by-one seam).
+                let flush = match edge {
+                    Edge::Top => placed.y == m.work.y,
+                    Edge::Bottom => placed.bottom() == m.work.bottom(),
+                    Edge::Left => placed.x == m.work.x,
+                    Edge::Right => placed.right() == m.work.right(),
+                };
+                assert!(flush, "{} {edge:?}: not flush: {placed:?} vs {:?}", m.name, m.work);
+
+                // Memory check: open shelf buffer must be strictly smaller than a full-monitor
+                // buffer on every display larger than the strip itself.
+                let strip_bytes = shelf_buffer_bytes(canvas, m.scale, 1, false);
+                let full_mon_bytes =
+                    u64::from(m.monitor.width) * u64::from(m.monitor.height) * 4;
+                assert!(
+                    strip_bytes <= full_mon_bytes,
+                    "{} {edge:?}: strip {strip_bytes} > full monitor {full_mon_bytes}",
+                    m.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_window_clamps_to_small_laptop_work_areas() {
+        let pref = Size { width: 1100, height: 720 };
+        let min = Size { width: 720, height: 440 };
+        // 1920x1080 @ 100%: keeps preferred size.
+        assert_eq!(
+            clamp_window_size_logical(pref, min, Size { width: 1920, height: 1032 }),
+            pref
+        );
+        // 1366x768 @ 125% (1092 x 566 logical): fits inside height and width.
+        let lap_125 = clamp_window_size_logical(pref, min, Size { width: 1092, height: 566 });
+        assert!(lap_125.width <= 1092 && lap_125.height <= 566, "{lap_125:?}");
+        // 1366x768 @ 150% (910 x 464 logical): fits inside work area without clipping.
+        let lap_150 = clamp_window_size_logical(pref, min, Size { width: 910, height: 464 });
+        assert!(lap_150.width <= 910 && lap_150.height <= 464, "{lap_150:?}");
+    }
+
+    #[test]
+    fn shelf_buffer_memory_matches_expected_budgets() {
+        let strip = Size { width: 992, height: 238 };
+        // Windows DIB / X11 SHM (1 buffer, exact size):
+        assert_eq!(shelf_buffer_bytes(strip, 1.0, 1, false), 992 * 238 * 4); // 944,384 B (~0.90 MiB)
+        assert_eq!(shelf_buffer_bytes(strip, 1.5, 1, false), 1488 * 357 * 4); // 2,124,864 B (~2.03 MiB)
+        assert_eq!(shelf_buffer_bytes(strip, 2.0, 1, false), 1984 * 476 * 4); // 3,777,536 B (~3.60 MiB)
+        assert_eq!(shelf_buffer_bytes(strip, 2.5, 1, false), 2480 * 595 * 4); // 5,902,400 B (~5.63 MiB)
+        // Wayland double-buffered pow2 pool:
+        assert_eq!(shelf_buffer_bytes(strip, 1.0, 2, true), 2 * 1024 * 1024); // 2 MiB
+        assert_eq!(shelf_buffer_bytes(strip, 2.0, 2, true), 8 * 1024 * 1024); // 8 MiB
     }
 }

@@ -44,8 +44,9 @@ pub fn set_player_factory(factory: Option<PlayerFactory>) {
 
 /// Arrowing onto a video waits this long before starting its player.
 pub(crate) const FOLLOW_DEBOUNCE: Duration = Duration::from_millis(150);
-/// Keep polling this many frames after a command (its effect arrives asynchronously).
-const SETTLE_FRAMES: u32 = 45;
+/// Keep polling this long after a command (its effect arrives asynchronously).
+/// Time-based rather than frame-counted so 60 Hz and 240 Hz displays behave identically.
+const SETTLE_DURATION: Duration = Duration::from_millis(750);
 /// Scrub seeks go out at most this often; the last one always goes out (exact) on release.
 const SCRUB_INTERVAL: Duration = Duration::from_millis(40);
 
@@ -68,7 +69,7 @@ struct Inner {
     buffers: [Option<SharedPixelBuffer<Rgb8Pixel>>; 2],
     next_buffer: usize,
     has_frame: bool,
-    settle: u32,
+    settle_until: Option<Instant>,
     /// Scrub in progress: the fraction shown, whether to resume afterwards, the last seek sent.
     scrub: Option<f32>,
     resume_after_scrub: bool,
@@ -234,7 +235,7 @@ impl VideoView {
             if state == VideoState::Playing {
                 inner.status.state = VideoState::Paused;
             }
-            inner.settle = SETTLE_FRAMES;
+            inner.settle_until = Some(Instant::now() + SETTLE_DURATION);
         }
         self.publish();
         self.kick();
@@ -247,7 +248,7 @@ impl VideoView {
             let Some(player) = inner.player.as_mut() else { return };
             player.set_muted(muted);
             inner.status.muted = muted;
-            inner.settle = SETTLE_FRAMES;
+            inner.settle_until = Some(Instant::now() + SETTLE_DURATION);
         }
         self.publish();
         self.kick();
@@ -275,7 +276,7 @@ impl VideoView {
             }
             inner.started = true;
             inner.scrub = Some(fraction);
-            inner.settle = SETTLE_FRAMES;
+            inner.settle_until = Some(Instant::now() + SETTLE_DURATION);
             match phase {
                 ScrubPhase::End => {
                     inner.scrub = None;
@@ -323,9 +324,12 @@ impl VideoView {
 
     fn needs_frames(&self) -> bool {
         let inner = self.inner.borrow();
+        let settling = inner
+            .settle_until
+            .is_some_and(|until| Instant::now() < until);
         inner.player.is_some()
             && (matches!(inner.status.state, VideoState::Loading | VideoState::Playing)
-                || inner.settle > 0
+                || settling
                 || inner.pending_scrub_seek.is_some())
     }
 
@@ -391,7 +395,13 @@ impl VideoView {
             let status = player.status();
             // Local predictions (play/pause pressed) stand until the player catches up or the
             // settle window ends.
-            let keep_predicted = inner.settle > 0
+            let settling = inner
+                .settle_until
+                .is_some_and(|until| Instant::now() < until);
+            if !settling {
+                inner.settle_until = None;
+            }
+            let keep_predicted = settling
                 && matches!(inner.status.state, VideoState::Playing | VideoState::Paused)
                 && matches!(status.state, VideoState::Playing | VideoState::Paused)
                 && status.state != inner.status.state;
@@ -401,10 +411,9 @@ impl VideoView {
                 inner.status.state = predicted.state;
                 inner.status.muted = predicted.muted;
             }
-            if inner.settle > 0 && inner.status.muted != predicted.muted && status.muted != predicted.muted {
+            if settling && inner.status.muted != predicted.muted && status.muted != predicted.muted {
                 inner.status.muted = predicted.muted;
             }
-            inner.settle = inner.settle.saturating_sub(1);
             if !inner.ready_marked && status.state != VideoState::Loading {
                 inner.ready_marked = true;
                 crate::perf::mark("video_ready");

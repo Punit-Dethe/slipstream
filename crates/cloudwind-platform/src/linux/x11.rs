@@ -99,8 +99,10 @@ impl Drop for Worker {
 #[derive(Clone, Copy)]
 pub struct PointerSample {
     pub point: Point,
+    pub monitor: Rect,
     pub work: Rect,
     pub edges: EdgeCapabilities,
+    pub scale: f32,
     pub button_down: bool,
 }
 
@@ -151,11 +153,12 @@ fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<Po
         .ok()
         .and_then(|cookie| cookie.reply().ok())
         .and_then(|reply| {
-            reply
+            let monitors: Vec<Rect> = reply
                 .monitors
                 .into_iter()
                 .map(|m| Rect::new(m.x.into(), m.y.into(), m.width.into(), m.height.into()))
-                .find(|rect| rect.contains(point))
+                .collect();
+            crate::monitor_for_point(&monitors, point).map(|idx| monitors[idx])
         })
         .unwrap_or_else(|| {
             Rect::new(
@@ -165,6 +168,12 @@ fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<Po
                 screen.height_in_pixels.into(),
             )
         });
+    let xft_dpi = read_xft_dpi(conn, root);
+    let scale = crate::linux_logic::resolve_x11_scale(
+        std::env::var("WINIT_X11_SCALE_FACTOR").ok().as_deref(),
+        xft_dpi,
+        std::env::var("GDK_SCALE").ok().as_deref(),
+    );
     let desktop = conn
         .get_property(
             false,
@@ -197,10 +206,36 @@ fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<Po
     let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3;
     Ok(PointerSample {
         point,
+        monitor: output,
         work,
         edges,
+        scale,
         button_down: u16::from(pointer.mask & buttons) != 0,
     })
+}
+
+fn read_xft_dpi(conn: &RustConnection, root: Window) -> Option<f32> {
+    let reply = conn
+        .get_property(
+            false,
+            root,
+            AtomEnum::RESOURCE_MANAGER,
+            AtomEnum::STRING,
+            0,
+            16_384,
+        )
+        .ok()?
+        .reply()
+        .ok()?;
+    let text = std::str::from_utf8(&reply.value).ok()?;
+    crate::linux_logic::parse_xft_dpi(text)
+}
+
+/// Read `Xft.dpi` from the X11 root `RESOURCE_MANAGER` property without leaving a connection open.
+pub(super) fn query_xft_dpi_once() -> Option<f32> {
+    let (conn, index) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(index)?.root;
+    read_xft_dpi(&conn, root)
 }
 
 pub fn window_id(handle: &ShelfWindowHandle) -> Option<u32> {
@@ -268,7 +303,11 @@ pub fn accept_keyboard(window: u32) -> Result<()> {
 
 pub fn place(window: u32, rect: Rect) -> Result<()> {
     with_display(|conn, _, _| {
-        conn.configure_window(window, &ConfigureWindowAux::new().x(rect.x).y(rect.y))
+        let mut aux = ConfigureWindowAux::new().x(rect.x).y(rect.y);
+        if rect.width > 0 && rect.height > 0 {
+            aux = aux.width(rect.width).height(rect.height);
+        }
+        conn.configure_window(window, &aux)
             .map_err(error)?
             .check()
             .map_err(error)?;

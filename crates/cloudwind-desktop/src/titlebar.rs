@@ -44,7 +44,11 @@ pub fn hit_test_client(
 ) -> HitZone {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let titlebar_h = (TITLEBAR_HEIGHT_LOGICAL * scale).round() as i32;
-    let btn_w = (CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+    // Compute each right-edge button boundary from the cumulative logical width so fractional
+    // scales (125%, 175%) don't accumulate 1-2 px rounding drift across the three buttons.
+    let close_x = client_w - (CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+    let max_x = client_w - (2.0 * CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+    let min_x = client_w - (3.0 * CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
 
     if y < 0 || y >= titlebar_h || x < 0 || x >= client_w {
         return HitZone::Client;
@@ -64,13 +68,13 @@ pub fn hit_test_client(
         }
     }
 
-    if x >= client_w - btn_w {
+    if x >= close_x {
         return HitZone::CloseButton;
     }
-    if x >= client_w - 2 * btn_w {
+    if x >= max_x {
         return HitZone::MaxButton;
     }
-    if x >= client_w - 3 * btn_w {
+    if x >= min_x {
         return HitZone::MinButton;
     }
 
@@ -693,14 +697,24 @@ mod tests {
 
     #[test]
     fn hit_test_scales_with_dpi() {
-        // 150% DPI: titlebar_h = 54px, btn_w = 69px
-        let (w, h) = (1650, 1080);
-        assert_eq!(hit_test_client(400, 53, w, h, 1.5, false), HitZone::Caption);
-        assert_eq!(hit_test_client(400, 54, w, h, 1.5, false), HitZone::Client);
-        assert_eq!(hit_test_client(w - 1, 20, w, h, 1.5, false), HitZone::CloseButton);
-        assert_eq!(hit_test_client(w - 70, 20, w, h, 1.5, false), HitZone::MaxButton);
-        assert_eq!(hit_test_client(w - 140, 20, w, h, 1.5, false), HitZone::MinButton);
-        assert_eq!(hit_test_client(w - 208, 20, w, h, 1.5, false), HitZone::Caption);
+        for scale in [1.0f32, 1.25, 1.5, 1.75, 2.0, 2.5] {
+            let w = (1100.0 * scale).round() as i32;
+            let h = (720.0 * scale).round() as i32;
+            let bar_h = (TITLEBAR_HEIGHT_LOGICAL * scale).round() as i32;
+            let mid_y = bar_h / 2;
+            assert_eq!(hit_test_client(400, bar_h - 1, w, h, scale, false), HitZone::Caption, "scale {scale}");
+            assert_eq!(hit_test_client(400, bar_h, w, h, scale, false), HitZone::Client, "scale {scale}");
+            let c1 = (CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+            let c2 = (2.0 * CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+            let c3 = (3.0 * CAPTION_BUTTON_WIDTH_LOGICAL * scale).round() as i32;
+            assert_eq!(hit_test_client(w - 1, mid_y, w, h, scale, false), HitZone::CloseButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c1, mid_y, w, h, scale, false), HitZone::CloseButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c1 - 1, mid_y, w, h, scale, false), HitZone::MaxButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c2, mid_y, w, h, scale, false), HitZone::MaxButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c2 - 1, mid_y, w, h, scale, false), HitZone::MinButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c3, mid_y, w, h, scale, false), HitZone::MinButton, "scale {scale}");
+            assert_eq!(hit_test_client(w - c3 - 1, mid_y, w, h, scale, false), HitZone::Caption, "scale {scale}");
+        }
     }
 
     #[test]

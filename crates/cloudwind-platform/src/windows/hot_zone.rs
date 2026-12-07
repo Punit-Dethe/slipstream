@@ -125,7 +125,7 @@ struct Position {
     placed_below: Cell<HWND>,
     interval_ms: Cell<u32>,
     capture_hook: Cell<Option<HWINEVENTHOOK>>,
-    cached_monitor: Cell<Option<(HMONITOR, MonitorMetrics, Instant)>>,
+    cached_monitor: Cell<Option<(HMONITOR, MonitorMetrics, Instant, u64)>>,
     cached_fullscreen: Cell<Option<(HWND, HMONITOR, bool, Instant)>>,
 }
 
@@ -229,15 +229,18 @@ impl Position {
             return None;
         }
         let now = Instant::now();
+        let epoch = super::display_epoch();
         let metrics = match self.cached_monitor.get() {
-            Some((cached_mon, cached_metrics, at))
-                if cached_mon == monitor && now.saturating_duration_since(at) < MONITOR_CACHE_TTL =>
+            Some((cached_mon, cached_metrics, at, cached_epoch))
+                if cached_mon == monitor
+                    && cached_epoch == epoch
+                    && now.saturating_duration_since(at) < MONITOR_CACHE_TTL =>
             {
                 cached_metrics
             }
             _ => {
                 let fresh = super::monitor_metrics(monitor.0).ok()?;
-                self.cached_monitor.set(Some((monitor, fresh, now)));
+                self.cached_monitor.set(Some((monitor, fresh, now, epoch)));
                 fresh
             }
         };

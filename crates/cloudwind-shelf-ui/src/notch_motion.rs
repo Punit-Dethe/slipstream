@@ -932,4 +932,89 @@ mod tests {
         st.advance(0.016);
         assert!(st.progress > before, "retargeting mid-close must immediately move back toward 1");
     }
+
+    #[test]
+    fn all_motions_settle_at_same_wall_clock_speed_from_60hz_to_240hz() {
+        let rates = [60.0f32, 90.0, 120.0, 144.0, 165.0, 240.0];
+        let mut notch_open_times = Vec::new();
+        let mut notch_close_times = Vec::new();
+
+        for hz in rates {
+            let dt = 1.0 / hz;
+
+            // 1. Shelf open spring
+            let mut motion = Motion {
+                open: true,
+                reveal: Spring { target: 1.0, ..Spring::default() },
+                width: Spring::at(920.0),
+                ..Motion::default()
+            };
+            let mut elapsed = 0.0f32;
+            while !motion.advance(dt) {
+                elapsed += dt;
+                assert!(elapsed < 1.0, "open spring hung at {hz} Hz");
+            }
+            notch_open_times.push(elapsed);
+
+            // 2. Shelf close spring
+            motion.begin_close(false);
+            let mut close_elapsed = 0.0f32;
+            while !motion.advance(dt) {
+                close_elapsed += dt;
+                assert!(close_elapsed < 1.0, "close spring hung at {hz} Hz");
+            }
+            notch_close_times.push(close_elapsed);
+
+            // 3. CardSendState (140 ms)
+            let mut send = CardSendState::default();
+            assert!(send.set_target(true, false));
+            let mut send_elapsed = 0.0f32;
+            while !send.advance(dt) {
+                send_elapsed += dt;
+                assert!(send_elapsed < 0.5, "CardSend hung at {hz} Hz");
+            }
+            assert!(
+                (send_elapsed - CARD_SEND_DURATION).abs() <= dt + 0.002,
+                "CardSend @ {hz} Hz took {send_elapsed:.4}s (expected ~{CARD_SEND_DURATION}s)"
+            );
+
+            // 4. StatusNotchState (250 ms open + tick to 340 ms, 200 ms close)
+            let mut sn = StatusNotchState::default();
+            sn.begin_open(false);
+            let mut sn_open = 0.0f32;
+            while !sn.advance(dt).0 {
+                sn_open += dt;
+                assert!(sn_open < 1.0, "StatusNotch open hung at {hz} Hz");
+            }
+            let expected_sn = STATUS_NOTCH_TICK_DELAY_SECS + STATUS_NOTCH_TICK_SECS;
+            assert!(
+                (sn_open - expected_sn).abs() <= dt + 0.002,
+                "StatusNotch open @ {hz} Hz took {sn_open:.4}s (expected ~{expected_sn}s)"
+            );
+            assert!(!sn.begin_close());
+            let mut sn_close = 0.0f32;
+            while !sn.advance(dt).1 {
+                sn_close += dt;
+                assert!(sn_close < 1.0, "StatusNotch close hung at {hz} Hz");
+            }
+            assert!(
+                (sn_close - STATUS_NOTCH_CLOSE_SECS).abs() <= dt + 0.002,
+                "StatusNotch close @ {hz} Hz took {sn_close:.4}s (expected ~{STATUS_NOTCH_CLOSE_SECS}s)"
+            );
+        }
+
+        // Across 60..240 Hz, open/close spring settle times must stay within one 60 Hz frame (~17 ms).
+        let open_min = notch_open_times.iter().copied().fold(f32::INFINITY, f32::min);
+        let open_max = notch_open_times.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            open_max - open_min <= 0.020,
+            "open spring drifted across refresh rates: {notch_open_times:?}"
+        );
+        let close_min = notch_close_times.iter().copied().fold(f32::INFINITY, f32::min);
+        let close_max = notch_close_times.iter().copied().fold(0.0f32, f32::max);
+        assert!(
+            close_max - close_min <= 0.020,
+            "close spring drifted across refresh rates: {notch_close_times:?}"
+        );
+    }
 }

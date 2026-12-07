@@ -12,6 +12,9 @@ pub(crate) fn output_work_area(output: Rect, desktop: Option<&[u32]>) -> (Rect, 
     let Some([x, y, width, height]) = desktop else {
         return (output, EdgeCapabilities::ALL);
     };
+    if *width == 0 || *height == 0 {
+        return (output, EdgeCapabilities::ALL);
+    }
     let desktop = Rect::new(*x as i32, *y as i32, *width, *height);
     let left = output.x.max(desktop.x);
     let top = output.y.max(desktop.y);
@@ -150,6 +153,81 @@ pub(crate) fn decode_html_bytes(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
+/// Parse `Xft.dpi` from the X11 root window `RESOURCE_MANAGER` property string.
+pub(crate) fn parse_xft_dpi(resource_manager: &str) -> Option<f32> {
+    let mut found = None;
+    for line in resource_manager.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('!') || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if key == "Xft.dpi" || key == "*.dpi" || key == "*dpi" {
+            if let Ok(dpi) = value.trim().parse::<f32>() {
+                if dpi.is_finite() && dpi >= 24.0 && dpi <= 960.0 {
+                    // Prefer an explicit `Xft.dpi` entry over wildcards.
+                    if key == "Xft.dpi" {
+                        return Some(dpi);
+                    }
+                    found = Some(dpi);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn parse_positive_scale(raw: &str) -> Option<f32> {
+    let v = raw.trim().parse::<f32>().ok()?;
+    (v.is_finite() && (0.25..=10.0).contains(&v)).then_some(v)
+}
+
+/// Resolve the effective X11 DPI scale factor using the same precedence as winit 0.30 plus a
+/// `GDK_SCALE` fallback when neither `WINIT_X11_SCALE_FACTOR` nor `Xft.dpi` is configured.
+pub(crate) fn resolve_x11_scale(
+    winit_env: Option<&str>,
+    xft_dpi: Option<f32>,
+    gdk_scale: Option<&str>,
+) -> f32 {
+    if let Some(raw) = winit_env.map(str::trim).filter(|s| !s.is_empty()) {
+        if !raw.eq_ignore_ascii_case("randr") {
+            if let Some(scale) = parse_positive_scale(raw) {
+                return scale;
+            }
+        }
+    }
+    if let Some(dpi) = xft_dpi.filter(|dpi| dpi.is_finite() && *dpi >= 24.0 && *dpi <= 960.0) {
+        return (dpi / 96.0).clamp(0.25, 10.0);
+    }
+    if let Some(scale) = gdk_scale.and_then(parse_positive_scale) {
+        return scale;
+    }
+    1.0
+}
+
+/// Return a scale factor to propagate to `WINIT_X11_SCALE_FACTOR` when a user configured
+/// `GDK_SCALE` on X11 without `Xft.dpi` or `WINIT_X11_SCALE_FACTOR` (winit 0.30 ignores
+/// `GDK_SCALE` natively). Returns `None` if `WINIT_X11_SCALE_FACTOR` or `Xft.dpi` is already set
+/// so GNOME/XFCE setups that export both `Xft.dpi: 192` and `GDK_SCALE=2` are never double-scaled.
+pub(crate) fn gdk_scale_fallback_for_winit(
+    winit_env: Option<&str>,
+    xft_dpi: Option<f32>,
+    gdk_scale: Option<&str>,
+) -> Option<f32> {
+    if winit_env.map(str::trim).is_some_and(|s| !s.is_empty()) {
+        return None;
+    }
+    if xft_dpi.is_some_and(|dpi| dpi.is_finite() && dpi > 0.0) {
+        return None;
+    }
+    gdk_scale
+        .and_then(parse_positive_scale)
+        .filter(|scale| (*scale - 1.0).abs() > f32::EPSILON)
+}
+
 /// Whether a MIME type marks a selection that must never be captured (own writes,
 /// password managers, or Grain transient clipboard restores).
 pub(crate) fn is_excluded_mime(mime: &str) -> bool {
@@ -247,5 +325,37 @@ mod tests {
         assert!(is_excluded_mime("application/x-grain-transient-v1"));
         assert!(!is_excluded_mime("application/x-grain-dictation-v1"));
         assert!(!is_excluded_mime("text/plain;charset=utf-8"));
+    }
+
+    #[test]
+    fn zero_sized_net_workarea_falls_back_to_full_output() {
+        let output = Rect::new(0, 0, 1920, 1080);
+        let (work, edges) = output_work_area(output, Some(&[0, 0, 0, 0]));
+        assert_eq!(work, output);
+        assert_eq!(edges, EdgeCapabilities::ALL);
+    }
+
+    #[test]
+    fn parses_xft_dpi_and_resolves_x11_scale_precedence() {
+        let rm = "! comment\nXcursor.size:\t24\nXft.dpi:\t144\nXft.antialias:\t1\n";
+        assert_eq!(parse_xft_dpi(rm), Some(144.0));
+        assert_eq!(parse_xft_dpi("Xft.dpi: 192.0\n"), Some(192.0));
+        assert_eq!(parse_xft_dpi("Xft.dpi: bogus\n"), None);
+        assert_eq!(parse_xft_dpi(""), None);
+
+        // Precedence: WINIT_X11_SCALE_FACTOR > Xft.dpi > GDK_SCALE > 1.0.
+        assert_eq!(resolve_x11_scale(Some("1.75"), Some(144.0), Some("2")), 1.75);
+        assert_eq!(resolve_x11_scale(None, Some(120.0), Some("2")), 1.25);
+        assert_eq!(resolve_x11_scale(None, Some(144.0), Some("2")), 1.5);
+        assert_eq!(resolve_x11_scale(None, Some(192.0), Some("2")), 2.0);
+        assert_eq!(resolve_x11_scale(None, None, Some("2")), 2.0);
+        assert_eq!(resolve_x11_scale(None, None, None), 1.0);
+        assert_eq!(resolve_x11_scale(Some("randr"), Some(144.0), None), 1.5);
+
+        // GDK_SCALE bridge only fires when WINIT_X11_SCALE_FACTOR and Xft.dpi are absent.
+        assert_eq!(gdk_scale_fallback_for_winit(None, None, Some("2")), Some(2.0));
+        assert_eq!(gdk_scale_fallback_for_winit(None, None, Some("1")), None);
+        assert_eq!(gdk_scale_fallback_for_winit(None, Some(192.0), Some("2")), None);
+        assert_eq!(gdk_scale_fallback_for_winit(Some("1.5"), None, Some("2")), None);
     }
 }
