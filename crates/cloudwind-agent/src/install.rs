@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+#[cfg(windows)]
+use anyhow::Context;
+use anyhow::Result;
 
 pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("Cloudwind"))
@@ -16,6 +18,7 @@ pub fn installed_app_exe() -> Option<PathBuf> {
     install_dir().map(|d| d.join("cloudwind-app.exe"))
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn start_menu_shortcut() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Start Menu").join("Programs").join("Slipstream.lnk"))

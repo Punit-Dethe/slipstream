@@ -114,6 +114,14 @@ jobs:
           # Shelf-only launch: starting the agent must never launch the desktop window.
           if pgrep -x cloudwind-desktop >/dev/null 2>&1; then
             echo "ERROR: cloudwind-desktop started unexpectedly on agent launch" | tee -a shots/memory.txt
+            exit 1
+          fi
+          # Second launch must exit cleanly without opening the desktop window.
+          "$app" --config "$cfg" > "$scratch/agent-second.log" 2>&1 || true
+          sleep 1
+          if pgrep -x cloudwind-desktop >/dev/null 2>&1; then
+            echo "ERROR: second launch started cloudwind-desktop unexpectedly" | tee -a shots/memory.txt
+            exit 1
           fi
           sample_rss "started (desktop closed)"
 
@@ -122,15 +130,28 @@ jobs:
           sleep 1.5
           printf '%s' 'https://example.com/slipstream-macos-smoke' | pbcopy
           sleep 1.5
+          # Verify Grain dictation marker capture and transient restore exclusion on macOS.
+          target/release/examples/grain_fake_dictation "Grain macOS dictation test."
+          sleep 1.5
+          target/release/examples/grain_fake_dictation --transient "Restored previous clipboard should be skipped."
+          sleep 1.5
           osascript -e "set the clipboard to (read (POSIX file \"$scratch/sample.png\") as «class PNGf»)" || true
           sleep 1.5
-          # Verify Grain dictation marker capture and transient restore exclusion on macOS.
-          target/release/examples/grain_fake_dictation "Grain macOS dictation test." || true
-          sleep 1.5
-          target/release/examples/grain_fake_dictation --transient "Restored previous clipboard should be skipped." || true
-          sleep 1.5
-          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json || true
+          curl -sS http://127.0.0.1:47616/api/shelf/overview | tee shots/overview.json
           echo "" >> shots/overview.json
+          curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=history" | tee shots/items.json
+          echo "" >> shots/items.json
+          python3 - shots/items.json <<'PY'
+          import json, pathlib, sys
+          data = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          items = data.get("items", [])
+          texts = [it.get("text", "") or "" for it in items]
+          assert any("Grain macOS dictation test." in t for t in texts), f"missing Grain item in {texts}"
+          assert not any("Restored previous clipboard should be skipped." in t for t in texts), f"transient item leaked into {texts}"
+          grain_items = [it for it in items if "Grain macOS dictation test." in (it.get("text") or "")]
+          assert grain_items[0].get("source_app") == "Grain", f"expected source_app=Grain, got {grain_items[0]}"
+          print("Grain smoke verified:", grain_items[0].get("source_app"), grain_items[0].get("kind"))
+          PY
 
           # Open top shelf via default hotkey (Ctrl+Shift+V) — should overlay the menu bar.
           osascript -e 'tell application "System Events" to keystroke "v" using {control down, shift down}' || true
@@ -235,7 +256,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
