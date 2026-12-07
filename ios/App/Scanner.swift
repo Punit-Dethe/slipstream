@@ -41,7 +41,7 @@ private struct ScannerView: UIViewControllerRepresentable {
 
 private final class CameraController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
     private let capture = AVCaptureSession()
-    private let queue = DispatchQueue(label: "dev.cloudwind.camera")
+    private let queue = DispatchQueue(label: "app.slipstream.ios.camera")
     private var preview: AVCaptureVideoPreviewLayer?
     private var finished = false
     private let scan: (String) -> Void
@@ -90,7 +90,7 @@ private final class CameraController: UIViewController, AVCaptureMetadataOutputO
     func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject],
                         from connection: AVCaptureConnection) {
         guard !finished, let code = (objects.first as? AVMetadataMachineReadableCodeObject)?.stringValue,
-              code.hasPrefix("cloudwind://pair/") else { return }
+              code.hasPrefix(Pairing.qrPrefix) else { return }
         finished = true
         scan(code)
     }

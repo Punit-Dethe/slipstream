@@ -1,4 +1,4 @@
-name: iOS
+name: Slipstream iOS
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 jobs:
-  build-and-test:
+  slipstream-ios:
     runs-on: macos-15
     timeout-minutes: 60
     env:
@@ -51,6 +51,7 @@ jobs:
           test -d ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app/PlugIns/SlipstreamShare.appex
 
       - name: Build Rust agent for the loopback test
+        # These are the existing desktop Cargo package and executable names.
         run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind
 
       - name: Run protocol and loopback XCTest tests
@@ -58,7 +59,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$SIMULATOR" -b
           test_home=$(mktemp -d "$RUNNER_TEMP/slipstream-agent.XXXXXXXX")
-          agent="$GITHUB_WORKSPACE/target/debug/cloudwind"
+          agent="$GITHUB_WORKSPACE/target/debug/cloudwind" # Existing desktop executable.
           mkdir -p "$test_home/received" "$test_home/config" "$test_home/data"
           isolated=(env HOME="$test_home" USERPROFILE="$test_home" XDG_CONFIG_HOME="$test_home/config" XDG_DATA_HOME="$test_home/data")
           "${isolated[@]}" "$agent" --config "$test_home/agent.json" init
@@ -91,8 +92,8 @@ jobs:
           app=ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app
           xcrun simctl install "$SIMULATOR" "$app"
           for screen in shelf category settings; do
-            xcrun simctl terminate "$SIMULATOR" dev.cloudwind.slipstream || true
-            xcrun simctl launch "$SIMULATOR" dev.cloudwind.slipstream "--screenshot-$screen"
+            xcrun simctl terminate "$SIMULATOR" app.slipstream.ios || true
+            xcrun simctl launch "$SIMULATOR" app.slipstream.ios "--screenshot-$screen"
             sleep 2
             xcrun simctl io "$SIMULATOR" screenshot "ios/build/screenshots/$screen.png"
           done
@@ -113,7 +114,7 @@ jobs:
           /usr/libexec/PlistBuddy -c 'Add :SlipstreamStandalone bool true' "$fallback/Info.plist"
           (cd ios/build/ipa && zip -qry ../Slipstream-unsigned.ipa Payload)
           (cd ios/build/fallback && zip -qry ../Slipstream-standalone-unsigned.ipa Payload)
-          sed 's/$(SLIPSTREAM_IDENTIFIER_PREFIX)/dev.cloudwind/g' ios/Config/Shared.entitlements > ios/build/Slipstream-AppGroup.entitlements
+          sed 's/$(SLIPSTREAM_APP_GROUP)/group.app.slipstream/g' ios/Config/Shared.entitlements > ios/build/Slipstream-AppGroup.entitlements
 
       - uses: actions/upload-artifact@v4
         with:

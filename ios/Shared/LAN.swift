@@ -58,6 +58,11 @@ struct Enrollment: Decodable {
 }
 
 final class LAN {
+    // Existing PC agents use these names on the wire.
+    private static let deviceNameHeader = "X-Cloudwind-Device-Name"
+    private static let pcNameHeader = "X-Cloudwind-Pc-Name"
+    private static let service = "cloudwind"
+
     let host: String
     let pairing: Pairing
     let deviceName: String
@@ -90,7 +95,7 @@ final class LAN {
         }
         var request = URLRequest(url: url)
         request.httpMethod = method
-        request.setValue(wireEncode(deviceName), forHTTPHeaderField: "X-Cloudwind-Device-Name")
+        request.setValue(wireEncode(deviceName), forHTTPHeaderField: Self.deviceNameHeader)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if authenticated, let bearer = pairing.bearer {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -109,7 +114,7 @@ final class LAN {
     }
 
     private func noteName(_ response: HTTPURLResponse) {
-        if let raw = response.value(forHTTPHeaderField: "X-Cloudwind-Pc-Name")?.removingPercentEncoding,
+        if let raw = response.value(forHTTPHeaderField: Self.pcNameHeader)?.removingPercentEncoding,
            !raw.isEmpty { pcName = raw }
     }
 
@@ -188,7 +193,7 @@ final class LAN {
 
     func hello() async throws -> Hello {
         let hello = try JSONDecoder().decode(Hello.self, from: await data("hello"))
-        if hello.service != nil && hello.service != "cloudwind" { throw LANError(status: 0, code: "offline") }
+        if hello.service != nil && hello.service != Self.service { throw LANError(status: 0, code: "offline") }
         pcName = hello.pc_name ?? pcName
         quickText = hello.quick_text == true
         return hello

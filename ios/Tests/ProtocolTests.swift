@@ -10,6 +10,7 @@ final class ProtocolTests: XCTestCase {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
+    // Use the PC's literal QR prefix so the fixture catches a change to the wire format.
     private func code(_ json: String) -> String { "cloudwind://pair/" + encoded(Data(json.utf8)) }
 
     func testLegacyBearerVector() throws {

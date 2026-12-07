@@ -20,8 +20,8 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>CFBundlePackageType</key>
     <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
-    <key>SlipstreamIdentifierPrefix</key>
-    <string>$(SLIPSTREAM_IDENTIFIER_PREFIX)</string>
+    <key>SlipstreamAppGroup</key>
+    <string>$(SLIPSTREAM_APP_GROUP)</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Slipstream connects to your paired PC to sync categories and transfer items.</string>
     <key>NSAppTransportSecurity</key>

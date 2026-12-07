@@ -49,6 +49,9 @@ func normalizedShare(_ raw: String) -> (kind: String, text: String) {
 }
 
 struct Pairing: Codable, Equatable {
+    // The PC encodes this scheme in existing pairing QR codes.
+    static let qrPrefix = "cloudwind://pair/"
+
     var key: Data?
     var fingerprint: String
     var port: Int
@@ -62,6 +65,7 @@ struct Pairing: Codable, Equatable {
     var bearer: String? {
         if let token, !token.isEmpty { return token }
         return key.map {
+            // The existing LAN protocol derives legacy bearer tokens with this exact label.
             hex(HMAC<SHA256>.authenticationCode(for: Data("cloudwind/lan-auth/v1".utf8), using: SymmetricKey(data: $0)))
         }
     }
@@ -82,9 +86,8 @@ struct Pairing: Codable, Equatable {
     }
 
     static func parse(_ raw: String) -> Pairing? {
-        let prefix = "cloudwind://pair/"
         let code = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard code.hasPrefix(prefix), let data = base64url(String(code.dropFirst(prefix.count))),
+        guard code.hasPrefix(qrPrefix), let data = base64url(String(code.dropFirst(qrPrefix.count))),
               let payload = try? JSONDecoder().decode(Payload.self, from: data) else { return nil }
         func name(_ value: String?) -> String? {
             let clean = String((value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))

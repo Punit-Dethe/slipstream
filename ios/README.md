@@ -20,7 +20,7 @@ The workflow uploads **slipstream-ios-simulator**, **slipstream-ios-screenshots*
 
 ~~~sh
 xcrun simctl install booted Slipstream.app
-xcrun simctl launch booted dev.cloudwind.slipstream
+xcrun simctl launch booted app.slipstream.ios
 ~~~
 
 ## Sideload from Windows
@@ -34,11 +34,11 @@ xcrun simctl launch booted dev.cloudwind.slipstream
 
 ### Share extension and Personal Team signing
 
-The full app and extension need the same provisioned App Group, **group.dev.cloudwind.slipstream**. It supplies the shared category mirror and outgoing queue, and the group name is also their shared Keychain access group. The unsigned IPA contains no signed entitlements or provisioning profiles. The accompanying **Slipstream-AppGroup.entitlements** describes the entitlement the signer must apply to both bundles. Changing the group during provisioning also requires rebuilding with a matching **SLIPSTREAM_IDENTIFIER_PREFIX**. [Apple App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Apple shared Keychain access](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps/)
+The full app and extension need the same provisioned App Group, **group.app.slipstream**. It supplies the shared category mirror and outgoing queue, and the group name is also their shared Keychain access group. The unsigned IPA contains no signed entitlements or provisioning profiles. The accompanying **Slipstream-AppGroup.entitlements** describes the entitlement the signer must apply to both bundles. Changing the group during provisioning also requires rebuilding with a matching **SLIPSTREAM_APP_GROUP**. [Apple App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Apple shared Keychain access](https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps/)
 
 If the Personal Team or Windows signing tool rejects or strips the App Group, install **Slipstream-standalone-unsigned.ipa**. The standalone app uses its own Keychain and storage. Pair through its camera and use the in-app send menu to pick Files or Photos, or type a note or link. It can receive from the PC and sync the shelf. The standalone package omits the share extension.
 
-For development on a Mac, select your signing team for both targets in Xcode. To use the share extension, provision the App Group on that team and select it for both targets. If the group identifier is unavailable, set **SLIPSTREAM_IDENTIFIER_PREFIX** to your own identifier prefix in project.yml and regenerate the project, then register the corresponding group.
+For development on a Mac, select your signing team for both targets in Xcode. To use the share extension, provision the App Group on that team and select it for both targets. If the group identifier is unavailable, set **SLIPSTREAM_APP_GROUP** to your provisioned group in project.yml and regenerate the project. Set **SLIPSTREAM_BUNDLE_ID** if your team also needs a different app identifier.
 
 ## Real-device checks
 

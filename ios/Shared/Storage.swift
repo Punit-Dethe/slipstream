@@ -99,11 +99,10 @@ struct Inbox: Codable {
 }
 
 enum SharedConfig {
-    private static var prefix: String {
-        Bundle.main.object(forInfoDictionaryKey: "SlipstreamIdentifierPrefix") as? String ?? "dev.cloudwind"
+    static var appGroup: String {
+        Bundle.main.object(forInfoDictionaryKey: "SlipstreamAppGroup") as? String ?? "group.app.slipstream"
     }
 
-    static var appGroup: String { "group.\(prefix).slipstream" }
     static var sharedContainer: URL? {
         guard Bundle.main.object(forInfoDictionaryKey: "SlipstreamStandalone") as? Bool != true else { return nil }
         return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
@@ -132,7 +131,7 @@ enum PairingStore {
     private static var query: [String: Any] {
         var result: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: SharedConfig.appGroup,
+            kSecAttrService as String: "app.slipstream.ios.pairing",
             kSecAttrAccount as String: "paired-pc"
         ]
         if let group = SharedConfig.keychainGroup, !group.isEmpty {
