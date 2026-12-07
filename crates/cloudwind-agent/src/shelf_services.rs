@@ -133,7 +133,6 @@ struct Shared {
     /// Last item saved (or deduped) by any Slipstream capture/screenshot shortcut.
     /// Never updated by passive clipboard monitoring; stores only a tiny `ItemId`.
     last_shortcut_captured_item: Mutex<Option<ItemId>>,
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     wake: Arc<Wake>,
     thumbs: Option<ThumbCache>,
     thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>>,
@@ -235,7 +234,6 @@ impl ShelfServices {
             capture_paused: AtomicBool::new(false),
             gate: CaptureGate::default(),
             last_shortcut_captured_item: Mutex::new(None),
-            #[cfg(any(target_os = "macos", target_os = "linux"))]
             wake: wake.clone(),
             thumbs,
             thumb_guards,
@@ -353,6 +351,8 @@ fn run(
     let mut previews_on = false;
     #[cfg(windows)]
     let mut native = native::Capture::default();
+    #[cfg(windows)]
+    let mut native_active = false;
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let _ = os_clipboard;
     #[cfg(target_os = "linux")]
@@ -374,9 +374,18 @@ fn run(
             } else {
                 "Clipboard capture off".into()
             });
-            #[cfg(windows)]
-            if os_clipboard {
-                native.set(&shared, capture_on);
+        }
+
+        // While paused there is no watcher at all: no listener window, no `cloudwind-clipboard` /
+        // `cloudwind-capture` threads, and copies are never read (a paused image copy used to be
+        // read and decoded to RGBA before the policy dropped it). Shortcut captures read the
+        // clipboard directly and don't need it.
+        #[cfg(windows)]
+        if os_clipboard {
+            let active = capture_on && !shared.capture_paused.load(Ordering::SeqCst);
+            if active != native_active {
+                native_active = active;
+                native.set(&shared, active);
             }
         }
 
@@ -554,7 +563,7 @@ impl Shared {
 
     fn toggle_pause(&self) -> bool {
         let paused = !self.capture_paused.fetch_xor(true, Ordering::SeqCst);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        // The services loop starts or stops the OS clipboard watcher to match.
         self.wake.wake();
         self.runtime.record_info(if paused {
             format!("Clipboard capture paused ({DEFAULT_PAUSE_HOTKEY} resumes it)")

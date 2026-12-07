@@ -494,6 +494,9 @@ pub(crate) fn paste_last_capture(
         let Some(gate) = begin_shortcut_capture() else {
             return;
         };
+        // A successful paste shows no notch (whose guard would otherwise cover this): release the
+        // saved clipboard formats and the item's SQLite pages once the shortcut settles.
+        let _work = runtime.begin_background_work();
         let item_id = last_shortcut_captured_item();
         let restore = runtime.with_shelf_settings(|s| s.restore_clipboard_after_capture);
         let Some(api) = runtime.shelf_api() else {

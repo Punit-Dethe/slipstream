@@ -425,6 +425,18 @@ impl Lan {
             return self;
         };
         let queue: Arc<dyn crate::push_wake::WakeQueue> = outbox.clone();
+        // Each wake builds a TLS client on a short-lived thread; let the closed-state idle
+        // release trim its buffers afterwards (the runtime is weak: it owns this receiver).
+        let sender = match &self.runtime {
+            Some(runtime) => {
+                let runtime = Arc::downgrade(runtime);
+                Arc::new(move |relay: &str, reg: &crate::paired_devices::PushRegistration, pc: &str| {
+                    let _work = runtime.upgrade().map(|rt| rt.begin_background_work());
+                    sender(relay, reg, pc)
+                }) as crate::push_wake::WakeSender
+            }
+            None => sender,
+        };
         let wake = crate::push_wake::PushWake::new(relay, pd.clone(), Arc::downgrade(&queue), sender, timing);
         let hook = wake.clone();
         outbox.set_ready_hook(Some(Arc::new(move |dev: &str| hook.on_ready(dev))));

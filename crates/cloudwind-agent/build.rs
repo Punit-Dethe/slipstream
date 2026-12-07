@@ -29,4 +29,20 @@ fn main() {
         );
         res.compile().expect("embed Slipstream Windows resources");
     }
+    delay_load_rare_dlls();
+}
+
+/// Secret sealing (DPAPI, `crypt32.dll`) and the CredUI fallback prompt (`credui.dll`) are only
+/// used when a secret is captured or revealed. As static imports they (and ~8 dependencies:
+/// ncrypt, msasn1, dpapi, cabinet, dnsapi, netutils, …) load at process start and stay resident.
+/// Delay-loading defers that to the first call. docs/perf/P-post-feature-memory.md.
+fn delay_load_rare_dlls() {
+    let target_windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let target_msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    if target_windows && target_msvc {
+        for dll in ["credui.dll", "crypt32.dll"] {
+            println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");
+        }
+        println!("cargo:rustc-link-arg=delayimp.lib");
+    }
 }
