@@ -124,7 +124,7 @@ component HeaderButton inherits Rectangle {
 // A link's URL: monospace, a step brighter than secondary text so it stays easy to read.
 component LinkUrl inherits Text {
     height: 16px;
-    color: #ebebf5c4;
+    color: Theme.link-url;
     font-family: Theme.font-mono;
     font-size: 11px;
     overflow: elide;
@@ -187,7 +187,7 @@ component VideoButton inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: root.size / 2;
-    background: ta.pressed ? #ffffff2e : ta.has-hover ? #ffffff1f : transparent;
+    background: ta.pressed ? Theme.video-btn-pressed : ta.has-hover ? Theme.video-btn-hover : transparent;
     animate background { duration: 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
@@ -212,12 +212,12 @@ component SeekBar inherits Rectangle {
         y: (parent.height - self.height) / 2;
         height: ta.has-hover || ta.pressed ? 5px : 3px;
         border-radius: self.height / 2;
-        background: #ffffff3d;
+        background: Theme.video-seek-track;
         Rectangle {
             x: 0px;
             width: parent.width * root.progress;
             border-radius: parent.border-radius;
-            background: #ffffff;
+            background: Theme.on-media;
         }
     }
     if ta.has-hover || ta.pressed : Rectangle {
@@ -226,7 +226,7 @@ component SeekBar inherits Rectangle {
         width: 12px;
         height: 12px;
         border-radius: 6px;
-        background: #ffffff;
+        background: Theme.on-media;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -277,13 +277,13 @@ component VideoOverlay inherits Rectangle {
             width: 52px;
             height: 52px;
             border-radius: 26px;
-            background: play-ta.pressed ? #000000e0 : play-ta.has-hover ? #000000c8 : #0000009c;
+            background: play-ta.pressed ? Theme.video-play-pressed : play-ta.has-hover ? Theme.video-play-hover : Theme.video-play-bg;
             animate background { duration: 90ms; easing: ease-out; }
             border-width: 1px;
-            border-color: #ffffff2e;
+            border-color: Theme.video-play-border;
             accessible-role: button;
             accessible-label: "Play";
-            PlayIcon { width: 22px; height: 22px; icon-color: #ffffff; }
+            PlayIcon { width: 22px; height: 22px; icon-color: Theme.on-media; }
             play-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle(); }
@@ -299,9 +299,9 @@ component VideoOverlay inherits Rectangle {
             width: 52px;
             height: 52px;
             border-radius: 26px;
-            background: #0000009c;
+            background: Theme.video-play-bg;
             border-width: 1px;
-            border-color: #ffffff2e;
+            border-color: Theme.video-play-border;
             accessible-role: text;
             accessible-label: "Loading video";
             private property <angle> phase: Theme.reduced-motion ? 90deg : animation-tick() / 1ms * 0.36deg;
@@ -311,7 +311,7 @@ component VideoOverlay inherits Rectangle {
                 width: 6px;
                 height: 6px;
                 border-radius: 3px;
-                background: #ffffff;
+                background: Theme.on-media;
                 opacity: 0.3 + 0.7 * max(0, sin(parent.phase - i * 60deg));
             }
         }
@@ -322,14 +322,14 @@ component VideoOverlay inherits Rectangle {
             width: min(parent.width - 24px, 240px);
             height: 74px;
             border-radius: 12px;
-            background: #000000b8;
+            background: Theme.video-unsupported-bg;
             VerticalLayout {
                 padding: 10px;
                 spacing: 8px;
                 alignment: center;
                 Text {
                     text: "This video can't play here";
-                    color: Theme.ink;
+                    color: Theme.on-media;
                     font-size: 12px;
                     horizontal-alignment: center;
                     overflow: elide;
@@ -340,17 +340,17 @@ component VideoOverlay inherits Rectangle {
                         width: open-label.preferred-width + 44px;
                         height: 26px;
                         border-radius: 13px;
-                        background: open-ta.pressed ? Theme.tab-hover : open-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                        background: open-ta.pressed ? Theme.video-unsupported-btn-pressed : open-ta.has-hover ? Theme.video-unsupported-btn-hover : Theme.video-unsupported-btn;
                         animate background { duration: 90ms; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: "Open in player";
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: center;
-                            OpenIcon { y: (parent.height - self.height) / 2; icon-color: Theme.ink; }
+                            OpenIcon { y: (parent.height - self.height) / 2; icon-color: Theme.on-media; }
                             open-label := Text {
                                 text: "Open in player";
-                                color: Theme.ink;
+                                color: Theme.on-media;
                                 font-size: 11px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -370,7 +370,7 @@ component VideoOverlay inherits Rectangle {
             height: 44px;
             opacity: root.bar-shown ? 1 : 0;
             animate opacity { duration: 140ms; easing: ease-out; }
-            background: @linear-gradient(180deg, #00000000 0%, #000000b0 100%);
+            background: @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.video-bar-bottom 100%);
 
             HorizontalLayout {
                 padding-left: 6px;
@@ -381,12 +381,12 @@ component VideoOverlay inherits Rectangle {
                 VideoButton {
                     label: root.playing ? "Pause" : "Play";
                     clicked => { root.toggle(); }
-                    if root.playing : PauseIcon { x: 7px; y: 7px; icon-color: #ffffff; }
-                    if !root.playing : PlayIcon { x: 7px; y: 7px; icon-color: #ffffff; }
+                    if root.playing : PauseIcon { x: 7px; y: 7px; icon-color: Theme.on-media; }
+                    if !root.playing : PlayIcon { x: 7px; y: 7px; icon-color: Theme.on-media; }
                 }
                 Text {
                     text: root.video.elapsed;
-                    color: #ffffff;
+                    color: Theme.on-media;
                     font-size: 11px;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -399,7 +399,7 @@ component VideoOverlay inherits Rectangle {
                 }
                 Text {
                     text: root.video.total;
-                    color: #ffffffb0;
+                    color: Theme.on-media-soft;
                     font-size: 11px;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -407,7 +407,7 @@ component VideoOverlay inherits Rectangle {
                 VideoButton {
                     label: root.video.muted ? "Unmute" : "Mute";
                     clicked => { root.mute(); }
-                    VolumeIcon { x: 7px; y: 7px; muted: root.video.muted; icon-color: #ffffff; }
+                    VolumeIcon { x: 7px; y: 7px; muted: root.video.muted; icon-color: Theme.on-media; }
                 }
             }
         }
@@ -707,7 +707,7 @@ export component PreviewPanel inherits Rectangle {
                     border-radius: 10px;
                     background: root.data.swatch;
                     border-width: 1px;
-                    border-color: #ffffff14;
+                    border-color: Theme.preview-swatch-border;
                 }
                 VerticalLayout {
                     spacing: 0px;
@@ -740,7 +740,9 @@ export component PreviewPanel inherits Rectangle {
                 Rectangle {
                     height: 150px;
                     border-radius: 10px;
-                    background: #f2f2f7;
+                    background: Theme.svg-plate-bg;
+                    border-width: Theme.is-light ? 1px : 0px;
+                    border-color: Theme.card-border;
                     clip: true;
                     if root.data.has-image : Image {
                         x: 12px;
@@ -752,7 +754,7 @@ export component PreviewPanel inherits Rectangle {
                     }
                     if !root.data.has-image : Text {
                         text: root.data.error-text != "" ? "Couldn't render this SVG" : "";
-                        color: #3c3c43;
+                        color: Theme.svg-plate-ink;
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;

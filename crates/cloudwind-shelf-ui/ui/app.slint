@@ -285,7 +285,7 @@ component ColorSwatch inherits Rectangle {
     border-radius: 10px;
     background: root.swatch-color;
     border-width: root.selected ? 2px : (root.enabled && ta.has-hover ? 1.5px : 1px);
-    border-color: root.selected ? #ffffff : (root.enabled && ta.has-hover ? #ffffffb3 : #ffffff24);
+    border-color: root.selected ? Theme.swatch-selected-border : (root.enabled && ta.has-hover ? Theme.swatch-hover-border : Theme.swatch-border);
 
     accessible-role: button;
     accessible-label: root.accessible-name;
@@ -301,7 +301,7 @@ component ColorSwatch inherits Rectangle {
         y: 5px;
         width: 10px;
         height: 10px;
-        icon-color: #ffffff;
+        icon-color: Theme.on-media;
     }
 }
 
@@ -455,33 +455,70 @@ export component ShelfWindow inherits Window {
     // work-area extents of the destination monitor (logical px) before it places the window,
     // so the canvas below always fits that monitor's work area.
     in property <NotchEdge> edge: NotchEdge.top;
+    // Detached floating panel vs edge-docked drawer with concave flares.
+    in property <bool> floating: false;
+    // Gap from screen edge when floating (logical px; 0px on Wayland uses a symmetric 16px gutter).
+    in property <length> edge-gap: 0px;
+    // Shelf size tier: 0 = Extra small, 1 = Small, 2 = Medium (default = today's size),
+    // 3 = Large, 4 = Extra large. Fixed logical targets clamped to the monitor's work area.
+    in property <int> shelf-size-tier: 2;
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
+    out property <length> near-offset: root.floating ? (root.edge-gap > 0px ? root.edge-gap : 16px) : 0px;
     in property <length> work-along: 1920px;
     in property <length> work-depth: 1040px;
     in property <length> safe-search-width: 16777216px;
-    // Reserved pure-black strip at the very top of a top-mounted shelf (macOS hardware camera
-    // cutout height on notched MacBooks; 0px everywhere else). All interactive content sits below.
+    // Reserved pure-black strip at the very top of a docked top-mounted shelf (macOS hardware
+    // camera cutout height on notched MacBooks; 0px everywhere else and when floating).
     in property <length> top-inset: 0px;
-    private property <length> effective-top-inset: root.edge == NotchEdge.top ? max(0px, root.top-inset) : 0px;
+    private property <length> effective-top-inset: root.edge == NotchEdge.top && !root.floating ? max(0px, root.top-inset) : 0px;
     // Room the canvas keeps around the body along the edge: flares (2 x 16 px) plus the
-    // reveal spring's overshoot. Across the edge: 16 px.
+    // reveal spring's overshoot (or shadow gutter when floating). Across the edge: 16 px.
     private property <length> canvas-slack: 72px;
-    // Top/bottom: the widest body the work area allows (920 px on any normal display).
-    private property <length> row-max-width: clamp(root.work-along - root.canvas-slack, 320px, 920px);
-    // Left/right: the column fills the work area's height minus margins; it is one card plus
-    // 12px gutters wide, so side and top/bottom cards share CardMetrics' footprint exactly.
-    private property <length> side-target-width: CardMetrics.width + 24px;
-    out property <length> side-length: clamp(root.work-along - root.canvas-slack, 320px, 1100px);
-    out property <length> side-width: clamp(root.work-depth - 40px, 160px, root.side-target-width);
+    private property <length> tier-row-max-width:
+        root.shelf-size-tier <= 0 ? 640px
+        : root.shelf-size-tier == 1 ? 780px
+        : root.shelf-size-tier == 3 ? 1120px
+        : root.shelf-size-tier >= 4 ? 1320px
+        : 920px;
+    private property <length> tier-row-height-delta:
+        root.shelf-size-tier <= 0 ? -12px
+        : root.shelf-size-tier == 1 ? -6px
+        : root.shelf-size-tier == 3 ? 12px
+        : root.shelf-size-tier >= 4 ? 24px
+        : 0px;
+    private property <length> tier-side-width-delta:
+        root.shelf-size-tier <= 0 ? -32px
+        : root.shelf-size-tier == 1 ? -16px
+        : root.shelf-size-tier == 3 ? 44px
+        : root.shelf-size-tier >= 4 ? 96px
+        : 0px;
+    private property <length> tier-side-max-length:
+        root.shelf-size-tier <= 0 ? 680px
+        : root.shelf-size-tier == 1 ? 860px
+        : root.shelf-size-tier == 3 ? 1240px
+        : root.shelf-size-tier >= 4 ? 1400px
+        : 1100px;
+    // Top/bottom: the widest body the work area allows for the active tier (920 px at Medium).
+    private property <length> row-max-width: clamp(root.work-along - root.canvas-slack, 320px, root.tier-row-max-width);
+    // Top/bottom card height: scales gently with tier and clamps positive growth to 45% of the
+    // work-area depth so Extra Large still fits comfortably on a 1366x768 laptop.
+    private property <length> max-row-card-height: max(CardMetrics.height, root.work-depth * 0.45 - 110px - root.effective-top-inset - root.near-offset);
+    private property <length> row-card-height: clamp(CardMetrics.height + root.tier-row-height-delta, 96px, root.max-row-card-height);
+    // Left/right: column width scales with tier and clamps to 36% of monitor width (never
+    // shrinking below Medium's card footprint unless the monitor itself is narrower than 252px).
+    private property <length> side-target-width: max(168px, CardMetrics.width + 24px + root.tier-side-width-delta);
+    private property <length> max-side-width: max(CardMetrics.width + 24px, min(root.work-depth - 40px - root.near-offset, root.work-depth * 0.36));
+    out property <length> side-length: clamp(root.work-along - root.canvas-slack, 320px, root.tier-side-max-length);
+    out property <length> side-width: clamp(min(root.work-depth - 40px - root.near-offset, root.max-side-width), 160px, root.side-target-width);
 
     // 110px of chrome (search, tabs, padding) plus any top hardware cutout strip and one card row.
-    out property <length> shelf-height: 110px + root.effective-top-inset + CardMetrics.height;
+    out property <length> shelf-height: 110px + root.effective-top-inset + root.row-card-height;
     // The preview panel (ui/preview.slint) grows the canvas away from the edge by
     // `preview-reserve` while it is shown; Rust sets it and resizes the window.
     private property <length> base-canvas-width: root.vertical
-        ? root.side-width + 16px + root.preview-reserve : root.row-max-width + root.canvas-slack;
+        ? root.near-offset + root.side-width + 16px + root.preview-reserve : root.row-max-width + root.canvas-slack;
     private property <length> base-canvas-height: root.vertical
-        ? root.side-length + root.canvas-slack : root.shelf-height + 16px + root.preview-reserve;
+        ? root.side-length + root.canvas-slack : root.near-offset + root.shelf-height + 16px + root.preview-reserve;
     out property <length> shelf-canvas-width: root.category-menu-open
         ? max(root.base-canvas-width, root.menu-canvas-width) : root.base-canvas-width;
     out property <length> shelf-canvas-height: root.category-menu-open
@@ -530,10 +567,12 @@ export component ShelfWindow inherits Window {
         : root.edge == NotchEdge.bottom ? root.work-height - root.menu-top
         : 2 * max(root.work-height / 2 - root.menu-top, root.menu-top + root.menu-height - root.work-height / 2)));
     out property <length> shelf-extra-spacing: root.shelf-height - root.effective-top-inset - 206px;
-    // Row body width (top/bottom).
+    // Row body width (top/bottom). Medium fits 4 cards when <=4 items and expands to 920px;
+    // Large/XL fit 5/6 cards before expanding to their tier max width; XS/S clamp to tier max.
+    private property <int> compact-cards: root.shelf-size-tier == 3 ? 5 : root.shelf-size-tier >= 4 ? 6 : 4;
     out property <length> shelf-width: min(root.row-max-width,
-        root.mode == UiShelfMode.drag || root.total-card-count > 4
-        ? 920px : 4 * CardMetrics.width + 3 * CardMetrics.gap + 2 * root.list-pad + 24px);
+        root.mode == UiShelfMode.drag || root.total-card-count > root.compact-cards
+        ? root.row-max-width : root.compact-cards * CardMetrics.width + (root.compact-cards - 1) * CardMetrics.gap + 2 * root.list-pad + 24px);
     // Body length along the edge and depth away from it, for any edge.
     out property <length> shelf-along: root.vertical ? root.side-length : root.shelf-width;
     out property <length> shelf-depth: root.vertical ? root.side-width : root.shelf-height;
@@ -564,13 +603,15 @@ export component ShelfWindow inherits Window {
     callback preview-video-toggle();
     callback preview-video-mute();
     callback preview-video-scrub(float, int);
-    // The visible shelf including the preview, for the hover watcher's keep-open bounds.
-    out property <length> hover-width: root.preview-reserve <= 0px ? panel.notch-width
-        : root.vertical ? panel.notch-width + root.preview-reserve
+    // The visible shelf including the floating gap and preview, for the hover watcher's keep-open bounds.
+    out property <length> hover-width: root.preview-reserve <= 0px
+        ? (root.vertical ? panel.hover-extent-depth : panel.notch-width)
+        : root.vertical ? panel.hover-extent-depth + root.preview-reserve
         : max(panel.notch-width, root.preview-panel-width);
-    out property <length> hover-height: root.preview-reserve <= 0px ? panel.notch-height
+    out property <length> hover-height: root.preview-reserve <= 0px
+        ? (root.vertical ? panel.notch-height : panel.hover-extent-depth)
         : root.vertical ? max(panel.notch-height, root.preview-panel-height)
-        : panel.notch-height + root.preview-reserve;
+        : panel.hover-extent-depth + root.preview-reserve;
     callback shelf-width-changed();
     changed shelf-along => { root.shelf-width-changed(); }
     in property <bool> keyboard-active: false;
@@ -732,11 +773,12 @@ export component ShelfWindow inherits Window {
     animate toast-y { duration: Theme.anim-med; easing: ease-out; }
     callback toast-action-clicked();
 
-    // Card footprint for virtualization: CardMetrics on every edge. A row shelf scrolls cards
-    // horizontally; a column shelf stacks them one per row and scrolls vertically. The column
-    // card only narrows below CardMetrics.width on a very shallow work area.
+    // Card footprint for virtualization: CardMetrics on every edge, scaled modestly by shelf
+    // size tier. A row shelf scrolls cards horizontally; a column shelf stacks them one per row.
     out property <length> card-width: root.vertical ? root.side-width - 24px : CardMetrics.width;
-    out property <length> card-height: CardMetrics.height;
+    out property <length> card-height: root.vertical
+        ? max(96px, CardMetrics.height + root.tier-row-height-delta)
+        : root.row-card-height;
     out property <length> card-gap: CardMetrics.gap;
     out property <length> card-stride: (root.vertical ? root.card-height : root.card-width) + root.card-gap;
     out property <length> list-pad: 0px;
@@ -1212,11 +1254,23 @@ export component ShelfWindow inherits Window {
             width: 100%;
             height: 100%;
             edge: root.edge;
+            floating: root.floating;
+            edge-gap: root.edge-gap;
             body-along: root.notch-width;
             body-depth: root.shelf-depth;
             layout-along: root.shelf-along;
             reveal: root.notch-reveal;
             surface-opacity: root.notch-opacity;
+
+            // Keep the physical macOS camera-housing cutout strip pure black on docked top shelves
+            // even in light mode so it blends seamlessly with the hardware notch.
+            if !root.floating && root.effective-top-inset > 0px && Theme.is-light : Rectangle {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: root.effective-top-inset;
+                background: Theme.hardware-cutout-bg;
+            }
 
             // Shelf layout. Drag mode keeps the search and tab rows and only swaps the card row
             // for the drop zone + Quick Send row.
@@ -1330,9 +1384,9 @@ export component ShelfWindow inherits Window {
                         width: copy-n-row.preferred-width;
                         height: 22px;
                         border-radius: 11px;
-                        background: copy-n-ta.has-hover ? #0a84ff47 : Theme.accent-tint;
+                        background: copy-n-ta.has-hover ? Theme.accent-hover-tint : Theme.accent-tint;
                         border-width: 1px;
-                        border-color: #0a84ff66;
+                        border-color: Theme.accent-border;
                         animate background { duration: Theme.anim-fast; }
 
                         copy-n-row := HorizontalLayout {
@@ -1915,7 +1969,7 @@ export component ShelfWindow inherits Window {
                     border-radius: 8px;
                     background: root.storage-error ? Theme.red-tint : Theme.orange-tint;
                     border-width: 1px;
-                    border-color: root.storage-error ? #ff453a48 : #ff9f0a48;
+                    border-color: root.storage-error ? Theme.red-border : Theme.orange-border;
                     HorizontalLayout {
                         padding-left: 10px;
                         padding-right: 10px;
@@ -1957,7 +2011,7 @@ export component ShelfWindow inherits Window {
                 // so dragging a card out in any direction always starts an OLE drag instead.
                 cards-row := Rectangle {
                     vertical-stretch: 1;
-                    min-height: CardMetrics.height;
+                    min-height: root.card-height;
 
                     // Drag mode: the dashed drop zone and the Quick Send box replace the cards.
                     if root.mode == UiShelfMode.drag : DragDropRow {
@@ -2259,10 +2313,10 @@ export component ShelfWindow inherits Window {
                                         width: min(100px, current-color-chip.preferred-width);
                                         border-radius: 9px;
                                         background: root.pill-menu-color-expanded
-                                            ? #ffffff22
-                                            : color-row-ta.has-hover ? #ffffff14 : transparent;
+                                            ? Theme.pill-chip-active-bg
+                                            : color-row-ta.has-hover ? Theme.pill-chip-hover-bg : transparent;
                                         border-width: 1px;
-                                        border-color: root.pill-menu-color-expanded ? #ffffff59 : #ffffff18;
+                                        border-color: root.pill-menu-color-expanded ? Theme.pill-chip-active-border : Theme.pill-chip-border;
 
                                         current-color-chip := HorizontalLayout {
                                             padding-left: 6px;
@@ -2284,7 +2338,7 @@ export component ShelfWindow inherits Window {
                                                 border-radius: 4px;
                                                 background: root.pill-menu-current-swatch.color;
                                                 border-width: 1px;
-                                                border-color: #ffffff40;
+                                                border-color: Theme.swatch-dot-border;
                                             }
 
                                             Text {
@@ -2361,10 +2415,10 @@ export component ShelfWindow inherits Window {
                                             width: none-row.preferred-width;
                                             border-radius: 9px;
                                             background: root.pill-menu-color == ""
-                                                ? #ffffff22
+                                                ? Theme.pill-chip-active-bg
                                                 : none-ta.has-hover ? Theme.popup-hover : transparent;
                                             border-width: 1px;
-                                            border-color: root.pill-menu-color == "" ? #ffffff59 : #ffffff18;
+                                            border-color: root.pill-menu-color == "" ? Theme.pill-chip-active-border : Theme.pill-chip-border;
 
                                             none-ta := TouchArea {
                                                 enabled: root.pill-menu-color-expanded;
@@ -2518,15 +2572,19 @@ export component ShelfWindow inherits Window {
             private property <float> grow: 0.88 + 0.12 * self.r;
             width: root.vertical ? self.pw * self.grow : self.pw;
             height: root.vertical ? self.ph : self.ph * self.grow;
-            x: root.edge == NotchEdge.left ? root.shelf-depth + 8px - self.slide
-                : root.edge == NotchEdge.right ? root.width - root.shelf-depth - 8px - self.width + self.slide
+            x: root.edge == NotchEdge.left ? root.near-offset + root.shelf-depth + 8px - self.slide
+                : root.edge == NotchEdge.right ? root.width - root.near-offset - root.shelf-depth - 8px - self.width + self.slide
                 : (root.width - self.width) / 2;
-            y: root.edge == NotchEdge.top ? root.shelf-depth + 8px - self.slide
-                : root.edge == NotchEdge.bottom ? root.height - root.shelf-depth - 8px - self.height + self.slide
+            y: root.edge == NotchEdge.top ? root.near-offset + root.shelf-depth + 8px - self.slide
+                : root.edge == NotchEdge.bottom ? root.height - root.near-offset - root.shelf-depth - 8px - self.height + self.slide
                 : (root.height - self.height) / 2;
             opacity: self.r * root.notch-opacity;
             visible: self.r > 0;
+            background: Theme.panel-bg;
             border-radius: 18px;
+            drop-shadow-blur: Theme.is-light ? 10px : 0px;
+            drop-shadow-offset-y: 2px;
+            drop-shadow-color: Theme.preview-shadow;
             clip: true;
 
             PreviewPanel {
@@ -2555,8 +2613,8 @@ export component ShelfWindow inherits Window {
             width: 100%;
             height: 100%;
             Rectangle {
-                x: root.edge == NotchEdge.left ? 0px : root.edge == NotchEdge.right ? parent.width - self.width : (parent.width - self.width) / 2;
-                y: root.edge == NotchEdge.top ? 0px : root.edge == NotchEdge.bottom ? parent.height - self.height : (parent.height - self.height) / 2;
+                x: root.edge == NotchEdge.left ? root.near-offset : root.edge == NotchEdge.right ? parent.width - self.width - root.near-offset : (parent.width - self.width) / 2;
+                y: root.edge == NotchEdge.top ? root.near-offset : root.edge == NotchEdge.bottom ? parent.height - self.height - root.near-offset : (parent.height - self.height) / 2;
                 width: root.vertical ? root.shelf-depth : root.shelf-along;
                 height: root.vertical ? root.shelf-along : root.shelf-depth;
                 border-radius: 18px;

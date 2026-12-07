@@ -69,6 +69,12 @@ struct ShelfPayload {
     #[serde(default)]
     card_size: String,
     #[serde(default)]
+    style: Option<String>,
+    #[serde(default)]
+    appearance: Option<String>,
+    #[serde(default)]
+    shelf_size: Option<String>,
+    #[serde(default)]
     text_weight: Option<String>,
     #[serde(default)]
     text_size: Option<String>,
@@ -223,7 +229,41 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_position(move |edge| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "position": edge.to_string() } }), "Shelf position updated");
+            let edge = edge.to_string();
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_position(edge.as_str().into());
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "position": edge } }), "Shelf position updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_shelf_style(move |style| {
+            let style = normalize_shelf_style(&style).to_owned();
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_style(style.as_str().into());
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "style": style } }), "Shelf style updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_shelf_appearance(move |appearance| {
+            let appearance = normalize_shelf_appearance(&appearance).to_owned();
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_appearance(appearance.as_str().into());
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "appearance": appearance } }), "Shelf theme updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_shelf_size(move |size| {
+            let size = normalize_shelf_size(&size).to_owned();
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_size(size.as_str().into());
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_size": size } }), "Shelf size updated");
         });
     }
     {
@@ -669,6 +709,13 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_auto_reveal(shelf.auto_reveal);
             s.set_link_previews(shelf.link_preview_opt_in);
             s.set_card_size(normalize_card_size(&shelf.card_size).into());
+            s.set_shelf_style(normalize_shelf_style(shelf.style.as_deref().unwrap_or("docked")).into());
+            s.set_shelf_appearance(
+                normalize_shelf_appearance(shelf.appearance.as_deref().unwrap_or("dark")).into(),
+            );
+            s.set_shelf_size(
+                normalize_shelf_size(shelf.shelf_size.as_deref().unwrap_or("medium")).into(),
+            );
             s.set_text_weight(shelf.text_weight.as_deref().unwrap_or("regular").into());
             s.set_text_size(shelf.text_size.as_deref().unwrap_or("medium").into());
             s.set_show_previews(shelf.show_previews);
@@ -729,6 +776,31 @@ fn normalize_card_size(raw: &str) -> &'static str {
     }
 }
 
+fn normalize_shelf_style(raw: &str) -> &'static str {
+    match raw {
+        "floating" => "floating",
+        _ => "docked",
+    }
+}
+
+fn normalize_shelf_appearance(raw: &str) -> &'static str {
+    match raw {
+        "light" => "light",
+        "system" => "system",
+        _ => "dark",
+    }
+}
+
+fn normalize_shelf_size(raw: &str) -> &'static str {
+    match raw {
+        "extra_small" => "extra_small",
+        "small" => "small",
+        "large" => "large",
+        "extra_large" => "extra_large",
+        _ => "medium",
+    }
+}
+
 /// Reflect the choice in the segmented control at once; the agent's reply confirms it.
 fn set_card_size_now(weak: &Weak<MainWindow>, size: &str) {
     if let Some(w) = weak.upgrade() {
@@ -756,5 +828,24 @@ mod card_size_tests {
         assert!(old.show_previews);
         let off: super::ShelfPayload = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
+    }
+
+    #[test]
+    fn shelf_style_appearance_and_size_normalize_with_safe_defaults() {
+        assert_eq!(super::normalize_shelf_style("floating"), "floating");
+        assert_eq!(super::normalize_shelf_style("docked"), "docked");
+        assert_eq!(super::normalize_shelf_style("other"), "docked");
+
+        assert_eq!(super::normalize_shelf_appearance("light"), "light");
+        assert_eq!(super::normalize_shelf_appearance("system"), "system");
+        assert_eq!(super::normalize_shelf_appearance("dark"), "dark");
+        assert_eq!(super::normalize_shelf_appearance("oled"), "dark");
+
+        assert_eq!(super::normalize_shelf_size("extra_small"), "extra_small");
+        assert_eq!(super::normalize_shelf_size("small"), "small");
+        assert_eq!(super::normalize_shelf_size("medium"), "medium");
+        assert_eq!(super::normalize_shelf_size("large"), "large");
+        assert_eq!(super::normalize_shelf_size("extra_large"), "extra_large");
+        assert_eq!(super::normalize_shelf_size("unknown"), "medium");
     }
 }

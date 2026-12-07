@@ -576,6 +576,25 @@ pub fn double_click_time() -> Duration {
     imp::double_click_time()
 }
 
+/// Whether the OS currently prefers a light app appearance (`AppsUseLightTheme` on Windows,
+/// `NSApplication.effectiveAppearance` on macOS). Falls back to `false` (dark) when unavailable;
+/// Linux reads the XDG Desktop Portal `org.freedesktop.appearance` / `color-scheme` setting in
+/// the agent host via [`parse_portal_color_scheme`].
+pub fn system_prefers_light() -> bool {
+    imp::system_prefers_light()
+}
+
+/// Interpret the XDG Desktop Portal `org.freedesktop.appearance` `color-scheme` integer:
+/// `1` = prefer dark (`Some(false)`), `2` = prefer light (`Some(true)`), `0` = no preference
+/// (GNOME's default light style; `Some(true)`), anything else = `None`.
+pub fn parse_portal_color_scheme(value: u32) -> Option<bool> {
+    match value {
+        1 => Some(false),
+        0 | 2 => Some(true),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,6 +630,10 @@ mod tests {
         assert_eq!(MonitorChoice::default(), MonitorChoice::Primary);
         assert!(IncomingDrag::default().is_empty());
         assert!(double_click_time() >= Duration::from_millis(50));
+        assert_eq!(parse_portal_color_scheme(1), Some(false));
+        assert_eq!(parse_portal_color_scheme(2), Some(true));
+        assert_eq!(parse_portal_color_scheme(0), Some(true));
+        assert_eq!(parse_portal_color_scheme(99), None);
     }
 
     #[test]

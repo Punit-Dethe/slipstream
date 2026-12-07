@@ -9,15 +9,16 @@ use std::sync::Arc;
 
 use cloudwind_platform::ShelfWindowHandle;
 use cloudwind_shelf_core::{
-    fake::FakeShelfApi, CardSize, SendProgress, SendState, ShelfApi, ShelfEdge,
+    fake::FakeShelfApi, CardSize, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize,
 };
 use cloudwind_shelf_ui::{
+    configure_status_notch, configure_status_notch_theme,
     slint::{
         platform::{Key, PointerEventButton, WindowEvent},
         ComponentHandle, LogicalPosition, LogicalSize, Model,
     },
     windows::{select_notch_backend, NotchSurface},
-    NotchEdge, ShelfController, ShelfMode, ShelfWindow,
+    NotchEdge, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotice, ThemeMode,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -494,4 +495,107 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
     }
 
     ctrl.set_card_size(CardSize::Default);
+
+    // 7. Floating style on all 4 edges: canvas grows by `near-offset` along depth, hover keep-open
+    // bounds include the floating gap so moving across the gap never closes the shelf, and drag
+    // drop targets shift cleanly with the floating panel.
+    for edge in EDGES {
+        mount(&ctrl, &surface, edge, (1920.0, 1032.0));
+        ctrl.set_shelf_style(false, 0.0);
+        let docked_w = w.get_shelf_canvas_width();
+        let docked_h = w.get_shelf_canvas_height();
+        let docked_hover_w = w.get_hover_width();
+        let docked_hover_h = w.get_hover_height();
+
+        ctrl.set_shelf_style(true, 12.0);
+        w.window().set_size(LogicalSize::new(
+            w.get_shelf_canvas_width(),
+            w.get_shelf_canvas_height(),
+        ));
+        surface.present(w.window()).expect("present floating shelf");
+        assert_eq!(w.get_near_offset(), 12.0);
+        if edge.is_vertical() {
+            assert_eq!(w.get_shelf_canvas_width(), docked_w + 12.0, "{edge:?} floating canvas w");
+            assert_eq!(w.get_shelf_canvas_height(), docked_h, "{edge:?} floating canvas h");
+            assert!(
+                (w.get_hover_width() - (docked_hover_w + 12.0)).abs() < 0.5,
+                "{edge:?} floating hover width must bridge the 12px gap"
+            );
+        } else {
+            assert_eq!(w.get_shelf_canvas_width(), docked_w, "{edge:?} floating canvas w");
+            assert_eq!(w.get_shelf_canvas_height(), docked_h + 12.0, "{edge:?} floating canvas h");
+            assert!(
+                (w.get_hover_height() - (docked_hover_h + 12.0)).abs() < 0.5,
+                "{edge:?} floating hover height must bridge the 12px gap"
+            );
+        }
+        // Wayland floating (edge_gap == 0.0) reserves a symmetric 16px shadow gutter.
+        ctrl.set_shelf_style(true, 0.0);
+        assert_eq!(w.get_near_offset(), 16.0);
+        ctrl.set_shelf_style(false, 0.0);
+    }
+
+    // 8. Five shelf size tiers (XS .. XL) scale monotonically on 1080p and clamp cleanly to fit
+    // inside a 1366x768 laptop work area (1366x728 at 100%, 910.67x480 at 150%) in both docked
+    // and floating styles.
+    let all_tiers = [
+        ShelfSize::ExtraSmall,
+        ShelfSize::Small,
+        ShelfSize::Medium,
+        ShelfSize::Large,
+        ShelfSize::ExtraLarge,
+    ];
+    mount(&ctrl, &surface, ShelfEdge::Top, (1920.0, 1032.0));
+    ctrl.set_mode(ShelfMode::Drag); // ensures shelf-width reaches tier max width
+    let mut row_dims = Vec::new();
+    for tier in all_tiers {
+        ctrl.set_shelf_size(tier);
+        row_dims.push((w.get_shelf_width(), w.get_shelf_height()));
+    }
+    ctrl.set_mode(ShelfMode::Normal);
+    for pair in row_dims.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "row tier widths must strictly increase: {row_dims:?}");
+        assert!(pair[0].1 < pair[1].1, "row tier heights must strictly increase: {row_dims:?}");
+    }
+    // Medium matches exact historical dimensions.
+    assert_eq!(row_dims[2], (920.0, 242.0));
+
+    mount(&ctrl, &surface, ShelfEdge::Left, (1920.0, 1032.0));
+    let mut side_widths = Vec::new();
+    for tier in all_tiers {
+        ctrl.set_shelf_size(tier);
+        side_widths.push(w.get_side_width());
+    }
+    for pair in side_widths.windows(2) {
+        assert!(pair[0] < pair[1], "side tier widths must strictly increase: {side_widths:?}");
+    }
+    assert_eq!(side_widths[2], 212.0);
+
+    for work in [(1366.0, 728.0), (910.67, 480.0)] {
+        for floating in [false, true] {
+            ctrl.set_shelf_style(floating, if floating { 12.0 } else { 0.0 });
+            for edge in EDGES {
+                for tier in all_tiers {
+                    ctrl.set_shelf_size(tier);
+                    mount(&ctrl, &surface, edge, work);
+                    let (cw, ch) = (w.get_shelf_canvas_width(), w.get_shelf_canvas_height());
+                    assert!(
+                        cw <= work.0 + 0.5 && ch <= work.1 + 0.5,
+                        "tier={tier:?} floating={floating} {edge:?} canvas {cw}x{ch} exceeds {work:?}"
+                    );
+                }
+            }
+        }
+    }
+    ctrl.set_shelf_style(false, 0.0);
+    ctrl.set_shelf_size(ShelfSize::Medium);
+
+    // 9. StatusNotch follows the shelf's Light/Dark theme without altering its docked geometry.
+    let notch = StatusNotch::new().expect("create StatusNotch");
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
+    let dw = notch.get_canvas_width();
+    let dh = notch.get_canvas_height();
+    configure_status_notch_theme(&notch, ThemeMode::Light);
+    assert_eq!(notch.get_canvas_width(), dw);
+    assert_eq!(notch.get_canvas_height(), dh);
 }

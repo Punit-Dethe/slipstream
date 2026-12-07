@@ -173,6 +173,62 @@ pub enum ShelfTextWeight {
     Bold,
 }
 
+/// Visual attachment style for the shelf panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfStyle {
+    /// Attached to the screen edge with concave outer flares (default).
+    #[default]
+    Docked,
+    /// Detached from the screen edge by a small gap with all four corners rounded.
+    Floating,
+}
+
+/// Shelf-only color scheme preference (the desktop app stays dark).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfAppearance {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+/// Overall shelf size tier (5 steps; `Medium` matches the original shelf footprint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShelfSize {
+    ExtraSmall,
+    Small,
+    #[default]
+    Medium,
+    Large,
+    ExtraLarge,
+}
+
+impl ShelfSize {
+    /// 0..=4 index matching `ShelfWindow.shelf-size-tier`.
+    pub fn tier_index(self) -> i32 {
+        match self {
+            Self::ExtraSmall => 0,
+            Self::Small => 1,
+            Self::Medium => 2,
+            Self::Large => 3,
+            Self::ExtraLarge => 4,
+        }
+    }
+
+    pub fn from_tier_index(index: i32) -> Self {
+        match index {
+            0 => Self::ExtraSmall,
+            1 => Self::Small,
+            3 => Self::Large,
+            4 => Self::ExtraLarge,
+            _ => Self::Medium,
+        }
+    }
+}
+
 /// Shelf settings, persisted in the agent's existing config (SHELF_PLAN 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,6 +265,12 @@ pub struct ShelfSettings {
     /// default; configs written before the setting existed load as on. An open preview holds
     /// one raster at panel size and grows the shelf window (docs/SHELF_PREVIEW.md).
     pub show_previews: bool,
+    /// Docked to the screen edge (default) or floating detached with all four corners rounded.
+    pub style: ShelfStyle,
+    /// Shelf-only appearance: Dark (default), Light, or Match system.
+    pub appearance: ShelfAppearance,
+    /// Overall shelf size tier (Extra small .. Extra large; Medium = default).
+    pub shelf_size: ShelfSize,
 }
 
 impl Default for ShelfSettings {
@@ -230,6 +292,9 @@ impl Default for ShelfSettings {
             text_size: ShelfTextSize::default(),
             text_weight: ShelfTextWeight::default(),
             show_previews: true,
+            style: ShelfStyle::default(),
+            appearance: ShelfAppearance::default(),
+            shelf_size: ShelfSize::default(),
         }
     }
 }
@@ -397,6 +462,42 @@ mod tests {
                 edge.is_vertical(),
                 matches!(edge, ShelfEdge::Left | ShelfEdge::Right)
             );
+        }
+        let bad_style = serde_json::from_str::<ShelfSettings>(r#"{"style":"island"}"#);
+        assert!(bad_style.is_err());
+        let def: ShelfSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(def.style, ShelfStyle::Docked);
+        assert_eq!(def.appearance, ShelfAppearance::Dark);
+        assert_eq!(def.shelf_size, ShelfSize::Medium);
+        for (style, name) in [(ShelfStyle::Docked, "docked"), (ShelfStyle::Floating, "floating")] {
+            let s = ShelfSettings { style, ..ShelfSettings::default() };
+            let json = serde_json::to_value(&s).unwrap();
+            assert_eq!(json["style"], name);
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().style, style);
+        }
+        for (appearance, name) in [
+            (ShelfAppearance::Dark, "dark"),
+            (ShelfAppearance::Light, "light"),
+            (ShelfAppearance::System, "system"),
+        ] {
+            let s = ShelfSettings { appearance, ..ShelfSettings::default() };
+            let json = serde_json::to_value(&s).unwrap();
+            assert_eq!(json["appearance"], name);
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().appearance, appearance);
+        }
+        for (tier, name, idx) in [
+            (ShelfSize::ExtraSmall, "extra_small", 0),
+            (ShelfSize::Small, "small", 1),
+            (ShelfSize::Medium, "medium", 2),
+            (ShelfSize::Large, "large", 3),
+            (ShelfSize::ExtraLarge, "extra_large", 4),
+        ] {
+            assert_eq!(tier.tier_index(), idx);
+            assert_eq!(ShelfSize::from_tier_index(idx), tier);
+            let s = ShelfSettings { shelf_size: tier, ..ShelfSettings::default() };
+            let json = serde_json::to_value(&s).unwrap();
+            assert_eq!(json["shelf_size"], name);
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().shelf_size, tier);
         }
         assert!(serde_json::from_str::<ShelfSettings>(r#"{"position":"middle"}"#).is_err());
     }

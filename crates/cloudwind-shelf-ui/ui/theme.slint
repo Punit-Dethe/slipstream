@@ -1,8 +1,9 @@
 // Theme tokens for Cloudwind Shelf.
 //
-// The shelf is a black notch hanging from the top of the screen, so every `ShelfTheme`
-// variant (Dark, OLED-Dark and Light) renders the same pure-black palette. `variant` is kept so
-// the Rust `ThemeMode` / `ShelfTheme` API keeps compiling; a light notch would not make sense.
+// `ShelfTheme.dark` / `oled-dark` render the pure-black shelf palette (also imported by the
+// standalone desktop app, which stays dark). `ShelfTheme.light` renders the shelf-only light
+// palette: soft cool-neutral shell (`#f2f2f6`) with pure-white elevated cards (`#ffffff`) and
+// WCAG AA/AAA contrast across text, pills, badges, toasts, menus, and previews.
 
 import { ShelfTheme } from "types.slint";
 
@@ -10,7 +11,7 @@ import { ShelfTheme } from "types.slint";
 // Card geometry and type scale for the four card sizes (0 Small, 1 Medium, 2 Default, 3 Large).
 // This is the single source of truth for every mount edge: a top/bottom row and a left/right
 // column use exactly this footprint, padding, radius, type scale and footer. The column is
-// `width + 24px` wide (12px gutters) and only narrows on a work area too shallow to fit it.
+// `width + 24px` wide (12px gutters) at the default shelf size tier and scales with `shelf-size-tier`.
 export global CardMetrics {
     in-out property <int> size: 2;
     in property <int> text-scale: 0;
@@ -49,9 +50,8 @@ export global Theme {
     in-out property <ShelfTheme> variant: ShelfTheme.dark;
     in-out property <bool> reduced-motion: false;
 
-    // Every variant maps to the black body (Light included), so std-widgets stay dark too.
-    out property <bool> is-light: false;
-    out property <bool> is-oled: true;
+    out property <bool> is-light: variant == ShelfTheme.light;
+    out property <bool> is-oled: !is-light;
 
     out property <duration> anim-fast: reduced-motion ? 0ms : 140ms;
     out property <duration> anim-med: reduced-motion ? 0ms : 220ms;
@@ -69,148 +69,246 @@ export global Theme {
     out property <length> radius-input: 9px;
     out property <length> radius-menu: 12px;
 
-    // Surfaces (pure black body, lifted greys for content)
-    out property <color> panel-bg: #000000;
-    out property <color> panel-border: #ffffff10;
+    // Surfaces (dark: pure black body with lifted greys; light: cool neutral shell with white cards)
+    out property <color> panel-bg: is-light ? #f2f2f6 : #000000;
+    out property <color> panel-border: is-light ? #00000018 : #ffffff10;
+    out property <color> floating-border: is-light ? #0000001f : #ffffff22;
+    out property <color> floating-shadow: is-light ? #00000026 : #00000078;
+    out property <color> docked-shadow: is-light ? #0000001e : #00000000;
+    out property <color> preview-shadow: is-light ? #00000024 : #00000000;
+    // Physical hardware camera cutout strip on docked macOS notched displays stays pure black.
+    out property <color> hardware-cutout-bg: #000000;
 
     out property <color> search-bg: transparent;
     out property <color> search-bg-focus: transparent;
 
-    // Chip tokens: small grey controls in the shelf (search clear, About close, device dots)
-    // and the desktop app's tabs/segmented controls, which import this file. The shelf's own
-    // tab pill row uses the `tab-*` tokens below.
-    out property <color> chip-active-border: #ffffff26;
-    out property <color> chip-bg: #1a1a1a;
-    out property <color> chip-hover: #242424;
-    out property <color> chip-ink: #ebebf599;
-    out property <color> chip-active-bg: #1a1a1a;
+    // Chip tokens: small neutral controls in the shelf (search clear, About close, device dots,
+    // preview header chips) and the desktop app's tabs/segmented controls (which stay dark).
+    out property <color> chip-active-border: is-light ? #00000026 : #ffffff26;
+    out property <color> chip-bg: is-light ? #e2e2e8 : #1a1a1a;
+    out property <color> chip-hover: is-light ? #d3d3dc : #242424;
+    out property <color> chip-ink: is-light ? #484852 : #ebebf599;
+    out property <color> chip-active-bg: is-light ? #18181c : #1a1a1a;
     out property <color> chip-active-fg: #ffffff;
-    out property <color> chip-active-count: #ffffff8c;
-    out property <color> chip-drop-bg: #0a84ff24;
-    out property <color> chip-drop-border: #0a84ffb3;
+    out property <color> chip-active-count: is-light ? #ffffffb3 : #ffffff8c;
+    out property <color> chip-drop-bg: is-light ? #0066dc1f : #0a84ff24;
+    out property <color> chip-drop-border: is-light ? #0066dcc0 : #0a84ffb3;
 
-    // Tab pill row: 28px full pills with one quiet grey fill; the active pill is solid white
-    // with black text; counts are a smaller muted number after the label; icon-only pills
-    // are 28px circles.
+    // Tab pill row: 28px full pills with one quiet neutral fill; the active pill is high-contrast
+    // (solid white with black ink in dark mode, deep charcoal with white ink in light mode).
     out property <length> tab-height: 28px;
     out property <length> tab-pad-x: 12px;
     out property <length> tab-gap: 5px;
     out property <length> tab-font-size: 11px;
     out property <int> tab-font-weight: 600;
     out property <length> tab-count-size: 9.5px;
-    out property <color> tab-bg: #1f1f1f;
-    out property <color> tab-hover: #2b2b2b;
-    out property <color> tab-ink: #ffffffe0;
-    out property <color> tab-count: #ffffff6b;
-    out property <color> tab-active-bg: #ffffff;
-    out property <color> tab-active-fg: #000000;
-    out property <color> tab-active-count: #00000080;
-    // Something dragged over a pill that accepts it: a light inset ring and a faint lift.
-    // On the white active pill the ring turns dark so it stays visible.
-    out property <color> tab-drop-bg: #ffffff1f;
-    out property <color> tab-drop-border: #ffffffb3;
-    out property <color> tab-drop-border-on-active: #0000008c;
+    out property <color> tab-bg: is-light ? #e2e2e8 : #1f1f1f;
+    out property <color> tab-hover: is-light ? #d4d4dc : #2b2b2b;
+    out property <color> tab-ink: is-light ? #1c1c22 : #ffffffe0;
+    out property <color> tab-count: is-light ? #52525e : #ffffff6b;
+    out property <color> tab-active-bg: is-light ? #18181c : #ffffff;
+    out property <color> tab-active-fg: is-light ? #ffffff : #000000;
+    out property <color> tab-active-count: is-light ? #ffffffb3 : #00000080;
+    // Something dragged over a pill that accepts it: a crisp inset ring and faint lift.
+    out property <color> tab-drop-bg: is-light ? #0066dc22 : #ffffff1f;
+    out property <color> tab-drop-border: is-light ? #0066dc : #ffffffb3;
+    out property <color> tab-drop-border-on-active: is-light ? #ffffffcc : #0000008c;
     // Inline "new collection" name field in the pill row.
-    out property <color> tab-input-border: #ffffff59;
+    out property <color> tab-input-border: is-light ? #00000059 : #ffffff59;
 
-    // Cards are lifted a step off the pure-black body so they read as surfaces, not holes.
-    out property <color> card-bg: #1a1a1c;
-    out property <color> card-hover-bg: #212124;
-    out property <color> card-border: #ffffff0d;
-    out property <color> card-hover-border: #ffffff1c;
-    // Keyboard focus: a solid accent ring with a thin dark inner keyline so it stays visible
-    // on blue artwork and light swatches alike.
-    out property <color> card-focus-border: #0a84ff;
-    out property <color> card-focus-keyline: #000000b3;
+    // Cards are elevated off the panel shell (dark: #1a1a1c on #000; light: #ffffff on #f2f2f6).
+    out property <color> card-bg: is-light ? #ffffff : #1a1a1c;
+    out property <color> card-hover-bg: is-light ? #f9f9fc : #212124;
+    out property <color> card-border: is-light ? #00000014 : #ffffff0d;
+    out property <color> card-hover-border: is-light ? #0000002e : #ffffff1c;
+    // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
+    // on blue artwork, dark cards, and white cards alike.
+    out property <color> card-focus-border: is-light ? #0066dc : #0a84ff;
+    out property <color> card-focus-keyline: is-light ? #ffffffd9 : #000000b3;
 
     // Card typography and meta
-    out property <color> card-ink: #f2f2f7;
-    out property <color> card-ink-2: #ebebf5a6;
-    out property <color> card-meta: #ebebf585;
+    out property <color> card-ink: is-light ? #141418 : #f2f2f7;
+    out property <color> card-ink-2: is-light ? #464650 : #ebebf5a6;
+    out property <color> card-meta: is-light ? #5a5a66 : #ebebf585;
     // Quick Send items expiring within the hour: a warm, low-key tint (text only, no block).
-    out property <color> card-meta-urgent: #f0c27a;
-    out property <color> card-hint-bg: #ffffff14;
-    out property <color> card-hint-ink: #ebebf5a6;
+    out property <color> card-meta-urgent: is-light ? #a64b00 : #f0c27a;
+    out property <color> card-hint-bg: is-light ? #0000000f : #ffffff14;
+    out property <color> card-hint-ink: is-light ? #464650 : #ebebf5a6;
 
-    // Favorite star: a refined, slightly desaturated gold; the corner shade keeps it legible
-    // over photos and light swatches.
-    out property <color> star-on: #f2c14e;
-    out property <color> star-off: #ffffffe0;
+    // Favorite star: bright gold on dark surfaces / artwork, rich amber-gold on white cards.
+    out property <color> star-on: is-light ? #c88a04 : #f2c14e;
+    out property <color> star-on-media: #f2c14e;
+    out property <color> star-off: is-light ? #141418cc : #ffffffe0;
+    out property <color> star-off-media: #ffffffe0;
     out property <color> corner-shade: #00000099;
     out property <color> corner-shade-mid: #0000002e;
+    out property <color> corner-shade-light: #00000033;
+    out property <color> corner-shade-light-mid: #00000010;
+    out property <color> corner-shade-clear: #00000000;
+
+    // Media & swatch contrast tokens (independent of light/dark shell so photos, videos,
+    // link previews, and colour swatches always maintain crisp legibility).
+    out property <color> on-media: #ffffff;
+    out property <color> on-media-muted: #ffffffd9;
+    out property <color> on-media-soft: #ffffffb0;
+    out property <color> on-swatch-dark: #ffffff;
+    out property <color> on-swatch-dark-meta: #ffffffd0;
+    out property <color> on-swatch-light: #111113;
+    out property <color> on-swatch-light-meta: #000000a6;
+    out property <color> on-swatch-light-border: #0000001a;
+    out property <color> hint-bg-on-dark-media: #0000006b;
+    out property <color> hint-bg-on-light-swatch: #0000001f;
+    out property <color> on-accent: #ffffff;
+
+    // Photo & link-preview card bottom scrims
+    out property <color> media-scrim-0: #00000000;
+    out property <color> media-scrim-link-1: #0000001f;
+    out property <color> media-scrim-link-2: #00000080;
+    out property <color> media-scrim-link-3: #000000c2;
+    out property <color> media-scrim-link-4: #000000eb;
+    out property <color> media-scrim-photo-1: #00000052;
+    out property <color> media-scrim-photo-2: #000000b8;
+
+    // Video overlay & player controls (drawn over video frames in both themes)
+    out property <color> video-badge-bg: #00000080;
+    out property <color> video-badge-border: #ffffff38;
+    out property <color> video-play-bg: #0000009c;
+    out property <color> video-play-hover: #000000c8;
+    out property <color> video-play-pressed: #000000e0;
+    out property <color> video-play-border: #ffffff2e;
+    out property <color> video-unsupported-bg: #000000b8;
+    out property <color> video-unsupported-btn: #ffffff24;
+    out property <color> video-unsupported-btn-hover: #ffffff36;
+    out property <color> video-unsupported-btn-pressed: #ffffff4a;
+    out property <color> video-bar-bottom: #000000b0;
+    out property <color> video-btn-hover: #ffffff1f;
+    out property <color> video-btn-pressed: #ffffff2e;
+    out property <color> video-seek-track: #ffffff3d;
 
     // Scroller edge-fade gradient stops (panel surface RGB)
-    out property <color> fade-solid: #000000;
-    out property <color> fade-mid: #000000c8;
-    out property <color> fade-soft: #00000055;
-    out property <color> fade-clear: #00000000;
+    out property <color> fade-solid: is-light ? #f2f2f6 : #000000;
+    out property <color> fade-mid: is-light ? #f2f2f6cc : #000000c8;
+    out property <color> fade-soft: is-light ? #f2f2f659 : #00000055;
+    out property <color> fade-clear: is-light ? #f2f2f600 : #00000000;
 
-    out property <color> card-surface-subtle: #111113;
+    out property <color> card-surface-subtle: is-light ? #e6e6ec : #111113;
 
-    out property <color> popup-bg: #1c1c1e;
-    out property <color> popup-border: #ffffff1a;
-    out property <color> popup-hover: #ffffff14;
-    out property <color> popup-separator: #ffffff12;
+    out property <color> popup-bg: is-light ? #ffffff : #1c1c1e;
+    out property <color> popup-border: is-light ? #0000001f : #ffffff1a;
+    out property <color> popup-hover: is-light ? #0000000d : #ffffff14;
+    out property <color> popup-separator: is-light ? #00000014 : #ffffff12;
     out property <color> menu-backdrop: #00000000;
+    out property <color> tooltip-shadow: is-light ? #0000002e : #00000080;
 
-    // Hover overlay: soft dark "glass" scrim across the top of the card
+    // Category pill menu colour-chip and swatch borders
+    out property <color> pill-chip-active-bg: is-light ? #00000014 : #ffffff22;
+    out property <color> pill-chip-hover-bg: is-light ? #0000000a : #ffffff14;
+    out property <color> pill-chip-border: is-light ? #0000001c : #ffffff18;
+    out property <color> pill-chip-active-border: is-light ? #0000004d : #ffffff59;
+    out property <color> swatch-selected-border: is-light ? #141418 : #ffffff;
+    out property <color> swatch-hover-border: is-light ? #14141899 : #ffffffb3;
+    out property <color> swatch-border: is-light ? #00000024 : #ffffff24;
+    out property <color> swatch-dot-border: is-light ? #0000002e : #ffffff40;
+    out property <color> preview-swatch-border: is-light ? #0000001a : #ffffff14;
+
+    // Hover overlay: soft dark "glass" scrim across the top of artwork/dark swatch cards
     out property <color> overlay-top: #000000b8;
     out property <color> overlay-mid: #00000059;
     out property <color> overlay-clear: #00000000;
-    // Same scrim tinted with card-hover-bg (#1c1c1f) for text/file/link cards
-    out property <color> overlay-card-top: #1c1c1ff5;
-    out property <color> overlay-card-mid: #1c1c1fd0;
-    out property <color> overlay-card-clear: #1c1c1f00;
-    out property <color> overlay-button-hover: #ffffff2b;
-    out property <color> overlay-button-active: #ffffff3d;
+    // Same scrim tinted with card-hover-bg for text/file/link cards
+    out property <color> overlay-card-top: is-light ? #f9f9fcf5 : #1c1c1ff5;
+    out property <color> overlay-card-mid: is-light ? #f9f9fcd0 : #1c1c1fd0;
+    out property <color> overlay-card-clear: is-light ? #f9f9fc00 : #1c1c1f00;
+    out property <color> overlay-button-hover: is-light ? #00000014 : #ffffff2b;
+    out property <color> overlay-button-active: is-light ? #00000024 : #ffffff3d;
+    out property <color> overlay-button-hover-media: #ffffff2b;
+    out property <color> overlay-button-active-media: #ffffff3d;
 
     // Legacy aliases kept for compatibility
     out property <color> action-bar-bg: #000000b8;
     out property <color> action-bar-border: #ffffff1f;
 
-    out property <color> drop-zone-bg: #111113;
-    out property <color> drop-zone-border: #ffffff17;
+    // Drag-mode drop zone and Quick Send box
+    out property <color> drop-zone-bg: is-light ? #e9e9ef : #111113;
+    out property <color> drop-zone-hot-bg: is-light ? #0066dc0f : #ffffff08;
+    out property <color> drop-zone-border: is-light ? #00000024 : #ffffff17;
+    out property <color> drop-zone-stroke: is-light ? #00000038 : #ffffff33;
+    out property <color> drop-zone-stroke-hot: is-light ? #0066dc99 : #ffffff5c;
+    out property <color> drop-zone-stroke-muted: is-light ? #00000024 : #ffffff24;
+    out property <color> quick-send-bg: is-light ? #0066dc14 : #0a84ff1f;
+    out property <color> quick-send-hot-bg: is-light ? #0066dc2e : #0a84ff47;
+    out property <color> quick-send-border: is-light ? #0066dc59 : #0a84ff66;
+    out property <color> quick-send-icon-bg: is-light ? #0066dc22 : #ffffff1f;
+    out property <color> quick-send-icon-fg: is-light ? #0052b4 : #f5f5f7;
 
     // Text hierarchy
-    out property <color> ink: #f5f5f7;
-    out property <color> ink-2: #ebebf599;
-    out property <color> ink-3: #ebebf54d;
+    out property <color> ink: is-light ? #141418 : #f5f5f7;
+    out property <color> ink-2: is-light ? #484852 : #ebebf599;
+    out property <color> ink-3: is-light ? #63636e : #ebebf54d;
+    out property <color> link-url: is-light ? #343440 : #ebebf5c4;
+    out property <color> globe-stroke: is-light ? #63636e : #c4c4ca;
 
-    // Semantic accents (iOS dark system colours)
-    out property <color> accent: #0a84ff;
-    out property <color> accent-tint: #0a84ff2e;
-    out property <color> green: #30d158;
-    out property <color> green-tint: #30d15829;
-    out property <color> orange: #ff9f0a;
-    out property <color> orange-tint: #ff9f0a29;
-    out property <color> red: #ff453a;
-    out property <color> red-tint: #ff453a29;
+    // Semantic accents (dark: iOS dark system colours; light: WCAG AA+ tuned deep equivalents)
+    out property <color> accent: is-light ? #0066dc : #0a84ff;
+    out property <color> accent-tint: is-light ? #0066dc1f : #0a84ff2e;
+    out property <color> accent-hover-tint: is-light ? #0066dc33 : #0a84ff47;
+    out property <color> accent-border: is-light ? #0066dc66 : #0a84ff66;
+    out property <color> green: is-light ? #127636 : #30d158;
+    out property <color> green-tint: is-light ? #1276361f : #30d15829;
+    out property <color> green-border: is-light ? #12763666 : #30d15866;
+    out property <color> green-border-strong: is-light ? #12763699 : #30d15899;
+    out property <color> orange: is-light ? #a64b00 : #ff9f0a;
+    out property <color> orange-tint: is-light ? #a64b001f : #ff9f0a29;
+    out property <color> orange-border: is-light ? #a64b0048 : #ff9f0a48;
+    out property <color> red: is-light ? #c81e1e : #ff453a;
+    out property <color> red-tint: is-light ? #c81e1e1c : #ff453a29;
+    out property <color> red-border: is-light ? #c81e1e48 : #ff453a48;
+    out property <color> red-border-mid: is-light ? #c81e1e66 : #ff453a66;
+    out property <color> red-border-strong: is-light ? #c81e1e99 : #ff453a99;
 
-    out property <color> star-gold: #f2c14e;
+    out property <color> star-gold: is-light ? #c88a04 : #f2c14e;
+
+    // Status notch badge states (queued / error)
+    out property <color> status-queued-bg: is-light ? #0066dc1c : #28344b;
+    out property <color> status-queued-dot: is-light ? #0066dc : #b8ceff;
+    out property <color> status-error-bg: is-light ? #c81e1e1c : #53232d;
+    out property <color> status-error-fg: is-light ? #c81e1e : #ff929c;
+
+    // SVG preview always renders on a light plate (icons draw in currentColor = black).
+    out property <color> svg-plate-bg: is-light ? #ffffff : #f2f2f7;
+    out property <color> svg-plate-ink: #3c3c43;
+
+    // Official Made-with-Slint badge brand colours (about.slint)
+    out property <color> slint-badge-bg: #ffffff;
+    out property <color> slint-badge-accent: #2379f4;
+    out property <color> slint-badge-ink: #151d21;
 
     // Toasts: a small lifted pill at the top of the notch, never over the cards.
-    out property <color> toast-bg: #232326;
-    out property <color> toast-border: #ffffff17;
-    out property <color> toast-ink: #f2f2f7;
-    out property <color> toast-icon: #ebebf5a6;
-    out property <color> toast-error: #ff7a6e;
-    out property <color> toast-action: #6cb4ff;
-    out property <color> toast-action-hover: #ffffff14;
+    out property <color> toast-bg: is-light ? #ffffff : #232326;
+    out property <color> toast-border: is-light ? #0000001c : #ffffff17;
+    out property <color> toast-ink: is-light ? #141418 : #f2f2f7;
+    out property <color> toast-icon: is-light ? #484852 : #ebebf5a6;
+    out property <color> toast-error: is-light ? #c81e1e : #ff7a6e;
+    out property <color> toast-action: is-light ? #0066dc : #6cb4ff;
+    out property <color> toast-action-hover: is-light ? #0066dc14 : #ffffff14;
+    out property <color> toast-action-pressed: is-light ? #0066dc24 : #ffffff24;
+    out property <color> toast-divider: is-light ? #0000001a : #ffffff1f;
+    out property <color> toast-shadow: is-light ? #00000028 : #00000099;
 
-    // File families: one restrained accent per family, tuned to sit on #1a1a1c (each clears
-    // 4.5:1 as label text) and spread around the hue wheel so neighbours never look alike.
-    out property <color> file-pdf: #ff6f61;
-    out property <color> file-doc: #5c9dff;
-    out property <color> file-sheet: #45c27f;
-    out property <color> file-slides: #ff9a52;
-    out property <color> file-text: #a9b0bc;
-    out property <color> file-audio: #c486ff;
-    out property <color> file-video: #ff72b0;
-    out property <color> file-archive: #e3b64f;
-    out property <color> file-image: #40c8c0;
-    out property <color> file-code: #8f92ff;
-    out property <color> file-app: #94aac6;
-    out property <color> file-other: #8e8e96;
+    // File families: one restrained accent per family, tuned to clear >= 4.5:1 as label text
+    // on card-bg (#1a1a1c in dark mode, #ffffff in light mode).
+    out property <color> file-pdf: is-light ? #c8281c : #ff6f61;
+    out property <color> file-doc: is-light ? #1758c4 : #5c9dff;
+    out property <color> file-sheet: is-light ? #137443 : #45c27f;
+    out property <color> file-slides: is-light ? #b84a06 : #ff9a52;
+    out property <color> file-text: is-light ? #4a5260 : #a9b0bc;
+    out property <color> file-audio: is-light ? #7833b8 : #c486ff;
+    out property <color> file-video: is-light ? #b81d66 : #ff72b0;
+    out property <color> file-archive: is-light ? #8c6200 : #e3b64f;
+    out property <color> file-image: is-light ? #0c716b : #40c8c0;
+    out property <color> file-code: is-light ? #4448c8 : #8f92ff;
+    out property <color> file-app: is-light ? #3b597d : #94aac6;
+    out property <color> file-other: is-light ? #565660 : #8e8e96;
 
     public pure function file-color(family: string) -> color {
         if family == "pdf" { return root.file-pdf; }

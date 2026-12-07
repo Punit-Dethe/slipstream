@@ -19,10 +19,12 @@ use cloudwind_shelf_core::{
     fake::{FakeShelfApi, FakeStore, CAT_ASSETS, CAT_COLORS, CAT_INSPIRATIONS, CAT_PROMPTS},
     Lane, LinkMeta, NewItem, Origin, SendProgress, SendState, ShelfApi, ShelfEdge, SourceApp,
 };
-use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ItemStore, ShelfTextSize, ShelfTextWeight};
+use cloudwind_shelf_core::{
+    CardSize, CategoryId, ItemId, ItemStore, ShelfSize, ShelfTextSize, ShelfTextWeight,
+};
 use cloudwind_shelf_ui::{
-    configure_status_notch, CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
-    StatusNotchMotion, StatusNotice, ThemeMode,
+    configure_status_notch, configure_status_notch_theme, CardMetrics, ShelfController,
+    ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion, StatusNotice, ThemeMode,
 };
 use slint::{
     platform::{
@@ -1720,6 +1722,7 @@ fn main() -> anyhow::Result<()> {
 
     status_notch_shots(&out_dir)?;
     preview_shots(&out_dir, SCALE)?;
+    appearance_shots(&out_dir)?;
 
     Ok(())
 }
@@ -2331,5 +2334,163 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     render_window_to_png(&out_dir.join("55d_preview_video_unsupported.png"), false)?;
     *fake.borrow_mut() = FakeVideo::default();
     ctrl.click_card(5);
+    Ok(())
+}
+
+/// Appearance matrix shots: Dark & Light × Docked & Floating × Top & Left,
+/// Extra Small & Extra Large size tiers, Light floating preview, Light drag/Quick Send,
+/// and Light floating status notch.
+fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
+    use cloudwind_shelf_core::{Category, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL};
+
+    let tmp = std::env::temp_dir().join("cloudwind-appearance-shots");
+    let _ = fs::create_dir_all(&tmp);
+    let landscape = tmp.join("landscape.png");
+    write_landscape(&landscape, 640, 420)?;
+
+    let store = Arc::new(FakeStore::new());
+    cloudwind_shelf_core::fake::seed(&store, FIXED_NOW);
+    // Add a Grain category with its slate colour plus muted & tonal categories so light-mode
+    // pill adaptation is exercised alongside the seeded items.
+    store.upsert_category(Category {
+        id: CategoryId("cat-grain".into()),
+        name: "Grain".into(),
+        position: 0,
+        color: Some("#24323C".into()),
+    })?;
+    store.upsert_category(Category {
+        id: CategoryId(CAT_PROMPTS.into()),
+        name: "Prompts".into(),
+        position: 1,
+        color: Some(CATEGORY_COLORS_MUTED[0].hex.into()),
+    })?;
+    store.upsert_category(Category {
+        id: CategoryId(CAT_COLORS.into()),
+        name: "Colors".into(),
+        position: 2,
+        color: Some(CATEGORY_COLORS_TONAL[0].hex.into()),
+    })?;
+    store.upsert_category(Category {
+        id: CategoryId(CAT_ASSETS.into()),
+        name: "Assets".into(),
+        position: 3,
+        color: Some(CATEGORY_COLORS_MUTED[2].hex.into()),
+    })?;
+    // Seed a landscape photo so media scrims & preview show cleanly in light mode too.
+    store.insert(
+        NewItem::from_file(
+            Lane::Clipboard,
+            landscape.clone(),
+            148_200,
+            "image/png",
+            Some("alpine-dawn.png".into()),
+            Origin::pc(Some(SourceApp {
+                name: "Photos".into(),
+                key: None,
+                icon_png: None,
+            })),
+            FIXED_NOW - 15,
+        ),
+    )?;
+
+    let api = Arc::new(FakeShelfApi::with_store(
+        store,
+        cloudwind_shelf_core::fake::sample_devices(),
+    ));
+    let ctrl = ShelfController::attach_deterministic(
+        screenshot_window()?,
+        api as Arc<dyn ShelfApi>,
+        FIXED_NOW,
+    );
+    ctrl.set_reduced_motion(true);
+    ctrl.window().show()?;
+    ctrl.select_tab("history");
+
+    // 70: Light + Docked + Top (Medium)
+    ctrl.set_theme(ThemeMode::Light);
+    ctrl.set_shelf_style(false, 0.0);
+    ctrl.set_shelf_size(ShelfSize::Medium);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("70_light_docked_top.png"), true, ShelfEdge::Top)?;
+
+    // 71: Light + Floating + Top (Medium)
+    ctrl.set_shelf_style(true, 12.0);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("71_light_floating_top.png"), true, ShelfEdge::Top)?;
+
+    // 72: Dark + Floating + Top (Medium)
+    ctrl.set_theme(ThemeMode::Dark);
+    ctrl.set_shelf_style(true, 12.0);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("72_dark_floating_top.png"), false, ShelfEdge::Top)?;
+
+    // 73: Light + Docked + Left (Medium)
+    ctrl.set_theme(ThemeMode::Light);
+    ctrl.set_shelf_style(false, 0.0);
+    mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
+    render_edge_to_png(&out_dir.join("73_light_docked_left.png"), true, ShelfEdge::Left)?;
+
+    // 74: Light + Floating + Left (Medium)
+    ctrl.set_shelf_style(true, 12.0);
+    mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
+    render_edge_to_png(&out_dir.join("74_light_floating_left.png"), true, ShelfEdge::Left)?;
+
+    // 75: Dark + Floating + Left (Medium)
+    ctrl.set_theme(ThemeMode::Dark);
+    ctrl.set_shelf_style(true, 12.0);
+    mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
+    render_edge_to_png(&out_dir.join("75_dark_floating_left.png"), false, ShelfEdge::Left)?;
+
+    // 76 & 77: Size tiers XS and XL on Top (Dark Docked)
+    ctrl.set_theme(ThemeMode::Dark);
+    ctrl.set_shelf_style(false, 0.0);
+    ctrl.set_shelf_size(ShelfSize::ExtraSmall);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("76_tier_xs_top.png"), false, ShelfEdge::Top)?;
+
+    ctrl.set_shelf_size(ShelfSize::ExtraLarge);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("77_tier_xl_top.png"), false, ShelfEdge::Top)?;
+
+    // 78 & 79: Size tiers XS and XL on Left (Light Floating)
+    ctrl.set_theme(ThemeMode::Light);
+    ctrl.set_shelf_style(true, 12.0);
+    ctrl.set_shelf_size(ShelfSize::ExtraSmall);
+    mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
+    render_edge_to_png(&out_dir.join("78_tier_xs_left.png"), true, ShelfEdge::Left)?;
+
+    ctrl.set_shelf_size(ShelfSize::ExtraLarge);
+    mount(&ctrl, ShelfEdge::Left, 1032.0, 1920.0);
+    render_edge_to_png(&out_dir.join("79_tier_xl_left.png"), true, ShelfEdge::Left)?;
+
+    // 80: Light + Floating + Top with Preview panel open (Medium)
+    ctrl.set_shelf_size(ShelfSize::Medium);
+    ctrl.set_theme(ThemeMode::Light);
+    ctrl.set_shelf_style(true, 12.0);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    ctrl.click_card(0);
+    fit_canvas(&ctrl);
+    render_edge_to_png(&out_dir.join("80_light_floating_preview.png"), true, ShelfEdge::Top)?;
+    ctrl.close_preview();
+
+    // 81: Light + Floating + Top in Drag mode (DropZone + QuickSendBox)
+    ctrl.set_mode(ShelfMode::Drag);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("81_light_floating_drag.png"), true, ShelfEdge::Top)?;
+    ctrl.set_mode(ShelfMode::Normal);
+
+    // 82: Light StatusNotch (docked top-centre; status notch stays top-centre regardless of shelf style)
+    let notch = StatusNotch::new()?;
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
+    configure_status_notch_theme(&notch, ThemeMode::Light);
+    notch.window().set_size(LogicalSize::new(
+        notch.get_canvas_width(),
+        notch.get_canvas_height(),
+    ));
+    notch.show()?;
+    notch.set_shown(true);
+    render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
+
+    let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }

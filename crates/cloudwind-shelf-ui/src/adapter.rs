@@ -146,14 +146,83 @@ pub fn virtualized_window(
 }
 
 /// Resolve a category's optional `#RRGGBB` colour into Slint pill fill, hover fill, label
-/// colour, and count colour. Accepts any valid `#RRGGBB` (including phone-synced colours outside
-/// the 12 presets) and automatically picks dark or light ink for contrast.
+/// colour, and count colour for the dark shelf palette.
 pub fn category_pill_colors(hex: Option<&str>) -> (bool, Color, Color, Color, Color) {
+    category_pill_colors_for_theme(hex, false)
+}
+
+/// Resolve a category's optional `#RRGGBB` colour into Slint pill fill, hover fill, label
+/// colour, and count colour, adapting dark muted presets (including Grain's slate) to soft
+/// high-contrast tints in light mode so they never collide with the dark active-tab pill.
+pub fn category_pill_colors_for_theme(
+    hex: Option<&str>,
+    is_light: bool,
+) -> (bool, Color, Color, Color, Color) {
     let Some(rgba) = hex.and_then(parse_hex_rgba) else {
         let zero = Color::from_argb_u8(0, 0, 0, 0);
         return (false, zero, zero, zero, zero);
     };
     let (r, g, b, _) = rgba;
+    if is_light {
+        let canonical = format!("#{r:02X}{g:02X}{b:02X}");
+        let light_preset: Option<((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8))> =
+            match canonical.as_str() {
+                // Grain default slate (#24323C)
+                "#24323C" => Some(((0xDC, 0xE5, 0xEC), (0xCE, 0xDA, 0xE4), (0x1C, 0x2C, 0x38), (0x41, 0x56, 0x66))),
+                // Muted dark presets (CATEGORY_COLORS_MUTED) -> pastel tints with deep hue ink
+                "#1A2B45" => Some(((0xDC, 0xE6, 0xF7), (0xCC, 0xDD, 0xF4), (0x15, 0x32, 0x5E), (0x38, 0x55, 0x80))),
+                "#3E1D24" => Some(((0xF6, 0xDF, 0xE4), (0xF0, 0xCE, 0xD6), (0x6B, 0x1D, 0x2F), (0x87, 0x3D, 0x4D))),
+                "#1B3526" => Some(((0xDA, 0xF0, 0xE3), (0xC8, 0xE7, 0xD5), (0x15, 0x4C, 0x2E), (0x34, 0x6B, 0x4C))),
+                "#3C2A16" => Some(((0xF4, 0xE7, 0xD6), (0xED, 0xD9, 0xBF), (0x5C, 0x3B, 0x14), (0x7A, 0x58, 0x2F))),
+                "#2E2042" => Some(((0xEA, 0xE1, 0xF7), (0xDD, 0xD0, 0xF2), (0x3F, 0x23, 0x6B), (0x5D, 0x41, 0x8A))),
+                "#163538" => Some(((0xD7, 0xEE, 0xEF), (0xC4, 0xE5, 0xE7), (0x10, 0x49, 0x4E), (0x30, 0x68, 0x6E))),
+                _ => None,
+            };
+        if let Some((bg, hover, fg, count)) = light_preset {
+            return (
+                true,
+                Color::from_rgb_u8(bg.0, bg.1, bg.2),
+                Color::from_rgb_u8(hover.0, hover.1, hover.2),
+                Color::from_rgb_u8(fg.0, fg.1, fg.2),
+                Color::from_rgb_u8(count.0, count.1, count.2),
+            );
+        }
+        // Arbitrary very dark custom colours synced from another device: softly tint so they
+        // remain distinct from the solid #18181C active tab pill in light mode.
+        let luma = relative_luminance_rgb(r, g, b);
+        if luma < 0.055 {
+            let tint = |c: u8, t: f32| -> u8 {
+                (c as f32 + (255.0 - c as f32) * t).round().clamp(0.0, 255.0) as u8
+            };
+            let bg = Color::from_rgb_u8(tint(r, 0.84), tint(g, 0.84), tint(b, 0.84));
+            let hover_bg = Color::from_rgb_u8(tint(r, 0.78), tint(g, 0.78), tint(b, 0.78));
+            return (
+                true,
+                bg,
+                hover_bg,
+                Color::from_rgb_u8(0x14, 0x14, 0x18),
+                Color::from_rgb_u8(0x46, 0x46, 0x50),
+            );
+        }
+        // Tonal/saturated or light colours: keep their vivid fill and darken slightly on hover.
+        let bg = Color::from_rgb_u8(r, g, b);
+        let shade = |c: u8| -> u8 { (c as f32 * 0.88).round().clamp(0.0, 255.0) as u8 };
+        let hover_bg = Color::from_rgb_u8(shade(r), shade(g), shade(b));
+        let dark_text = use_dark_text_on_color((r, g, b, 255), (242, 242, 246));
+        let (fg, count_fg) = if dark_text {
+            (
+                Color::from_rgb_u8(0x14, 0x14, 0x18),
+                Color::from_rgb_u8(0x46, 0x46, 0x50),
+            )
+        } else {
+            (
+                Color::from_rgb_u8(0xFF, 0xFF, 0xFF),
+                Color::from_argb_u8(0xCC, 0xFF, 0xFF, 0xFF),
+            )
+        };
+        return (true, bg, hover_bg, fg, count_fg);
+    }
+
     let bg = Color::from_rgb_u8(r, g, b);
     // Lift RGB gently toward white on hover / selected so both muted dark tints and tonal fills
     // give crisp visual feedback without washing out the hue.
@@ -175,6 +244,18 @@ pub fn category_pill_colors(hex: Option<&str>) -> (bool, Color, Color, Color, Co
         )
     };
     (true, bg, hover_bg, fg, count_fg)
+}
+
+fn relative_luminance_rgb(r: u8, g: u8, b: u8) -> f32 {
+    let lin = |c: u8| -> f32 {
+        let s = c as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
 }
 
 /// Convert a static colour-preset slice into Slint [`CategoryColorSwatch`] entries.
@@ -248,8 +329,20 @@ pub fn build_tab_chips(
     active: &ActiveTab,
     is_private: impl Fn(&CategoryId) -> bool,
 ) -> Vec<TabChipData> {
+    build_tab_chips_for_theme(counts, categories, active, is_private, false)
+}
+
+/// Build the tab chips list with theme-aware pill colouring (`is_light = true` adapts dark
+/// muted presets and Grain's slate into high-contrast pastel tints).
+pub fn build_tab_chips_for_theme(
+    counts: &Counts,
+    categories: &[Category],
+    active: &ActiveTab,
+    is_private: impl Fn(&CategoryId) -> bool,
+    is_light: bool,
+) -> Vec<TabChipData> {
     let mut chips = Vec::with_capacity(1 + categories.len());
-    let (_, zero, _, _, _) = category_pill_colors(None);
+    let (_, zero, _, _, _) = category_pill_colors_for_theme(None, is_light);
     chips.push(TabChipData {
         id: "history".into(),
         label: "All".into(),
@@ -267,7 +360,7 @@ pub fn build_tab_chips(
     for cat in categories {
         let is_active = matches!(active, ActiveTab::Category(cid) if cid == cat.id.as_str());
         let (has_color, pill_bg, pill_hover_bg, pill_fg, pill_count_fg) =
-            category_pill_colors(cat.color.as_deref());
+            category_pill_colors_for_theme(cat.color.as_deref(), is_light);
         chips.push(TabChipData {
             id: cat.id.as_str().into(),
             label: cat.name.as_str().into(),
@@ -1159,5 +1252,102 @@ mod send_status_tests {
         let custom = category_color_swatch_info("#4a5568");
         assert_eq!(custom.hex.as_str(), "#4A5568");
         assert_eq!(custom.name.as_str(), "#4A5568");
+    }
+
+    fn contrast_ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+        let la = relative_luminance_rgb(a.0, a.1, a.2);
+        let lb = relative_luminance_rgb(b.0, b.1, b.2);
+        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn light_theme_category_pills_and_grain_meet_wcag_aa() {
+        let presets = CATEGORY_COLORS_MUTED
+            .iter()
+            .chain(CATEGORY_COLORS_TONAL.iter())
+            .map(|p| p.hex)
+            .chain(std::iter::once(GRAIN_DEFAULT_COLOR_HEX))
+            .chain(std::iter::once("#0F1218"));
+
+        for hex in presets {
+            let (has, bg, hover, fg, count_fg) = category_pill_colors_for_theme(Some(hex), true);
+            assert!(has);
+            let bg_rgb = (bg.red(), bg.green(), bg.blue());
+            let hover_rgb = (hover.red(), hover.green(), hover.blue());
+            let fg_rgb = (fg.red(), fg.green(), fg.blue());
+            let count_rgb = (count_fg.red(), count_fg.green(), count_fg.blue());
+            let ratio_fg = contrast_ratio(fg_rgb, bg_rgb);
+            let ratio_hover = contrast_ratio(fg_rgb, hover_rgb);
+            assert!(
+                ratio_fg >= 5.0,
+                "light pill {hex} fg contrast {ratio_fg:.2} < 5.0 (fg={fg_rgb:?}, bg={bg_rgb:?})"
+            );
+            assert!(
+                ratio_hover >= 4.5,
+                "light pill {hex} hover contrast {ratio_hover:.2} < 4.5"
+            );
+            // Count colour may have alpha on tonal fills; composite over bg for effective contrast.
+            let a = count_fg.alpha() as f32 / 255.0;
+            let eff_count = (
+                (count_rgb.0 as f32 * a + bg_rgb.0 as f32 * (1.0 - a)).round() as u8,
+                (count_rgb.1 as f32 * a + bg_rgb.1 as f32 * (1.0 - a)).round() as u8,
+                (count_rgb.2 as f32 * a + bg_rgb.2 as f32 * (1.0 - a)).round() as u8,
+            );
+            let ratio_count = contrast_ratio(eff_count, bg_rgb);
+            assert!(
+                ratio_count >= 4.5,
+                "light pill {hex} count contrast {ratio_count:.2} < 4.5"
+            );
+        }
+    }
+
+    #[test]
+    fn light_theme_core_palette_meets_wcag_aa_and_aaa_targets() {
+        let panel = (0xF2, 0xF2, 0xF6);
+        let card = (0xFF, 0xFF, 0xFF);
+        let tab_bg = (0xE2, 0xE2, 0xE8);
+        let active_bg = (0x18, 0x18, 0x1C);
+
+        // AAA primary & secondary text
+        assert!(contrast_ratio((0x14, 0x14, 0x18), card) >= 15.0);
+        assert!(contrast_ratio((0x14, 0x14, 0x18), panel) >= 15.0);
+        assert!(contrast_ratio((0x48, 0x48, 0x52), card) >= 8.5);
+        assert!(contrast_ratio((0x48, 0x48, 0x52), panel) >= 7.5);
+        // AA+ tertiary & metadata text
+        assert!(contrast_ratio((0x63, 0x63, 0x6E), panel) >= 5.0);
+        assert!(contrast_ratio((0x5A, 0x5A, 0x66), card) >= 6.5);
+        assert!(contrast_ratio((0xA6, 0x4B, 0x00), card) >= 5.0);
+        // Pills
+        assert!(contrast_ratio((0x1C, 0x1C, 0x22), tab_bg) >= 10.0);
+        assert!(contrast_ratio((0x52, 0x52, 0x5E), tab_bg) >= 5.5);
+        assert!(contrast_ratio((0xFF, 0xFF, 0xFF), active_bg) >= 15.0);
+        // Semantic accents on both panel and white card
+        for accent in [
+            (0x00, 0x66, 0xDC),
+            (0x12, 0x76, 0x36),
+            (0xA6, 0x4B, 0x00),
+            (0xC8, 0x1E, 0x1E),
+        ] {
+            assert!(contrast_ratio(accent, panel) >= 4.5, "accent {accent:?} on panel");
+            assert!(contrast_ratio(accent, card) >= 5.0, "accent {accent:?} on card");
+        }
+        // File family accents on white cards
+        for fam in [
+            (0xC8, 0x28, 0x1C),
+            (0x17, 0x58, 0xC4),
+            (0x13, 0x74, 0x43),
+            (0xB8, 0x4A, 0x06),
+            (0x4A, 0x52, 0x60),
+            (0x78, 0x33, 0xB8),
+            (0xB8, 0x1D, 0x66),
+            (0x8C, 0x62, 0x00),
+            (0x0C, 0x71, 0x6B),
+            (0x44, 0x48, 0xC8),
+            (0x3B, 0x59, 0x7D),
+            (0x56, 0x56, 0x60),
+        ] {
+            assert!(contrast_ratio(fam, card) >= 5.0, "file accent {fam:?} on card");
+        }
     }
 }

@@ -121,8 +121,8 @@ export component StatusNotch inherits Window {
                 background:
                     root.notice-icon == 3 ? transparent :
                     root.notice-icon == 4 ? Theme.orange-tint :
-                    root.notice-icon == 2 ? #53232d :
-                    root.notice-icon == 1 ? #28344b :
+                    root.notice-icon == 2 ? Theme.status-error-bg :
+                    root.notice-icon == 1 ? Theme.status-queued-bg :
                     Theme.green-tint;
                 opacity: root.notice-icon == 3 ? 1 : min(1, root.tick * 2.5);
 
@@ -144,14 +144,14 @@ export component StatusNotch inherits Window {
                         width: 3px;
                         height: 3px;
                         border-radius: 1.5px;
-                        background: #b8ceff;
+                        background: Theme.status-queued-dot;
                     }
                 }
                 if root.notice-icon == 2 : Text {
                     width: parent.width;
                     height: parent.height;
                     text: "!";
-                    color: #ff929c;
+                    color: Theme.status-error-fg;
                     font-weight: 800;
                     horizontal-alignment: center;
                     vertical-alignment: center;

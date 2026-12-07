@@ -2,10 +2,10 @@ use std::ffi::c_void;
 
 use objc2::{rc::Retained, runtime::AnyObject, MainThreadMarker};
 use objc2_app_kit::{
-    NSApplication, NSEvent, NSEventMask, NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow,
-    NSWindowCollectionBehavior, NSWorkspace,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSEvent, NSEventMask,
+    NSPopUpMenuWindowLevel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
 
 use crate::{
@@ -40,10 +40,11 @@ pub struct Screen {
 impl Screen {
     /// Placement bounds and top hardware cutout inset for `edge`.
     ///
-    /// Top always overlays the menu bar from the physical screen top (notched or not); other
-    /// edges stay within the display's visible frame.
-    pub fn layout(&self, edge: Edge) -> (Rect, u32) {
-        if edge == Edge::Top {
+    /// Docked top overlays the menu bar from the physical screen top (with a hardware camera
+    /// cutout inset on notched MacBooks). Floating top—and all other edges—stay inside the
+    /// display's visible frame so a detached panel never covers the menu bar, notch, or Dock.
+    pub fn layout(&self, edge: Edge, floating: bool) -> (Rect, u32) {
+        if edge == Edge::Top && !floating {
             let overlay = top_shelf_layout(self.frame, self.work, self.cutout);
             (overlay.bounds, overlay.top_inset)
         } else {
@@ -159,7 +160,7 @@ pub(crate) fn place_top_center(
     let screen = screen(mtm, point).ok_or(PlatformError::Unsupported("no AppKit screen"))?;
     place(
         handle,
-        edge_rect(screen.layout(Edge::Top).0, size, 1.0, Edge::Top),
+        edge_rect(screen.layout(Edge::Top, false).0, size, 1.0, Edge::Top),
     )
 }
 
@@ -242,6 +243,18 @@ pub use paste::{accessibility_granted, paste_into_previous_app, restore_previous
 
 pub fn mouse_button_down() -> bool {
     NSEvent::pressedMouseButtons() != 0
+}
+
+pub(crate) fn system_prefers_light() -> bool {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return false;
+    };
+    let appearance = NSApplication::sharedApplication(mtm).effectiveAppearance();
+    let (aqua, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+    let names = NSArray::from_slice(&[aqua, dark]);
+    appearance
+        .bestMatchFromAppearancesWithNames(&names)
+        .is_some_and(|matched| &*matched == aqua)
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]

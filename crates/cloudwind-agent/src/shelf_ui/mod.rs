@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use cloudwind_platform::{Edge, HoverWindowState, IncomingDrag};
-use cloudwind_shelf_core::{SendHandle, ShelfApi, ShelfEdge};
-use cloudwind_shelf_ui::ShelfController;
+use cloudwind_shelf_core::{SendHandle, ShelfApi, ShelfAppearance, ShelfEdge};
+use cloudwind_shelf_ui::{ShelfController, ThemeMode};
 
 use crate::{
     outbox::Outgoing,
@@ -143,6 +143,36 @@ fn platform_edge(edge: ShelfEdge) -> Edge {
         ShelfEdge::Bottom => Edge::Bottom,
         ShelfEdge::Left => Edge::Left,
         ShelfEdge::Right => Edge::Right,
+    }
+}
+
+/// Resolve the shelf's active [`ThemeMode`] from the user's [`ShelfAppearance`] setting and
+/// the OS's current light-mode preference.
+pub(super) fn resolve_theme(appearance: ShelfAppearance, system_prefers_light: bool) -> ThemeMode {
+    match appearance {
+        ShelfAppearance::Dark => ThemeMode::Dark,
+        ShelfAppearance::Light => ThemeMode::Light,
+        ShelfAppearance::System => {
+            if system_prefers_light {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }
+        }
+    }
+}
+
+/// Native logical-pixel gap between the screen edge and a floating shelf.
+/// macOS uses a tighter 10pt popover offset (Control Center / menu bar style);
+/// Windows 11 and Linux X11 use a 12px floating panel inset.
+pub(super) const fn default_edge_gap_logical() -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        10.0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        12.0
     }
 }
 

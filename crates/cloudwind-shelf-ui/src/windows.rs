@@ -91,7 +91,8 @@ use windows_sys::Win32::{
             WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP,
             WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
             WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN,
-            WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+            WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN,
+            WM_SYSKEYUP, WNDCLASSEXW,
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
@@ -230,6 +231,15 @@ impl NotchSurface {
     pub(crate) fn request_frame(&self) {
         if let Some(adapter) = self.adapter.upgrade() {
             adapter.request_redraw();
+        }
+    }
+
+    /// Register a callback invoked when Windows broadcasts `WM_SETTINGCHANGE` for
+    /// `"ImmersiveColorSet"` (OS Light/Dark appearance toggle). Lets "Match system" update live
+    /// without a background polling thread.
+    pub fn set_on_system_theme_changed(&self, callback: impl Fn() + 'static) {
+        if let Some(adapter) = self.adapter.upgrade() {
+            *adapter.on_system_theme_changed.borrow_mut() = Some(Box::new(callback));
         }
     }
 
@@ -613,6 +623,7 @@ impl Platform for Win32Platform {
 }
 
 type ErrorHandler = Box<dyn Fn(anyhow::Error)>;
+type ThemeChangeHandler = Box<dyn Fn()>;
 
 struct Win32WindowAdapter {
     window: Window,
@@ -635,6 +646,7 @@ struct Win32WindowAdapter {
     pressed_modifiers: Cell<u8>,
     surface: RefCell<Option<LayeredSurface>>,
     on_error: RefCell<Option<ErrorHandler>>,
+    on_system_theme_changed: RefCell<Option<ThemeChangeHandler>>,
     /// Screen bounds (physical) the next frame moves and resizes the window to, in the same
     /// `UpdateLayeredWindowIndirect` call (see [`NotchSurface::set_bounds`]).
     pending_bounds: Cell<Option<Rect>>,
@@ -689,6 +701,7 @@ impl Win32WindowAdapter {
             pressed_modifiers: Cell::new(0),
             surface: RefCell::new(None),
             on_error: RefCell::new(None),
+            on_system_theme_changed: RefCell::new(None),
             pending_bounds: Cell::new(None),
         });
         adapter
@@ -1682,6 +1695,14 @@ unsafe extern "system" fn shelf_wnd_proc(
             }
             return 0;
         }
+        WM_SETTINGCHANGE => {
+            if is_immersive_color_set(lparam) {
+                if let Some(cb) = win.on_system_theme_changed.borrow().as_ref() {
+                    cb();
+                }
+            }
+            return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+        }
         WM_CLOSE => {
             win.window.dispatch_event(WindowEvent::CloseRequested);
             return 0;
@@ -1787,6 +1808,21 @@ fn write_win32_clipboard(text: &str) {
         }
         CloseClipboard();
     }
+}
+
+fn is_immersive_color_set(lparam: LPARAM) -> bool {
+    if lparam == 0 {
+        return false;
+    }
+    const TARGET: &[u8] = b"ImmersiveColorSet";
+    let ptr = lparam as *const u16;
+    for (i, &ch) in TARGET.iter().enumerate() {
+        let code = unsafe { *ptr.add(i) };
+        if code != u16::from(ch) {
+            return false;
+        }
+    }
+    unsafe { *ptr.add(TARGET.len()) == 0 }
 }
 
 #[cfg(test)]
