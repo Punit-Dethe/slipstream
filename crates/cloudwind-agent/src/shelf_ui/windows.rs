@@ -11,9 +11,9 @@ use std::{
 
 use anyhow::Result;
 use cloudwind_platform::{
-    client_area_animations, edge_rect, place_notch, register_drop_target, register_global_hotkey,
-    shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState, IncomingDrag,
-    MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
+    bump_display_epoch, client_area_animations, edge_rect, place_notch, register_drop_target,
+    register_global_hotkey, shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState,
+    IncomingDrag, MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
 use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
 use cloudwind_shelf_ui::{
@@ -702,6 +702,10 @@ impl DesktopWindow {
                     .record_error(format!("Shelf rendering failed: {error:#}"))
             });
         })?;
+        surface.on_display_change(|| {
+            bump_display_epoch();
+            with_window(DesktopWindow::on_display_change);
+        });
         let motion = NotchMotion::new(&ui, surface.clone(), || {
             with_window(DesktopWindow::finish_hide);
         });
@@ -922,6 +926,56 @@ impl DesktopWindow {
         self.placed_metrics.set(Some(metrics));
         HOVER_STATE.set_edge(position);
         Ok(())
+    }
+
+    /// Re-query monitor metrics after `WM_DPICHANGED`, `WM_DISPLAYCHANGE`, or work-area changes
+    /// (`SPI_SETWORKAREA`) while the shelf is open so DPI changes, taskbar moves, and monitor
+    /// disconnects keep the shelf crisp and inside the visible work area.
+    fn on_display_change(&self) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        let ui = self.ui();
+        let pos = ui.window().position();
+        let current = ui.window().size();
+        let anchor = Point {
+            x: pos.x + (current.width / 2) as i32,
+            y: pos.y + (current.height / 2) as i32,
+        };
+        let Ok(metrics) = shelf_monitor(MonitorChoice::ContainingPoint(anchor)) else {
+            return;
+        };
+        let edge = self
+            .placed_edge
+            .get()
+            .or_else(|| with_host(|host| host.runtime.with_shelf_settings(|s| s.position)))
+            .unwrap_or_default();
+        let expected = edge_rect(
+            metrics.work,
+            Size {
+                width: ui.get_shelf_canvas_width().ceil() as u32,
+                height: ui.get_shelf_canvas_height().ceil() as u32,
+            },
+            metrics.scale,
+            platform_edge(edge),
+        );
+        if self.placed_metrics.get() == Some(metrics)
+            && pos.x == expected.x
+            && pos.y == expected.y
+            && current.width == expected.width
+            && current.height == expected.height
+        {
+            return;
+        }
+        if let Err(error) = self.place(MonitorChoice::ContainingPoint(anchor)) {
+            with_host(|host| {
+                host.runtime
+                    .record_error(format!("Shelf could not adapt to display change: {error:#}"))
+            });
+            return;
+        }
+        self.publish_notch_size();
+        ui.window().request_redraw();
     }
 
     /// The preview opened, closed or changed height: give the window the canvas the UI now asks

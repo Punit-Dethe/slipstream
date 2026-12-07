@@ -11,15 +11,16 @@ fn main() {
             .set("ProductName", "Slipstream")
             .set("FileDescription", "Slipstream PC Agent")
             .set("CompanyName", "Slipstream");
-        // Segment heap (Windows 10 2004+; older builds ignore the element). The shelf's freed
-        // memory goes back to the OS instead of staying committed in the NT heap, and large
-        // per-frame render buffers are reused instead of VirtualAlloc'd each frame.
-        // Measurements: docs/perf/A-process-memory.md.
+        // Segment heap (Windows 10 2004+; older builds ignore the element) and Per-Monitor DPI v2
+        // awareness declared in the manifest so early OS/shell/DLL calls use physical coordinates
+        // before `SetProcessDpiAwarenessContext` runs. Measurements: docs/perf/A-process-memory.md.
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
       <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
     </windowsSettings>
   </application>

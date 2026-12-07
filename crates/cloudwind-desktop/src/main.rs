@@ -20,6 +20,9 @@ slint::include_modules!();
 const DEFAULT_API: &str = "http://127.0.0.1:47616";
 
 fn main() -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    cloudwind_platform::linux::init_x11_scale_env();
+
     let mut api_base = DEFAULT_API.to_string();
     let mut page = String::from("library");
     let mut args = std::env::args().skip(1);
@@ -102,7 +105,40 @@ fn main() -> anyhow::Result<()> {
     apply_motion_preference(&window);
     window.set_page(page.into());
 
-    let _library = library::install(&window, library_backend, library::event_loop_poster());
+    let library_controller = library::install(&window, library_backend, library::event_loop_poster());
+
+    // Clamp initial desktop window size so small laptops (e.g. 1366x768 @ 125-150%) never open
+    // clipped below the taskbar.
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let win_bg = window.clone_strong();
+        let _ = slint::spawn_local(async move {
+            if let Ok(winit) = win_bg.window().winit_window().await {
+                if let Some(monitor) = winit
+                    .current_monitor()
+                    .or_else(|| winit.primary_monitor())
+                    .or_else(|| winit.available_monitors().next())
+                {
+                    let scale = winit.scale_factor().max(0.25) as f32;
+                    let mon_px = monitor.size();
+                    let work_logical = cloudwind_platform::Size {
+                        width: (mon_px.width as f32 / scale).floor() as u32,
+                        height: ((mon_px.height as f32 / scale).floor() as u32).saturating_sub(48),
+                    };
+                    let preferred = cloudwind_platform::Size { width: 1100, height: 720 };
+                    let min_size = cloudwind_platform::Size { width: 720, height: 440 };
+                    let clamped =
+                        cloudwind_platform::clamp_window_size_logical(preferred, min_size, work_logical);
+                    if clamped != preferred {
+                        win_bg.window().set_size(slint::LogicalSize::new(
+                            clamped.width as f32,
+                            clamped.height as f32,
+                        ));
+                    }
+                }
+            }
+        });
+    }
 
     titlebar::attach(&window);
     send::attach(&window, api.clone());
@@ -217,10 +253,18 @@ fn main() -> anyhow::Result<()> {
         }
 
         let weak = window.as_weak();
+        let lib_for_events = library_controller.clone();
         let modifiers = std::cell::Cell::new(Default::default());
         window.window().on_winit_window_event(move |_, event| {
 
             if let Some(w) = weak.upgrade() {
+                if let slint::winit_030::winit::event::WindowEvent::ScaleFactorChanged {
+                    scale_factor,
+                    ..
+                } = event
+                {
+                    lib_for_events.set_scale(*scale_factor as f32);
+                }
                 let mut current = modifiers.get();
                 let captured = settings::handle_shortcut_event(&w, event, &mut current);
                 modifiers.set(current);

@@ -35,6 +35,23 @@ pub fn client_area_animations() -> bool {
     enabled != 0
 }
 
+/// Decide whether the `DwmFlush`/software fallback needs an extra sleep to stay paced to `period`.
+///
+/// When `DwmFlush` succeeds and actually blocked for at least 1 ms, we are already aligned to
+/// vblank — sleeping `period - elapsed` would push us past the next vblank and incur Windows'
+/// 15.6 ms timer quantization. Only sleep when `DwmFlush` did not run, failed, or returned
+/// immediately (< 1 ms, indicating composition unavailable / RDP) to avoid busy-spinning.
+pub(crate) fn fallback_sleep_duration(
+    dwm_flushed_ok: bool,
+    elapsed: Duration,
+    period: Duration,
+) -> Option<Duration> {
+    if dwm_flushed_ok && elapsed >= Duration::from_millis(1) {
+        return None;
+    }
+    period.checked_sub(elapsed)
+}
+
 /// Wait for a compositor heartbeat off the UI thread. Resolve the Windows 11 API at runtime
 /// so the agent can still launch on older systems.
 pub fn wait_for_compositor_frame() -> Instant {
@@ -75,10 +92,8 @@ pub fn wait_for_compositor_frame() -> Instant {
     } else {
         Duration::from_secs_f64(1.0 / 60.0)
     };
-    if wait.is_none() && has_timing {
-        unsafe { DwmFlush() };
-    }
-    if let Some(remaining) = period.checked_sub(start.elapsed()) {
+    let dwm_flushed_ok = wait.is_none() && has_timing && unsafe { DwmFlush() } >= 0;
+    if let Some(remaining) = fallback_sleep_duration(dwm_flushed_ok, start.elapsed(), period) {
         thread::sleep(remaining);
     }
     Instant::now()
@@ -325,6 +340,37 @@ impl Drop for Dib {
             DeleteObject(self.bitmap);
             DeleteDC(self.dc);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dwm_flush_fallback_does_not_double_sleep_after_real_vblank_wait() {
+        // 120 Hz period (~8.33 ms): DwmFlush waited 2 ms to hit vblank -> return immediately!
+        let p120 = Duration::from_micros(8_333);
+        assert_eq!(
+            fallback_sleep_duration(true, Duration::from_millis(2), p120),
+            None
+        );
+        // 240 Hz period (~4.17 ms): DwmFlush waited 1.5 ms -> return immediately!
+        let p240 = Duration::from_micros(4_167);
+        assert_eq!(
+            fallback_sleep_duration(true, Duration::from_micros(1_500), p240),
+            None
+        );
+        // DwmFlush returned immediately (< 1 ms, composition disabled/RDP) -> sleep remaining period.
+        assert_eq!(
+            fallback_sleep_duration(true, Duration::from_micros(100), p120),
+            Some(Duration::from_micros(8_233))
+        );
+        // DwmFlush not used or failed -> sleep remaining period.
+        assert_eq!(
+            fallback_sleep_duration(false, Duration::from_millis(2), p120),
+            Some(Duration::from_micros(6_333))
+        );
     }
 }
 

@@ -26,7 +26,7 @@ use cloudwind_shelf_ui::{
     slint::{
         self,
         winit_030::{winit, EventResult, WinitWindowAccessor},
-        ComponentHandle, LogicalSize, Timer, TimerMode,
+        ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
     },
     ShelfController, ShelfMode, ShelfWindow,
 };
@@ -363,7 +363,7 @@ impl Host {
         });
         let now = self.started.elapsed();
         let (trigger, close, deadline) = if self.visibility.is_open() {
-            let Some((work, edge)) = self.placement.get() else {
+            let Some((_, edge)) = self.placement.get() else {
                 return;
             };
             let mut machine = self.auto_close.borrow_mut();
@@ -383,9 +383,9 @@ impl Host {
                     opened_by_hover: self.hover_open.get(),
                     engaged,
                     shelf_rect: self.bounds.get(),
-                    monitor_rect: Some(work),
+                    monitor_rect: Some(sample.monitor),
                     edge,
-                    scale: self.scale(),
+                    scale: self.scale(Some(sample.scale)),
                 },
                 now,
                 DEFAULT_AUTO_CLOSE_DELAY,
@@ -410,10 +410,10 @@ impl Host {
             let action = machine.step(
                 HoverSample {
                     cursor: sample.point,
-                    monitor: sample.work,
+                    monitor: sample.monitor,
                     work: sample.work,
                     edge,
-                    scale: self.scale(),
+                    scale: self.scale(Some(sample.scale)),
                     button_active: sample.button_down,
                     suppressed: false,
                     shelf_visible: false,
@@ -448,10 +448,24 @@ impl Host {
         }
     }
 
-    fn scale(&self) -> f32 {
-        self.controller.borrow().as_ref().map_or(1.0, |controller| {
+    fn scale(&self, x11_hint: Option<f32>) -> f32 {
+        let win_scale = self.controller.borrow().as_ref().map(|controller| {
             controller.window().window().scale_factor()
-        })
+        });
+        match (win_scale, x11_hint) {
+            // Prefer the live winit scale once a window exists and differs from the 1.0 default
+            // (or when no X11 DPI hint is supplied, such as Wayland).
+            (Some(ws), Some(hint)) if ws.is_finite() && ws > 0.0 => {
+                if (ws - 1.0).abs() > f32::EPSILON || !hint.is_finite() || hint <= 0.0 {
+                    ws
+                } else {
+                    hint
+                }
+            }
+            (Some(ws), None) if ws.is_finite() && ws > 0.0 => ws,
+            (_, Some(hint)) if hint.is_finite() && hint > 0.0 => hint,
+            _ => 1.0,
+        }
     }
 
     fn create_controller(&self) -> Result<Rc<ShelfController>> {
@@ -471,6 +485,11 @@ impl Host {
                 with_host(|host| host.report(host.fit_canvas()))
             })
         };
+        let relayout = || {
+            Timer::single_shot(Duration::ZERO, || {
+                with_host(|host| host.report(host.relayout_for_display_change()))
+            })
+        };
         ui.on_menu_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
@@ -480,7 +499,7 @@ impl Host {
                 WindowEvent::DroppedFile(path) => {
                     with_host(|host| host.queue_dropped_file(path.clone()))
                 }
-                WindowEvent::ScaleFactorChanged { .. } => resize(),
+                WindowEvent::ScaleFactorChanged { .. } => relayout(),
                 _ => {}
             }
             EventResult::Propagate
@@ -506,7 +525,8 @@ impl Host {
         self.placement.set(placement);
         let controller = self.create_controller()?;
         let ui = controller.window();
-        self.layout(&controller, sample.map(|sample| sample.work));
+        let x11_scale = sample.map(|sample| sample.scale);
+        self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
         controller.set_card_size(settings.card_size);
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
@@ -550,7 +570,7 @@ impl Host {
                                 let size = monitor.size();
                                 Rect::new(position.x, position.y, size.width, size.height)
                             });
-                            host.layout(controller, work);
+                            host.layout(controller, work, x11_scale);
                         }
                         host.fit_canvas()
                     });
@@ -566,14 +586,23 @@ impl Host {
         result
     }
 
-    fn layout(&self, controller: &ShelfController, work: Option<Rect>) {
+    fn layout(&self, controller: &ShelfController, work: Option<Rect>, scale_hint: Option<f32>) {
         let ui = controller.window();
+        let win_scale = ui.window().scale_factor();
+        let scale = if win_scale.is_finite() && (win_scale - 1.0).abs() > f32::EPSILON && win_scale > 0.0 {
+            win_scale
+        } else if let Some(hint) = scale_hint.filter(|s| s.is_finite() && *s > 0.0) {
+            hint
+        } else if win_scale.is_finite() && win_scale > 0.0 {
+            win_scale
+        } else {
+            1.0
+        };
         let (edge, along, depth) = self
             .placement
             .get()
             .or_else(|| work.map(|work| (work, Edge::Top)))
             .map(|(work, edge)| {
-                let scale = ui.window().scale_factor().max(1.0);
                 let (along, depth) = cloudwind_platform::work_extent_logical(work, scale, edge);
                 (edge, along, depth)
             })
@@ -590,6 +619,38 @@ impl Host {
         );
     }
 
+    fn relayout_for_display_change(&self) -> Result<()> {
+        if !self.visibility.is_mapped() {
+            return Ok(());
+        }
+        let controller = self.controller.borrow().clone();
+        let Some(controller) = controller else {
+            return Ok(());
+        };
+        let ui = controller.window();
+        let (work, scale_hint) = if linux::is_wayland() {
+            let work = ui.window().with_winit_window(|native| {
+                let monitor = native
+                    .current_monitor()
+                    .or_else(|| native.available_monitors().next())?;
+                let pos = monitor.position();
+                let size = monitor.size();
+                Some(Rect::new(pos.x, pos.y, size.width, size.height))
+            }).flatten();
+            (work, None)
+        } else if let Ok(sample) = linux::sample_pointer() {
+            let preferred = platform_edge(self.runtime.with_shelf_settings(|s| s.position));
+            if let Some(edge) = sample.edges.resolve(preferred) {
+                self.placement.set(Some((sample.work, edge)));
+            }
+            (Some(sample.work), Some(sample.scale))
+        } else {
+            (None, None)
+        };
+        self.layout(&controller, work, scale_hint);
+        self.fit_canvas()
+    }
+
     fn fit_canvas(&self) -> Result<()> {
         if !self.visibility.is_mapped() {
             return Ok(());
@@ -601,15 +662,20 @@ impl Host {
         let ui = controller.window();
         let width = ui.get_shelf_canvas_width();
         let height = ui.get_shelf_canvas_height();
-        ui.window().set_size(LogicalSize::new(width, height));
         if let (Some((work, edge)), Some(window)) = (self.placement.get(), window_id(ui)) {
             let size = Size {
                 width: width.ceil() as u32,
                 height: height.ceil() as u32,
             };
             let bounds = edge_rect(work, size, ui.window().scale_factor(), edge);
+            // Match Slint/winit's physical size and X11's configure_window to the exact pixel
+            // so fractional Xft.dpi scales never leave a 1 px seam against the mounted edge.
+            ui.window()
+                .set_size(PhysicalSize::new(bounds.width, bounds.height));
             linux::place(window, bounds)?;
             self.bounds.set(Some(bounds));
+        } else {
+            ui.window().set_size(LogicalSize::new(width, height));
         }
         Ok(())
     }

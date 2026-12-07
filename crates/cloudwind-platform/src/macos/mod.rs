@@ -9,8 +9,9 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
 
 use crate::{
-    edge_rect, screen_top_cutout, top_shelf_layout, Edge, EdgeCapabilities, MonitorChoice,
-    PlatformError, Point, Rect, Result, ShelfWindowHandle, Size, StyleOpts,
+    cocoa_point_to_top_down, cocoa_rect_to_top_down, edge_rect, resolve_screen_and_point,
+    screen_top_cutout, top_shelf_layout, Edge, EdgeCapabilities, MonitorChoice, PlatformError,
+    Point, Rect, Result, ShelfWindowHandle, Size, StyleOpts,
 };
 
 mod clipboard;
@@ -35,6 +36,7 @@ pub struct Screen {
     pub work: Rect,
     pub cutout: Option<Rect>,
     pub edges: EdgeCapabilities,
+    pub scale: f32,
 }
 
 impl Screen {
@@ -53,30 +55,36 @@ impl Screen {
 }
 
 fn rect(value: NSRect) -> Rect {
-    Rect::new(
-        value.origin.x.ceil() as i32,
-        (-value.origin.y - value.size.height).ceil() as i32,
-        value.size.width.floor() as u32,
-        value.size.height.floor() as u32,
+    cocoa_rect_to_top_down(
+        value.origin.x,
+        value.origin.y,
+        value.size.width,
+        value.size.height,
     )
 }
 
 pub fn pointer() -> Point {
     let point = NSEvent::mouseLocation();
-    Point {
-        x: point.x.floor() as i32,
-        y: (-point.y).floor() as i32,
-    }
+    cocoa_point_to_top_down(point.x, point.y)
 }
 
 pub fn screen(mtm: MainThreadMarker, point: Point) -> Option<Screen> {
+    screen_and_point(mtm, point).map(|(screen, _)| screen)
+}
+
+pub fn screen_and_point(mtm: MainThreadMarker, point: Point) -> Option<(Screen, Point)> {
     let screens = NSScreen::screens(mtm);
-    let screen = screens
-        .iter()
-        .find(|s| rect(s.frame()).contains(point))
-        .or_else(|| screens.firstObject())?;
-    let frame = rect(screen.frame());
+    let frames: Vec<Rect> = screens.iter().map(|s| rect(s.frame())).collect();
+    let (idx, resolved_point) = resolve_screen_and_point(&frames, point)?;
+    let screen = screens.objectAtIndex(idx);
+    let frame = frames[idx];
     let work = rect(screen.visibleFrame());
+    let backing = screen.backingScaleFactor() as f32;
+    let scale = if backing.is_finite() && backing > 0.0 {
+        backing
+    } else {
+        1.0
+    };
     use objc2::sel;
     use objc2_foundation::NSObjectProtocol;
     let cutout = if screen.respondsToSelector(sel!(safeAreaInsets)) {
@@ -97,12 +105,16 @@ pub fn screen(mtm: MainThreadMarker, point: Point) -> Option<Screen> {
     } else {
         EdgeCapabilities::ALL
     };
-    Some(Screen {
-        frame,
-        work,
-        cutout,
-        edges,
-    })
+    Some((
+        Screen {
+            frame,
+            work,
+            cutout,
+            edges,
+            scale,
+        },
+        resolved_point,
+    ))
 }
 
 fn view(handle: &ShelfWindowHandle) -> Result<&NSView> {

@@ -529,6 +529,31 @@ impl Library {
 
     // ---- grid ---------------------------------------------------------------------------
 
+    /// Update the display scale factor after the window moves between monitors of different DPI.
+    /// Evicts cached thumbnails when moving to a higher-DPI monitor so cards re-decode crisp.
+    pub fn set_scale(&self, scale: f32) {
+        if !scale.is_finite() || scale <= 0.0 {
+            return;
+        }
+        let changed = {
+            let mut st = self.st.borrow_mut();
+            if (st.scale - scale).abs() < 0.01 {
+                false
+            } else {
+                let upscaled = scale > st.scale + 0.05;
+                st.scale = scale;
+                if upscaled {
+                    st.thumbs.clear();
+                    st.thumb_inflight.clear();
+                }
+                true
+            }
+        };
+        if changed {
+            self.render();
+        }
+    }
+
     fn viewport(&self, y: f32, w: f32, h: f32) {
         bench::frame();
         let scale = self.ui().map_or(1.0, |ui| ui.window().scale_factor());

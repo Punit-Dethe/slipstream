@@ -356,10 +356,16 @@ pub struct PanelSize {
 
 impl ShelfLayout {
     /// Panel width: the notch width on top / bottom, a fixed column beside a side shelf.
+    /// Never exceeds the room available in `work_depth` (e.g. vertical 1080x1920 at 200% DPI).
     pub fn panel_width(&self) -> f32 {
         if self.vertical {
             let room = self.work_depth - self.canvas_depth - PANEL_GAP - WORK_MARGIN;
-            room.clamp(SIDE_PANEL_MIN_W, SIDE_PANEL_MAX_W)
+            let hard_cap = (self.work_depth - self.canvas_depth - PANEL_GAP).max(120.0);
+            if room < SIDE_PANEL_MIN_W {
+                room.max(120.0).min(hard_cap)
+            } else {
+                room.clamp(SIDE_PANEL_MIN_W, SIDE_PANEL_MAX_W)
+            }
         } else {
             self.shelf_along.max(1.0)
         }
@@ -367,14 +373,23 @@ impl ShelfLayout {
 
     /// The tallest the panel may be: under / over the notch it shares the work area's depth with
     /// the shelf; beside a column it may be as tall as the column.
+    /// Never exceeds the work area's remaining depth on shallow/high-DPI screens.
     pub fn max_panel_height(&self) -> f32 {
         let room = if self.vertical {
             self.shelf_along
         } else {
             self.work_depth - self.canvas_depth - PANEL_GAP - WORK_MARGIN
         };
-        room.min(MAX_PANEL_H)
-            .max(panel_chrome_height(self.panel_width(), true) + MIN_MEDIA_H.min(80.0))
+        let min_preferred = panel_chrome_height(self.panel_width(), true) + MIN_MEDIA_H.min(80.0);
+        if self.vertical {
+            room.min(MAX_PANEL_H).max(min_preferred.min(room.max(panel_chrome_height(self.panel_width(), true))))
+        } else {
+            let hard_cap = (self.work_depth - self.canvas_depth - PANEL_GAP)
+                .max(panel_chrome_height(self.panel_width(), true));
+            room.min(MAX_PANEL_H)
+                .max(min_preferred.min(hard_cap))
+                .min(hard_cap)
+        }
     }
 
     /// Extra canvas depth (across the edge) for a panel of `size`.
@@ -1154,6 +1169,36 @@ mod tests {
         };
         assert_eq!(narrow.panel_width(), (500.0 - 228.0 - PANEL_GAP - WORK_MARGIN).max(SIDE_PANEL_MIN_W));
         assert_eq!(side.reserve_for(PanelSize { width: 0.0, height: 0.0 }), 0.0);
+
+        // Vertical 1080x1920 at 200% DPI (540 logical px wide) with a 328px side shelf:
+        // panel width must clamp inside remaining work_depth instead of overflowing.
+        let vertical_200 = ShelfLayout {
+            vertical: true,
+            shelf_along: 900.0,
+            shelf_depth: 312.0,
+            canvas_depth: 328.0,
+            work_depth: 540.0,
+        };
+        let vp = panel_size(&vertical_200, BodySpec::Media(Some((1600, 900))), true);
+        assert!(
+            vertical_200.canvas_depth + vertical_200.reserve_for(vp) <= vertical_200.work_depth,
+            "vertical preview overflowed 540px work_depth: {vp:?}"
+        );
+
+        // Shallow laptop (1366x768 @ 175%, work_depth ~ 411 logical px, large shelf canvas 270px):
+        // top preview height must clamp inside work_depth instead of getting cropped off-screen.
+        let shallow_175 = ShelfLayout {
+            vertical: false,
+            shelf_along: 708.0,
+            shelf_depth: 254.0,
+            canvas_depth: 270.0,
+            work_depth: 411.0,
+        };
+        let sp = panel_size(&shallow_175, BodySpec::Media(Some((1000, 3000))), true);
+        assert!(
+            shallow_175.canvas_depth + shallow_175.reserve_for(sp) <= shallow_175.work_depth,
+            "shallow preview overflowed 411px work_depth: {sp:?}"
+        );
     }
 
     #[test]

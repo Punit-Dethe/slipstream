@@ -131,6 +131,7 @@ struct CachedMonitor {
     work: Rect,
     scale: f32,
     refreshed_at: Duration,
+    epoch: u64,
 }
 
 fn run_loop(
@@ -343,8 +344,10 @@ fn resolve_monitor(
     now: Duration,
     cache: &mut Option<CachedMonitor>,
 ) -> Option<CachedMonitor> {
+    let epoch = super::display_epoch();
     if let Some(cached) = *cache {
-        if cached.bounds.contains(cursor)
+        if cached.epoch == epoch
+            && cached.bounds.contains(cursor)
             && now.saturating_sub(cached.refreshed_at) < MONITOR_CACHE_TTL
         {
             return Some(cached);
@@ -369,6 +372,7 @@ fn resolve_monitor(
         work: metrics.work,
         scale: metrics.scale,
         refreshed_at: now,
+        epoch,
     };
     *cache = Some(entry);
     Some(entry)
