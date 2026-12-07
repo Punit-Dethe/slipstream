@@ -20,6 +20,40 @@ fun signingProp(propName: String, vararg envNames: String): String? =
     envNames.firstNotNullOfOrNull { System.getenv(it)?.takeIf { v -> v.isNotBlank() } }
         ?: keystoreProps.getProperty(propName)?.takeIf { it.isNotBlank() }
 
+// Slipstream push wake (docs/PUSH_WAKE_SETUP.md). Like the release keystore, google-services.json
+// lives outside the repo and is read from a path in an env var (or Gradle property). Its values
+// become BuildConfig fields and the app initialises Firebase from them at startup: the same values
+// the google-services plugin would generate, without copying the file into the source tree.
+// Without the file (or without a relay URL) the app builds and runs with push wake off.
+val appPackage = "dev.cloudwind.app"
+val googleServicesFile: File? = run {
+    val configured = System.getenv("SLIPSTREAM_GOOGLE_SERVICES_JSON")?.takeIf { it.isNotBlank() }
+        ?: (findProperty("slipstream.googleServicesJson") as String?)?.takeIf { it.isNotBlank() }
+    configured?.let { File(it) }?.also { require(it.isFile) { "SLIPSTREAM_GOOGLE_SERVICES_JSON points to a missing file: $it" } }
+}
+data class FirebaseValues(val appId: String, val apiKey: String, val projectId: String, val senderId: String)
+val firebaseValues: FirebaseValues? = googleServicesFile?.let { file ->
+    @Suppress("UNCHECKED_CAST")
+    val root = groovy.json.JsonSlurper().parse(file) as Map<String, Any?>
+    val project = root["project_info"] as Map<String, Any?>
+    val client = (root["client"] as List<Map<String, Any?>>).firstOrNull { c ->
+        val info = c["client_info"] as Map<String, Any?>
+        (info["android_client_info"] as Map<String, Any?>)["package_name"] == appPackage
+    } ?: error("google-services.json has no Android app for $appPackage")
+    val clientInfo = client["client_info"] as Map<String, Any?>
+    val apiKey = ((client["api_key"] as List<Map<String, Any?>>).first())["current_key"] as String
+    FirebaseValues(
+        appId = clientInfo["mobilesdk_app_id"] as String,
+        apiKey = apiKey,
+        projectId = project["project_id"] as String,
+        senderId = project["project_number"].toString(),
+    )
+}
+val wakeRelayUrl: String = (System.getenv("SLIPSTREAM_WAKE_RELAY_URL")?.takeIf { it.isNotBlank() }
+    ?: (findProperty("slipstream.wakeRelayUrl") as String?)?.takeIf { it.isNotBlank() }
+    ?: "").trim()
+fun buildConfigString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "dev.cloudwind.app"
     compileSdk = 35
@@ -32,6 +66,12 @@ android {
         versionName = "0.1.2"
         // App strings are English-only; drop unused AndroidX / Play Services locale tables.
         resourceConfigurations += listOf("en")
+
+        buildConfigField("String", "SLIPSTREAM_FIREBASE_APP_ID", buildConfigString(firebaseValues?.appId.orEmpty()))
+        buildConfigField("String", "SLIPSTREAM_FIREBASE_API_KEY", buildConfigString(firebaseValues?.apiKey.orEmpty()))
+        buildConfigField("String", "SLIPSTREAM_FIREBASE_PROJECT_ID", buildConfigString(firebaseValues?.projectId.orEmpty()))
+        buildConfigField("String", "SLIPSTREAM_FIREBASE_SENDER_ID", buildConfigString(firebaseValues?.senderId.orEmpty()))
+        buildConfigField("String", "SLIPSTREAM_WAKE_RELAY_URL", buildConfigString(wakeRelayUrl))
     }
 
     val releaseStorePath = signingProp("storeFile", "SLIPSTREAM_KEYSTORE_PATH", "CLOUDWIND_KEYSTORE_PATH")
@@ -71,7 +111,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
 }
 
 dependencies {
@@ -88,6 +131,10 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Slipstream push wake: FCM data messages only (no analytics). Initialised only when the build
+    // has Firebase values (docs/PUSH_WAKE_SETUP.md).
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
 }

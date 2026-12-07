@@ -15,6 +15,8 @@ mod os_memory;
 #[cfg(feature = "shelf")]
 mod outbox;
 mod paired_devices;
+#[cfg(feature = "shelf")]
+mod push_wake;
 mod runtime;
 #[cfg(feature = "shelf")]
 mod shelf_api;
@@ -123,6 +125,11 @@ struct Config {
     /// Friendly name for this PC (shown to paired phones).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     device_name: Option<String>,
+    /// Slipstream push-wake relay (`https://slipstream-wake.<you>.workers.dev`). Unset: the build
+    /// default (`SLIPSTREAM_WAKE_RELAY_URL` at compile time) if any; empty string: off.
+    /// docs/PUSH_WAKE_SETUP.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slipstream_wake_relay_url: Option<String>,
     #[cfg(feature = "shelf")]
     #[serde(default)]
     shelf: cloudwind_shelf_core::ShelfSettings,
@@ -140,6 +147,7 @@ impl Config {
             receive_dir: None,
             quick_send_ttl_secs: None,
             device_name: None,
+            slipstream_wake_relay_url: None,
             shelf: Default::default(),
         }
     }
@@ -819,7 +827,8 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let receiver = receiver
         .with_outbox(rt.outbox.get().cloned())
         .with_shelf_store(rt.shelf_bridge.get().map(|b| b.store().clone()))
-        .with_shelf_sync(shelf.as_ref().map(|shelf| shelf.sync()));
+        .with_shelf_sync(shelf.as_ref().map(|shelf| shelf.sync()))
+        .with_push_wake(push_wake::resolve_relay_url(cfg.slipstream_wake_relay_url.as_deref()));
     let receiver = Arc::new(receiver);
     if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
         eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());

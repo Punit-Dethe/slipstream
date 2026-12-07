@@ -39,7 +39,7 @@ Cloudwind is turning into a **clipboard-first app with fast two-way phone ↔ PC
 - **PC → phone while the app is closed:** an opt-in **Instant receive** toggle on the phone (a small
   `connectedDevice` foreground service holding one LAN connection to the PC, like Sefirah / KDE Connect,
   with the quietest possible notification). Off by default; the 15-minute check stays as the fallback.
-  No FCM / cloud wake-ups. Research: docs/research/BACKGROUND_DELIVERY.md.
+  Research: docs/research/BACKGROUND_DELIVERY.md. (Superseded 2026-12-07, see below.)
 - **Runtime memory is the top priority**, then speed. Binary/download size comes last: never trade RAM or
   speed for a smaller binary, and don't spend testing effort on size-only wins that touch speed. If a trim's
   gain is small, keep the previous working version. The desktop app stays a separate on-demand exe so the
@@ -62,3 +62,10 @@ Cloudwind is turning into a **clipboard-first app with fast two-way phone ↔ PC
   that; the outbox is per paired phone; data stays in `%USERPROFILE%\.config\cloudwind` for now.
 
 Not decided yet: private-category UX details. Clipboard, shared categories and paired-device transfers use the LAN.
+
+## Decisions (2026-12-07, from the owner)
+
+- **Push wake replaces "no FCM".** PC → phone while the app is closed now wakes the phone with a free,
+  content-free FCM data message through a stateless Cloudflare Worker relay (`relay/`, `slipstream-wake`),
+  only when the phone isn't already connected. Items still move only over the LAN; no accounts. The relay
+  URL is optional, and Instant receive and the 15-minute check stay as fallbacks. Setup: docs/PUSH_WAKE_SETUP.md.

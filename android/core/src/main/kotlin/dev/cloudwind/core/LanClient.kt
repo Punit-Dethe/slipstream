@@ -49,6 +49,8 @@ fun lanAuthToken(key: ByteArray): String {
     val device_id: String? = null,
     val addrs: List<String> = emptyList(),
     val quick_text: Boolean = false,
+    /** Slipstream push wake protocol version the PC accepts (`PUT /lan/v1/push`); 0 on older PCs. */
+    val push_wake: Int = 0,
 )
 @Serializable data class LanPairReply(
     val v: Int = 1,
@@ -56,8 +58,17 @@ fun lanAuthToken(key: ByteArray): String {
     val lan_token: String,
     val pc_name: String? = null,
     val addrs: List<String> = emptyList(),
+    /** Slipstream push wake version the PC accepts; 0 on older PCs. */
+    val push_wake: Int = 0,
+    /** True when the PC stored the `push` registration sent with this pairing. */
+    val push_registered: Boolean = false,
 )
-@Serializable private data class LanPairRequest(val pair_token: String, val device_name: String? = null)
+@Serializable private data class LanPairRequest(
+    val pair_token: String,
+    val device_name: String? = null,
+    /** Optional push-wake registration; older PCs ignore it. */
+    val push: LanPushRegistration? = null,
+)
 @Serializable data class LanEvent(
     val v: Int = 1,
     val generation: String,
@@ -229,11 +240,11 @@ class LanClient(
      * Redeems a single-use pairing token from the QR code (`POST /lan/v1/pair`) over pinned TLS,
      * obtaining this phone's dedicated `device_id` and `lan_token`.
      */
-    fun pair(pairToken: String, name: String? = deviceName): LanPairReply {
+    fun pair(pairToken: String, name: String? = deviceName, push: LanPushRegistration? = null): LanPairReply {
         val cleanName = name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
         val payload = json.encodeToString(
             LanPairRequest.serializer(),
-            LanPairRequest(pair_token = pairToken, device_name = cleanName),
+            LanPairRequest(pair_token = pairToken, device_name = cleanName, push = push),
         ).toByteArray(Charsets.UTF_8)
         val headers = buildList {
             add("Content-Type" to "application/json")
@@ -569,6 +580,30 @@ class LanClient(
                 throw IOException("outbox download truncated ($total != $rangeTotal)")
             }
             return OutboxFetch.Done(total, headerSha)
+        }
+    }
+
+    /**
+     * Stores (`PUT /lan/v1/push`) or clears (`DELETE`, [registration] null) this phone's push-wake
+     * registration on the PC. Returns false when the PC does not support push wake (404).
+     */
+    fun setPushRegistration(registration: LanPushRegistration?): Boolean {
+        val r = if (registration == null) {
+            http.exchange("DELETE", "/lan/v1/push", auth, 0)
+        } else {
+            val body = json.encodeToString(LanPushRegistration.serializer(), registration).toByteArray(Charsets.UTF_8)
+            http.exchange("PUT", "/lan/v1/push", auth + ("Content-Type" to "application/json"), body.size.toLong()) { it.write(body) }
+        }
+        val code = r.code
+        val text = if (code >= 400) r.text() else { r.close(); "" }
+        return when (code) {
+            200, 204 -> { observePcNameHeader(r); true }
+            404, 405 -> false
+            401, 403 -> throwAuthError(code, text)
+            else -> {
+                val err = parseErrorCode(text)
+                throw IOException("PC replied HTTP $code${err?.let { " ($it)" } ?: ""}")
+            }
         }
     }
 

@@ -30,7 +30,9 @@ use crate::{
 
 pub const DEFAULT_PORT: u16 = 47615;
 const MAX_JSON_BODY: u64 = 8 << 20;
-const MAX_PAIR_BODY: u64 = 4096;
+const MAX_PAIR_BODY: u64 = 8192;
+/// `PUT /lan/v1/push` body (FCM token up to 4 KiB plus ticket).
+const MAX_PUSH_BODY: u64 = 8192;
 const QUICK_IDEMPOTENCY_TTL_SECS: u64 = 24 * 3600;
 const PARTIAL_TTL: Duration = Duration::from_secs(24 * 3600);
 const MAX_QUICK_RECEIPTS: usize = 512;
@@ -285,6 +287,9 @@ pub struct Lan {
     shelf_store: Option<Arc<cloudwind_shelf_core::sqlite::SqliteStore>>,
     #[cfg(feature = "shelf")]
     shelf_sync: Option<Arc<crate::shelf_sync::ShelfSync>>,
+    /// Slipstream push wake (`push_wake.rs`); `None` when no relay URL is configured.
+    #[cfg(feature = "shelf")]
+    push_wake: Option<Arc<crate::push_wake::PushWake>>,
 }
 
 /// Releases ownership when a transfer ends, but only if it still owns the slot.
@@ -324,6 +329,8 @@ impl Lan {
             shelf_store: None,
             #[cfg(feature = "shelf")]
             shelf_sync: None,
+            #[cfg(feature = "shelf")]
+            push_wake: None,
         }
     }
 
@@ -398,6 +405,43 @@ impl Lan {
     pub fn with_runtime(mut self, runtime: Arc<Runtime>) -> Self {
         self.runtime = Some(runtime);
         self
+    }
+
+    /// Slipstream push wake through the relay at `relay_url` (docs/PUSH_WAKE_SETUP.md). Call after
+    /// `with_paired_devices` and `with_outbox`; a `None` URL (or no outbox) leaves it off.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn with_push_wake(self, relay_url: Option<String>) -> Self {
+        self.with_push_wake_sender(relay_url, crate::push_wake::http_sender(), Default::default())
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn with_push_wake_sender(
+        mut self,
+        relay_url: Option<String>,
+        sender: crate::push_wake::WakeSender,
+        timing: crate::push_wake::Timing,
+    ) -> Self {
+        let (Some(relay), Some(pd), Some(outbox)) = (relay_url, &self.paired_devices, &self.outbox) else {
+            return self;
+        };
+        let queue: Arc<dyn crate::push_wake::WakeQueue> = outbox.clone();
+        let wake = crate::push_wake::PushWake::new(relay, pd.clone(), Arc::downgrade(&queue), sender, timing);
+        let hook = wake.clone();
+        outbox.set_ready_hook(Some(Arc::new(move |dev: &str| hook.on_ready(dev))));
+        self.push_wake = Some(wake);
+        self
+    }
+
+    /// Whether this PC stores push-wake registrations (`push_wake` in `/hello` and `/pair`).
+    fn push_wake_capable(&self) -> bool {
+        #[cfg(feature = "shelf")]
+        {
+            self.paired_devices.is_some() && self.outbox.is_some()
+        }
+        #[cfg(not(feature = "shelf"))]
+        {
+            false
+        }
     }
 
     pub fn with_paired_devices(mut self, paired_devices: Arc<PairedDevices>) -> Self {
@@ -957,6 +1001,9 @@ impl Lan {
             pair_token: String,
             #[serde(default)]
             device_name: Option<String>,
+            /// Optional push-wake registration (parsed leniently: a bad value never fails pairing).
+            #[serde(default)]
+            push: Option<serde_json::Value>,
         }
         let Some(pd) = &self.paired_devices else {
             req.close_after();
@@ -1001,15 +1048,28 @@ impl Lan {
                         api.notify_devices();
                     }
                 }
-                let reply = serde_json::json!({
+                let mut reply = serde_json::json!({
                     "v": 1,
                     "device_id": dev.id,
                     "lan_token": lan_token,
                     "pc_name": pc_name,
                     "addrs": crate::local_addrs(),
-                })
-                .to_string();
-                req.respond_json(200, &reply);
+                });
+                if self.push_wake_capable() {
+                    reply["push_wake"] = 1.into();
+                    let registered = parsed
+                        .push
+                        .as_ref()
+                        .and_then(|v| push_registration_from_json(v, now))
+                        .is_some_and(|reg| {
+                            pd.set_push(&dev.id, Some(reg));
+                            true
+                        });
+                    if registered {
+                        reply["push_registered"] = true.into();
+                    }
+                }
+                req.respond_json(200, &reply.to_string());
             }
             Ok(None) => {
                 req.close_after();
@@ -1090,6 +1150,11 @@ impl Lan {
                     return;
                 }
             }
+            if let Some(wake) = &self.push_wake {
+                if path.starts_with("/lan/v1/outbox") || path == "/lan/v1/events" {
+                    wake.note_contact(&device_id);
+                }
+            }
             if req.method == "GET" && (path == "/lan/v1/outbox/events" || path == "/lan/v1/events") {
                 if req.has_body() {
                     req.close_after();
@@ -1149,6 +1214,11 @@ impl Lan {
         #[cfg(not(feature = "shelf"))]
         let _ = name_changed;
 
+        if path == "/lan/v1/push" && self.push_wake_capable() {
+            self.handle_push(&device_id, req);
+            return;
+        }
+
         let (status, body) = match (req.method.as_str(), path.as_str()) {
             ("GET", "/lan/v1/hello") => {
                 let mut obj = serde_json::json!({
@@ -1164,6 +1234,9 @@ impl Lan {
                 #[cfg(feature = "shelf")]
                 if self.shelf_store().is_some() {
                     obj["quick_text"] = serde_json::Value::Bool(true);
+                }
+                if self.push_wake_capable() {
+                    obj["push_wake"] = 1.into();
                 }
                 (200, obj.to_string())
             }
@@ -1295,6 +1368,56 @@ impl Lan {
             Err(e) => (500, format!(r#"{{"error":"{}"}}"#, e.to_string().replace('"', "'"))),
         }
     }
+}
+
+impl Lan {
+    /// `PUT /lan/v1/push` stores this phone's push-wake registration; `DELETE` clears it.
+    fn handle_push(&self, device_id: &str, req: &mut crate::lan_http::Request<'_>) {
+        let Some(pd) = &self.paired_devices else {
+            req.respond_json(404, r#"{"error":"not_found"}"#);
+            return;
+        };
+        match req.method.as_str() {
+            "PUT" => {
+                let mut buf = String::new();
+                let reg = req
+                    .take(MAX_PUSH_BODY)
+                    .read_to_string(&mut buf)
+                    .ok()
+                    .and_then(|_| serde_json::from_str::<serde_json::Value>(&buf).ok())
+                    .and_then(|v| push_registration_from_json(&v, crate::paired_devices::now_secs()));
+                match reg {
+                    Some(reg) => {
+                        pd.set_push(device_id, Some(reg));
+                        req.respond_empty(204, &[]);
+                    }
+                    None => req.respond_json(400, r#"{"error":"bad_request"}"#),
+                }
+            }
+            "DELETE" => {
+                pd.set_push(device_id, None);
+                req.respond_empty(204, &[]);
+            }
+            _ => req.respond_json(405, r#"{"error":"method_not_allowed"}"#),
+        }
+    }
+}
+
+/// `{"v":1,"fcm_token":"…","ticket":"…"}` (from `POST /pair` `push` or `PUT /push`). Unknown
+/// future versions and malformed values are ignored.
+fn push_registration_from_json(
+    v: &serde_json::Value,
+    now: u64,
+) -> Option<crate::paired_devices::PushRegistration> {
+    let version = v.get("v").and_then(serde_json::Value::as_u64).unwrap_or(1);
+    if version != 1 {
+        return None;
+    }
+    crate::paired_devices::PushRegistration::new(
+        v.get("fcm_token")?.as_str()?,
+        v.get("ticket")?.as_str()?,
+        now,
+    )
 }
 
 pub(crate) fn percent_encode_header(s: &str) -> String {

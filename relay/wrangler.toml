@@ -1,0 +1,25 @@
+# slipstream-wake relay (Cloudflare Workers free plan; no KV, D1, R2 or paid features).
+# Secrets are set with `wrangler secret put` and never live in this file:
+#   FCM_SERVICE_ACCOUNT  - the Firebase service-account JSON key (whole file contents)
+#   TICKET_SECRET        - a random string of 32+ characters used to sign registration tickets
+name = "slipstream-wake"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+# "0" skips the FCM dry run at /v1/register (only for local testing without Google).
+VALIDATE_ON_REGISTER = "1"
+
+# Workers rate limiting binding (free plan). Limits are per key, per Cloudflare location.
+# Wakes: at most 6 per minute per phone token.
+[[ratelimits]]
+name = "WAKE_LIMITER"
+namespace_id = "2101"
+simple = { limit = 6, period = 60 }
+
+# Registrations: at most 10 per minute per client IP.
+[[ratelimits]]
+name = "REGISTER_LIMITER"
+namespace_id = "2102"
+simple = { limit = 10, period = 60 }

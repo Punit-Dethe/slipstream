@@ -48,6 +48,9 @@ object LanSession {
         val token: String,
         val advertisedAddrs: List<String>,
         val reusableClient: LanClient? = null,
+        /** Push-wake version from `hello` / `pair` and this phone's device id (SlipstreamPush). */
+        val pushWake: Int = 0,
+        val deviceId: String? = null,
     )
 
     /**
@@ -85,7 +88,9 @@ object LanSession {
                 sslFactory = sslFactory,
             )
             try {
-                val reply = probe.pair(pairToken, deviceName)
+                val push = SlipstreamPush.desiredRegistration(app)
+                val reply = probe.pair(pairToken, deviceName, push)
+                SlipstreamPush.onPaired(app, reply.device_id, reply.push_wake, push, reply.push_registered)
                 probe.close()
                 val resolvedPcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName
                 settings.replaceLanHosts(host, reply.addrs)
@@ -146,16 +151,23 @@ object LanSession {
         val settings = Settings(app)
         val wantedName = settings.effectiveDeviceName()
 
-        if (openSocket == null) synchronized(lock) {
+        val reusable = if (openSocket == null) synchronized(lock) {
             val existing = cached
             if (existing != null && cachedDeviceName == wantedName && cachedNetwork == localNet) {
-                return existing
+                existing
+            } else {
+                if (existing != null) {
+                    existing.close()
+                    cached = null
+                    cachedNetwork = null
+                }
+                null
             }
-            if (existing != null) {
-                existing.close()
-                cached = null
-                cachedNetwork = null
-            }
+        } else null
+        if (reusable != null) {
+            // Throttled: at most one cheap check a minute on a reused connection (outside [lock]).
+            SlipstreamPush.syncIfNeeded(app, reusable)
+            return reusable
         }
 
         val pairing = secure.loadPairing() ?: return null
@@ -190,6 +202,7 @@ object LanSession {
         val first = knownPairs.firstOrNull()
         if (first != null && !shouldStop()) {
             probeHost(
+                ctx = app,
                 host = first.first,
                 port = first.second,
                 fp = fp,
@@ -204,7 +217,7 @@ object LanSession {
                 readTimeoutMs = 30_000,
                 keepClient = true,
             )?.let { match ->
-                return finishMatch(match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
+                return finishMatch(app, match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
             }
         }
 
@@ -219,6 +232,7 @@ object LanSession {
             ) { idxStr, trackedSocket ->
                 val (host, port) = remainingKnown[idxStr.toInt()]
                 probeHost(
+                    ctx = app,
                     host = host,
                     port = port,
                     fp = fp,
@@ -235,7 +249,7 @@ object LanSession {
                 )
             }
             if (match != null) {
-                return finishMatch(match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
+                return finishMatch(app, match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
             }
         }
 
@@ -263,6 +277,7 @@ object LanSession {
                         shouldStop = shouldStop,
                     ) { host, trackedSocket ->
                         probeHost(
+                            ctx = app,
                             host = host,
                             port = preferredPort,
                             fp = fp,
@@ -283,7 +298,7 @@ object LanSession {
                         discoveryRateLimiter.finish(networkKey, found = true)
                         settings.saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
                         settled = true
-                        return finishMatch(match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
+                        return finishMatch(app, match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
                     }
                     if (shouldStop()) {
                         discoveryRateLimiter.abort()
@@ -312,6 +327,7 @@ object LanSession {
     }
 
     private fun finishMatch(
+        ctx: Context,
         match: ProbeMatch,
         fp: String,
         deviceName: String,
@@ -338,6 +354,8 @@ object LanSession {
             openSocket = clientSocketFactory,
             sslFactory = sslFactory,
         )
+        // New or rotated FCM token / ticket goes to the PC on this LAN contact.
+        SlipstreamPush.syncIfNeeded(ctx, client, pcVersion = match.pushWake, deviceId = match.deviceId)
         return if (shouldCache) cache(client, deviceName, network) else client
     }
 
@@ -347,6 +365,7 @@ object LanSession {
      * Propagates [LanRevoked] immediately.
      */
     private fun probeHost(
+        ctx: Context,
         host: String,
         port: Int,
         fp: String,
@@ -377,12 +396,14 @@ object LanSession {
                 sslFactory = sslFactory,
             )
             return try {
+                val push = SlipstreamPush.desiredRegistration(ctx)
                 val reply = synchronized(enrollLock) {
                     // Re-check in case another concurrent probe already redeemed the single-use offer.
                     val latest = secure.loadPairing()
                     if (latest != null && !latest.lanToken.isNullOrEmpty()) return null
-                    probe.pair(pendingOffer, deviceName)
+                    probe.pair(pendingOffer, deviceName, push)
                 }
+                SlipstreamPush.onPaired(ctx, reply.device_id, reply.push_wake, push, reply.push_registered)
                 val updated = pairing.copy(
                     pairToken = null,
                     deviceId = reply.device_id,
@@ -397,6 +418,8 @@ object LanSession {
                     port = port,
                     token = reply.lan_token,
                     advertisedAddrs = reply.addrs,
+                    pushWake = reply.push_wake,
+                    deviceId = reply.device_id,
                 )
             } catch (_: LanInvalidPairToken) {
                 null
@@ -432,6 +455,8 @@ object LanSession {
                     token = token,
                     advertisedAddrs = info.addrs,
                     reusableClient = if (keepClient) client else null,
+                    pushWake = info.push_wake,
+                    deviceId = info.device_id ?: pairing.deviceId,
                 )
             } else {
                 client.close()
