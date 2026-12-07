@@ -42,6 +42,13 @@ pub use video::open_video_in_process;
 pub(crate) use clipboard::{watch_clipboard, ClipGuardInner};
 pub(crate) use clipboard_write::{set_clipboard_files, set_clipboard_mixed, set_clipboard_text};
 pub(crate) use hotkey::{register_global_hotkey, HotkeyGuardInner};
+mod input;
+pub(crate) use clipboard::{read_now as read_clipboard_now, restore_transient, save_for_restore, SavedClipboard};
+pub(crate) use hotkey::{arm_clipboard, ClipboardArmInner};
+pub(crate) use input::{
+    activate_window, clipboard_sequence, foreground, foreground_id, held_modifiers,
+    launch_screen_clip, release_modifiers, screen_clip_in_foreground, send_ctrl_chord,
+};
 pub use layered::{client_area_animations, wait_for_compositor_frame, LayeredSurface};
 pub use monitor::{place_notch, place_notch_top_center, shelf_monitor};
 pub(crate) use monitor::metrics as monitor_metrics;

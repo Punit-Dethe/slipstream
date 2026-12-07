@@ -495,38 +495,11 @@ fn handle_clipboard_update(hwnd: HWND, state: &WatcherState) {
         excluded,
         ..Default::default()
     };
-    let mut missed_files = 0;
-    if !excluded {
-        (job.files, missed_files) = read_hdrop();
-        if job.files.is_empty() && missed_files == 0 {
-            job.text = read_raw(CF_UNICODETEXT.0.into(), MAX_TEXT_RAW_BYTES);
-            let units = job
-                .text
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .take_while(|&u| u != 0);
-            let has_text = char::decode_utf16(units)
-                .any(|c| !c.unwrap_or(char::REPLACEMENT_CHARACTER).is_whitespace());
-            if has_text {
-                job.grain_marker = read_raw(state.formats.grain_dictation, MAX_GRAIN_ALLOCATION_BYTES);
-            } else {
-                let budget = MAX_IMAGE_RAW_BYTES
-                    .min(MAX_QUEUE_BYTES - job.text.capacity() - MAX_HTML_RAW_BYTES);
-                for (png, format) in [
-                    (true, state.formats.png),
-                    (false, CF_DIBV5.0.into()),
-                    (false, CF_DIB.0.into()),
-                ] {
-                    let bytes = read_raw(format, budget);
-                    if (!png && !bytes.is_empty()) || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                        job.image = Some((png, bytes));
-                        break;
-                    }
-                }
-                job.html = read_raw(state.formats.html, MAX_HTML_RAW_BYTES);
-            }
-        }
-    }
+    let missed_files = if excluded {
+        0
+    } else {
+        read_payload(&state.formats, &mut job)
+    };
     let rendered_seq = unsafe { GetClipboardSequenceNumber() };
     job.sequence = rendered_seq;
     state
@@ -544,6 +517,46 @@ fn handle_clipboard_update(hwnd: HWND, state: &WatcherState) {
     }
     state.queue.push(job);
 }
+
+/// Read the content formats of the open clipboard into `job` in capture priority order (files,
+/// then non-blank text with its Grain marker, then image and HTML). Returns how many listed files
+/// could not be read.
+fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
+    let missed_files;
+    (job.files, missed_files) = read_hdrop();
+    if job.files.is_empty() && missed_files == 0 {
+        job.text = read_raw(CF_UNICODETEXT.0.into(), MAX_TEXT_RAW_BYTES);
+        let units = job
+            .text
+            .chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .take_while(|&u| u != 0);
+        let has_text = char::decode_utf16(units)
+            .any(|c| !c.unwrap_or(char::REPLACEMENT_CHARACTER).is_whitespace());
+        if has_text {
+            job.grain_marker = read_raw(formats.grain_dictation, MAX_GRAIN_ALLOCATION_BYTES);
+        } else {
+            let budget = MAX_IMAGE_RAW_BYTES
+                .min(MAX_QUEUE_BYTES - job.text.capacity() - MAX_HTML_RAW_BYTES);
+            for (png, format) in [
+                (true, formats.png),
+                (false, CF_DIBV5.0.into()),
+                (false, CF_DIB.0.into()),
+            ] {
+                let bytes = read_raw(format, budget);
+                if (!png && !bytes.is_empty()) || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                    job.image = Some((png, bytes));
+                    break;
+                }
+            }
+            job.html = read_raw(formats.html, MAX_HTML_RAW_BYTES);
+        }
+    }
+    missed_files
+}
+
+mod now;
+pub(crate) use now::{read_now, restore_transient, save_for_restore, SavedClipboard};
 
 fn available(format: u32) -> bool {
     format != 0 && unsafe { IsClipboardFormatAvailable(format) }.is_ok()

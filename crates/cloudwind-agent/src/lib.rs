@@ -30,6 +30,10 @@ mod shelf_services;
 mod shelf_sync;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
 mod shelf_ui;
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+mod capture_flow;
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+mod shortcuts;
 mod state;
 mod tray;
 #[cfg(feature = "shelf")]
@@ -974,7 +978,10 @@ fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
 
 /// Entry point for the windowless desktop launcher (`cloudwind-app`).
 pub fn run_desktop_app() -> Result<()> {
-    run_app_action(parse_desktop_app_args(std::env::args_os().skip(1))?, try_acquire_single_instance)
+    run_app_action(
+        parse_desktop_app_args(std::env::args_os().skip(1))?,
+        try_acquire_single_instance,
+    )
 }
 
 fn run_app_action(
@@ -985,7 +992,9 @@ fn run_app_action(
         DesktopAppAction::Uninstall => return install::uninstall(),
         DesktopAppAction::Run { config } => config,
     };
-    let Some(_single_guard) = acquire() else { return Ok(()) };
+    let Some(_single_guard) = acquire() else {
+        return Ok(());
+    };
     let custom_config = config.is_some();
     let path = config.map_or_else(default_config_path, Ok)?;
     if !custom_config {

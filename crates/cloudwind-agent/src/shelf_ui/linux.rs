@@ -22,7 +22,7 @@ use cloudwind_platform::{
     Edge, HoverWindowState, IncomingDrag, Rect, ShelfWindowHandle, Size, DEFAULT_AUTO_CLOSE_DELAY,
 };
 use cloudwind_shelf_core::{
-    clamp_hover_open_delay_ms, ShelfAppearance, ShelfEdge, ShelfStyle, DEFAULT_PAUSE_HOTKEY,
+    clamp_hover_open_delay_ms, CategoryId, ShelfAppearance, ShelfEdge, ShelfStyle, ShortcutAction,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -42,7 +42,7 @@ use winit::{
     platform::x11::EventLoopBuilderExtX11,
 };
 
-use super::linux_portal::{read_portal_color_scheme, Activation, Portal};
+use super::linux_portal::{read_portal_color_scheme, Activation, Portal, PortalBinding};
 use super::{
     default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
     Command, SlintShelfUi, Visibility,
@@ -50,8 +50,8 @@ use super::{
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{ShelfUiHandle, ShowReason},
-    shelf_services::toggle_capture_pause,
+    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
+    shortcuts::{self, Binding, Wanted},
 };
 
 thread_local! {
@@ -109,7 +109,14 @@ pub(super) fn dispatch(command: Command) {
         with_host(|host| {
             let result = match command {
                 Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => host.focus(true),
+                Command::Show(ShowReason::Collection(id)) if host.visibility.is_open() => {
+                    host.select_collection(Some(&id));
+                    host.focus(false)
+                }
                 Command::Toggle if host.visibility.is_open() => host.hide(),
+                Command::Show(ShowReason::Collection(id)) => host
+                    .show(ShowReason::Collection(id))
+                    .and_then(|()| host.focus(false)),
                 Command::Show(reason) => host.show(reason),
                 Command::Toggle => host.show(ShowReason::Hotkey),
                 Command::Drag => host.show(ShowReason::Hotkey).map(|()| {
@@ -120,6 +127,25 @@ pub(super) fn dispatch(command: Command) {
                 Command::Hide => host.hide(),
             };
             host.report(result);
+        });
+    });
+}
+
+pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if linux::is_wayland() {
+            // No positioned overlay windows for regular Wayland clients: log it instead.
+            let (notice, device) = super::capture_notice(&feedback);
+            let (lead, name) = cloudwind_shelf_ui::status_notch_text(notice, &device);
+            with_host(|host| host.runtime.record_info(format!("{lead} {name}").trim().to_owned()));
+            return;
+        }
+        super::notch_presenter::feedback(feedback, |message| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.show_toast(message);
+                }
+            });
         });
     });
 }
@@ -140,7 +166,6 @@ impl DesktopShelf {
             controller: RefCell::new(None),
             visibility: Visibility::default(),
             x11: RefCell::new(None),
-            x11_shortcut: RefCell::new(None),
             portal: RefCell::new(None),
             input_config: RefCell::new(None),
             placement: Cell::new(None),
@@ -157,6 +182,7 @@ impl DesktopShelf {
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
+        super::notch_presenter::install(runtime.clone(), notch_hooks());
         let init_guard = runtime.begin_background_work();
         Timer::single_shot(Duration::ZERO, move || {
             let _guard = init_guard;
@@ -179,6 +205,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
+        super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide());
         }
@@ -188,8 +215,11 @@ impl Drop for DesktopShelf {
 #[derive(PartialEq)]
 struct InputConfig {
     enabled: bool,
-    hotkey: String,
-    capture: bool,
+    /// X11 grabs (open, pause, capture, screenshot, collections), or the portal bindings'
+    /// preferred triggers on Wayland.
+    shortcuts: Vec<Wanted>,
+    /// Wayland capture slot targets.
+    slots: Vec<String>,
     hover: bool,
 }
 
@@ -199,7 +229,6 @@ struct Host {
     controller: RefCell<Option<Rc<ShelfController>>>,
     visibility: Visibility,
     x11: RefCell<Option<X11Inputs>>,
-    x11_shortcut: RefCell<Option<(cloudwind_platform::HotkeySpec, X11Inputs)>>,
     portal: RefCell<Option<Portal>>,
     input_config: RefCell<Option<InputConfig>>,
     placement: Cell<Option<(Rect, Edge)>>,
@@ -224,45 +253,47 @@ impl Host {
 
     fn update_hotkey(&self, patch: crate::runtime::SettingsPatch) -> Result<crate::runtime::SettingsSnapshot> {
         if linux::is_wayland() {
-            anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
+            if patch.changes_open_hotkey() {
+                anyhow::bail!("Change this shortcut in your desktop's global shortcut settings");
+            }
+            // Portal bindings are fixed slots; their keys live in the desktop's settings.
+            let snapshot = self.runtime.update_settings_checked(patch, |_| Ok(()))?;
+            self.refresh_inputs();
+            return Ok(snapshot);
         }
-        let mut registration = None;
-        let snapshot = self.runtime.update_settings_checked(patch, |next| {
-            let spec = cloudwind_platform::parse_hotkey(&next.hotkey)?;
-            if !spec.modifiers.any() {
-                anyhow::bail!("Choose a shortcut with at least one modifier");
+        // X11 grabs are exclusive even between our own connections: release ours, try the new
+        // set, then register whichever set is saved (the old one if the check failed).
+        self.x11.borrow_mut().take();
+        *self.input_config.borrow_mut() = None;
+        let runtime = self.runtime.clone();
+        let result = self.runtime.update_settings_checked(patch, |next| {
+            let mut probe = next.clone();
+            probe.enabled = true;
+            let (wanted, problems) = shortcuts::wanted(&probe, true, |id| {
+                shortcuts::collection_name(&runtime, id).unwrap_or_default()
+            });
+            if let Some(problem) = problems.into_iter().next() {
+                anyhow::bail!(problem);
             }
-            let active = self.input_config.borrow();
-            if active.as_ref().is_some_and(|config|
-                config.enabled && cloudwind_platform::parse_hotkey(&config.hotkey).ok().as_ref() == Some(&spec)
-            ) {
-                return Ok(());
-            }
-            let (guard, failures) = X11Inputs::start(Some(&spec), None, false, |event| {
-                if matches!(event, Input::Open) {
-                    SlintShelfUi.show(ShowReason::Hotkey);
-                }
-            })?;
-            if let Some(error) = failures.first() {
-                anyhow::bail!("Could not register {spec}. It may already be in use. ({error})");
-            }
-            if next.enabled {
-                registration = Some((spec, guard));
+            let specs: Vec<_> = wanted.iter().map(|wanted| wanted.spec.clone()).collect();
+            let (_trial, failures) = X11Inputs::start(&specs, false, |_| {})?;
+            if let Some((Some(index), error)) = failures.into_iter().next() {
+                anyhow::bail!(
+                    "{} is already used by another app ({error})",
+                    specs[index]
+                );
             }
             Ok(())
-        })?;
-        if registration.is_some() {
-            *self.x11_shortcut.borrow_mut() = registration;
-        }
+        });
         self.refresh_inputs();
-        Ok(snapshot)
+        result
     }
 
     fn refresh_inputs(&self) {
         let config = self.runtime.with_shelf_settings(|settings| InputConfig {
             enabled: settings.enabled,
-            hotkey: settings.hotkey.clone(),
-            capture: settings.clipboard_capture,
+            shortcuts: shortcuts::wanted(settings, true, |_| String::new()).0,
+            slots: settings.portal_capture_slots.clone(),
             hover: settings.hover_open_enabled,
         });
         if !config.enabled {
@@ -292,12 +323,6 @@ impl Host {
             return;
         }
         self.x11.borrow_mut().take();
-        let keep_shortcut = config.enabled && self.x11_shortcut.borrow().as_ref().is_some_and(
-            |(spec, _)| cloudwind_platform::parse_hotkey(&config.hotkey).ok().as_ref() == Some(spec),
-        );
-        if !keep_shortcut {
-            self.x11_shortcut.borrow_mut().take();
-        }
         self.portal.borrow_mut().take();
         self.hover_timer.stop();
         self.hover.borrow_mut().reset();
@@ -311,14 +336,15 @@ impl Host {
     }
 
     fn register_inputs(&self, config: &InputConfig) -> Result<()> {
-        let open = cloudwind_platform::parse_hotkey(&config.hotkey)?;
-        let pause = cloudwind_platform::parse_hotkey(DEFAULT_PAUSE_HOTKEY)?;
+        let Some(ui) = self.runtime.shelf_ui.get().cloned() else {
+            return Ok(());
+        };
         if linux::is_wayland() {
             let runtime = self.runtime.clone();
+            let failed = self.runtime.clone();
             let portal = Portal::start(
-                open,
-                config.capture.then_some(pause),
-                |activation| match activation {
+                portal_bindings(&self.runtime, config),
+                move |activation| match activation {
                     Activation::Open(token) => {
                         let _ = slint::invoke_from_event_loop(move || {
                             with_host(|host| {
@@ -333,8 +359,18 @@ impl Host {
                             })
                         });
                     }
-                    Activation::Pause => {
-                        toggle_capture_pause();
+                    Activation::Shortcut(id) => {
+                        if let Some(binding) = portal_action(&runtime, &id) {
+                            shortcuts::run(
+                                &binding,
+                                &cloudwind_platform::HotkeySpec {
+                                    modifiers: Default::default(),
+                                    key: String::new(),
+                                },
+                                &runtime,
+                                &ui,
+                            );
+                        }
                     }
                     Activation::ColorScheme(is_light) => {
                         let _ = slint::invoke_from_event_loop(move || {
@@ -343,38 +379,35 @@ impl Host {
                     }
                 },
                 move |error| {
-                    runtime.record_error(format!("Global shortcut unavailable: {error:#}"))
+                    failed.record_error(format!("Global shortcut unavailable: {error:#}"))
                 },
             )?;
             *self.portal.borrow_mut() = Some(portal);
             return Ok(());
         }
-        let motion_queued = AtomicBool::new(false);
-        let (guard, failures) = X11Inputs::start(
-            self.x11_shortcut.borrow().is_none().then_some(&open),
-            config.capture.then_some(&pause),
-            config.hover,
-            {
-                let motion_queued = Arc::new(motion_queued);
-                move |event| match event {
-                    Input::Open => SlintShelfUi.show(ShowReason::Hotkey),
-                    Input::Pause => {
-                        toggle_capture_pause();
-                    }
-                    Input::Motion => {
-                        if !motion_queued.swap(true, Ordering::Relaxed) {
-                            let queued = motion_queued.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                queued.store(false, Ordering::Relaxed);
-                                with_host(Host::pointer_changed);
-                            });
-                        }
-                    }
+        let motion_queued = Arc::new(AtomicBool::new(false));
+        let specs: Vec<_> = config.shortcuts.iter().map(|wanted| wanted.spec.clone()).collect();
+        let bindings = config.shortcuts.clone();
+        let runtime = self.runtime.clone();
+        let (guard, failures) = X11Inputs::start(&specs, config.hover, move |event| match event {
+            // On the X11 worker: everything `run` does is queued or on its own thread.
+            Input::Shortcut(index) => {
+                if let Some(wanted) = bindings.get(index) {
+                    shortcuts::run(&wanted.binding, &wanted.spec, &runtime, &ui);
                 }
-            },
-        )?;
+            }
+            Input::Motion => {
+                if !motion_queued.swap(true, Ordering::Relaxed) {
+                    let queued = motion_queued.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        queued.store(false, Ordering::Relaxed);
+                        with_host(Host::pointer_changed);
+                    });
+                }
+            }
+        })?;
         *self.x11.borrow_mut() = Some(guard);
-        for failure in failures {
+        for (_, failure) in failures {
             self.runtime.record_error(failure);
         }
         Ok(())
@@ -505,6 +538,11 @@ impl Host {
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
+        let runtime = self.runtime.clone();
+        ui.on_category_shortcut(move |id| {
+            SlintShelfUi.hide();
+            super::open_shortcut_settings(&runtime, &id);
+        });
         ui.on_item_picked(|| SlintShelfUi.hide());
         ui.on_request_text_focus(|| with_host(|host| host.report(host.focus(false))));
         ui.window().on_close_requested(|| {
@@ -594,6 +632,7 @@ impl Host {
         if !settings.enabled || self.visibility.is_open() {
             return Ok(());
         }
+        super::notch_presenter::dismiss();
         let sample = if linux::is_wayland() {
             None
         } else {
@@ -617,6 +656,9 @@ impl Host {
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
         controller.resume();
+        if let ShowReason::Collection(id) = &reason {
+            controller.select_tab(&id.0);
+        }
         if matches!(reason, ShowReason::Arrival(_)) {
             controller.select_tab("quick-send");
             self.arrival_timer
@@ -766,6 +808,12 @@ impl Host {
         Ok(())
     }
 
+    fn select_collection(&self, target: Option<&CategoryId>) {
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.select_tab(target.map_or("history", |id| id.0.as_str()));
+        }
+    }
+
     fn focus(&self, search: bool) -> Result<()> {
         if let Some(controller) = self.controller.borrow().as_ref() {
             self.arrival_timer.stop();
@@ -908,4 +956,148 @@ fn window_id(ui: &ShelfWindow) -> Option<u32> {
         .window_handle()
         .ok()
         .and_then(|handle| linux::window_id(&ShelfWindowHandle::new(handle.as_raw())))
+}
+
+/// Wayland portal bindings: fixed IDs whose keys the user sets in the desktop's shortcut
+/// settings (`preferred_trigger` is only a suggestion). Besides open / pause / capture /
+/// screenshot there are [`PORTAL_CAPTURE_SLOTS`](cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS)
+/// capture slots whose collection is picked in Settings.
+fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding> {
+    let spec_of = |binding: &Binding| {
+        config
+            .shortcuts
+            .iter()
+            .find(|wanted| &wanted.binding == binding)
+            .map(|wanted| wanted.spec.clone())
+    };
+    let mut bindings = vec![PortalBinding {
+        id: "open".into(),
+        description: "Open Slipstream Shelf".into(),
+        trigger: spec_of(&Binding::OpenShelf),
+    }];
+    if let Some(trigger) = spec_of(&Binding::Pause) {
+        bindings.push(PortalBinding {
+            id: "pause".into(),
+            description: "Pause or resume clipboard capture".into(),
+            trigger: Some(trigger),
+        });
+    }
+    bindings.push(PortalBinding {
+        id: "capture".into(),
+        description: "Capture the selection to All".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::Capture(None))),
+    });
+    bindings.push(PortalBinding {
+        id: "screenshot".into(),
+        description: "Screenshot to All".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::Screenshot(None))),
+    });
+    for slot in 0..cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS {
+        let name = config
+            .slots
+            .get(slot)
+            .filter(|id| !id.is_empty())
+            .and_then(|id| shortcuts::collection_name(runtime, &CategoryId(id.clone())))
+            .unwrap_or_else(|| "All".into());
+        bindings.push(PortalBinding {
+            id: format!("capture-{}", slot + 1),
+            description: format!("Capture to slot {} ({name})", slot + 1),
+            trigger: None,
+        });
+    }
+    bindings
+}
+
+/// What an activated portal binding does (slot targets are read at activation time).
+fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
+    let action = match id {
+        "pause" => return Some(Binding::Pause),
+        "capture" => ShortcutAction::Capture(None),
+        "screenshot" => ShortcutAction::Screenshot(None),
+        slot => {
+            let index: usize = slot.strip_prefix("capture-")?.parse().ok()?;
+            let target = runtime.with_shelf_settings(|s| {
+                s.portal_capture_slots
+                    .get(index.checked_sub(1)?)
+                    .filter(|id| !id.is_empty())
+                    .map(|id| CategoryId(id.clone()))
+            });
+            ShortcutAction::Capture(target)
+        }
+    };
+    Some(Binding::Action(action))
+}
+
+fn notch_window_id(ui: &cloudwind_shelf_ui::StatusNotch) -> Option<u32> {
+    ui.window()
+        .window_handle()
+        .window_handle()
+        .ok()
+        .and_then(|handle| linux::window_id(&ShelfWindowHandle::new(handle.as_raw())))
+}
+
+/// X11: the status notch hangs from the top centre of the monitor under the pointer.
+fn notch_hooks() -> super::notch_presenter::Hooks {
+    use cloudwind_shelf_ui::StatusNotch;
+    fn place(ui: &StatusNotch) -> Result<()> {
+        let Some(window) = notch_window_id(ui) else {
+            return Ok(());
+        };
+        let sample = linux::sample_pointer()?;
+        let size = Size {
+            width: ui.get_canvas_width().ceil() as u32,
+            height: ui.get_canvas_height().ceil() as u32,
+        };
+        linux::prepare_window(window)?;
+        linux::place(
+            window,
+            cloudwind_platform::top_center_rect(sample.work, size, ui.window().scale_factor()),
+        )?;
+        Ok(())
+    }
+    super::notch_presenter::Hooks {
+        place: Box::new(place),
+        after_show: Box::new(|ui: &StatusNotch| {
+            if notch_window_id(ui).is_some() {
+                let _ = place(ui);
+                return;
+            }
+            // The X11 window appears with the first frame.
+            let weak = ui.as_weak();
+            let _ = slint::spawn_local(async move {
+                let Some(ui) = weak.upgrade() else { return };
+                if let Ok(native) = ui.window().winit_window().await {
+                    native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+                    let _ = place(&ui);
+                }
+            });
+        }),
+        open: Box::new(|target| {
+            if let Some(id) = target {
+                SlintShelfUi.show(ShowReason::Collection(id));
+            } else {
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_host(|host| {
+                        let result = host.show(ShowReason::Hotkey).and_then(|()| {
+                            host.select_collection(None);
+                            host.focus(false)
+                        });
+                        host.report(result);
+                    })
+                });
+            }
+        }),
+        shelf_open: Box::new(|| {
+            HOST.with_borrow(Clone::clone)
+                .is_some_and(|host| host.visibility.is_open())
+        }),
+        theme: Box::new(|| {
+            HOST.with_borrow(Clone::clone)
+                .map(|host| {
+                    let appearance = host.runtime.with_shelf_settings(|s| s.appearance);
+                    host.resolve_linux_theme(appearance, true)
+                })
+                .unwrap_or(ThemeMode::Dark)
+        }),
+    }
 }

@@ -42,6 +42,7 @@ use super::{
 const LIMIT: u64 = 32 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const OWN: &str = "application/x-slipstream-selection";
+const TRANSIENT: &str = "application/x-grain-transient-v1";
 const FILES: &str = "text/uri-list";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const TEXT: &str = "text/plain;charset=utf-8";
@@ -66,6 +67,7 @@ pub(super) fn write(
     text: Option<&[u8]>,
     files: Option<&[u8]>,
     gnome_files: Option<&[u8]>,
+    transient: bool,
 ) -> Result<()> {
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
     let (connection, mut queue, mut state) = connect()?;
@@ -75,6 +77,7 @@ pub(super) fn write(
     let qh = queue.handle();
     let types = [
         Some(OWN),
+        transient.then_some(TRANSIENT),
         state.text.as_ref().map(|_| TEXT),
         state.text.as_ref().map(|_| "text/plain"),
         state.files.as_ref().map(|_| FILES),
@@ -124,6 +127,10 @@ struct State {
     files: Option<Vec<u8>>,
     gnome_files: Option<Vec<u8>>,
     finished: bool,
+    /// Report the primary selection instead of the clipboard (one-shot reads).
+    primary: bool,
+    /// The last offer carried a privacy marker.
+    excluded: bool,
 }
 
 fn connect() -> Result<(Connection, EventQueue<State>, State)> {
@@ -169,6 +176,8 @@ fn connect() -> Result<(Connection, EventQueue<State>, State)> {
             files: None,
             gnome_files: None,
             finished: false,
+            primary: false,
+            excluded: false,
         },
     ))
 }
@@ -253,12 +262,17 @@ macro_rules! data_control {
                 conn: &Connection, _: &QueueHandle<Self>) {
                 match event {
                     $device::Event::DataOffer { id } => { state.offers.insert(id.id(), Vec::new()); }
-                    $device::Event::Selection { id: Some(offer) } => {
+                    $device::Event::Selection { id: Some(offer) } if !state.primary => {
                         let types = state.offers.remove(&offer.id()).unwrap_or_default();
                         state.capture(&types, |mime| read_offer(conn, |fd| offer.receive(mime.to_owned(), fd)));
                         offer.destroy();
                     }
-                    $device::Event::PrimarySelection { id: Some(offer) } => {
+                    $device::Event::PrimarySelection { id: Some(offer) } if state.primary => {
+                        let types = state.offers.remove(&offer.id()).unwrap_or_default();
+                        state.capture(&types, |mime| read_offer(conn, |fd| offer.receive(mime.to_owned(), fd)));
+                        offer.destroy();
+                    }
+                    $device::Event::Selection { id: Some(offer) } | $device::Event::PrimarySelection { id: Some(offer) } => {
                         state.offers.remove(&offer.id());
                         offer.destroy();
                     }
@@ -332,7 +346,8 @@ impl State {
             return;
         };
         let offered: Vec<_> = offered.iter().map(String::as_str).collect();
-        if offered.iter().any(|mime| is_excluded_mime(mime)) {
+        self.excluded = offered.iter().any(|mime| is_excluded_mime(mime));
+        if self.excluded {
             return;
         }
         self.sequence = self.sequence.wrapping_add(1);
@@ -451,4 +466,22 @@ fn write_offer(mut file: File, mut bytes: &[u8]) {
             Err(_) => return,
         }
     }
+}
+
+/// Read the clipboard (or the primary selection) once: bind data-control, and the compositor
+/// reports the current selection during the first roundtrip.
+pub(super) fn read_now(primary: bool) -> Option<ClipboardSnapshot> {
+    let (_connection, mut queue, mut state) = connect().ok()?;
+    let slot = std::sync::Arc::new(Mutex::new(None));
+    let sink = slot.clone();
+    state.primary = primary;
+    state.listener = Some(Box::new(move |snapshot| {
+        *sink.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(snapshot);
+    }));
+    queue.roundtrip(&mut state).ok()?;
+    let snapshot = slot.lock().unwrap_or_else(|poison| poison.into_inner()).take();
+    Some(snapshot.unwrap_or_else(|| ClipboardSnapshot {
+        excluded: state.excluded,
+        ..Default::default()
+    }))
 }

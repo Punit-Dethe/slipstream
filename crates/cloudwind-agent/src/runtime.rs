@@ -91,6 +91,13 @@ pub struct StatusSnapshot {
     pub recent: Vec<ActivityEvent>,
 }
 
+#[cfg(feature = "shelf")]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct CollectionRef {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct SettingsSnapshot {
     pub start_on_login: bool,
@@ -113,6 +120,14 @@ pub struct SettingsSnapshot {
     #[cfg(feature = "shelf")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessibility_granted: Option<bool>,
+    /// Collections, for the per-collection rows of Settings → Shortcuts.
+    #[cfg(feature = "shelf")]
+    pub shelf_collections: Vec<CollectionRef>,
+    /// The collection whose shortcut row Settings should reveal (set by the shelf's "Shortcut…"
+    /// menu; handed out once by `GET /api/settings`).
+    #[cfg(feature = "shelf")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcut_focus: Option<String>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -128,8 +143,22 @@ pub struct SettingsPatch {
 
 #[cfg(all(feature = "shelf", any(windows, target_os = "macos", target_os = "linux")))]
 impl SettingsPatch {
-    pub(crate) fn changes_hotkey(&self) -> bool {
+    /// Whether the patch changes the open-shelf shortcut itself.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn changes_open_hotkey(&self) -> bool {
         self.shelf.as_ref().is_some_and(|patch| patch.hotkey.is_some())
+    }
+
+    pub(crate) fn changes_hotkey(&self) -> bool {
+        self.shelf.as_ref().is_some_and(|patch| {
+            patch.hotkey.is_some()
+                || patch.enabled.is_some()
+                || patch.clipboard_capture.is_some()
+                || patch.capture_hotkey.is_some()
+                || patch.screenshot_hotkey.is_some()
+                || patch.collection_shortcuts.is_some()
+                || patch.portal_capture_slots.is_some()
+        })
     }
 }
 
@@ -155,6 +184,13 @@ pub struct ShelfSettingsPatch {
     style: Option<ShelfStyle>,
     appearance: Option<ShelfAppearance>,
     shelf_size: Option<ShelfSize>,
+    /// Global capture / screenshot shortcuts; an empty string turns one off.
+    capture_hotkey: Option<String>,
+    screenshot_hotkey: Option<String>,
+    /// Replaces the per-collection shortcut map.
+    collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
+    /// Wayland portal capture slots (collection IDs; empty = All).
+    portal_capture_slots: Option<Vec<String>>,
 }
 
 #[cfg(feature = "shelf")]
@@ -179,6 +215,30 @@ impl ShelfSettingsPatch {
         if let Some(hotkey) = self.hotkey {
             cloudwind_platform::parse_hotkey(&hotkey)?;
             s.hotkey = hotkey.trim().to_owned();
+        }
+        for (field, slot) in [
+            (self.capture_hotkey, &mut s.capture_hotkey),
+            (self.screenshot_hotkey, &mut s.screenshot_hotkey),
+        ] {
+            if let Some(spec) = field {
+                *slot = checked_shortcut(&spec)?;
+            }
+        }
+        if let Some(mut map) = self.collection_shortcuts {
+            for shortcuts in map.values_mut() {
+                for kind in cloudwind_shelf_core::ShortcutKind::ALL {
+                    let spec = shortcuts.get(kind).map(str::to_owned).unwrap_or_default();
+                    shortcuts.set(kind, Some(checked_shortcut(&spec)?));
+                }
+            }
+            map.retain(|_, shortcuts| !shortcuts.is_empty());
+            s.collection_shortcuts = map;
+        }
+        if let Some(slots) = self.portal_capture_slots {
+            s.portal_capture_slots = slots
+                .into_iter()
+                .take(cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS)
+                .collect();
         }
         s.enabled = self.enabled.unwrap_or(s.enabled);
         s.hot_zone_enabled = self.hot_zone_enabled.unwrap_or(s.hot_zone_enabled);
@@ -291,6 +351,8 @@ pub struct Runtime {
     #[cfg(feature = "shelf")]
     settings_watchers: Mutex<Vec<SettingsWatcher>>,
     #[cfg(feature = "shelf")]
+    shortcut_focus: Mutex<Option<String>>,
+    #[cfg(feature = "shelf")]
     pub(crate) shelf_bridge: OnceLock<Arc<ShelfBridge>>,
     /// The shelf runtime owns the API, which itself holds an Arc to this runtime.
     #[cfg(feature = "shelf")]
@@ -400,6 +462,8 @@ impl Runtime {
             settings_lock: Mutex::new(()),
             #[cfg(feature = "shelf")]
             settings_watchers: Mutex::new(Vec::new()),
+            #[cfg(feature = "shelf")]
+            shortcut_focus: Mutex::new(None),
             #[cfg(feature = "shelf")]
             shelf_bridge: OnceLock::new(),
             #[cfg(feature = "shelf")]
@@ -558,6 +622,20 @@ impl Runtime {
     }
 
     pub fn settings_snapshot(&self) -> SettingsSnapshot {
+        #[cfg(feature = "shelf")]
+        let shelf_collections = self
+            .shelf_api()
+            .map(|api| {
+                cloudwind_shelf_core::ShelfApi::store(&*api)
+                    .categories()
+                    .into_iter()
+                    .map(|category| CollectionRef {
+                        id: category.id.0,
+                        name: category.name,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let g = self.live.lock().unwrap_or_else(|e| e.into_inner());
         #[cfg(feature = "shelf")]
         let shelf = {
@@ -588,6 +666,10 @@ impl Runtime {
             #[cfg(feature = "shelf")]
             shelf,
             #[cfg(feature = "shelf")]
+            shelf_collections,
+            #[cfg(feature = "shelf")]
+            shortcut_focus: None,
+            #[cfg(feature = "shelf")]
             shelf_allowed_edges: {
                 use cloudwind_platform::{native_shelf_edges, Edge};
 
@@ -614,6 +696,44 @@ impl Runtime {
     #[cfg(feature = "shelf")]
     pub(crate) fn lock_settings(&self) -> MutexGuard<'_, ()> {
         self.settings_lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Ask the next Settings load to reveal `collection`'s shortcut row.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn focus_shortcut_row(&self, collection: String) {
+        *self.shortcut_focus.lock().unwrap_or_else(|e| e.into_inner()) = Some(collection);
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn take_shortcut_focus(&self) -> Option<String> {
+        self.shortcut_focus.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Forget the shortcuts and Wayland portal slots of collections that no longer exist (call
+    /// without holding [`Self::lock_settings`]).
+    #[cfg(feature = "shelf")]
+    pub(crate) fn prune_collection_shortcuts(&self) {
+        let Some(api) = self.shelf_api() else { return };
+        let ids: std::collections::HashSet<String> = cloudwind_shelf_core::ShelfApi::store(&*api)
+            .categories()
+            .into_iter()
+            .map(|category| category.id.0)
+            .collect();
+        let mut settings = self.with_shelf_settings(Clone::clone);
+        if !settings.prune_collection_shortcuts(|id| ids.contains(id)) {
+            return;
+        }
+        let patch = SettingsPatch {
+            shelf: Some(ShelfSettingsPatch {
+                collection_shortcuts: Some(settings.collection_shortcuts),
+                portal_capture_slots: Some(settings.portal_capture_slots),
+                ..ShelfSettingsPatch::default()
+            }),
+            ..SettingsPatch::default()
+        };
+        if let Err(error) = self.update_settings(patch) {
+            self.record_error(format!("Could not remove a deleted collection's shortcuts: {error:#}"));
+        }
     }
 
     #[cfg(feature = "shelf")]
@@ -1222,4 +1342,19 @@ mod desktop_settings_tests {
         assert_eq!(super::clean_host_name("  Studio-PC  "), "Studio-PC");
         assert_eq!(super::clean_host_name(&"開".repeat(30)).len(), 63);
     }
+}
+
+/// A global shortcut from Settings: blank turns it off, otherwise it must parse and use a
+/// modifier. Returned in canonical form.
+#[cfg(feature = "shelf")]
+fn checked_shortcut(spec: &str) -> Result<String> {
+    let spec = spec.trim();
+    if spec.is_empty() {
+        return Ok(String::new());
+    }
+    let parsed = cloudwind_platform::parse_hotkey(spec)?;
+    if !parsed.modifiers.any() {
+        bail!("Choose a shortcut with at least one modifier");
+    }
+    Ok(parsed.to_string())
 }

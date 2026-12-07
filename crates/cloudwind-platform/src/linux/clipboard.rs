@@ -95,6 +95,7 @@ pub(crate) fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Resu
             if event.owner != NONE && event.owner != OWNED_WINDOW.load(Ordering::Acquire) {
                 sequence = sequence.wrapping_add(1);
                 let mut read = Read {
+                    selection: atoms.CLIPBOARD,
                     window: hidden_window(conn, root)?,
                     time: event.timestamp,
                     target: atoms.TARGETS,
@@ -193,6 +194,7 @@ enum Stage {
 }
 
 struct Read {
+    selection: Atom,
     window: Window,
     time: Timestamp,
     target: Atom,
@@ -207,7 +209,7 @@ impl Read {
         self.target = target;
         conn.convert_selection(
             self.window,
-            atoms.CLIPBOARD,
+            self.selection,
             target,
             atoms.TRANSFER,
             self.time,
@@ -392,6 +394,16 @@ pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
 }
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    set_selection(text, paths, false)
+}
+
+/// Like [`set_clipboard_mixed`], also offering the transient marker (docs/integrations/GRAIN.md §2) so
+/// clipboard managers skip it: used to put the user's clipboard back after a synthetic copy.
+pub(crate) fn set_clipboard_transient(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    set_selection(text, paths, true)
+}
+
+fn set_selection(text: Option<&str>, paths: &[PathBuf], transient: bool) -> Result<()> {
     let text = text.map(|text| text.as_bytes().to_vec());
     let (files, gnome_files) = if paths.is_empty() {
         (None, None)
@@ -415,7 +427,7 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     if is_wayland() {
         // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
         // Keep background capture unavailable in that session.
-        match super::wayland::write(text.as_deref(), files.as_deref(), gnome_files.as_deref()) {
+        match super::wayland::write(text.as_deref(), files.as_deref(), gnome_files.as_deref(), transient) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
             result => return result,
         }
@@ -426,6 +438,9 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
     let window = hidden_window(&conn, root)?;
     let mut offered = vec![atoms.TARGETS, atoms.OWN];
+    if transient {
+        offered.push(atoms.TRANSIENT);
+    }
     if text.is_some() {
         offered.extend([atoms.UTF8_STRING, atoms.PLAIN_UTF8, atoms.PLAIN, atoms.TEXT]);
     }
@@ -461,7 +476,7 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     let mut transfers = HashMap::<(Window, Atom), (Atom, usize)>::new();
     let worker = Worker::start(conn, "shelf-x11-selection", 128 * 1024, move |conn, event| {
         let data = |target| {
-            if target == atoms.OWN {
+            if target == atoms.OWN || target == atoms.TRANSIENT {
                 Some(&[][..])
             } else if target == atoms.URI_LIST {
                 files.as_deref()
@@ -586,4 +601,116 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     })?;
     *owner = Some(worker);
     Ok(())
+}
+
+/// Read the X11 CLIPBOARD (or PRIMARY) once, synchronously, on a short-lived connection (capture
+/// shortcuts). Privacy markers set `excluded`. An empty selection reads as an empty snapshot.
+pub(crate) fn read_now(primary: bool) -> Option<ClipboardSnapshot> {
+    use std::time::{Duration, Instant};
+    let (conn, index) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[index].root;
+    let atoms = Atoms::new(&conn).ok()?.reply().ok()?;
+    let selection = if primary {
+        AtomEnum::PRIMARY.into()
+    } else {
+        atoms.CLIPBOARD
+    };
+    let owner = conn.get_selection_owner(selection).ok()?.reply().ok()?.owner;
+    if owner == NONE {
+        return Some(ClipboardSnapshot::default());
+    }
+    let window = hidden_window(&conn, root).ok()?;
+    let mut read = Read {
+        selection,
+        window,
+        time: CURRENT_TIME,
+        target: atoms.TARGETS,
+        offered: Vec::new(),
+        stage: Stage::Targets,
+        incremental: None,
+        snapshot: ClipboardSnapshot::default(),
+    };
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut run = || -> Option<()> {
+        read.request(&conn, &atoms, atoms.TARGETS).ok()?;
+        conn.flush().ok()?;
+        loop {
+            match conn.poll_for_event().ok()? {
+                Some(event) => {
+                    let property = match event {
+                        Event::SelectionNotify(event)
+                            if event.requestor == read.window && event.target == read.target =>
+                        {
+                            Some(event.property)
+                        }
+                        Event::PropertyNotify(event)
+                            if event.window == read.window
+                                && event.atom == atoms.TRANSFER
+                                && event.state == Property::NEW_VALUE
+                                && read.incremental.is_some() =>
+                        {
+                            Some(event.atom)
+                        }
+                        _ => None,
+                    };
+                    if let Some(property) = property {
+                        if read.consume(&conn, &atoms, property).ok()? {
+                            return Some(());
+                        }
+                        conn.flush().ok()?;
+                    }
+                }
+                None => {
+                    let remaining = deadline.checked_duration_since(Instant::now())?;
+                    let mut fd = libc::pollfd {
+                        fd: std::os::fd::AsRawFd::as_raw_fd(conn.stream()),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    };
+                    let wait = remaining.as_millis().min(50) as i32;
+                    unsafe { libc::poll(&mut fd, 1, wait) };
+                }
+            }
+        }
+    };
+    let finished = run();
+    let _ = conn.destroy_window(window);
+    let _ = conn.flush();
+    finished?;
+    Some(read.snapshot)
+}
+
+/// Subscribes to CLIPBOARD owner changes on a short-lived connection (dropped with the watch).
+pub(crate) struct ChangeWatch {
+    conn: RustConnection,
+}
+
+impl ChangeWatch {
+    pub(crate) fn start() -> Option<Self> {
+        if is_wayland() {
+            return None;
+        }
+        let (conn, index) = x11rb::connect(None).ok()?;
+        let root = conn.setup().roots[index].root;
+        let clipboard = conn.intern_atom(false, b"CLIPBOARD").ok()?.reply().ok()?.atom;
+        conn.xfixes_query_version(2, 0).ok()?.reply().ok()?;
+        conn.xfixes_select_selection_input(
+            root,
+            clipboard,
+            x11rb::protocol::xfixes::SelectionEventMask::SET_SELECTION_OWNER,
+        )
+        .ok()?
+        .check()
+        .ok()?;
+        Some(Self { conn })
+    }
+
+    pub(crate) fn changed(&mut self) -> bool {
+        while let Ok(Some(event)) = self.conn.poll_for_event() {
+            if matches!(event, Event::XfixesSelectionNotify(_)) {
+                return true;
+            }
+        }
+        false
+    }
 }

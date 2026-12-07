@@ -248,6 +248,9 @@ fn main() -> anyhow::Result<()> {
     fs::create_dir_all(&out_dir)?;
 
     if let Some(scale) = std::env::args().nth(1) {
+        if scale == "notch-right" {
+            return status_notch_shots(&out_dir, true);
+        }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
             let mut origin = Origin::pc(None);
@@ -427,6 +430,20 @@ fn main() -> anyhow::Result<()> {
     ctrl.window().set_keyboard_nav(true);
     render_window_to_png(&out_dir.join("13b_keyboard_focus.png"), false)?;
     ctrl.window().set_keyboard_nav(false);
+
+    // 13c. Alt held: collection key digits on the pills (Alt+0 All, Alt+1..9 collections).
+    ctrl.window().set_keyboard_active(true);
+    ctrl.window().set_collection_keys_held(true);
+    render_window_to_png(&out_dir.join("13c_collection_keys_held.png"), false)?;
+    ctrl.window().set_collection_keys_held(false);
+
+    // 13d. Search-to-jump: a query that starts a collection name offers it (Tab enters it).
+    ctrl.set_search("insp");
+    ctrl.window().invoke_focus_search();
+    render_window_to_png(&out_dir.join("13d_search_jump_chip.png"), false)?;
+    ctrl.window().invoke_focus_cards();
+    ctrl.select_tab("history");
+    ctrl.window().set_keyboard_active(false);
 
     // 14. Inline "+" Add-category flow
     ctrl.select_tab("history");
@@ -1720,7 +1737,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
 
-    status_notch_shots(&out_dir)?;
+    status_notch_shots(&out_dir, false)?;
     preview_shots(&out_dir, SCALE)?;
     appearance_shots(&out_dir)?;
 
@@ -1776,44 +1793,38 @@ fn pill_reorder_shot(
 }
 
 /// The small status notch shown while the shelf is closed: "Received from" (D1) and "Sent to"
-/// (D2), settled with the tick drawn, on the top edge and on a right-hand shelf.
-fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
+/// (D2), settled with the tick drawn at the top centre.
+fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     let shots = [
         (
             "60_notch_received.png",
             StatusNotice::Received,
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "61_notch_sent.png",
             StatusNotice::Sent,
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "62_notch_received_right.png",
             StatusNotice::Received,
             "Galaxy S25 Ultra",
-            ShelfEdge::Right,
         ),
         (
             "63_notch_queued.png",
             StatusNotice::Queued(2),
             "",
-            ShelfEdge::Top,
         ),
         (
             "64_notch_sent_batch.png",
             StatusNotice::SentItems(3),
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "65_notch_failed.png",
             StatusNotice::Failed,
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "66_notch_batch_receiving.png",
@@ -1824,7 +1835,6 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
                 progress_permille: 375,
             },
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "67_notch_batch_sending.png",
@@ -1835,7 +1845,6 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
                 progress_permille: 625,
             },
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "68_notch_batch_complete.png",
@@ -1846,7 +1855,6 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
                 failed: 0,
             },
             "Pixel 8",
-            ShelfEdge::Top,
         ),
         (
             "69_notch_batch_partial_failure.png",
@@ -1857,25 +1865,52 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
                 failed: 2,
             },
             "Pixel 8",
-            ShelfEdge::Top,
         ),
     ];
-    for (name, notice, device, edge) in shots {
+    let captured = [
+        (
+            "70_notch_saved_collection.png",
+            StatusNotice::Captured { count: 1, screenshot: false },
+            "Inspiration",
+        ),
+        (
+            "71_notch_saved_screenshot.png",
+            StatusNotice::Captured { count: 1, screenshot: true },
+            "",
+        ),
+        (
+            "72_notch_saved_items.png",
+            StatusNotice::Captured { count: 3, screenshot: false },
+            "Inspiration",
+        ),
+        (
+            "73_notch_private_not_saved.png",
+            StatusNotice::CaptureNote(cloudwind_shelf_ui::CaptureNote::Private),
+            "",
+        ),
+    ];
+    for (name, notice, device) in shots.into_iter().chain(captured) {
+        if right_only && name != "62_notch_received_right.png" {
+            continue;
+        }
         // Each new window becomes the one `render_edge_to_png` captures.
         let notch = StatusNotch::new()?;
-        configure_status_notch(&notch, notice, device, edge, true);
+        configure_status_notch(&notch, notice, device, true);
         notch.window().set_size(LogicalSize::new(
             notch.get_canvas_width(),
             notch.get_canvas_height(),
         ));
         notch.show()?;
         notch.set_shown(true);
-        render_edge_to_png(&out_dir.join(name), false, edge)?;
+        render_edge_to_png(&out_dir.join(name), false, ShelfEdge::Top)?;
+    }
+    if right_only {
+        return Ok(());
     }
     // 60b: Mid-animation open frame (F5 — smooth slide + fade + slight scale at 70 ms).
     {
         let notch = StatusNotch::new()?;
-        configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, false);
+        configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", false);
         notch.window().set_size(LogicalSize::new(
             notch.get_canvas_width(),
             notch.get_canvas_height(),
@@ -2481,7 +2516,7 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // 82: Light StatusNotch (docked top-centre; status notch stays top-centre regardless of shelf style)
     let notch = StatusNotch::new()?;
-    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", true);
     configure_status_notch_theme(&notch, ThemeMode::Light);
     notch.window().set_size(LogicalSize::new(
         notch.get_canvas_width(),

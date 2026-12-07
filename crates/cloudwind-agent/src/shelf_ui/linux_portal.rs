@@ -24,9 +24,19 @@ const SESSION: &str = "org.freedesktop.portal.Session";
 static NEXT_TOKEN: AtomicU32 = AtomicU32::new(0);
 
 pub(super) enum Activation {
+    /// The open binding, with the compositor's activation token when it sent one.
     Open(Option<String>),
-    Pause,
+    /// Any other binding, by ID.
+    Shortcut(String),
     ColorScheme(bool),
+}
+
+/// One GlobalShortcuts binding: a fixed ID, its description in the desktop's settings, and an
+/// optional preferred trigger.
+pub(super) struct PortalBinding {
+    pub(super) id: String,
+    pub(super) description: String,
+    pub(super) trigger: Option<HotkeySpec>,
 }
 
 /// One-shot read of `org.freedesktop.appearance.color-scheme` from `xdg-desktop-portal`
@@ -77,8 +87,7 @@ pub(super) struct Portal {
 
 impl Portal {
     pub(super) fn start(
-        open: HotkeySpec,
-        pause: Option<HotkeySpec>,
+        bindings: Vec<PortalBinding>,
         activate: impl Fn(Activation) + Send + 'static,
         failed: impl FnOnce(anyhow::Error) + Send + 'static,
     ) -> Result<Self> {
@@ -104,7 +113,7 @@ impl Portal {
                         return Ok(());
                     };
                     future::block_on(future::race(
-                        run(&connection, &open, pause.as_ref(), &activate),
+                        run(&connection, &bindings, &activate),
                         async {
                             let _ = stopped.recv().await;
                             Ok(())
@@ -133,8 +142,7 @@ impl Drop for Portal {
 
 async fn run(
     connection: &Connection,
-    open: &HotkeySpec,
-    pause: Option<&HotkeySpec>,
+    bindings: &[PortalBinding],
     activate: &impl Fn(Activation),
 ) -> Result<()> {
     let portal = Proxy::new(connection, DESTINATION, ROOT, SHORTCUTS).await?;
@@ -180,10 +188,7 @@ async fn run(
     let closed = session_proxy.receive_signal("Closed").await?;
     let mut activated = portal.receive_signal("Activated").await?;
     let bind_token = token();
-    let mut bindings = vec![binding("open", "Open Slipstream Shelf", open)];
-    if let Some(pause) = pause {
-        bindings.push(binding("pause", "Pause or resume clipboard capture", pause));
-    }
+    let bindings: Vec<_> = bindings.iter().map(binding).collect();
     request(
         connection,
         &portal,
@@ -247,8 +252,7 @@ async fn run(
                                 .and_then(|value| String::try_from(value).ok());
                             activate(Activation::Open(token));
                         }
-                        "pause" => activate(Activation::Pause),
-                        _ => {}
+                        other => activate(Activation::Shortcut(other.to_owned())),
                     }
                 }
                 bail!("portal activation stream closed");
@@ -274,6 +278,24 @@ async fn request<B>(
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
+    let (status, results) = request_status(connection, portal, method, token, body).await?;
+    if status != 0 {
+        bail!("portal declined the request (status {status})");
+    }
+    Ok(results)
+}
+
+/// A portal request and its `Response`: the status (0 ok, 1 cancelled, 2 other) and results.
+async fn request_status<B>(
+    connection: &Connection,
+    portal: &Proxy<'_>,
+    method: &str,
+    token: &str,
+    body: &B,
+) -> Result<(u32, HashMap<String, OwnedValue>)>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
     let sender = connection
         .unique_name()
         .context("D-Bus connection has no unique name")?;
@@ -286,11 +308,7 @@ where
         bail!("portal returned an unexpected request path");
     }
     let signal = response.next().await.context("portal closed its request")?;
-    let (status, results): (u32, HashMap<String, OwnedValue>) = signal.body().deserialize()?;
-    if status != 0 {
-        bail!("portal declined the request (status {status})");
-    }
-    Ok(results)
+    Ok(signal.body().deserialize()?)
 }
 
 fn token() -> String {
@@ -301,11 +319,15 @@ fn token() -> String {
     )
 }
 
-fn binding(
-    id: &'static str,
-    description: &'static str,
-    spec: &HotkeySpec,
-) -> (&'static str, HashMap<&'static str, Value<'static>>) {
+fn binding(binding: &PortalBinding) -> (String, HashMap<&'static str, Value<'static>>) {
+    let mut options = HashMap::from([("description", Value::from(binding.description.clone()))]);
+    if let Some(spec) = &binding.trigger {
+        options.insert("preferred_trigger", Value::from(trigger(spec)));
+    }
+    (binding.id.clone(), options)
+}
+
+fn trigger(spec: &HotkeySpec) -> String {
     let mut keys = Vec::new();
     for (enabled, name) in [
         (spec.modifiers.ctrl, "CTRL"),
@@ -343,11 +365,110 @@ fn binding(
         key.to_owned()
     };
     keys.push(&key);
-    (
-        id,
-        HashMap::from([
-            ("description", Value::from(description)),
-            ("preferred_trigger", Value::from(keys.join("+"))),
-        ]),
-    )
+    keys.join("+")
+}
+
+/// Ask the Screenshot portal for an interactive capture (region / window picker). Blocks the
+/// calling (short-lived) thread until the user finishes. `Ok(None)` when they cancel. The
+/// returned file belongs to the user (e.g. ~/Pictures/Screenshots) and is never deleted.
+pub(crate) fn portal_screenshot() -> Result<Option<std::path::PathBuf>> {
+    if !crate::xdg::has_session_bus() {
+        bail!("no D-Bus session bus in this session");
+    }
+    future::block_on(async {
+        let connection = Connection::session().await?;
+        let portal = Proxy::new(
+            &connection,
+            DESTINATION,
+            ROOT,
+            "org.freedesktop.portal.Screenshot",
+        )
+        .await?;
+        let handle = token();
+        let (status, mut results) = request_status(
+            &connection,
+            &portal,
+            "Screenshot",
+            &handle,
+            &(
+                "",
+                HashMap::from([
+                    ("handle_token", Value::from(handle.as_str())),
+                    ("interactive", Value::from(true)),
+                ]),
+            ),
+        )
+        .await
+        .context("Screenshot portal")?;
+        // 1 = cancelled by the user.
+        if status == 1 {
+            return Ok(None);
+        }
+        if status != 0 {
+            bail!("the screenshot portal declined (status {status})");
+        }
+        let uri = results
+            .remove("uri")
+            .context("portal returned no screenshot")?;
+        let uri = String::try_from(uri)?;
+        file_uri_path(&uri)
+            .map(Some)
+            .context("the screenshot is not a local file")
+    })
+}
+
+/// `file:///home/u/Pictures/Screenshot%20at%2010.png` -> the local path.
+fn file_uri_path(uri: &str) -> Option<std::path::PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let rest = uri.strip_prefix("file://")?;
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path.starts_with('/') {
+        return None;
+    }
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    Some(std::ffi::OsString::from_vec(out).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screenshot_uris_decode_to_paths() {
+        assert_eq!(
+            file_uri_path("file:///home/u/Pictures/Screenshot%20from%202026.png"),
+            Some("/home/u/Pictures/Screenshot from 2026.png".into())
+        );
+        assert_eq!(file_uri_path("file://localhost/tmp/a.png"), Some("/tmp/a.png".into()));
+        assert_eq!(file_uri_path("https://example.com/a.png"), None);
+        assert_eq!(file_uri_path("file:///bad%2"), None);
+    }
+
+    #[test]
+    fn portal_triggers_use_xkb_names() {
+        let spec = cloudwind_platform::parse_hotkey("Alt+Shift+C").unwrap();
+        assert_eq!(trigger(&spec), "SHIFT+ALT+c");
+        let (id, options) = binding(&PortalBinding {
+            id: "capture-2".into(),
+            description: "Capture to slot 2 (All)".into(),
+            trigger: None,
+        });
+        assert_eq!(id, "capture-2");
+        assert!(!options.contains_key("preferred_trigger"));
+    }
 }

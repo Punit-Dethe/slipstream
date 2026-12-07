@@ -1,4 +1,4 @@
-import { Slider } from "std-widgets.slint";
+import { Slider, ComboBox } from "std-widgets.slint";
 // Settings page: Shelf, Clipboard, Folders, Startup, and Recent activity.
 // The desktop app is the only Cloudwind UI (the web dashboard is retired); it is dark only.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
@@ -23,6 +23,14 @@ export struct ActivityView {
     ago: string,
 }
 
+export struct ShortcutRowView {
+    id: string,
+    name: string,
+    open: string,
+    capture: string,
+    screenshot: string,
+}
+
 export global SettingsState {
     // Shelf
     in-out property <bool> shelf-available: true;
@@ -31,6 +39,16 @@ export global SettingsState {
     in-out property <bool> shelf-enabled: true;
     in-out property <string> hotkey-label: "Ctrl+Shift+V";
     in-out property <bool> recording;
+    // What is being recorded: "open" | "capture" | "screenshot" | "<kind>:<collection id>".
+    in-out property <string> recording-target: "open";
+    in-out property <string> capture-label: "";
+    in-out property <string> screenshot-label: "";
+    in-out property <[ShortcutRowView]> collection-shortcuts: [];
+    // The row the Shelf's "Shortcut…" menu asked for (listed first and highlighted).
+    in-out property <string> focus-collection: "";
+    // Wayland: "All" then the collection names, and each capture slot's index into them.
+    in-out property <[string]> collection-names: [];
+    in-out property <[int]> slot-choices: [];
     in-out property <bool> saving-shortcut;
     in-out property <string> category: "General";
     in-out property <bool> advanced-open;
@@ -91,6 +109,9 @@ export global SettingsState {
     callback refresh();
     callback set-shelf-enabled(bool);
     callback save-hotkey(string);
+    callback save-shortcut(string, string);
+    callback clear-shortcut(string);
+    callback set-portal-slot(int, int);
     callback set-hot-zone-enabled(bool);
     callback set-shelf-position(string);
     callback set-hover-open-enabled(bool);
@@ -338,6 +359,45 @@ component ShelfAppearancePreview inherits Rectangle {
     }
 }
 
+// One recordable global shortcut: click to listen, press the chord; × turns it off.
+component ShortcutKey inherits HorizontalLayout {
+    in property <string> target;
+    in property <string> label;
+    in property <string> caption: "";
+    in property <bool> clearable: true;
+    in property <bool> enabled: !SettingsState.compositor-shortcuts;
+    private property <bool> listening: SettingsState.recording && SettingsState.recording-target == root.target;
+    spacing: 4px;
+    alignment: end;
+
+    PillButton {
+        label: (root.caption == "" ? "" : root.caption + "  ")
+            + (root.listening ? "Press keys…"
+                : SettingsState.saving-shortcut && SettingsState.recording-target == root.target ? "Saving…"
+                : root.label == "" ? "Not set" : root.label);
+        variant: root.listening ? "primary" : "default";
+        btn-height: 30px;
+        hpad: 11px;
+        enabled: root.enabled && !SettingsState.saving-shortcut;
+        clicked => {
+            if root.listening {
+                SettingsState.recording = false;
+            } else {
+                SettingsState.recording-target = root.target;
+                SettingsState.recording = true;
+            }
+        }
+    }
+    if root.clearable && root.label != "" && root.enabled && !root.listening : PillButton {
+        label: "×";
+        variant: "ghost";
+        btn-height: 30px;
+        hpad: 9px;
+        enabled: !SettingsState.saving-shortcut;
+        clicked => { SettingsState.clear-shortcut(root.target); }
+    }
+}
+
 export component SettingsPage inherits Rectangle {
     clip: true;
     background: transparent;
@@ -358,7 +418,7 @@ export component SettingsPage inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            for category in ["General", "Shelf", "Clipboard", "About"]: SegChoice {
+            for category in ["General", "Shelf", "Clipboard", "Shortcuts", "About"]: SegChoice {
                 label: category;
                 height: 32px;
                 active: SettingsState.category == category;
@@ -446,25 +506,6 @@ export component SettingsPage inherits Rectangle {
                                 text: "Floating";
                                 tone: "neutral";
                                 y: (parent.height - self.height) / 2;
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Open Shelf shortcut";
-                            subtitle: SettingsState.compositor-shortcuts
-                                ? "Your desktop manages this shortcut."
-                                : SettingsState.recording ? "Press your shortcut. Esc cancels."
-                                : "Open the Shelf from any app.";
-                            PillButton {
-                                label: SettingsState.recording ? "Listening…"
-                                    : SettingsState.saving-shortcut ? "Saving…"
-                                    : SettingsState.hotkey-label + "  ·  Record shortcut";
-                                btn-height: 32px;
-                                enabled: !SettingsState.saving-shortcut && !SettingsState.compositor-shortcuts;
-                                clicked => {
-                                    SettingsState.recording = !SettingsState.recording;
-                                }
                             }
                         }
                         Hairline { }
@@ -776,6 +817,114 @@ export component SettingsPage inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+
+            if SettingsState.category == "Shortcuts" && SettingsState.shelf-available: VerticalLayout {
+                spacing: 10px;
+                SectionHeader { title: "Global shortcuts"; }
+                SurfaceCard {
+                    VerticalLayout {
+                        SettingRow {
+                            title: "Open Shelf";
+                            subtitle: SettingsState.compositor-shortcuts
+                                ? "Your desktop manages this shortcut."
+                                : "Open the Shelf from any app.";
+                            ShortcutKey { target: "open"; label: SettingsState.hotkey-label; clearable: false; }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Capture to All";
+                            subtitle: SettingsState.compositor-shortcuts
+                                ? "Saves the selected text, or what you last copied. Your desktop manages the keys."
+                                : "Save the selected text, files, or image. Works with clipboard capture off.";
+                            ShortcutKey { target: "capture"; label: SettingsState.capture-label; }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Screenshot to All";
+                            subtitle: SettingsState.is-macos
+                                ? "Select an area of the screen and save it. Needs Screen Recording permission."
+                                : SettingsState.compositor-shortcuts
+                                ? "Take a screenshot with your desktop's tool and save it. Your desktop manages the keys."
+                                : "Take a screenshot with the system tool and save it.";
+                            ShortcutKey { target: "screenshot"; label: SettingsState.screenshot-label; }
+                        }
+                    }
+                }
+
+                SectionHeader { title: "Collections"; }
+
+                // Wayland: the desktop owns the keys, so collections get three fixed capture slots.
+                if SettingsState.compositor-shortcuts: SurfaceCard {
+                    VerticalLayout {
+                        for slot[i] in SettingsState.slot-choices: VerticalLayout {
+                            if i > 0: Hairline { }
+                            SettingRow {
+                                title: "Capture slot " + (i + 1);
+                                subtitle: "Pick where this slot saves. Assign its keys in your desktop's shortcut settings.";
+                                ComboBox {
+                                    width: 180px;
+                                    model: SettingsState.collection-names;
+                                    current-index: slot;
+                                    selected(value) => { SettingsState.set-portal-slot(i, self.current-index); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !SettingsState.compositor-shortcuts: SurfaceCard {
+                    VerticalLayout {
+                        if SettingsState.collection-shortcuts.length == 0: HorizontalLayout {
+                            padding: 16px;
+                            Text {
+                                text: "Create a collection in the Shelf to give it shortcuts.";
+                                wrap: word-wrap;
+                                color: Theme.ink-3;
+                                font-family: Theme.font-sans;
+                                font-size: 12px;
+                            }
+                        }
+                        for row[i] in SettingsState.collection-shortcuts: VerticalLayout {
+                            if i > 0: Hairline { }
+                            Rectangle {
+                                background: row.id == SettingsState.focus-collection ? Theme.accent-tint : transparent;
+                                border-radius: 10px;
+                                HorizontalLayout {
+                                    padding: 14px;
+                                    padding-left: 18px;
+                                    spacing: 8px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 60px;
+                                        text: row.name;
+                                        overflow: elide;
+                                        color: Theme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: 14px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                    }
+                                    ShortcutKey { caption: "Open"; target: "open:" + row.id; label: row.open; }
+                                    ShortcutKey { caption: "Capture"; target: "capture:" + row.id; label: row.capture; }
+                                    ShortcutKey { caption: "Screenshot"; target: "screenshot:" + row.id; label: row.screenshot; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: SettingsState.compositor-shortcuts
+                        ? "Inside the Shelf: Alt+0 opens All, Alt+1–9 a collection, and Tab moves between them."
+                        : SettingsState.is-macos
+                        ? "None are set by default. Shortcuts work in any app; one already used elsewhere is refused. Inside the Shelf: ⌃0 opens All, ⌃1–9 a collection, and Tab moves between them."
+                        : "None are set by default. Shortcuts work in any app; one already used elsewhere is refused. Inside the Shelf: Alt+0 opens All, Alt+1–9 a collection, and Tab moves between them.";
+                    wrap: word-wrap;
+                    color: Theme.ink-3;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
                 }
             }
 

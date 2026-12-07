@@ -139,7 +139,7 @@ fn main() -> anyhow::Result<()> {
         // 2. StatusNotch at this scale (checks concave flare seams & badge alignment).
         {
             let notch = StatusNotch::new()?;
-            configure_status_notch(&notch, StatusNotice::Received, "Pixel 8 Pro", ShelfEdge::Top, true);
+            configure_status_notch(&notch, StatusNotice::Received, "Pixel 8 Pro", true);
             notch.set_motion_driven(true);
             notch.set_driven_progress(1.0);
             notch.set_driven_tick(1.0);

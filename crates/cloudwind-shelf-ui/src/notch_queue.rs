@@ -61,6 +61,25 @@ pub fn batch_progress_permille(done: u32, total: u32, bytes_done: u64, bytes_tot
     (frac * 1000.0).round().clamp(0.0, 1000.0) as u16
 }
 
+/// A capture saved into the collection an open "Saved to" notch already shows: the summed notice.
+fn merge_captured(
+    shown: &NotchPresentation,
+    count: u32,
+    screenshot: bool,
+    device: &str,
+) -> Option<StatusNotice> {
+    match shown.notice {
+        StatusNotice::Captured {
+            count: old,
+            screenshot: old_shot,
+        } if shown.device == device => Some(StatusNotice::Captured {
+            count: old.saturating_add(count),
+            screenshot: old_shot && screenshot,
+        }),
+        _ => None,
+    }
+}
+
 /// What the host should render inside the status notch window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotchPresentation {
@@ -258,6 +277,25 @@ impl QueuedNotice {
                 *received_count = received_count.saturating_add(1);
                 *notice = StatusNotice::ReceivedItems(*received_count);
                 *item = new_item;
+            }
+            (
+                Self::Single {
+                    notice: notice @ StatusNotice::Captured { .. },
+                    device,
+                    ..
+                },
+                NotchEvent::Single {
+                    notice: StatusNotice::Captured { count, screenshot },
+                    device: new_dev,
+                    ..
+                },
+            ) if *device == new_dev => {
+                if let StatusNotice::Captured { count: old, screenshot: old_shot } = *notice {
+                    *notice = StatusNotice::Captured {
+                        count: old.saturating_add(count),
+                        screenshot: old_shot && screenshot,
+                    };
+                }
             }
             (
                 Self::BatchProgress {
@@ -579,6 +617,24 @@ impl StatusNotchScheduler {
                         reschedule_hold,
                     };
                 }
+            }
+        }
+
+        // 4. Rapid capture-shortcut saves into the same collection add up in place.
+        if let NotchEvent::Single {
+            notice: StatusNotice::Captured { count, screenshot },
+            ref device,
+            ..
+        } = event
+        {
+            if let Some(merged) = merge_captured(&active.presentation, count, screenshot, device) {
+                active.presentation.notice = merged;
+                active.hold_deadline = now + NOTCH_HOLD;
+                active.base_hold_deadline = active.hold_deadline;
+                return NotchAction::UpdateInPlace {
+                    presentation: active.presentation.clone(),
+                    reschedule_hold: Some(NOTCH_HOLD),
+                };
             }
         }
 
@@ -1112,5 +1168,34 @@ mod tests {
         let p = batch_progress_permille(1, 2, 100, 100_000_000);
         assert_eq!(p, 500);
         assert_eq!(batch_progress_permille(12, 12, 12_000, 12_000), 1000);
+    }
+
+    #[test]
+    fn rapid_captures_to_one_collection_add_up_in_one_notch() {
+        let mut s = StatusNotchScheduler::new();
+        let t0 = Instant::now();
+        let captured = |device: &str, screenshot| NotchEvent::Single {
+            notice: StatusNotice::Captured { count: 1, screenshot },
+            device: device.into(),
+            item: None,
+        };
+        assert!(matches!(s.push(captured("Inspiration", false), t0, false), NotchAction::Open { .. }));
+        let action = s.push(captured("Inspiration", false), t0 + Duration::from_millis(400), false);
+        let NotchAction::UpdateInPlace { presentation, reschedule_hold } = action else {
+            panic!("expected an in-place update, got {action:?}");
+        };
+        assert_eq!(presentation.notice, StatusNotice::Captured { count: 2, screenshot: false });
+        assert_eq!(reschedule_hold, Some(NOTCH_HOLD));
+        assert_eq!(
+            crate::status_notch_text(presentation.notice, &presentation.device),
+            ("Saved 2 items to".to_owned(), "Inspiration".to_owned())
+        );
+        // A different collection waits for its own notch.
+        let other = s.push(captured("All", true), t0 + Duration::from_millis(900), false);
+        assert_eq!(other, NotchAction::Close);
+        assert_eq!(
+            crate::status_notch_text(StatusNotice::Captured { count: 1, screenshot: true }, "All"),
+            ("Saved screenshot to".to_owned(), "All".to_owned())
+        );
     }
 }

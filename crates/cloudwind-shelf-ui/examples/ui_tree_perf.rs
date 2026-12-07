@@ -904,7 +904,7 @@ fn main() -> anyhow::Result<()> {
     let sn = StatusNotch::new()?;
     let sn_new_us = t_sn.elapsed().as_micros();
     let sn_win = CURRENT_WINDOW.with(|w| w.borrow().clone()).expect("sn window");
-    configure_status_notch(&sn, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, false);
+    configure_status_notch(&sn, StatusNotice::Received, "Pixel 8", false);
     sn.set_motion_driven(true);
     sn.set_driven_progress(1.0);
     sn.set_driven_tick(1.0);

@@ -33,6 +33,7 @@ mod drag;
 pub mod geometry;
 pub mod hotkey;
 pub mod hover;
+pub mod selection;
 pub mod video;
 #[cfg(windows)]
 pub mod input_trace;

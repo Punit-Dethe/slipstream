@@ -409,6 +409,31 @@ fn main() -> anyhow::Result<()> {
         render_window_to_png(&window, width, height, &out.join(name))?;
     }
 
+    // Settings → Shortcuts, opened from a collection pill's "Shortcut…" (its row first).
+    settings.set_capture_label("Alt+Shift+C".into());
+    settings.set_screenshot_label("Alt+Shift+S".into());
+    let row = |id: &str, name: &str, open: &str, capture: &str| ShortcutRowView {
+        id: id.into(),
+        name: name.into(),
+        open: open.into(),
+        capture: capture.into(),
+        screenshot: "".into(),
+    };
+    settings.set_collection_shortcuts(ModelRc::new(VecModel::from(vec![
+        row("insp", "Inspiration", "", "Ctrl+Alt+I"),
+        row("grain", "Grain", "Alt+Shift+G", ""),
+        row("work", "Work notes", "", ""),
+    ])));
+    settings.set_focus_collection("insp".into());
+    settings.set_category("Shortcuts".into());
+    render_window_to_png(&window, 1100.0, 820.0, &out.join("12_settings_shortcuts.png"))?;
+    settings.set_recording_target("capture:work".into());
+    settings.set_recording(true);
+    render_window_to_png(&window, 1100.0, 820.0, &out.join("13_settings_shortcuts_recording.png"))?;
+    settings.set_recording(false);
+    settings.set_focus_collection("".into());
+    settings.set_category("About".into());
+
     settings.set_advanced_open(true);
     settings.set_cert_fingerprint("f03b369bf92fb5bf9f9bfbd4415c2c9c077a2a5f975316ba50334b91408bcfff".into());
     render_window_to_png(&window, 820.0, 760.0, &out.join("11_settings_advanced.png"))?;

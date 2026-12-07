@@ -597,6 +597,9 @@ mod harness {
         json["device_name"] = "perf-harness".into();
         json["shelf"] = serde_json::json!({
             "hotkey": "Ctrl+Alt+Shift+F11",
+            // Unused chords: the scratch agent must not take Alt+Shift+C/S from this desktop.
+            "capture_hotkey": "Ctrl+Alt+Shift+F10",
+            "screenshot_hotkey": "Ctrl+Alt+Shift+F9",
             "clipboard_capture": false,
             "link_preview_opt_in": false,
             "text_size": args.text_size,

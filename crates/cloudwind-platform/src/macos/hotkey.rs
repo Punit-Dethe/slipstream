@@ -1,4 +1,7 @@
-use std::{ffi::c_void, ptr::NonNull};
+//! Carbon global hotkeys. Every hotkey shares one application event handler (installed with the
+//! first registration, removed with the last), so N shortcuts cost one handler and no thread.
+
+use std::{cell::RefCell, ffi::c_void, marker::PhantomData, ptr::NonNull, rc::Rc};
 
 use objc2::MainThreadMarker;
 
@@ -20,6 +23,8 @@ struct HotkeyId {
     signature: u32,
     id: u32,
 }
+
+const SIGNATURE: u32 = u32::from_be_bytes(*b"slip");
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -53,29 +58,76 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-struct Callback {
-    id: HotkeyId,
-    call: Box<dyn Fn() + Send>,
+#[derive(Default)]
+struct Registry {
+    handler: Option<HandlerRef>,
+    next_id: u32,
+    hotkeys: Vec<(u32, Rc<dyn Fn()>)>,
 }
 
-pub(crate) struct HotkeyGuardInner {
-    key: HandlerRef,
-    handler: HandlerRef,
-    _callback: Box<Callback>,
-    _main: MainThreadMarker,
+thread_local! {
+    static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
 }
 
-impl Drop for HotkeyGuardInner {
-    fn drop(&mut self) {
-        unsafe {
-            UnregisterEventHotKey(self.key);
-            RemoveEventHandler(self.handler);
+impl Registry {
+    fn ensure_handler(&mut self) -> Result<()> {
+        if self.handler.is_some() {
+            return Ok(());
+        }
+        let event = EventTypeSpec {
+            class: u32::from_be_bytes(*b"keyb"),
+            kind: 6, // kEventHotKeyPressed
+        };
+        let mut handler = std::ptr::null_mut();
+        let status = unsafe {
+            InstallEventHandler(
+                GetApplicationEventTarget(),
+                handle,
+                1,
+                &event,
+                std::ptr::null_mut(),
+                &mut handler,
+            )
+        };
+        if status != 0 {
+            return Err(PlatformError::Os {
+                op: "InstallEventHandler",
+                code: status.into(),
+            });
+        }
+        self.handler = NonNull::new(handler);
+        Ok(())
+    }
+
+    fn release_if_idle(&mut self) {
+        if self.hotkeys.is_empty() {
+            if let Some(handler) = self.handler.take() {
+                unsafe { RemoveEventHandler(handler) };
+            }
         }
     }
 }
 
-unsafe extern "C" fn handle(_: EventRef, event: EventRef, data: EventRef) -> i32 {
-    let callback = unsafe { &*data.cast::<Callback>() };
+pub(crate) struct HotkeyGuardInner {
+    id: u32,
+    key: HandlerRef,
+    _main: PhantomData<MainThreadMarker>,
+}
+
+impl Drop for HotkeyGuardInner {
+    fn drop(&mut self) {
+        unsafe { UnregisterEventHotKey(self.key) };
+        // Drop the callback after the borrow ends: it may own other guards.
+        let _removed = REGISTRY.with_borrow_mut(|registry| {
+            let index = registry.hotkeys.iter().position(|(id, _)| *id == self.id);
+            let removed = index.map(|index| registry.hotkeys.swap_remove(index));
+            registry.release_if_idle();
+            removed
+        });
+    }
+}
+
+unsafe extern "C" fn handle(_: EventRef, event: EventRef, _: EventRef) -> i32 {
     let mut id = HotkeyId::default();
     let status = unsafe {
         GetEventParameter(
@@ -88,10 +140,20 @@ unsafe extern "C" fn handle(_: EventRef, event: EventRef, data: EventRef) -> i32
             (&mut id as *mut HotkeyId).cast(),
         )
     };
-    if status != 0 || id != callback.id {
+    if status != 0 || id.signature != SIGNATURE {
         return -9874; // eventNotHandledErr
     }
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (callback.call)()));
+    let callback = REGISTRY.with_borrow(|registry| {
+        registry
+            .hotkeys
+            .iter()
+            .find(|(candidate, _)| *candidate == id.id)
+            .map(|(_, call)| call.clone())
+    });
+    let Some(callback) = callback else {
+        return -9874;
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| callback()));
     0
 }
 
@@ -99,10 +161,7 @@ pub(crate) fn register_global_hotkey(
     spec: &HotkeySpec,
     call: Box<dyn Fn() + Send>,
 ) -> Result<HotkeyGuardInner> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
-    let main = MainThreadMarker::new()
-        .ok_or(PlatformError::Unsupported("Carbon hotkey off main thread"))?;
+    MainThreadMarker::new().ok_or(PlatformError::Unsupported("Carbon hotkey off main thread"))?;
     let key = key_code(&spec.key).ok_or_else(|| {
         PlatformError::InvalidArgument(format!("no macOS virtual key for {}", spec.key))
     })?;
@@ -111,49 +170,39 @@ pub(crate) fn register_global_hotkey(
         | u32::from(m.shift) << 9
         | u32::from(m.alt) << 11
         | u32::from(m.ctrl) << 12;
-    let id = HotkeyId {
-        signature: u32::from_be_bytes(*b"slip"),
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-    };
-    let mut callback = Box::new(Callback { id, call });
-    let mut handler = std::ptr::null_mut();
-    let mut hotkey = std::ptr::null_mut();
-    let event = EventTypeSpec {
-        class: u32::from_be_bytes(*b"keyb"),
-        kind: 6,
-    };
-    unsafe {
-        let target = GetApplicationEventTarget();
-        let status = InstallEventHandler(
-            target,
-            handle,
-            1,
-            &event,
-            (&mut *callback as *mut Callback).cast(),
-            &mut handler,
-        );
-        if status != 0 {
-            return Err(PlatformError::Os {
-                op: "InstallEventHandler",
-                code: status.into(),
-            });
-        }
-        let handler = NonNull::new(handler).expect("Carbon installed a handler");
-        let status = RegisterEventHotKey(key, modifiers, id, target, 0, &mut hotkey);
-        if status != 0 {
-            RemoveEventHandler(handler);
+    REGISTRY.with_borrow_mut(|registry| {
+        registry.ensure_handler()?;
+        registry.next_id = registry.next_id.wrapping_add(1).max(1);
+        let id = registry.next_id;
+        let mut hotkey = std::ptr::null_mut();
+        let status = unsafe {
+            RegisterEventHotKey(
+                key,
+                modifiers,
+                HotkeyId {
+                    signature: SIGNATURE,
+                    id,
+                },
+                GetApplicationEventTarget(),
+                0,
+                &mut hotkey,
+            )
+        };
+        let Some(hotkey) = NonNull::new(hotkey).filter(|_| status == 0) else {
+            registry.release_if_idle();
             return Err(PlatformError::Os {
                 op: "RegisterEventHotKey",
                 code: status.into(),
             });
-        }
+        };
+        let call: Rc<dyn Fn()> = Rc::from(call as Box<dyn Fn()>);
+        registry.hotkeys.push((id, call));
         Ok(HotkeyGuardInner {
-            key: NonNull::new(hotkey).expect("Carbon registered a hotkey"),
-            handler,
-            _callback: callback,
-            _main: main,
+            id,
+            key: hotkey,
+            _main: PhantomData,
         })
-    }
+    })
 }
 
 fn key_code(key: &str) -> Option<u32> {

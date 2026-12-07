@@ -19,7 +19,6 @@ use cloudwind_platform::{
 };
 use cloudwind_shelf_core::{
     clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfAppearance, ShelfEdge, ShelfStyle,
-    DEFAULT_PAUSE_HOTKEY,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -42,8 +41,8 @@ use super::{
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{ShelfHotkey, ShelfUiHandle, ShowReason},
-    shelf_services::toggle_capture_pause,
+    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
+    shortcuts::ShelfShortcuts,
 };
 
 thread_local! {
@@ -99,9 +98,22 @@ pub(super) fn dispatch(command: Command) {
                 }
                 Command::Show(ShowReason::Hover(point)) => host.show(point, true, None),
                 Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
+                Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
                 Command::Hide => host.hide(false),
             };
             host.report(result);
+        });
+    });
+}
+
+pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
+    let _ = slint::invoke_from_event_loop(move || {
+        super::notch_presenter::feedback(feedback, |message| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.show_toast(message);
+                }
+            });
         });
     });
 }
@@ -132,10 +144,9 @@ impl DesktopShelf {
             arrival_timer: Timer::default(),
             previous_pid: Cell::new(None),
             started: Instant::now(),
-            hotkey: RefCell::new(ShelfHotkey::default()),
+            hotkey: RefCell::new(ShelfShortcuts::default()),
             pointer_monitor: RefCell::new(None),
             drop_target: RefCell::new(None),
-            pause_hotkey: RefCell::new(None),
             search_hotkey: RefCell::new(None),
             pending_window: RefCell::new(None),
             accessibility_hint_logged: Cell::new(false),
@@ -143,6 +154,7 @@ impl DesktopShelf {
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
+        super::notch_presenter::install(runtime.clone(), notch_hooks());
         Timer::single_shot(Duration::ZERO, || {
             with_host(Host::refresh_inputs);
         });
@@ -165,6 +177,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
+        super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide(false));
         }
@@ -186,10 +199,9 @@ struct Host {
     arrival_timer: Timer,
     previous_pid: Cell<Option<i32>>,
     started: Instant,
-    hotkey: RefCell<ShelfHotkey>,
+    hotkey: RefCell<ShelfShortcuts>,
     pointer_monitor: RefCell<Option<macos::PointerMonitor>>,
     drop_target: RefCell<Option<DropGuard>>,
-    pause_hotkey: RefCell<Option<HotkeyGuard>>,
     search_hotkey: RefCell<Option<HotkeyGuard>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
     accessibility_hint_logged: Cell<bool>,
@@ -205,15 +217,13 @@ impl Host {
 
     fn refresh_inputs(&self) {
         let _work = self.runtime.begin_background_work();
-        let (enabled, hotkey_change, hover_enabled, capture) =
-            self.runtime.with_shelf_settings(|s| {
-                (
-                    s.enabled,
-                    self.hotkey.borrow().change(s),
-                    s.hover_open_enabled,
-                    s.clipboard_capture,
-                )
-            });
+        let (enabled, hotkey_change, hover_enabled) = self.runtime.with_shelf_settings(|s| {
+            (
+                s.enabled,
+                self.hotkey.borrow().change(&self.runtime, s),
+                s.hover_open_enabled,
+            )
+        });
         if !enabled {
             self.report(self.hide(false));
         } else if let Some(controller) = self.controller.borrow().clone() {
@@ -248,20 +258,6 @@ impl Host {
                 .apply(hotkey_change, &self.runtime, ui);
         }
 
-        let mut pause_hotkey = self.pause_hotkey.borrow_mut();
-        if !enabled || !capture {
-            pause_hotkey.take();
-        } else if pause_hotkey.is_none() {
-            match register_global_hotkey(
-                DEFAULT_PAUSE_HOTKEY,
-                Box::new(|| {
-                    toggle_capture_pause();
-                }),
-            ) {
-                Ok(guard) => *pause_hotkey = Some(guard),
-                Err(error) => self.report(Err(error.into())),
-            }
-        }
         let mut monitor = self.pointer_monitor.borrow_mut();
         if enabled && hover_enabled {
             if monitor.is_none() {
@@ -434,6 +430,11 @@ impl Host {
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
+        let runtime = self.runtime.clone();
+        ui.on_category_shortcut(move |id| {
+            SlintShelfUi.hide();
+            super::open_shortcut_settings(&runtime, &id);
+        });
         ui.on_item_picked(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| host.report(host.hide(true)));
@@ -503,6 +504,7 @@ impl Host {
         if self.visibility.is_open() {
             return Ok(());
         }
+        super::notch_presenter::dismiss();
         let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
         let screen = macos::screen(mtm, point).context("no display")?;
         let edge = screen
@@ -690,6 +692,17 @@ impl Host {
         ui.set_top_inset(top_inset as f32);
         self.placement.set(Some((work, edge)));
         self.fit_canvas()
+    }
+
+    /// Open (or switch the open shelf) to a collection, focused for the keyboard (`None` = All).
+    fn open_collection(&self, target: Option<CategoryId>) -> Result<()> {
+        if !self.visibility.is_open() {
+            self.show(macos::pointer(), false, None)?;
+        }
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.select_tab(target.as_ref().map_or("history", |id| id.0.as_str()));
+        }
+        self.focus_search()
     }
 
     fn focus_search_shortcut(&self) -> Result<()> {
@@ -898,5 +911,48 @@ impl NativeDropTarget {
             controller.drop_target_at(point.x as f32 / scale, point.y as f32 / scale)
         })
         .unwrap_or_default()
+    }
+}
+
+/// The status notch hangs from the top centre of the display under the pointer.
+fn notch_hooks() -> super::notch_presenter::Hooks {
+    use cloudwind_shelf_ui::StatusNotch;
+    super::notch_presenter::Hooks {
+        place: Box::new(|ui: &StatusNotch| {
+            let mtm = MainThreadMarker::new().context("notch off the AppKit thread")?;
+            let screen = macos::screen(mtm, macos::pointer()).context("no display")?;
+            let (work, _) = screen.layout(Edge::Top);
+            let size = Size {
+                width: ui.get_canvas_width().ceil() as u32,
+                height: ui.get_canvas_height().ceil() as u32,
+            };
+            let bounds = cloudwind_platform::top_center_rect(work, size, 1.0);
+            ui.window().set_position(slint::LogicalPosition::new(
+                bounds.x as f32,
+                (bounds.y - macos::primary_top(mtm)) as f32,
+            ));
+            Ok(())
+        }),
+        after_show: Box::new(|ui: &StatusNotch| {
+            // Non-activating, above other apps; the winit window may need a frame to exist.
+            if let Ok(handle) = ShelfWindowHandle::from_window(&ui.window().window_handle()) {
+                let _ = apply_shelf_window_style(&handle, StyleOpts::default());
+                let _ = macos::order_front(&handle);
+            }
+        }),
+        open: Box::new(|target| {
+            with_host(|host| {
+                let result = host.open_collection(target);
+                host.report(result);
+            });
+        }),
+        shelf_open: Box::new(|| with_host(|host| host.visibility.is_open()).unwrap_or(false)),
+        theme: Box::new(|| {
+            with_host(|host| {
+                let appearance = host.runtime.with_shelf_settings(|s| s.appearance);
+                resolve_theme(appearance, cloudwind_platform::system_prefers_light())
+            })
+            .unwrap_or(cloudwind_shelf_ui::ThemeMode::Dark)
+        }),
     }
 }

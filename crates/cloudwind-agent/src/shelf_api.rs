@@ -310,11 +310,15 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn delete_category(&self, id: &CategoryId) -> Result<()> {
-        let _settings = self.runtime.lock_settings();
-        match self.bridge.store().delete_category(id)? {
-            true => Ok(()),
-            false => Err(ShelfError::CategoryNotFound(id.0.clone())),
+        let deleted = {
+            let _settings = self.runtime.lock_settings();
+            self.bridge.store().delete_category(id)?
+        };
+        if !deleted {
+            return Err(ShelfError::CategoryNotFound(id.0.clone()));
         }
+        self.runtime.prune_collection_shortcuts();
+        Ok(())
     }
 
     fn devices(&self) -> Vec<Device> {

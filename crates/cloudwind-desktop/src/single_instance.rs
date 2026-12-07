@@ -8,6 +8,8 @@ pub fn normalize_page(page: &str) -> &'static str {
     match page.trim() {
         "send" => "send",
         "devices" | "settings" => "settings",
+        // Settings → Shortcuts (the shelf collection menu's "Shortcut…").
+        "shortcuts" => "shortcuts",
         _ => "library",
     }
 }
@@ -17,6 +19,7 @@ pub fn page_to_code(page: &str) -> usize {
     match normalize_page(page) {
         "send" => 1,
         "settings" => 3,
+        "shortcuts" => 4,
         _ => 0,
     }
 }
@@ -26,6 +29,7 @@ pub fn code_to_page(code: usize) -> &'static str {
     match code {
         1 => "send",
         2 | 3 => "settings",
+        4 => "shortcuts",
         _ => "library",
     }
 }
@@ -393,7 +397,7 @@ mod tests {
 
     #[test]
     fn page_code_roundtrips_and_defaults_to_library() {
-        for page in ["library", "send", "settings"] {
+        for page in ["library", "send", "settings", "shortcuts"] {
             assert_eq!(code_to_page(page_to_code(page)), page);
         }
         assert_eq!(normalize_page("devices"), "settings");

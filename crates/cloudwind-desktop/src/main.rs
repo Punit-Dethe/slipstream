@@ -116,7 +116,7 @@ fn main() -> anyhow::Result<()> {
     }
     notifications::attach(&window);
     apply_motion_preference(&window);
-    window.set_page(page.into());
+    show_page(&window, &page);
 
     let library_controller = library::install(&window, library_backend, library::event_loop_poster());
 
@@ -228,8 +228,8 @@ fn main() -> anyhow::Result<()> {
                             let weak = weak_act.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(w) = weak.upgrade() {
-                                    w.set_page(target_page.into());
-                                    w.invoke_page_changed(target_page.into());
+                                    show_page(&w, target_page);
+                                    w.invoke_page_changed(w.get_page());
                                 }
                             });
                         });
@@ -267,8 +267,8 @@ fn main() -> anyhow::Result<()> {
                 let weak = weak_act.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
-                        w.set_page(target_page.into());
-                        w.invoke_page_changed(target_page.into());
+                        show_page(&w, target_page);
+                        w.invoke_page_changed(w.get_page());
                         w.window().set_minimized(false);
                         w.window().with_winit_window(|ww| {
                             #[cfg(target_os = "macos")]
@@ -359,7 +359,6 @@ fn apply_motion_preference(window: &MainWindow) {
     }
 }
 
-
 fn start_agent() -> anyhow::Result<()> {
     let mut exe = std::env::current_exe()?;
     exe.set_file_name(if cfg!(windows) { "cloudwind-app.exe" } else { "cloudwind-app" });
@@ -372,4 +371,14 @@ fn start_agent() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     drop(child);
     Ok(())
+}
+
+/// Switch to `page`; `shortcuts` is Settings opened on its Shortcuts category.
+fn show_page(window: &MainWindow, page: &str) {
+    if page == "shortcuts" {
+        window.global::<SettingsState>().set_category("Shortcuts".into());
+        window.set_page("settings".into());
+    } else {
+        window.set_page(page.into());
+    }
 }

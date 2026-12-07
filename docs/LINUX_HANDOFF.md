@@ -121,6 +121,36 @@ See [docs/perf/O-dpi-refresh-monitors.md](perf/O-dpi-refresh-monitors.md) for th
 - [ ] **Mixed-DPI multi-monitor & hotplug:** Arrange a secondary monitor at a negative origin (left or above primary), a vertical portrait monitor, and a top/bottom panel on a non-primary output. Open the shelf on each monitor, move the cursor across monitors, and unplug/replug an external monitor while the shelf is open and while closed.
 - [ ] **High refresh rate (120/144/240 Hz) & idle:** Open/close the shelf, expand a preview, and hover cards on a 120 Hz+ display (and mixed 60 Hz + 144 Hz monitors). Confirm slide/settle animations match 60 Hz wall-clock timing with smooth pacing, and verify idle wakeups remain at zero renders while open and idle.
 
+### Fast capture and retrieval shortcuts (FAST_CAPTURE_RETRIEVE.md § As built)
+
+- [ ] **X11 capture (`Alt+Shift+C`):**
+  - Select text in Firefox, gedit and LibreOffice, then capture.
+  - Expect one item, a notch at the top centre, and the previous text or file clipboard restored. The restore must not appear as an item.
+  - In GNOME Terminal and Konsole, select text and capture: no `Ctrl+C` may reach the shell (a running `sleep 100` must survive), and the PRIMARY selection is filed instead.
+  - Check Caps Lock and Num Lock variants.
+- [ ] **Wayland capture:** select text and press the portal `capture` binding. PRIMARY is filed (then CLIPBOARD), nothing is injected, and the result is listed in Settings → About → Recent activity (no notch on Wayland).
+- [ ] **Screenshot (`Alt+Shift+S` or the portal `screenshot` binding):**
+  - The GNOME/KDE screenshot UI opens.
+  - Taking a shot files one image, and the source file in `~/Pictures` stays.
+  - Cancelling reports "Nothing to capture".
+- [ ] **Wayland portal slots:**
+  - Settings → Shortcuts shows three capture-slot pickers.
+  - Point slot 1 at a collection, bind `capture-1` in the desktop's shortcut settings, and confirm it files there.
+  - Deleting that collection resets the slot to All.
+- [ ] **X11 notch:**
+  - Captures with the shelf closed show the notch at top centre on the pointer's output, and rapid captures add up.
+  - Clicking opens the shelf on the collection.
+  - The window is gone after it retracts (`xwininfo -root -tree | grep -i slipstream`).
+- [ ] **Shelf keys:**
+  - `Alt+0..9` jumps; holding Alt shows digits.
+  - `Tab` / `Shift+Tab` cycle the lanes.
+  - A prefix then `Tab` enters the collection.
+  - Check the window manager doesn't swallow `Alt+digit` (some bind it to workspaces).
+- [ ] **Settings → Shortcuts (X11):**
+  - Record per-collection chords.
+  - A chord grabbed by another client is refused with "already used by another app".
+  - Right-click pill → **Shortcut…** opens the row.
+
 ## Memory and speed
 
 Build release and use the same synthetic workload on each session. The image-rich 5,000-item corpus takes substantial time and disk. Generate in a large scratch directory. Keep link previews and capture off for baseline runs, then run an additional capture-on sample to isolate watcher cost.

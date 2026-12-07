@@ -592,7 +592,7 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
 
     // 9. StatusNotch follows the shelf's Light/Dark theme without altering its docked geometry.
     let notch = StatusNotch::new().expect("create StatusNotch");
-    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, true);
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", true);
     let dw = notch.get_canvas_width();
     let dh = notch.get_canvas_height();
     configure_status_notch_theme(&notch, ThemeMode::Light);

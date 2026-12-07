@@ -149,6 +149,32 @@ impl Drop for OpenClipboardGuard {
     }
 }
 
+/// Write raw clipboard formats marked transient: clipboard managers skip
+/// `ExcludeClipboardContentFromMonitorProcessing`, and `CanIncludeInClipboardHistory = 0` keeps
+/// it out of Win+V history (docs/integrations/GRAIN.md §2).
+pub(crate) fn write_transient(formats: Vec<(u32, Vec<u8>)>) -> Result<()> {
+    let register = |name| {
+        let id = unsafe { RegisterClipboardFormatW(name) };
+        if id == 0 {
+            Err(last_error("RegisterClipboardFormatW"))
+        } else {
+            Ok(id)
+        }
+    };
+    let exclude = register(w!("ExcludeClipboardContentFromMonitorProcessing"))?;
+    let history = register(w!("CanIncludeInClipboardHistory"))?;
+    let cloud = register(w!("CanUploadToCloudClipboard"))?;
+    write_formats(
+        [
+            (exclude, vec![0]),
+            (history, 0u32.to_le_bytes().to_vec()),
+            (cloud, 0u32.to_le_bytes().to_vec()),
+        ]
+        .into_iter()
+        .chain(formats),
+    )
+}
+
 fn write_formats(formats: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<()> {
     let marker = unsafe { RegisterClipboardFormatW(SELF_WRITE_MARKER) };
     if marker == 0 {

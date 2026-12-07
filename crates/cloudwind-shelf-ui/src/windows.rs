@@ -92,7 +92,8 @@ use windows_sys::Win32::{
             WM_DISPLAYCHANGE, WM_DPICHANGED, WM_IME_CHAR, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS,
             WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
             WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
-            WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW,
+            WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+            WNDCLASSEXW,
             WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
         },
     },
@@ -1681,6 +1682,9 @@ unsafe extern "system" fn shelf_wnd_proc(
                 return 0;
             }
         }
+        // Alt+key reaches Slint as a key press (Alt+digit jumps to a collection). The shelf has no
+        // menu, so the default mnemonic lookup would only beep.
+        WM_SYSCHAR => return 0,
         // Composition is drawn inline by Slint; the IME keeps its own candidate list.
         WM_IME_SETCONTEXT => {
             let lparam = (lparam as u32 & !ISC_SHOWUICOMPOSITIONWINDOW) as LPARAM;

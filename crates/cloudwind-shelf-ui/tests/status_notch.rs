@@ -11,7 +11,7 @@ use std::{
 };
 
 use cloudwind_platform::ShelfWindowHandle;
-use cloudwind_shelf_core::{ItemId, ShelfEdge};
+use cloudwind_shelf_core::ItemId;
 use cloudwind_shelf_ui::{
     configure_status_notch,
     slint::{self, ComponentHandle, LogicalSize, Timer, TimerMode},
@@ -45,7 +45,7 @@ fn status_notch_drops_without_focus_reports_clicks_and_frees_its_window() {
     select_notch_backend().expect("install Win32 platform");
 
     let notch = StatusNotch::new().expect("create StatusNotch");
-    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", ShelfEdge::Top, false);
+    configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", false);
     assert_eq!(notch.get_lead().as_str(), "Received from");
     assert_eq!(notch.get_device().as_str(), "Pixel 8");
     let (w, h) = (notch.get_canvas_width(), notch.get_canvas_height());
@@ -109,7 +109,7 @@ fn status_notch_drops_without_focus_reports_clicks_and_frees_its_window() {
     assert_eq!(unsafe { GetForegroundWindow() }, foreground, "clicking does not activate it");
 
     // Retarget to a "Sent to" notch and retract it smoothly via StatusNotchMotion.
-    configure_status_notch(&notch, StatusNotice::Sent, "Pixel 8", ShelfEdge::Top, false);
+    configure_status_notch(&notch, StatusNotice::Sent, "Pixel 8", false);
     assert_eq!(notch.get_lead().as_str(), "Sent to");
     motion.close();
     run_for(350);
@@ -162,7 +162,7 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
     ) {
         NotchAction::Open { presentation, .. } => {
             opens += 1;
-            configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+            configure_status_notch(&notch, presentation.notice, &presentation.device, false);
             motion.open(false);
         }
         other => panic!("expected Open, got {other:?}"),
@@ -191,7 +191,7 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
         false,
     ) {
         NotchAction::UpdateInPlace { presentation, .. } => {
-            configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+            configure_status_notch(&notch, presentation.notice, &presentation.device, false);
         }
         other => panic!("expected UpdateInPlace, got {other:?}"),
     }
@@ -236,7 +236,7 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
         false,
     ) {
         NotchAction::MorphInPlace { presentation, .. } => {
-            configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+            configure_status_notch(&notch, presentation.notice, &presentation.device, false);
             motion.morph_in_place(false);
         }
         other => panic!("expected MorphInPlace, got {other:?}"),
@@ -281,7 +281,7 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
     assert_eq!(closed_calls.get(), 1);
     match sched.on_close_finished(close_at + Duration::from_millis(210), false) {
         NotchAction::Open { presentation, .. } => {
-            configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+            configure_status_notch(&notch, presentation.notice, &presentation.device, false);
             motion.open(false);
         }
         other => panic!("expected queued Open after close settled, got {other:?}"),
@@ -314,11 +314,11 @@ fn assert_batch_lifecycle_morph_queue_and_coalescing() {
         match act {
             NotchAction::Open { presentation, .. } => {
                 old_opens += 1;
-                configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+                configure_status_notch(&notch, presentation.notice, &presentation.device, false);
                 motion.open(false);
             }
             NotchAction::UpdateInPlace { presentation, .. } => {
-                configure_status_notch(&notch, presentation.notice, &presentation.device, ShelfEdge::Top, false);
+                configure_status_notch(&notch, presentation.notice, &presentation.device, false);
             }
             other => panic!("unexpected action during old-peer burst at #{i}: {other:?}"),
         }

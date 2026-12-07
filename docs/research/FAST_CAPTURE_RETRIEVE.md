@@ -264,3 +264,95 @@ Adding **optional auto-paste on Windows** for keyboard picks (`Enter` / `Ctrl+1.
 4. **Leader Notch:** Is **inside-shelf switching (`Alt+1..9` / `Tab` / search-to-jump) + opt-in per-collection direct shortcuts** sufficient, or do you also want the single-hotkey **Leader Notch** (`Alt+Shift+Space` → letter) in Phase 4?
 5. **macOS/Linux Status Notch parity:** Port the on-demand `StatusNotch` window to macOS and Linux as part of Phase 2 so Capture and Screenshot feedback feels identical across all three desktop OSes?
 6. **iOS push timeline:** Confirm iOS APNs stays parked (foreground sync + Share Extension only) until enrolled in the paid Apple Developer Program ($99/yr).
+
+---
+
+## As built (Phases 1–3, 2026-12-07)
+
+The owner picked: the default chords above, restore when safe, Windows auto-paste on keyboard pick, no Leader Notch, and the on-demand notch on macOS and Linux. Everything below runs only while a shortcut is being handled or the shelf is open. It adds no always-running threads.
+
+### Shortcuts and multiplexing
+
+- **One listener per OS.**
+  - **Windows:** every `RegisterHotKey` chord shares one message-only window on the UI thread (`cloudwind-platform/src/windows/hotkey.rs`).
+  - **macOS:** one Carbon event handler is installed lazily and removed when the last chord goes (`macos/hotkey.rs`).
+  - **X11:** the existing input worker grabs every chord (`linux/x11.rs`).
+  - **Wayland:** the GlobalShortcuts portal has fixed IDs: `open-shelf`, `pause-capture`, `capture`, `screenshot` and `capture-1..3`.
+- **Agent.** `crates/cloudwind-agent/src/shortcuts.rs` turns the settings into one ordered list:
+  - Order: open, pause, capture, screenshot, then each collection's open/capture/screenshot.
+  - A chord used twice is refused with a "used by both" message.
+  - Registration is diffed, so changing one chord re-registers only that chord.
+  - A settings change is trial-registered before it is saved, so a chord another app owns is refused instead of silently dropped.
+  - macOS also refuses ⌘Space, ⌘Tab and ⌘⇧3/4/5.
+- **Defaults** (both work with clipboard capture off):
+  - Capture to All: `Alt+Shift+C` (`⌃⌥C` on macOS).
+  - Screenshot to All: `Alt+Shift+S` (`⌃⌥S` on macOS).
+  - No per-collection shortcut is bound by default.
+- **Settings → Shortcuts** in the desktop app:
+  - Open Shelf moved here from Settings → Shelf.
+  - Capture and Screenshot rows, plus one row per collection with Open / Capture / Screenshot.
+  - Recording uses the existing recorder, and × turns a shortcut off.
+  - The collection pill's right-click **Shortcut…** opens this page with that collection's row first and highlighted. The agent hands the request to the next `GET /api/settings`.
+  - Wayland shows three capture-slot pickers instead, and the keys are set in the desktop's shortcut settings.
+  - Deleting a collection drops its shortcuts and slots.
+
+### In the shelf
+
+- **Collection jumps.**
+  - `Alt+0` opens All, and `Alt+1..9` opens the Nth collection. On macOS the modifier is `⌃`, because `⌘1..9` picks cards there; the card badges read `⌘N` on macOS.
+  - Holding the modifier shows the digits on the pills.
+  - On Windows the shelf swallows `WM_SYSCHAR`, so these keys don't beep.
+- **Tab cycling.** `Tab` / `Shift+Tab` cycle Favorites → Quick Send → All → collections. `Ctrl+Tab` always cycles, even from search.
+- **Search-to-jump.** When the query starts a collection name (ignoring case), a `Name [Tab]` chip appears and `Tab` enters that collection. The chip shows a "Tab" keycap rather than `⇥`, because the bundled font may not have that glyph.
+- **Auto-paste (Windows).** `Enter` / `Ctrl+1..9` on Windows also pastes into the app that was in front when the shelf opened. Before sending `Ctrl+V` it checks three things:
+  - That app is in front again.
+  - The clipboard sequence number is still ours.
+  - The modifiers are released.
+
+  Terminals and elevated (UIPI) windows get copy-only. Mouse picks only copy.
+
+### Capture the selection (`capture_flow.rs`)
+
+The flow runs on a short-lived thread:
+
+1. Read the foreground app.
+2. Wait up to 150 ms for the hotkey's modifiers to be released (stuck ones are released).
+3. Save the clipboard, but only when safe: text, files, or PNG ≤ 4 MiB, with no delayed rendering and no concealed or transient content.
+4. Send the copy chord and wait up to 300 ms for a clipboard change.
+5. File the result into All or the collection, then restore the old clipboard with the GRAIN.md §2 transient markers. The restore only happens if nothing else wrote to the clipboard in between.
+
+Other rules:
+- **No copy, no restore.** If the copy changes nothing, the clipboard is never touched and the current clipboard is filed instead. On X11 and Wayland the PRIMARY selection is tried first.
+- **No copy into terminals.** The copy chord is never sent into terminals (Windows and X11, by process or class name).
+- **Read-only paths.** Wayland can't inject keys, and macOS can't without Accessibility permission. These read PRIMARY or the clipboard only.
+- **No duplicates.** A `CaptureGate` (busy flag plus a 3 s content fingerprint) keeps the watcher from also adding the copy to All when capture is on.
+- **Privacy rules still apply.** The blocklist, concealed and transient markers are respected.
+
+### Screenshots
+
+- **Windows:** opens `ms-screenclip:` and arms a one-shot clipboard listener on the hotkey window.
+  - A 250 ms timer watches for the snipping tool to be cancelled (it stops being in front with nothing new after 1.5 s).
+  - Limit: 60 s.
+- **macOS:** runs `screencapture -i -x <temp>`. Screen Recording access is checked read-only (`CGPreflightScreenCaptureAccess`), never prompted.
+- **Linux:** calls the Screenshot portal (interactive). The file is copied in and the source is never deleted.
+
+### Feedback
+
+- **Notices.** `StatusNotice::Captured { count, screenshot }` shows "Saved to Inspiration", "Saved screenshot to All" or "Saved 3 items to Inspiration". `CaptureNote` covers Nothing to capture, Private content not saved, and Failed.
+- **Coalescing.** Rapid captures to one collection add up in one notch, and clicking the notch opens the shelf on that collection. With the shelf open, the result shows as a toast instead.
+- **Notch window.**
+  - Windows keeps its layered notch.
+  - macOS and X11 create a borderless `StatusNotch` on demand and destroy it after it retracts (`shelf_ui/notch_presenter.rs`).
+  - On Wayland there is no positioned overlay, so results go to Recent activity.
+
+### Not possible / limits
+
+- **Wayland:**
+  - No key injection: capture reads PRIMARY, then the clipboard.
+  - No foreground window and no positioned notch.
+  - Shortcut keys are set by the desktop. Per-collection shortcuts are three capture slots.
+- **macOS:**
+  - Synthetic ⌘C / ⌘V need Accessibility. Without it, capture is clipboard-only and pick doesn't paste.
+  - Screenshots need Screen Recording permission.
+- **Windows:** no auto-paste into elevated windows or terminals (copy-only).
+- **Linux clipboard restore:** text and files only (no images), and X11 only.

@@ -100,6 +100,34 @@ Stop only the scratch instance with `kill "$agent_pid"; wait "$agent_pid"`.
 - [ ] **Grain integration:** Run `cargo run -p cloudwind-platform --example grain_fake_dictation -- "macOS dictation check"` and `--transient "should be skipped"`. Confirm the dictation lands in the **Grain** collection (hidden from All by default, found by search), duplicate `--id` is deduplicated, and the `--transient` restore is skipped.
 - [ ] **Accessibility paste-back (no nagging):** With Accessibility permission **off**, open **Settings → Clipboard → Privacy** and confirm **Paste into other apps** shows **Not allowed** with **Open Settings**. Pick a card in the shelf: confirm clipboard copy works, no OS popup nags you, and Activity logs a single one-time hint. Click **Open Settings**, grant Accessibility to Slipstream, refresh Settings to see **Allowed**, and confirm picking a card restores the prior app and pastes automatically (and cancels paste if focus or clipboard changed during the 150 ms delay).
 
+### Fast capture and retrieval shortcuts (FAST_CAPTURE_RETRIEVE.md § As built)
+
+- [ ] **Capture to All (`⌃⌥C`):**
+  - With Accessibility **on**, select text in Safari, Notes and TextEdit, then press `⌃⌥C`.
+  - Expect one item in All, the notch saying "Saved to All", and your previous clipboard back (paste to check). The restore must not appear as a new item.
+  - Repeat with clipboard capture on and off: never a duplicate in All.
+  - Select files in Finder and capture.
+  - With Accessibility **off**: capture files what is already on the clipboard (no ⌘C is sent).
+- [ ] **Screenshot to All (`⌃⌥S`):**
+  - Without Screen Recording access, expect one "Couldn’t capture" notch pointing to System Settings, and no system prompt at idle.
+  - Grant access and drag a region: expect one image item.
+  - Press Esc in the crosshair: expect "Nothing to capture".
+- [ ] **Notch:**
+  - Captures with the shelf closed show the notch at the shelf edge, also over full-screen apps and on a second display.
+  - Three quick captures to one collection read "Saved 3 items to …".
+  - Clicking the notch opens the shelf on that collection.
+  - After it retracts, `vmmap`/Activity Monitor show no lingering notch window.
+- [ ] **Shelf keys:**
+  - `⌃0` opens All and `⌃1..9` open collections; holding `⌃` shows the digits.
+  - `⌘1..9` still picks cards (badges read `⌘N`).
+  - `Tab` / `⇧Tab` cycle the lanes.
+  - Typing `ins` then `Tab` enters "Inspiration".
+- [ ] **Settings → Shortcuts:**
+  - Record a per-collection Open, Capture and Screenshot chord, and check each works from another app.
+  - Try `⌘Space` and expect "reserved by macOS".
+  - Try a chord used twice and expect "used by both".
+  - Right-click a collection pill → **Shortcut…** opens Settings with that row first and highlighted.
+
 ### Desktop app, Launch at login, and LAN
 
 - [ ] **Desktop app polish:** Verify Windows-only rows (**Start menu shortcut**, **Drag hot zone**) are hidden, Mac labels appear (**Open in Finder**, **Show in Finder**, **Launch at login**, `⌃⇧V` / `⌘` glyphs), **Send → Choose files** opens the native `osascript` file picker with multi-select and cancel handling, and **Send → Paste & send** pastes UTF-8/emoji text cleanly even when launched from Finder/Applications.

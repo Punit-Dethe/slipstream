@@ -42,6 +42,28 @@ pub(crate) enum ShowReason {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Hover(cloudwind_platform::Point),
     Arrival(ItemId),
+    /// Open on a collection (a per-collection open shortcut or a capture notch click).
+    Collection(cloudwind_shelf_core::CategoryId),
+}
+
+/// Result of a capture or screenshot shortcut, shown in the status notch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CaptureFeedback {
+    /// Destination collection (`None` = All).
+    pub(crate) target: Option<cloudwind_shelf_core::CategoryId>,
+    /// Display name of the destination (`All` or the collection name).
+    pub(crate) target_name: String,
+    pub(crate) result: CaptureResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CaptureResult {
+    Saved { count: u32, screenshot: bool },
+    /// Nothing selected and nothing usable on the clipboard.
+    Nothing,
+    /// A password manager or a privacy marker: deliberately not saved.
+    Private,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +98,8 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn enter_drag_mode(&self);
     /// Progress or completion update for a multi-item LAN transfer notch.
     fn batch_update(&self, _update: BatchTransferUpdate) {}
+    /// Show the result of a capture / screenshot shortcut (status notch).
+    fn capture_feedback(&self, _feedback: CaptureFeedback) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -491,89 +515,6 @@ pub(crate) fn arrival_suppressed() -> bool {
     false
 }
 
-#[cfg(any(windows, target_os = "macos"))]
-#[derive(Default)]
-pub(crate) struct ShelfHotkey {
-    spec: Option<String>,
-    guard: Option<cloudwind_platform::HotkeyGuard>,
-}
-
-#[cfg(any(windows, target_os = "macos"))]
-impl ShelfHotkey {
-    pub(crate) fn change(&self, settings: &cloudwind_shelf_core::ShelfSettings) -> Option<Option<String>> {
-        let next = settings.enabled.then_some(settings.hotkey.as_str());
-        (next != self.spec.as_deref()).then(|| next.map(str::to_owned))
-    }
-
-    pub(crate) fn apply(
-        &mut self,
-        change: Option<Option<String>>,
-        runtime: &Arc<Runtime>,
-        ui: &Arc<dyn ShelfUiHandle>,
-    ) {
-        let Some(spec) = change else { return };
-        match spec {
-            Some(spec) => match Self::register(&spec, runtime, ui) {
-                Ok(guard) => self.commit(Some((spec, guard))),
-                Err(error) => runtime.record_error(format!("Shelf hotkey unavailable: {error}")),
-            },
-            None => self.commit(None),
-        }
-    }
-
-    fn register(
-        spec: &str,
-        runtime: &Arc<Runtime>,
-        ui: &Arc<dyn ShelfUiHandle>,
-    ) -> anyhow::Result<cloudwind_platform::HotkeyGuard> {
-        let rt = runtime.clone();
-        let ui = ui.clone();
-        cloudwind_platform::register_global_hotkey(spec, Box::new(move || {
-            if rt.with_shelf_settings(|s| s.enabled) {
-                ui.show(ShowReason::Hotkey);
-            }
-        })).map_err(|err| anyhow::anyhow!(
-            "Could not register {spec}. It may already be in use or contain a key this system does not support. ({err})"
-        ))
-    }
-
-    fn commit(&mut self, registration: Option<(String, cloudwind_platform::HotkeyGuard)>) {
-        let (spec, guard) = registration.unzip();
-        self.spec = spec;
-        self.guard = guard;
-    }
-
-    pub(crate) fn update_settings(
-        &mut self,
-        runtime: &Arc<Runtime>,
-        patch: crate::runtime::SettingsPatch,
-    ) -> anyhow::Result<crate::runtime::SettingsSnapshot> {
-        let ui = runtime.shelf_ui.get().ok_or_else(|| anyhow::anyhow!("Shelf is not ready"))?;
-        let mut registration = None;
-        let snapshot = runtime.update_settings_checked(patch, |next| {
-            let parsed = cloudwind_platform::parse_hotkey(&next.hotkey)?;
-            if !parsed.modifiers.any() {
-                anyhow::bail!("Choose a shortcut with at least one modifier");
-            }
-            let spec = parsed.to_string();
-            let active = self.spec.as_deref().and_then(|spec| cloudwind_platform::parse_hotkey(spec).ok());
-            if active.as_ref() != Some(&parsed) {
-                let guard = Self::register(&spec, runtime, ui)?;
-                if next.enabled {
-                    registration = Some((next.hotkey.clone(), guard));
-                }
-            }
-            Ok(())
-        })?;
-        if registration.is_some() {
-            self.commit(registration);
-        } else if let Some(active) = &mut self.spec {
-            *active = runtime.with_shelf_settings(|s| s.hotkey.clone());
-        }
-        Ok(snapshot)
-    }
-}
-
 #[cfg(windows)]
 mod windows {
     use std::{sync::Arc, time::Duration};
@@ -598,7 +539,7 @@ mod windows {
         },
     };
 
-    use super::{Runtime, ShelfHotkey, ShelfUiHandle, ShowReason};
+    use super::{Runtime, ShelfUiHandle, ShowReason};
 
     struct RuntimeHoverHost {
         runtime: Arc<Runtime>,
@@ -629,7 +570,7 @@ mod windows {
 
     #[derive(Default)]
     pub(crate) struct NativeInputs {
-        pub(crate) hotkey: ShelfHotkey,
+        pub(crate) hotkey: crate::shortcuts::ShelfShortcuts,
         hot_zone_edge: Option<ShelfEdge>,
         hot_zone: Option<HotZone>,
         hover_open_enabled: bool,
@@ -646,7 +587,7 @@ mod windows {
         ) {
             let (hotkey_change, edge, hover_enabled, hover_delay_ms) =
                 runtime.with_shelf_settings(|s| {
-                    let hotkey_change = self.hotkey.change(s);
+                    let hotkey_change = self.hotkey.change(runtime, s);
                     // The drag strip follows the shelf's position (live: a change rebuilds it).
                     let edge = (s.enabled && s.hot_zone_enabled).then_some(s.position);
                     let hover_enabled = s.enabled && s.hover_open_enabled;
