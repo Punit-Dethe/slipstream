@@ -135,6 +135,9 @@ mod harness {
         idle_creep: bool,
         text_size: cloudwind_shelf_core::ShelfTextSize,
         text_weight: cloudwind_shelf_core::ShelfTextWeight,
+        shelf_size: cloudwind_shelf_core::ShelfSize,
+        shelf_style: cloudwind_shelf_core::ShelfStyle,
+        shelf_appearance: cloudwind_shelf_core::ShelfAppearance,
         /// A video file added as the second-newest card; the scenario then previews it, plays
         /// it and closes it (docs/perf/VIDEO_PLAYBACK.md).
         video: Option<PathBuf>,
@@ -167,6 +170,9 @@ mod harness {
             idle_creep: false,
             text_size: Default::default(),
             text_weight: Default::default(),
+            shelf_size: Default::default(),
+            shelf_style: Default::default(),
+            shelf_appearance: Default::default(),
             video: None,
             port_base: 49_000 + (std::process::id() % 400) as u16 * 2,
             mix: "default".into(),
@@ -211,6 +217,11 @@ mod harness {
                 "--mix" => args.mix = value()?,
                 "--text-size" => args.text_size = serde_json::from_value(value()?.into())?,
                 "--text-weight" => args.text_weight = serde_json::from_value(value()?.into())?,
+                "--shelf-size" => args.shelf_size = serde_json::from_value(value()?.into())?,
+                "--shelf-style" => args.shelf_style = serde_json::from_value(value()?.into())?,
+                "--shelf-appearance" => {
+                    args.shelf_appearance = serde_json::from_value(value()?.into())?
+                }
                 "--scroll" => args.scroll = value()?.parse()?,
                 "--scroll-notches" => args.scroll_notches = value()?.parse()?,
                 "--scroll-pages" => args.scroll_pages = value()?.parse()?,
@@ -590,6 +601,9 @@ mod harness {
             "link_preview_opt_in": false,
             "text_size": args.text_size,
             "text_weight": args.text_weight,
+            "shelf_size": args.shelf_size,
+            "style": args.shelf_style,
+            "appearance": args.shelf_appearance,
             "retention": {"clipboard_max_items": 1_000_000u64, "clipboard_max_bytes": 1u64 << 40},
         });
         if args.hover_open && !args.idle_context {

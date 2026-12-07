@@ -15,9 +15,12 @@ use cloudwind_platform::{
     shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState, IncomingDrag,
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
-use cloudwind_shelf_core::{CardSize, CategoryId, ItemId, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight};
+use cloudwind_shelf_core::{
+    CardSize, CategoryId, ItemId, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSize, ShelfStyle,
+    ShelfTextSize, ShelfTextWeight,
+};
 use cloudwind_shelf_ui::{
-    configure_status_notch,
+    configure_status_notch, configure_status_notch_appearance,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
     NotchAction, NotchEvent, NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
@@ -47,7 +50,10 @@ use crate::{
     },
 };
 
-use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
+use super::{
+    default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
+    Command, SlintShelfUi, Visibility,
+};
 
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
 const DROP_GRACE: Duration = Duration::from_millis(180);
@@ -241,13 +247,21 @@ impl Host {
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
-            let (size, text_size, text_weight) = self
+            let (size, text_size, text_weight, style, appearance, shelf_size, show_previews) = self
                 .runtime
-                .with_shelf_settings(|s| (s.card_size, s.text_size, s.text_weight));
-            window.apply_card_appearance(size, text_size, text_weight);
-            window
-                .controller
-                .set_previews_enabled(self.runtime.with_shelf_settings(|s| s.show_previews));
+                .with_shelf_settings(|s| {
+                    (
+                        s.card_size,
+                        s.text_size,
+                        s.text_weight,
+                        s.style,
+                        s.appearance,
+                        s.shelf_size,
+                        s.show_previews,
+                    )
+                });
+            window.apply_shelf_appearance(size, text_size, text_weight, style, appearance, shelf_size);
+            window.controller.set_previews_enabled(show_previews);
         }
         if let Some(ui) = self.runtime.shelf_ui.get() {
             self.inputs.borrow_mut().refresh(
@@ -263,6 +277,27 @@ impl Host {
             .borrow()
             .as_ref()
             .is_some_and(|window| window.visibility.is_open())
+    }
+
+    fn refresh_system_theme(&self) {
+        let appearance = self.runtime.with_shelf_settings(|s| s.appearance);
+        if appearance != ShelfAppearance::System {
+            return;
+        }
+        let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
+        if let Some(window) = self.window.borrow().as_ref() {
+            window.controller.set_theme(theme);
+            if window.visibility.is_mapped() {
+                window.ui().window().request_redraw();
+            }
+        }
+        if let Some(notch) = self.notch.borrow().as_ref() {
+            let floating = self
+                .runtime
+                .with_shelf_settings(|s| s.style == ShelfStyle::Floating);
+            configure_status_notch_appearance(&notch.ui, theme, floating, default_edge_gap_logical());
+            notch.ui.window().request_redraw();
+        }
     }
 
     fn hotkey(&self) {
@@ -617,7 +652,15 @@ impl StatusNotchWindow {
     ) -> Result<Rc<Self>> {
         let work = runtime.begin_background_work();
         let ui = StatusNotch::new()?;
+        let (style, appearance) = runtime.with_shelf_settings(|s| (s.style, s.appearance));
+        let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
         configure_status_notch(&ui, notice, device, edge, reduced);
+        configure_status_notch_appearance(
+            &ui,
+            theme,
+            style == ShelfStyle::Floating,
+            default_edge_gap_logical(),
+        );
         let (width, height) = (ui.get_canvas_width(), ui.get_canvas_height());
         ui.window().set_size(slint::LogicalSize::new(width, height));
         let native = ShelfWindowHandle::from_window(&ui.window().window_handle())?;
@@ -702,6 +745,9 @@ impl DesktopWindow {
                     .record_error(format!("Shelf rendering failed: {error:#}"))
             });
         })?;
+        surface.set_on_system_theme_changed(|| {
+            queue(Host::refresh_system_theme);
+        });
         let motion = NotchMotion::new(&ui, surface.clone(), || {
             with_window(DesktopWindow::finish_hide);
         });
@@ -845,10 +891,21 @@ impl DesktopWindow {
                 (MonitorChoice::UnderCursor, false)
             }
         };
-        if let Some((size, text_size, text_weight)) = with_host(|host| {
-            host.runtime.with_shelf_settings(|s| (s.card_size, s.text_size, s.text_weight))
-        }) {
-            self.apply_card_appearance(size, text_size, text_weight);
+        if let Some((size, text_size, text_weight, style, appearance, shelf_size)) =
+            with_host(|host| {
+                host.runtime.with_shelf_settings(|s| {
+                    (
+                        s.card_size,
+                        s.text_size,
+                        s.text_weight,
+                        s.style,
+                        s.appearance,
+                        s.shelf_size,
+                    )
+                })
+            })
+        {
+            self.apply_shelf_appearance(size, text_size, text_weight, style, appearance, shelf_size);
         }
         if !was_shown || drag {
             self.place(monitor_choice)?;
@@ -963,19 +1020,32 @@ impl DesktopWindow {
         ui.window().request_redraw();
     }
 
-    fn apply_card_appearance(
+    fn apply_shelf_appearance(
         &self,
         size: CardSize,
         text_size: ShelfTextSize,
         text_weight: ShelfTextWeight,
+        style: ShelfStyle,
+        appearance: ShelfAppearance,
+        shelf_size: ShelfSize,
     ) {
         self.controller.set_card_typography(text_size, text_weight);
-        self.apply_card_size(size);
-    }
-
-    /// Resize the canvas and keep the current edge and monitor when the shelf is open.
-    fn apply_card_size(&self, size: CardSize) {
-        if (self.visibility.is_mapped() && !self.visibility.is_open()) || self.controller.card_size() == size {
+        let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
+        let theme_changed = self.controller.theme() != theme;
+        if theme_changed {
+            self.controller.set_theme(theme);
+        }
+        let floating = style == ShelfStyle::Floating;
+        let layout_changed = self.controller.card_size() != size
+            || self.controller.shelf_size() != shelf_size
+            || self.controller.shelf_floating() != floating;
+        if !layout_changed {
+            if theme_changed && self.visibility.is_mapped() {
+                self.ui().window().request_redraw();
+            }
+            return;
+        }
+        if self.visibility.is_mapped() && !self.visibility.is_open() {
             return;
         }
         let ui = self.ui();
@@ -991,6 +1061,9 @@ impl DesktopWindow {
         } else {
             None
         };
+        self.controller
+            .set_shelf_style(floating, default_edge_gap_logical());
+        self.controller.set_shelf_size(shelf_size);
         self.controller.set_card_size(size);
         if let Some(anchor) = old_anchor {
             if let Err(error) = self.place(MonitorChoice::ContainingPoint(anchor)) {

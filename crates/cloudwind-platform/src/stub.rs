@@ -101,6 +101,10 @@ pub(crate) fn double_click_time() -> Duration {
     Duration::from_millis(250)
 }
 
+pub(crate) fn system_prefers_light() -> bool {
+    false
+}
+
 pub(crate) fn set_clipboard_text(_text: &str) -> Result<()> {
     unsupported("set_clipboard_text")
 }

@@ -55,6 +55,12 @@ export global SettingsState {
     in-out property <bool> link-previews: false;
     // "small" | "compact" | "default" | "large"
     in-out property <string> card-size: "default";
+    // "docked" | "floating"
+    in-out property <string> shelf-style: "docked";
+    // "dark" | "light" | "system"
+    in-out property <string> shelf-appearance: "dark";
+    // "extra_small" | "small" | "medium" | "large" | "extra_large"
+    in-out property <string> shelf-size: "medium";
     in-out property <string> text-weight: "regular";
     in-out property <string> text-size: "medium";
     in-out property <bool> show-previews: true;
@@ -92,6 +98,9 @@ export global SettingsState {
     callback set-auto-reveal(bool);
     callback set-link-previews(bool);
     callback set-card-size(string);
+    callback set-shelf-style(string);
+    callback set-shelf-appearance(string);
+    callback set-shelf-size(string);
     callback set-text-weight(string);
     callback set-text-size(string);
     callback set-show-previews(bool);
@@ -200,6 +209,131 @@ component ProblemBar inherits Rectangle {
             color: root.is-warning ? Theme.orange : Theme.red;
             font-family: Theme.font-sans;
             font-size: 12px;
+        }
+    }
+}
+
+// Compact miniature screen preview for Shelf position, style (Docked/Floating), theme, and size tier.
+component ShelfAppearancePreview inherits Rectangle {
+    in property <string> edge: "top";
+    in property <bool> floating: false;
+    // "dark" | "light" | "system"
+    in property <string> appearance: "dark";
+    // "extra_small" | "small" | "medium" | "large" | "extra_large"
+    in property <string> shelf-size: "medium";
+
+    private property <bool> vertical: root.edge == "left" || root.edge == "right";
+    private property <bool> is-light: root.appearance == "light";
+    private property <length> gap: root.floating ? 5px : 0px;
+    private property <length> corner: root.floating ? 6px : 7px;
+    private property <length> row-w:
+        root.shelf-size == "extra_small" ? 56px
+        : root.shelf-size == "small" ? 70px
+        : root.shelf-size == "large" ? 100px
+        : root.shelf-size == "extra_large" ? 114px
+        : 84px;
+    private property <length> row-h:
+        root.shelf-size == "extra_small" ? 20px
+        : root.shelf-size == "small" ? 22px
+        : root.shelf-size == "large" ? 26px
+        : root.shelf-size == "extra_large" ? 28px
+        : 24px;
+    private property <length> col-w:
+        root.shelf-size == "extra_small" ? 22px
+        : root.shelf-size == "small" ? 26px
+        : root.shelf-size == "large" ? 36px
+        : root.shelf-size == "extra_large" ? 42px
+        : 30px;
+    private property <length> col-h:
+        root.shelf-size == "extra_small" ? 44px
+        : root.shelf-size == "small" ? 54px
+        : root.shelf-size == "large" ? 66px
+        : root.shelf-size == "extra_large" ? 70px
+        : 60px;
+    private property <length> panel-w: root.vertical ? root.col-w : root.row-w;
+    private property <length> panel-h: root.vertical ? root.col-h : root.row-h;
+    private property <color> panel-fill: root.is-light ? #f2f2f6 : #0a0a0c;
+    private property <color> card-fill: root.is-light ? #ffffff : #26262b;
+    private property <color> panel-stroke: root.is-light ? #00000028 : #ffffff2e;
+
+    width: 132px;
+    height: 82px;
+    border-radius: 10px;
+    background: #141720;
+    border-width: 1px;
+    border-color: #ffffff1a;
+    clip: true;
+
+    // Subtle desktop wallpaper horizon so light and dark shelves both read clearly.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        background: @linear-gradient(150deg, #1b2234 0%, #111521 100%);
+    }
+
+    // Miniature shelf panel
+    panel := Rectangle {
+        x: root.edge == "left" ? root.gap
+            : root.edge == "right" ? parent.width - self.width - root.gap
+            : (parent.width - self.width) / 2;
+        y: root.edge == "top" ? root.gap
+            : root.edge == "bottom" ? parent.height - self.height - root.gap
+            : (parent.height - self.height) / 2;
+        width: root.panel-w;
+        height: root.panel-h;
+        background: root.panel-fill;
+        border-width: 1px;
+        border-color: root.panel-stroke;
+        border-top-left-radius: root.floating || root.edge == "bottom" || root.edge == "right" ? root.corner : 0px;
+        border-top-right-radius: root.floating || root.edge == "bottom" || root.edge == "left" ? root.corner : 0px;
+        border-bottom-left-radius: root.floating || root.edge == "top" || root.edge == "right" ? root.corner : 0px;
+        border-bottom-right-radius: root.floating || root.edge == "top" || root.edge == "left" ? root.corner : 0px;
+        clip: true;
+
+        animate width { duration: 140ms; easing: ease-out; }
+        animate height { duration: 140ms; easing: ease-out; }
+        animate x { duration: 140ms; easing: ease-out; }
+        animate y { duration: 140ms; easing: ease-out; }
+
+        // Split light half when "Match system" is selected so both themes are suggested at a glance.
+        if root.appearance == "system" : Rectangle {
+            x: parent.width / 2;
+            y: 0px;
+            width: parent.width / 2;
+            height: parent.height;
+            background: #f2f2f6;
+        }
+
+        // Mini cards inside the preview shelf
+        if !root.vertical : HorizontalLayout {
+            padding: 4px;
+            spacing: 3px;
+            for idx in 4 : Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 3px;
+                background: root.appearance == "system"
+                    ? (idx >= 2 ? #ffffff : #26262b)
+                    : root.card-fill;
+                border-width: 1px;
+                border-color: root.is-light || (root.appearance == "system" && idx >= 2)
+                    ? #00000014 : #ffffff12;
+            }
+        }
+        if root.vertical : VerticalLayout {
+            padding: 4px;
+            spacing: 3px;
+            for idx in 3 : Rectangle {
+                vertical-stretch: 1;
+                border-radius: 3px;
+                background: root.appearance == "system"
+                    ? (idx >= 1 ? #ffffff : #26262b)
+                    : root.card-fill;
+                border-width: 1px;
+                border-color: root.is-light || (root.appearance == "system" && idx >= 1)
+                    ? #00000014 : #ffffff12;
+            }
         }
     }
 }
@@ -379,6 +513,88 @@ export component SettingsPage inherits Rectangle {
                                 checked: SettingsState.auto-reveal;
                                 y: (parent.height - self.height) / 2;
                                 toggled(v) => { SettingsState.set-auto-reveal(v); }
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
+                            title: "Style";
+                            subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
+                                ? "Docked attaches flush to the screen edge; Floating detaches with rounded corners."
+                                : "This Wayland session always uses the Floating style.";
+                            if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "Docked"; active: SettingsState.shelf-style == "docked"; clicked => { SettingsState.set-shelf-style("docked"); } }
+                                    SegChoice { label: "Floating"; active: SettingsState.shelf-style == "floating"; clicked => { SettingsState.set-shelf-style("floating"); } }
+                                }
+                            }
+                            if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
+                                text: "Floating";
+                                tone: "neutral";
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
+                            title: "Theme";
+                            subtitle: "Applies to the Shelf only. The desktop app stays dark.";
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "Dark"; active: SettingsState.shelf-appearance == "dark"; clicked => { SettingsState.set-shelf-appearance("dark"); } }
+                                    SegChoice { label: "Light"; active: SettingsState.shelf-appearance == "light"; clicked => { SettingsState.set-shelf-appearance("light"); } }
+                                    SegChoice { label: "Match system"; active: SettingsState.shelf-appearance == "system"; clicked => { SettingsState.set-shelf-appearance("system"); } }
+                                }
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
+                            title: "Shelf size";
+                            subtitle: "Overall Shelf footprint (clamped to your monitor's work area).";
+                            HorizontalLayout {
+                                spacing: 14px;
+                                alignment: end;
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 9px;
+                                        background: Theme.card-surface-subtle;
+                                        border-width: 1px;
+                                        border-color: #ffffff10;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            SegChoice { label: "XS"; active: SettingsState.shelf-size == "extra_small"; clicked => { SettingsState.set-shelf-size("extra_small"); } }
+                                            SegChoice { label: "S"; active: SettingsState.shelf-size == "small"; clicked => { SettingsState.set-shelf-size("small"); } }
+                                            SegChoice { label: "M"; active: SettingsState.shelf-size == "medium"; clicked => { SettingsState.set-shelf-size("medium"); } }
+                                            SegChoice { label: "L"; active: SettingsState.shelf-size == "large"; clicked => { SettingsState.set-shelf-size("large"); } }
+                                            SegChoice { label: "XL"; active: SettingsState.shelf-size == "extra_large"; clicked => { SettingsState.set-shelf-size("extra_large"); } }
+                                        }
+                                    }
+                                }
+                                ShelfAppearancePreview {
+                                    edge: SettingsState.shelf-position;
+                                    floating: SettingsState.shelf-style == "floating"
+                                        || !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right);
+                                    appearance: SettingsState.shelf-appearance;
+                                    shelf-size: SettingsState.shelf-size;
+                                }
                             }
                         }
                         Hairline { }

@@ -17,8 +17,8 @@ use std::{
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
     CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
-    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfTextSize, ShelfTextWeight,
-    StorageHealth, StorageHealthKind, TypeFilter,
+    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize, ShelfTextSize,
+    ShelfTextWeight, StorageHealth, StorageHealthKind, TypeFilter,
 };
 pub use slint;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -48,7 +48,7 @@ pub use notch_queue::{
 
 use adapter::{
     build_category_options, build_device_chips, build_filter_chips, build_send_status,
-    build_tab_chips, category_color_swatch_info, category_swatch_rows, empty_send_status,
+    build_tab_chips_for_theme, category_color_swatch_info, category_swatch_rows, empty_send_status,
     empty_state_copy, item_to_card_data, virtualized_window, ActiveTab, SelectionState,
     SEND_SUCCESS_LINGER,
 };
@@ -432,9 +432,11 @@ impl ControllerState {
     }
 
     fn card_bg_rgb(&self) -> (u8, u8, u8) {
-        // Every theme renders the black notch palette; cards sit on Theme.card-bg (#1a1a1c).
-        let _ = self.theme;
-        (26, 26, 28)
+        if self.theme == ThemeMode::Light {
+            (255, 255, 255)
+        } else {
+            (26, 26, 28)
+        }
     }
 
     fn invalidate_present_types(&mut self) {
@@ -861,11 +863,13 @@ impl ControllerState {
     }
 
     fn sync_tabs_model(&mut self, window: &ShelfWindow, counts: &Counts) {
-        let tab_chips = build_tab_chips(
+        let is_light = self.theme == ThemeMode::Light;
+        let tab_chips = build_tab_chips_for_theme(
             counts,
             &self.categories,
             &self.active_tab,
             |id| self.api.category_shared(id) == Some(false),
+            is_light,
         );
         if !self.tabs_bound {
             self.tabs_model.set_vec(tab_chips);
@@ -3626,14 +3630,73 @@ impl ShelfController {
         preview.relayout();
     }
 
-    /// Switch visual theme (`Dark`, `OledDark`, `Light`) and keep `AboutSlint`'s palette in sync.
+    /// Switch visual theme (`Dark`, `OledDark`, `Light`) and keep `AboutSlint`'s palette,
+    /// category pill tints, and card contrast colours in sync.
     pub fn set_theme(&self, theme: ThemeMode) {
+        let prev = self.state.borrow().theme;
         self.state.borrow_mut().theme = theme;
         self.window.global::<Theme>().set_variant(theme.into());
         self.window.invoke_sync_palette();
         let mut st = self.state.borrow_mut();
+        if prev != theme {
+            if let Some(counts) = st.cached_counts.clone() {
+                st.sync_tabs_model(&self.window, &counts);
+            }
+        }
         st.visible_dirty = true;
         st.sync_visible_cards(&self.window);
+    }
+
+    /// Current shelf visual theme.
+    pub fn theme(&self) -> ThemeMode {
+        self.state.borrow().theme
+    }
+
+    /// Switch between edge-docked drawer (`floating = false`) and detached floating panel
+    /// (`floating = true`, offset by `edge_gap` logical px from the screen edge; `0.0` on
+    /// Wayland uses a symmetric 16px shadow gutter). The host resizes and re-places the window
+    /// to match the updated `shelf-canvas-width` / `shelf-canvas-height`.
+    pub fn set_shelf_style(&self, floating: bool, edge_gap: f32) {
+        let gap = if floating { edge_gap.max(0.0) } else { 0.0 };
+        let changed = self.window.get_floating() != floating
+            || (self.window.get_edge_gap() - gap).abs() > 0.01;
+        if !changed {
+            return;
+        }
+        self.window.set_floating(floating);
+        self.window.set_edge_gap(gap);
+        let preview = Rc::clone(&self.state.borrow().preview);
+        preview.relayout();
+    }
+
+    /// Whether the shelf is currently configured as a detached floating panel.
+    pub fn shelf_floating(&self) -> bool {
+        self.window.get_floating()
+    }
+
+    /// Apply one of the 5 shelf size tiers (`ExtraSmall` .. `ExtraLarge`, default `Medium`).
+    /// Re-lays out cards and preview at once; the host resizes and re-places its window to the
+    /// updated `shelf-canvas-width` / `shelf-canvas-height`.
+    pub fn set_shelf_size(&self, size: ShelfSize) {
+        let tier = size.tier_index();
+        if self.window.get_shelf_size_tier() == tier {
+            return;
+        }
+        self.window.set_shelf_size_tier(tier);
+        let focused = self.state.borrow().selection.focused_index;
+        self.window.invoke_reset_scroll();
+        self.window.invoke_ensure_card_visible(focused as i32);
+        let mut st = self.state.borrow_mut();
+        st.visible_dirty = true;
+        st.sync_visible_cards(&self.window);
+        let preview = Rc::clone(&st.preview);
+        drop(st);
+        preview.relayout();
+    }
+
+    /// Current shelf size tier.
+    pub fn shelf_size(&self) -> ShelfSize {
+        ShelfSize::from_tier_index(self.window.get_shelf_size_tier())
     }
 
     /// Apply the card size (Small / Medium / Default / Large). The shelf re-lays out at once in
@@ -4095,6 +4158,19 @@ pub fn configure_status_notch(
     notch.set_lead(lead.into());
     notch.set_device(device.into());
     notch.set_reduced_motion(reduced_motion);
+}
+
+/// Apply shelf theme (`Dark`/`Light`) and floating style (`floating`, `edge_gap` logical px)
+/// to a [`StatusNotch`] window so status notifications match the shelf's own appearance.
+pub fn configure_status_notch_appearance(
+    notch: &StatusNotch,
+    theme: ThemeMode,
+    floating: bool,
+    edge_gap: f32,
+) {
+    notch.global::<Theme>().set_variant(theme.into());
+    notch.set_floating(floating);
+    notch.set_edge_gap(if floating { edge_gap.max(0.0) } else { 0.0 });
 }
 
 /// Show the shelf window and run the Slint event loop until it closes. Must be called on the

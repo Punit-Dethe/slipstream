@@ -37,9 +37,10 @@ pub mod sqlite;
 pub mod thumbs;
 
 pub use api::{
-    clamp_hover_open_delay_ms, Device, DeviceId, DeviceType, SendHandle, SendProgress, SendState,
-    CardSize, ShelfApi, ShelfEdge, ShelfSettings, ShelfTextSize, ShelfTextWeight, DEFAULT_HOTKEY,
-    DEFAULT_HOVER_OPEN_DELAY_MS, MAX_HOVER_OPEN_DELAY_MS, MIN_HOVER_OPEN_DELAY_MS,
+    clamp_hover_open_delay_ms, CardSize, Device, DeviceId, DeviceType, SendHandle, SendProgress,
+    SendState, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSettings, ShelfSize, ShelfStyle,
+    ShelfTextSize, ShelfTextWeight, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
+    MAX_HOVER_OPEN_DELAY_MS, MIN_HOVER_OPEN_DELAY_MS,
 };
 pub use capture::{
     execute_capture, html_to_plain_text, plan_capture, CaptureDecision, CaptureFile, CaptureImage,

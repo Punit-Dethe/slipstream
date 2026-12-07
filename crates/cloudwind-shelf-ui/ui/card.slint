@@ -34,6 +34,8 @@ component OverlayButton inherits Rectangle {
     in property <string> label;
     // Draw the hover/press plate (off for the resting favorite star).
     in property <bool> plate: true;
+    // True over dark media scrims / colour-swatch hover bands so hover plates stay bright.
+    in property <bool> on-media: false;
     callback clicked();
     callback right-clicked(x: length, y: length);
 
@@ -41,8 +43,8 @@ component OverlayButton inherits Rectangle {
     height: CardMetrics.button;
     border-radius: self.width / 2;
     background: !root.plate ? transparent :
-        ta.pressed ? Theme.overlay-button-active :
-        ta.has-hover ? Theme.overlay-button-hover :
+        ta.pressed ? (root.on-media ? Theme.overlay-button-active-media : Theme.overlay-button-active) :
+        ta.has-hover ? (root.on-media ? Theme.overlay-button-hover-media : Theme.overlay-button-hover) :
         transparent;
     accessible-role: button;
     accessible-label: root.label;
@@ -125,10 +127,12 @@ export component ShelfCard inherits Rectangle {
     }
 
     // Surface colours
+    private property <bool> dark-hover-band: root.is-media-bg || root.is-color;
+    private property <color> hover-icon-ink: root.dark-hover-band ? Theme.on-media : Theme.ink;
     private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
     private property <color> meta-ink:
-        root.is-color ? (root.light-swatch ? #000000a6 : #ffffffd0) :
-        root.is-media-bg ? #ffffffd9 :
+        root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
+        root.is-media-bg ? Theme.on-media-muted :
         Theme.card-meta;
     private property <color> file-accent: Theme.file-color(data.file-family);
 
@@ -160,8 +164,8 @@ export component ShelfCard inherits Rectangle {
         width: 100%;
         height: 100%;
         background: root.is-link-preview
-            ? @linear-gradient(180deg, #00000000 0%, #00000000 30%, #0000001f 44%, #00000080 60%, #000000c2 76%, #000000eb 100%)
-            : @linear-gradient(180deg, #00000000 0%, #00000000 52%, #00000052 74%, #000000b8 100%);
+            ? @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.media-scrim-0 30%, Theme.media-scrim-link-1 44%, Theme.media-scrim-link-2 60%, Theme.media-scrim-link-3 76%, Theme.media-scrim-link-4 100%)
+            : @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.media-scrim-0 52%, Theme.media-scrim-photo-1 74%, Theme.media-scrim-photo-2 100%);
     }
 
     // Video: centred translucent play badge
@@ -172,16 +176,16 @@ export component ShelfCard inherits Rectangle {
         width: self.d;
         height: self.d;
         border-radius: self.d / 2;
-        background: #00000080;
+        background: Theme.video-badge-bg;
         border-width: 1px;
-        border-color: #ffffff38;
+        border-color: Theme.video-badge-border;
 
         PlayIcon {
             x: (parent.width - self.width) / 2 + 1px;
             y: (parent.height - self.height) / 2;
             width: parent.d * 0.44;
             height: parent.d * 0.44;
-            icon-color: #ffffff;
+            icon-color: Theme.on-media;
         }
     }
 
@@ -196,7 +200,7 @@ export component ShelfCard inherits Rectangle {
 
         Text {
             text: data.title;
-            color: #ffffff;
+            color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.weight(600);
@@ -339,7 +343,7 @@ export component ShelfCard inherits Rectangle {
 
                 Text {
                     text: data.file-ext;
-                    color: root.file-accent.brighter(0.12);
+                    color: Theme.is-light ? root.file-accent : root.file-accent.brighter(0.12);
                     font-family: Theme.font-sans;
                     font-size: CardMetrics.label-size;
                     font-weight: CardMetrics.weight(700);
@@ -390,7 +394,7 @@ export component ShelfCard inherits Rectangle {
 
         Text {
             text: data.title;
-            color: root.light-swatch ? #111113 : #ffffff;
+            color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
             font-family: Theme.font-mono;
             font-size: CardMetrics.body-size + 1px;
             font-weight: CardMetrics.weight(700);
@@ -440,7 +444,7 @@ export component ShelfCard inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: data.source-monogram;
-                color: #ffffff;
+                color: Theme.on-accent;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.icon * 0.5;
                 font-weight: 700;
@@ -471,14 +475,14 @@ export component ShelfCard inherits Rectangle {
             height: min(root.footer-h, CardMetrics.hint-size + 7px);
             border-radius: 4px;
             background: root.is-media-bg || root.is-color
-                ? (root.light-swatch ? #0000001f : #0000006b)
+                ? (root.light-swatch ? Theme.hint-bg-on-light-swatch : Theme.hint-bg-on-dark-media)
                 : Theme.card-hint-bg;
 
             hint-text := Text {
                 width: 100%;
                 height: 100%;
                 text: root.shortcut-hint;
-                color: root.light-swatch ? #000000a6 : root.is-media-bg || root.is-color ? #ffffffd0 : Theme.card-hint-ink;
+                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-media-bg || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
                 font-weight: CardMetrics.weight(600);
@@ -509,8 +513,8 @@ export component ShelfCard inherits Rectangle {
         height: self.r * 2;
         // Lighter on pale swatches, where a full shade reads as a smudge.
         background: root.light-swatch
-            ? @radial-gradient(circle, #00000033 0%, #00000010 45%, #00000000 70%)
-            : @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, #00000000 70%);
+            ? @radial-gradient(circle, Theme.corner-shade-light 0%, Theme.corner-shade-light-mid 45%, Theme.corner-shade-clear 70%)
+            : @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
     }
 
     // Part of a multi-selection: a faint accent wash under the ring.
@@ -528,7 +532,7 @@ export component ShelfCard inherits Rectangle {
         border-width: root.focus-visible || root.selected ? 2px : 1px;
         border-color:
             root.focus-visible || root.selected ? Theme.card-focus-border :
-            root.light-swatch ? #0000001a :
+            root.light-swatch ? Theme.on-swatch-light-border :
             root.show-actions && !root.is-media-bg && !root.is-color ? Theme.card-hover-border :
             Theme.card-border;
         animate border-color { duration: Theme.anim-fast; }
@@ -550,7 +554,7 @@ export component ShelfCard inherits Rectangle {
             width: 100%;
             height: 100%;
             text: data.select-order;
-            color: #ffffff;
+            color: Theme.on-accent;
             font-family: Theme.font-sans;
             font-size: CardMetrics.hint-size + 1px;
             font-weight: 700;
@@ -626,6 +630,7 @@ export component ShelfCard inherits Rectangle {
             OverlayButton {
                 x: 6px;
                 y: 6px;
+                on-media: root.dark-hover-band;
                 label: "Delete";
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
@@ -634,13 +639,14 @@ export component ShelfCard inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
                     height: CardMetrics.button-icon;
-                    icon-color: #ffffff;
+                    icon-color: root.hover-icon-ink;
                 }
             }
 
             OverlayButton {
                 x: root.copy-x;
                 y: 6px;
+                on-media: root.dark-hover-band;
                 label: "Copy";
                 clicked => { root.copy-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
@@ -649,7 +655,7 @@ export component ShelfCard inherits Rectangle {
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
                     height: CardMetrics.button-icon;
-                    icon-color: #ffffff;
+                    icon-color: root.hover-icon-ink;
                 }
             }
         }
@@ -657,6 +663,7 @@ export component ShelfCard inherits Rectangle {
         if data.show-save-button && (root.show-actions || data.save-state != "") : OverlayButton {
             x: root.copy-x - root.action-step;
             y: 6px;
+            on-media: root.dark-hover-band;
             label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to device" : "Save to device";
             clicked => { if data.save-state == "" { root.save-clicked(data.id); } }
             right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
@@ -665,6 +672,7 @@ export component ShelfCard inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: CardMetrics.button-icon;
                 height: CardMetrics.button-icon;
+                icon-color: root.hover-icon-ink;
                 state: data.save-state;
             }
         }
@@ -680,6 +688,7 @@ export component ShelfCard inherits Rectangle {
                 x: 0px;
                 y: 0px;
                 plate: root.show-actions;
+                on-media: root.dark-hover-band;
                 opacity: root.star-op;
                 label: data.favorite ? "Remove from favorites" : "Add to favorites";
                 clicked => { root.favorite-clicked(data.id); }
@@ -691,7 +700,9 @@ export component ShelfCard inherits Rectangle {
                     width: CardMetrics.button-icon + 1px;
                     height: CardMetrics.button-icon + 1px;
                     filled: data.favorite;
-                    icon-color: data.favorite ? Theme.star-on : Theme.star-off;
+                    icon-color: data.favorite
+                        ? (root.dark-hover-band ? Theme.star-on-media : Theme.star-on)
+                        : (root.dark-hover-band ? Theme.star-off-media : Theme.star-off);
                     animate icon-color { duration: Theme.anim-fast; }
                 }
             }

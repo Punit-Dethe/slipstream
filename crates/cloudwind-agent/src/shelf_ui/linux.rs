@@ -21,14 +21,16 @@ use cloudwind_platform::{
     linux::{self, Input, PointerSample, X11Inputs},
     Edge, HoverWindowState, IncomingDrag, Rect, ShelfWindowHandle, Size, DEFAULT_AUTO_CLOSE_DELAY,
 };
-use cloudwind_shelf_core::{clamp_hover_open_delay_ms, ShelfEdge, DEFAULT_PAUSE_HOTKEY};
+use cloudwind_shelf_core::{
+    clamp_hover_open_delay_ms, ShelfAppearance, ShelfEdge, ShelfStyle, DEFAULT_PAUSE_HOTKEY,
+};
 use cloudwind_shelf_ui::{
     slint::{
         self,
         winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, Timer, TimerMode,
     },
-    ShelfController, ShelfMode, ShelfWindow,
+    ShelfController, ShelfMode, ShelfWindow, ThemeMode,
 };
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
@@ -40,8 +42,11 @@ use winit::{
     platform::x11::EventLoopBuilderExtX11,
 };
 
-use super::linux_portal::{Activation, Portal};
-use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
+use super::linux_portal::{read_portal_color_scheme, Activation, Portal};
+use super::{
+    default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
+    Command, SlintShelfUi, Visibility,
+};
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
@@ -86,7 +91,6 @@ pub(crate) fn select_backend() -> Result<()> {
                 .with_resizable(false)
                 .with_title("Slipstream Shelf")
                 .with_name("app.slipstream.agent", "slipstream")
-                .with_theme(Some(winit::window::Theme::Dark))
         })
         .select()?;
     Ok(())
@@ -149,6 +153,7 @@ impl DesktopShelf {
             started: Instant::now(),
             dropped_files: RefCell::new(Vec::new()),
             pending_window: RefCell::new(None),
+            portal_prefers_light: Cell::new(None),
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
@@ -207,6 +212,7 @@ struct Host {
     started: Instant,
     dropped_files: RefCell<Vec<PathBuf>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
+    portal_prefers_light: Cell<Option<bool>>,
 }
 
 impl Host {
@@ -261,6 +267,26 @@ impl Host {
         });
         if !config.enabled {
             self.report(self.hide());
+        } else if let Some(controller) = self.controller.borrow().clone() {
+            let settings = self.runtime.shelf_settings();
+            let placement = self.placement.get();
+            let edge_changed = placement
+                .is_some_and(|(_, edge)| edge != platform_edge(settings.position));
+            if self.visibility.is_open() && edge_changed {
+                self.report(self.hide());
+            } else {
+                let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
+                controller.set_shelf_style(floating, edge_gap);
+                controller.set_shelf_size(settings.shelf_size);
+                controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
+                controller.set_card_size(settings.card_size);
+                controller.set_card_typography(settings.text_size, settings.text_weight);
+                controller.set_previews_enabled(settings.show_previews);
+                if self.visibility.is_open() {
+                    self.report(self.fit_canvas());
+                    controller.window().window().request_redraw();
+                }
+            }
         }
         if self.input_config.borrow().as_ref() == Some(&config) {
             return;
@@ -309,6 +335,11 @@ impl Host {
                     }
                     Activation::Pause => {
                         toggle_capture_pause();
+                    }
+                    Activation::ColorScheme(is_light) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_host(|host| host.system_theme_changed(is_light));
+                        });
                     }
                 },
                 move |error| {
@@ -481,11 +512,62 @@ impl Host {
                     with_host(|host| host.queue_dropped_file(path.clone()))
                 }
                 WindowEvent::ScaleFactorChanged { .. } => resize(),
+                WindowEvent::ThemeChanged(theme) => {
+                    let is_light = matches!(theme, winit::window::Theme::Light);
+                    with_host(|host| host.system_theme_changed(is_light));
+                }
                 _ => {}
             }
             EventResult::Propagate
         });
         Ok(controller)
+    }
+
+    fn style_for(&self, style: ShelfStyle, has_x11_placement: bool) -> (bool, f32) {
+        // Wayland windows cannot self-position flush to a monitor edge, so they always render
+        // as a floating panel with symmetric shadow gutters (`edge_gap = 0.0`). On X11, Floating
+        // uses the standard 12px edge gap and Docked attaches flush to the work-area edge.
+        if !has_x11_placement {
+            (true, 0.0)
+        } else if style == ShelfStyle::Floating {
+            (true, default_edge_gap_logical())
+        } else {
+            (false, 0.0)
+        }
+    }
+
+    fn resolve_linux_theme(&self, appearance: ShelfAppearance, refresh_portal: bool) -> ThemeMode {
+        if appearance != ShelfAppearance::System {
+            return resolve_theme(appearance, false);
+        }
+        let prefers_light = if !refresh_portal {
+            self.portal_prefers_light.get()
+        } else {
+            None
+        }
+        .or_else(|| {
+            let live = read_portal_color_scheme();
+            if live.is_some() {
+                self.portal_prefers_light.set(live);
+            }
+            live
+        })
+        .unwrap_or(false);
+        resolve_theme(appearance, prefers_light)
+    }
+
+    fn system_theme_changed(&self, is_light: bool) {
+        self.portal_prefers_light.set(Some(is_light));
+        let appearance = self.runtime.with_shelf_settings(|s| s.appearance);
+        if appearance != ShelfAppearance::System {
+            return;
+        }
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.set_theme(resolve_theme(appearance, is_light));
+            if self.visibility.is_mapped() {
+                controller.window().window().request_redraw();
+            }
+        }
     }
 
     fn show(&self, reason: ShowReason) -> Result<()> {
@@ -507,6 +589,10 @@ impl Host {
         let controller = self.create_controller()?;
         let ui = controller.window();
         self.layout(&controller, sample.map(|sample| sample.work));
+        let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
+        controller.set_shelf_style(floating, edge_gap);
+        controller.set_shelf_size(settings.shelf_size);
+        controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);

@@ -17,6 +17,7 @@ use zbus::{
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const ROOT: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
+const SETTINGS: &str = "org.freedesktop.portal.Settings";
 const REQUEST: &str = "org.freedesktop.portal.Request";
 const SESSION: &str = "org.freedesktop.portal.Session";
 
@@ -25,6 +26,48 @@ static NEXT_TOKEN: AtomicU32 = AtomicU32::new(0);
 pub(super) enum Activation {
     Open(Option<String>),
     Pause,
+    ColorScheme(bool),
+}
+
+/// One-shot read of `org.freedesktop.appearance.color-scheme` from `xdg-desktop-portal`
+/// (`Some(true)` = light, `Some(false)` = dark, `None` if unavailable). Skips immediately
+/// when no D-Bus session bus is present so headless/CI sessions incur zero overhead.
+pub(super) fn read_portal_color_scheme() -> Option<bool> {
+    if !crate::xdg::has_session_bus() {
+        return None;
+    }
+    future::block_on(async {
+        let connection = Connection::session().await.ok()?;
+        read_color_scheme_on(&connection).await
+    })
+}
+
+async fn read_color_scheme_on(connection: &Connection) -> Option<bool> {
+    let settings = Proxy::new(connection, DESTINATION, ROOT, SETTINGS)
+        .await
+        .ok()?;
+    let value: OwnedValue = match settings
+        .call("ReadOne", &("org.freedesktop.appearance", "color-scheme"))
+        .await
+    {
+        Ok(val) => val,
+        Err(_) => settings
+            .call("Read", &("org.freedesktop.appearance", "color-scheme"))
+            .await
+            .ok()?,
+    };
+    let raw = extract_portal_u32(&value)?;
+    cloudwind_platform::parse_portal_color_scheme(raw)
+}
+
+fn extract_portal_u32(mut value: &Value<'_>) -> Option<u32> {
+    while let Value::Value(inner) = value {
+        value = inner;
+    }
+    match value {
+        Value::U32(n) => Some(*n),
+        _ => None,
+    }
 }
 
 pub(super) struct Portal {
@@ -156,32 +199,62 @@ async fn run(
     .await
     .context("bind GlobalShortcuts")?;
 
-    future::race(
-        async {
-            while let Some(signal) = activated.next().await {
-                let (id, shortcut, _, options): (
-                    OwnedObjectPath,
-                    String,
-                    u64,
-                    HashMap<String, OwnedValue>,
-                ) = signal.body().deserialize()?;
-                if id != session {
-                    continue;
-                }
-                match shortcut.as_str() {
-                    "open" => {
-                        let token = options
-                            .get("activation_token")
-                            .and_then(|value| value.try_clone().ok())
-                            .and_then(|value| String::try_from(value).ok());
-                        activate(Activation::Open(token));
+    if let Some(is_light) = read_color_scheme_on(connection).await {
+        activate(Activation::ColorScheme(is_light));
+    }
+    let settings_proxy = Proxy::new(connection, DESTINATION, ROOT, SETTINGS).await.ok();
+    let settings_stream = match settings_proxy.as_ref() {
+        Some(proxy) => proxy.receive_signal("SettingChanged").await.ok(),
+        None => None,
+    };
+    let color_watch = async {
+        if let Some(mut stream) = settings_stream {
+            while let Some(signal) = stream.next().await {
+                if let Ok((ns, key, value)) =
+                    signal.body().deserialize::<(String, String, OwnedValue)>()
+                {
+                    if ns == "org.freedesktop.appearance" && key == "color-scheme" {
+                        if let Some(is_light) = extract_portal_u32(&value)
+                            .and_then(cloudwind_platform::parse_portal_color_scheme)
+                        {
+                            activate(Activation::ColorScheme(is_light));
+                        }
                     }
-                    "pause" => activate(Activation::Pause),
-                    _ => {}
                 }
             }
-            bail!("portal activation stream closed");
-        },
+        }
+        future::pending::<Result<()>>().await
+    };
+
+    future::race(
+        future::race(
+            async {
+                while let Some(signal) = activated.next().await {
+                    let (id, shortcut, _, options): (
+                        OwnedObjectPath,
+                        String,
+                        u64,
+                        HashMap<String, OwnedValue>,
+                    ) = signal.body().deserialize()?;
+                    if id != session {
+                        continue;
+                    }
+                    match shortcut.as_str() {
+                        "open" => {
+                            let token = options
+                                .get("activation_token")
+                                .and_then(|value| value.try_clone().ok())
+                                .and_then(|value| String::try_from(value).ok());
+                            activate(Activation::Open(token));
+                        }
+                        "pause" => activate(Activation::Pause),
+                        _ => {}
+                    }
+                }
+                bail!("portal activation stream closed");
+            },
+            color_watch,
+        ),
         async {
             let mut closed = closed;
             let _ = closed.next().await;

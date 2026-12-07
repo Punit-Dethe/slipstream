@@ -141,7 +141,7 @@ export component StatusTooltip inherits Rectangle {
     border-width: 1px;
     border-color: Theme.popup-border;
     drop-shadow-blur: 12px;
-    drop-shadow-color: #00000080;
+    drop-shadow-color: Theme.tooltip-shadow;
 
     tip-layout := VerticalLayout {
         padding: 8px;
@@ -179,8 +179,8 @@ export component SendStatusPill inherits Rectangle {
     background: Theme.card-bg;
     border-width: 1px;
     border-color:
-        status.is-error ? #ff453a66 :
-        status.is-done ? #30d15866 :
+        status.is-error ? Theme.red-border-mid :
+        status.is-done ? Theme.green-border :
         Theme.card-border;
     animate border-color { duration: Theme.anim-fast; }
 

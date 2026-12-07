@@ -1,12 +1,23 @@
-// The black notch body. It hangs from one screen edge (`edge`): top and bottom shelves are
+// The notch body. It hangs from one screen edge (`edge`): top and bottom shelves are
 // wide and shallow, left and right ones tall and narrow. The shape, its flares, the content clip
 // and the reveal are written once in edge-local coordinates (u along the edge, v away from it)
 // and mapped to the window, so every edge animates the same way, sliding out of its own edge.
+//
+// When `floating` is true the body detaches from the edge by `edge-gap` (or a symmetric shadow
+// gutter when `edge-gap == 0`, e.g. Wayland), rounds all four corners, omits the concave flares,
+// and adds a subtle border + drop shadow so it reads as a floating panel.
+
+import { Theme } from "theme.slint";
 
 export enum NotchEdge { top, bottom, left, right }
 
 export component Notch inherits Rectangle {
     in property <NotchEdge> edge: NotchEdge.top;
+    // Detached floating panel vs edge-docked drawer with concave flares.
+    in property <bool> floating: false;
+    // Gap between the screen edge and the floating panel. Zero on Wayland (compositor-positioned
+    // window), where a 16px shadow gutter is reserved on every side instead.
+    in property <length> edge-gap: 0px;
     // Body length along the mounted edge (springs with the card count on top/bottom).
     in property <length> body-along;
     // Body depth away from the edge.
@@ -18,16 +29,27 @@ export component Notch inherits Rectangle {
     in property <float> surface-opacity: 1;
 
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
+    // Reserved near-edge offset at full reveal (matches ShelfWindow.near-offset).
+    out property <length> near-pad: root.floating ? (root.edge-gap > 0px ? root.edge-gap : 16px) : 0px;
+    // Animated offset from the mounted edge: glides out from the edge during reveal.
+    out property <length> outer-offset: root.floating ? (root.edge-gap > 0px ? root.edge-gap * root.reveal : 16px) : 0px;
+
     private property <length> canvas-along: root.vertical ? root.height : root.width;
     private property <length> canvas-depth: root.vertical ? root.width : root.height;
-    out property <length> notch-along: min(root.canvas-along, 88px + (root.body-along + 32px - 88px) * root.reveal);
-    out property <length> notch-depth: min(root.canvas-depth, 10px + (root.body-depth - 10px) * root.reveal);
-    // The visible notch in window axes (the hover watcher's keep-open bounds use these).
+    private property <length> start-along: root.floating ? min(88px, root.body-along) : 88px;
+    private property <length> flare-pad: root.floating ? 0px : 32px;
+    out property <length> notch-along: min(root.canvas-along, root.start-along + (root.body-along + root.flare-pad - root.start-along) * root.reveal);
+    out property <length> notch-depth: min(max(0px, root.canvas-depth - root.outer-offset), 10px + (root.body-depth - 10px) * root.reveal);
+    // The visible notch in window axes (the hover watcher's keep-open bounds include `outer-offset`
+    // via `hover-extent-depth` so moving across the floating gap never triggers auto-close).
     out property <length> notch-width: root.vertical ? root.notch-depth : root.notch-along;
     out property <length> notch-height: root.vertical ? root.notch-along : root.notch-depth;
+    out property <length> hover-extent-depth: root.outer-offset + root.notch-depth;
 
-    private property <length> flare: min(16px, root.notch-depth * 0.3);
-    private property <length> corner: min(24px, root.notch-depth * 0.6);
+    private property <length> flare: root.floating ? 0px : min(16px, root.notch-depth * 0.3);
+    private property <length> corner: root.floating
+        ? min(20px, min(root.notch-depth, root.notch-along) * 0.5)
+        : min(24px, root.notch-depth * 0.6);
     private property <float> content-progress: clamp((root.reveal - 0.68) / 0.31, 0, 1);
     private property <float> content-opacity: root.content-progress * root.content-progress * (3 - 2 * root.content-progress);
     out property <bool> content-visible: root.content-opacity > 0;
@@ -38,91 +60,94 @@ export component Notch inherits Rectangle {
     // `flare x flare` concave fillets as static Paths avoids allocating and zeno-rasterizing a
     // full-window Path mask on every dirty frame (scroll, hover, menus, search).
     Rectangle {
-        x: root.edge == NotchEdge.left ? 0px : root.edge == NotchEdge.right ? root.width - self.width : (root.width - self.width) / 2;
-        y: root.edge == NotchEdge.top ? 0px : root.edge == NotchEdge.bottom ? root.height - self.height : (root.height - self.height) / 2;
+        x: root.edge == NotchEdge.left ? root.outer-offset : root.edge == NotchEdge.right ? root.width - self.width - root.outer-offset : (root.width - self.width) / 2;
+        y: root.edge == NotchEdge.top ? root.outer-offset : root.edge == NotchEdge.bottom ? root.height - self.height - root.outer-offset : (root.height - self.height) / 2;
         width: root.notch-width;
         height: root.notch-height;
 
-        // Solid black body between the two flares.
+        // Solid body between the two flares (or standalone rounded panel when floating).
         Rectangle {
             x: root.vertical ? 0px : root.flare;
             y: root.vertical ? root.flare : 0px;
             width: root.vertical ? parent.width : max(0px, parent.width - 2 * root.flare);
             height: root.vertical ? max(0px, parent.height - 2 * root.flare) : parent.height;
-            background: #000;
-            border-top-left-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
-            border-top-right-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
-            border-bottom-left-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
-            border-bottom-right-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
+            background: Theme.panel-bg;
+            border-top-left-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
+            border-top-right-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
+            border-bottom-left-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
+            border-bottom-right-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
+            drop-shadow-blur: root.floating ? 9px : (Theme.is-light ? 10px : 0px);
+            drop-shadow-offset-y: root.floating ? (root.edge == NotchEdge.bottom ? 0px : 1.5px) : 0px;
+            drop-shadow-color: root.floating ? Theme.floating-shadow : Theme.docked-shadow;
         }
 
         // Concave outer flares (each `flare x flare` = 16x16 logical px; static compile-time PathData).
         // A 1-unit (1px at full size) straight overlap tab on the inner edge prevents a subpixel
         // seam between the zeno-rasterized flare and the rounded body Rectangle at fractional DPI
-        // scales or fractional flare sizes (e.g. StatusNotch 10.8px).
-        if root.edge == NotchEdge.top : Path {
+        // scales or fractional flare sizes (e.g. StatusNotch 10.8px). Omitted when floating.
+        if !root.floating && root.edge == NotchEdge.top : Path {
             x: 0px; y: 0px; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 0 L 17 0 L 17 16 L 16 16 C 16 7.163444 8.836556 0 0 0 Z";
         }
-        if root.edge == NotchEdge.top : Path {
+        if !root.floating && root.edge == NotchEdge.top : Path {
             x: parent.width - self.width; y: 0px; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 0 L 17 0 C 8.163444 0 1 7.163444 1 16 L 0 16 Z";
         }
-        if root.edge == NotchEdge.bottom : Path {
+        if !root.floating && root.edge == NotchEdge.bottom : Path {
             x: 0px; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 16 L 17 16 L 17 0 L 16 0 C 16 8.836556 8.836556 16 0 16 Z";
         }
-        if root.edge == NotchEdge.bottom : Path {
+        if !root.floating && root.edge == NotchEdge.bottom : Path {
             x: parent.width - self.width; y: parent.height - root.flare; width: root.flare * 17 / 16; height: root.flare;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 17; viewbox-height: 16;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 16 L 17 16 C 8.163444 16 1 8.836556 1 0 L 0 0 Z";
         }
-        if root.edge == NotchEdge.left : Path {
+        if !root.floating && root.edge == NotchEdge.left : Path {
             x: 0px; y: 0px; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 0 L 0 17 L 16 17 L 16 16 C 7.163444 16 0 8.836556 0 0 Z";
         }
-        if root.edge == NotchEdge.left : Path {
+        if !root.floating && root.edge == NotchEdge.left : Path {
             x: 0px; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 0 0 L 0 17 C 0 8.163444 7.163444 1 16 1 L 16 0 Z";
         }
-        if root.edge == NotchEdge.right : Path {
+        if !root.floating && root.edge == NotchEdge.right : Path {
             x: parent.width - root.flare; y: 0px; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 16 0 L 16 17 L 0 17 L 0 16 C 8.836556 16 16 8.836556 16 0 Z";
         }
-        if root.edge == NotchEdge.right : Path {
+        if !root.floating && root.edge == NotchEdge.right : Path {
             x: parent.width - root.flare; y: parent.height - self.height; width: root.flare; height: root.flare * 17 / 16;
             viewbox-x: 0; viewbox-y: 0; viewbox-width: 16; viewbox-height: 17;
-            fill: #000;
+            fill: Theme.panel-bg;
             commands: "M 16 0 L 16 17 C 16 8.163444 8.836556 1 0 1 L 0 0 Z";
         }
     }
 
     // Delay content until the body is large enough to contain it. The clip hugs the mounted
-    // edge; only its far corners are rounded.
+    // edge when docked (far corners rounded) or rounds all four corners when floating.
     clip-box := Rectangle {
         private property <length> along: min(root.notch-along - 2 * root.flare, root.body-along);
         private property <length> depth: min(root.notch-depth, root.body-depth);
-        x: root.edge == NotchEdge.left ? 0px : root.edge == NotchEdge.right ? root.width - self.width : (root.width - self.width) / 2;
-        y: root.edge == NotchEdge.top ? 0px : root.edge == NotchEdge.bottom ? root.height - self.height : (root.height - self.height) / 2;
+        x: root.edge == NotchEdge.left ? root.outer-offset : root.edge == NotchEdge.right ? root.width - self.width - root.outer-offset : (root.width - self.width) / 2;
+        y: root.edge == NotchEdge.top ? root.outer-offset : root.edge == NotchEdge.bottom ? root.height - self.height - root.outer-offset : (root.height - self.height) / 2;
         width: root.vertical ? self.depth : self.along;
         height: root.vertical ? self.along : self.depth;
-        border-top-left-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
-        border-top-right-radius: root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
-        border-bottom-left-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
-        border-bottom-right-radius: root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
+        border-top-left-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.right ? root.corner : 0px;
+        border-top-right-radius: root.floating || root.edge == NotchEdge.bottom || root.edge == NotchEdge.left ? root.corner : 0px;
+        border-bottom-left-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.right ? root.corner : 0px;
+        border-bottom-right-radius: root.floating || root.edge == NotchEdge.top || root.edge == NotchEdge.left ? root.corner : 0px;
         opacity: root.content-opacity;
         visible: root.content-visible;
         clip: true;
@@ -137,5 +162,18 @@ export component Notch inherits Rectangle {
             y: root.edge == NotchEdge.top ? self.slide : root.edge == NotchEdge.bottom ? parent.height - self.height - self.slide : (parent.height - self.height) / 2;
             @children
         }
+    }
+
+    // Crisp 1px perimeter border above the clipped content when floating so scrolled items
+    // never cover the edge stroke.
+    if root.floating : Rectangle {
+        x: root.edge == NotchEdge.left ? root.outer-offset : root.edge == NotchEdge.right ? root.width - self.width - root.outer-offset : (root.width - self.width) / 2;
+        y: root.edge == NotchEdge.top ? root.outer-offset : root.edge == NotchEdge.bottom ? root.height - self.height - root.outer-offset : (root.height - self.height) / 2;
+        width: root.notch-width;
+        height: root.notch-height;
+        background: transparent;
+        border-width: 1px;
+        border-color: Theme.floating-border;
+        border-radius: root.corner;
     }
 }

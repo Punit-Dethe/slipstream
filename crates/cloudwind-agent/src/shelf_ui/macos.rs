@@ -18,22 +18,27 @@ use cloudwind_platform::{
     DEFAULT_AUTO_CLOSE_DELAY,
 };
 use cloudwind_shelf_core::{
-    clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfEdge, DEFAULT_PAUSE_HOTKEY,
+    clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfAppearance, ShelfEdge, ShelfStyle,
+    DEFAULT_PAUSE_HOTKEY,
 };
 use cloudwind_shelf_ui::{
     slint::{
         self,
-        winit_030::{winit, WinitWindowAccessor},
+        winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, Timer,
     },
     ShelfController, ShelfMode, ShelfWindow,
 };
 use objc2::MainThreadMarker;
+use winit::event::WindowEvent;
 use winit::platform::macos::{
     ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
 };
 
-use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
+use super::{
+    default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
+    Command, SlintShelfUi, Visibility,
+};
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
@@ -66,7 +71,6 @@ pub(crate) fn select_backend() -> Result<()> {
                 .with_active(false)
                 .with_decorations(false)
                 .with_transparent(true)
-                .with_theme(Some(winit::window::Theme::Dark))
                 .with_accepts_first_mouse(true)
                 .with_has_shadow(false)
         })
@@ -212,6 +216,31 @@ impl Host {
             });
         if !enabled {
             self.report(self.hide(false));
+        } else if let Some(controller) = self.controller.borrow().clone() {
+            let settings = self.runtime.shelf_settings();
+            let floating = settings.style == ShelfStyle::Floating;
+            let edge_changed = self.placement.get().is_some_and(|(_, edge)| {
+                edge != platform_edge(settings.position)
+                    || (edge == Edge::Top && floating != controller.shelf_floating())
+            });
+            if self.visibility.is_open() && edge_changed {
+                self.report(self.hide(false));
+            } else {
+                let theme = resolve_theme(
+                    settings.appearance,
+                    cloudwind_platform::system_prefers_light(),
+                );
+                controller.set_theme(theme);
+                controller.set_shelf_style(floating, default_edge_gap_logical());
+                controller.set_shelf_size(settings.shelf_size);
+                controller.set_card_size(settings.card_size);
+                controller.set_card_typography(settings.text_size, settings.text_weight);
+                controller.set_previews_enabled(settings.show_previews);
+                if self.visibility.is_open() {
+                    self.report(self.fit_canvas());
+                    controller.window().window().request_redraw();
+                }
+            }
         }
         if let Some(ui) = self.runtime.shelf_ui.get() {
             self.hotkey
@@ -288,7 +317,11 @@ impl Host {
         let Some(edge) = screen.edges.resolve(edge) else {
             return;
         };
-        let (work, _) = screen.layout(edge);
+        // On macOS top edge, hover activation always watches the physical top-center / notch
+        // strip (even when Floating opens the panel below the menu bar) so pushing the pointer
+        // to the top edge still opens the shelf; `hover_keep_open_rect_on` bridges down into the
+        // floating panel across the menu bar and gap.
+        let (work, _) = screen.layout(edge, false);
         let band_cfg = if edge == Edge::Top {
             top_overlay_hover_config(HoverBandConfig::default(), screen.frame, screen.cutout)
         } else {
@@ -422,7 +455,27 @@ impl Host {
         };
         ui.on_menu_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
+        ui.window().on_winit_window_event(move |_, event| {
+            if let WindowEvent::ThemeChanged(theme) = event {
+                let is_light = matches!(theme, winit::window::Theme::Light);
+                with_host(|host| host.system_theme_changed(is_light));
+            }
+            EventResult::Propagate
+        });
         Ok(controller)
+    }
+
+    fn system_theme_changed(&self, is_light: bool) {
+        let appearance = self.runtime.with_shelf_settings(|s| s.appearance);
+        if appearance != ShelfAppearance::System {
+            return;
+        }
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.set_theme(resolve_theme(appearance, is_light));
+            if self.visibility.is_mapped() {
+                controller.window().window().request_redraw();
+            }
+        }
     }
 
     fn controller(&self) -> Result<Rc<ShelfController>> {
@@ -448,7 +501,8 @@ impl Host {
             .edges
             .resolve(platform_edge(settings.position))
             .context("no shelf edge")?;
-        let (work, top_inset) = screen.layout(edge);
+        let floating = settings.style == ShelfStyle::Floating;
+        let (work, top_inset) = screen.layout(edge, floating);
         let controller = self.controller()?;
         let ui = controller.window();
         let (along, depth) = if edge.is_vertical() {
@@ -465,6 +519,12 @@ impl Host {
         controller.set_position(shelf_edge, along as f32, depth as f32);
         ui.set_top_inset(top_inset as f32);
         ui.set_safe_search_width(16_777_216.0);
+        controller.set_shelf_style(floating, default_edge_gap_logical());
+        controller.set_shelf_size(settings.shelf_size);
+        controller.set_theme(resolve_theme(
+            settings.appearance,
+            cloudwind_platform::system_prefers_light(),
+        ));
         controller.set_card_size(settings.card_size);
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);

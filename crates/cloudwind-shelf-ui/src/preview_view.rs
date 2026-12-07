@@ -729,11 +729,12 @@ fn spawn_load(job: LoadJob) -> Receiver<Loaded> {
 /// The shelf's current layout, read from the window.
 pub(crate) fn read_layout(window: &ShelfWindow) -> ShelfLayout {
     let shelf_depth = window.get_shelf_depth();
+    let near_offset = window.get_near_offset();
     ShelfLayout {
         vertical: window.get_vertical(),
         shelf_along: window.get_shelf_along(),
         shelf_depth,
-        canvas_depth: shelf_depth + 16.0,
+        canvas_depth: near_offset + shelf_depth + 16.0,
         work_depth: window.get_work_depth(),
     }
 }
