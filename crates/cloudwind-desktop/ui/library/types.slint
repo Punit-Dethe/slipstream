@@ -12,6 +12,7 @@ export struct LibCard {
     w: length,
     h: length,
     title: string,
+    custom-title: string,
     subtitle: string,
     has-thumb: bool,
     thumb: image,
@@ -57,6 +58,7 @@ export struct LibDetail {
     kind: string,
     loading: bool,
     title: string,
+    custom-title: string,
     body: string,
     note: string,
     url: string,
@@ -111,6 +113,13 @@ export global LibraryState {
     in property <[LibOption]> categories;
     in property <[LibOption]> devices;
 
+    // Inline clip editor modal ("new" | "edit" | "rename")
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-mode: "new";
+    in-out property <string> editor-item-id: "";
+    in-out property <string> editor-title: "";
+    in-out property <string> editor-body: "";
+
 
     // Rust asks the grid to scroll: set `scroll-to` and bump `scroll-serial`.
     in property <length> scroll-to: 0px;
@@ -139,4 +148,8 @@ export global LibraryState {
     callback set-category-private(/* tab id */ string, bool);
     callback close-detail();
     callback load-devices();
+    callback open-new-clip();
+    callback open-edit-clip(string);
+    callback save-editor(/* mode */ string, /* id */ string, /* title */ string, /* body */ string);
+    callback cancel-editor();
 }

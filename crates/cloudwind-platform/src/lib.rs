@@ -610,6 +610,69 @@ pub fn parse_portal_color_scheme(value: u32) -> Option<bool> {
     }
 }
 
+/// Event emitted by the temporary Paste Stack observer while a stack is actively armed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasteWatchEvent {
+    /// User released `Ctrl+V` (or `Cmd+V` on macOS) in the armed target app.
+    PasteTriggered,
+    /// User pressed `Esc` to disarm the Paste Stack.
+    Cancelled,
+    /// Foreground window/app changed away from the armed target.
+    ForegroundChanged(String),
+}
+
+/// RAII guard for a temporary Paste Stack observer. Dropping it tears down the OS hook and
+/// stops its worker thread immediately (0 idle overhead when disarmed).
+pub struct PasteWatchGuard {
+    #[cfg(windows)]
+    _inner: win::PasteWatchGuardInner,
+    #[cfg(target_os = "macos")]
+    _inner: macos::PasteWatchGuardInner,
+    #[cfg(target_os = "linux")]
+    _inner: linux::PasteWatchGuardInner,
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    _inner: stub::PasteWatchGuardInner,
+}
+
+/// Stable identifier of the current foreground window/app for Paste Stack app-switch detection.
+pub fn current_foreground_target_id() -> Option<String> {
+    #[cfg(windows)]
+    {
+        win::current_foreground_target_id()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::current_foreground_target_id()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::current_foreground_target_id()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        stub::current_foreground_target_id()
+    }
+}
+
+/// Install a temporary, listen-only Paste Stack observer for `target_id`.
+///
+/// Never blocks or delays the user's paste. Dropping the returned [`PasteWatchGuard`]
+/// immediately uninstalls the OS hook and stops its thread.
+pub fn watch_paste_advance(
+    target_id: String,
+    on_event: Arc<dyn Fn(PasteWatchEvent) + Send + Sync>,
+) -> Result<PasteWatchGuard> {
+    #[cfg(windows)]
+    let _inner = win::watch_paste_advance(target_id, on_event)?;
+    #[cfg(target_os = "macos")]
+    let _inner = macos::watch_paste_advance(target_id, on_event)?;
+    #[cfg(target_os = "linux")]
+    let _inner = linux::watch_paste_advance(target_id, on_event)?;
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let _inner = stub::watch_paste_advance(target_id, on_event)?;
+    Ok(PasteWatchGuard { _inner })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

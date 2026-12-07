@@ -810,7 +810,7 @@ mod tests {
         assert_eq!(page.items[0].id, item.id);
         let mut edited = item;
         edited.payload = Payload::Text("plain words".into());
-        store.update_item(&edited).unwrap();
+        store.replace_item(&edited).unwrap();
         assert_eq!(store.library_page(&filter, 1, 0).unwrap().total, 0);
     }
 

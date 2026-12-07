@@ -296,6 +296,37 @@ impl ShelfApi for AgentShelfApi {
         self.categorize(id, category)
     }
 
+    fn update_item(
+        &self,
+        id: &ItemId,
+        text: Option<String>,
+        custom_title: Option<Option<String>>,
+    ) -> Result<cloudwind_shelf_core::Item> {
+        let _settings = self.runtime.lock_settings();
+        self.bridge.store().update_item(id, text, custom_title)
+    }
+
+    fn create_text_clip(
+        &self,
+        text: String,
+        custom_title: Option<String>,
+        category: Option<CategoryId>,
+    ) -> Result<cloudwind_shelf_core::Item> {
+        let _settings = self.runtime.lock_settings();
+        if text.trim().is_empty() {
+            return Err(ShelfError::InvalidInput("Clip text cannot be empty".into()));
+        }
+        let item = cloudwind_shelf_core::NewItem::from_text(
+            Lane::Clipboard,
+            text,
+            cloudwind_shelf_core::Origin::pc(None),
+            cloudwind_shelf_core::now_secs(),
+        )
+        .in_category(category)
+        .with_custom_title(custom_title);
+        self.bridge.store().insert(item)
+    }
+
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         self.bridge.store().category_shared(id)
     }

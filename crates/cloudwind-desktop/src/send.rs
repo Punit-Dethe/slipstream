@@ -905,6 +905,7 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             favorite: false,
             category: None,
             text: drop.name,
+            custom_title: None,
             size: drop.size,
             link_title: None,
             link_description: None,

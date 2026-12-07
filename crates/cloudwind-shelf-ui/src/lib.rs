@@ -424,6 +424,8 @@ struct ControllerState {
     theme: ThemeMode,
     // The preview panel (src/preview_view.rs). It never borrows this state.
     preview: Rc<preview_view::PreviewView>,
+    // Shared Paste Stack state machine (also read/mutated by the native host when armed).
+    paste_stack: Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>>,
 }
 
 impl ControllerState {
@@ -1177,6 +1179,7 @@ impl ControllerState {
                             .visible_model
                             .row_data(slot)
                             .map_or(0, |row| row.select_order);
+                        let stack_order = self.stack_order_of(&self.window_items[rel].id);
                         let card = Self::build_card_data(
                             &self.api,
                             &self.saving,
@@ -1188,6 +1191,7 @@ impl ControllerState {
                             now,
                             bg_rgb,
                             order,
+                            stack_order,
                         );
                         self.visible_model.set_row_data(slot, card);
                     }
@@ -1267,6 +1271,7 @@ impl ControllerState {
         now: u64,
         bg_rgb: (u8, u8, u8),
         order: i32,
+        stack_order: i32,
     ) -> CardData {
         let selected = selection.selected.contains(&item.id);
         let focused = model_index == selection.focused_index && total_items > 0;
@@ -1285,7 +1290,39 @@ impl ControllerState {
             && api.has_library_copy(item);
         card.show_save_button = card.can_save;
         card.select_order = order;
+        card.stack_order = stack_order;
         card
+    }
+
+    fn stack_order_of(&self, id: &ItemId) -> i32 {
+        self.paste_stack
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .position_of(id)
+            .map_or(0, |pos| pos.min(i32::MAX as usize) as i32)
+    }
+
+    fn sync_paste_stack_ui(&self, window: &ShelfWindow) {
+        let (count, armed) = {
+            let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+            (stack.len().min(i32::MAX as usize) as i32, stack.is_armed())
+        };
+        if window.get_stack_count() != count {
+            window.set_stack_count(count);
+        }
+        if window.get_stack_armed() != armed {
+            window.set_stack_armed(armed);
+        }
+        let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+        for (slot, id) in self.visible_ids.iter().enumerate() {
+            let so = stack.position_of(id).map_or(0, |p| p.min(i32::MAX as usize) as i32);
+            if let Some(mut card) = self.visible_model.row_data(slot) {
+                if card.stack_order != so {
+                    card.stack_order = so;
+                    self.visible_model.set_row_data(slot, card);
+                }
+            }
+        }
     }
 
     fn update_save_button(&self, id: &ItemId, status: &str) {
@@ -1329,6 +1366,7 @@ impl ControllerState {
             self.thumbs.install_decoded(result, &self.window_items[first]);
             for (slot, rel) in matches {
                 let order = self.visible_model.row_data(slot).map_or(0, |row| row.select_order);
+                let stack_order = self.stack_order_of(&self.window_items[rel].id);
                 let card = Self::build_card_data(
                     &self.api,
                     &self.saving,
@@ -1340,6 +1378,7 @@ impl ControllerState {
                     now,
                     bg_rgb,
                     order,
+                    stack_order,
                 );
                 self.visible_model.set_row_data(slot, card);
             }
@@ -1367,6 +1406,13 @@ impl ControllerState {
             ..(rel_end + ARTWORK_MARGIN).min(self.window_items.len());
         self.artwork_range = self.window_offset + art_rel.start..self.window_offset + art_rel.end;
         let slice = &self.window_items[rel_start..rel_end];
+        let stack_orders: Vec<i32> = {
+            let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+            slice
+                .iter()
+                .map(|it| stack.position_of(&it.id).map_or(0, |p| p.min(i32::MAX as usize) as i32))
+                .collect()
+        };
         self.thumbs.retain_queued(&self.window_items[art_rel.clone()]);
 
         if !self.visible_bound {
@@ -1387,7 +1433,9 @@ impl ControllerState {
         if same_ids {
             // Fast path A: same cards in place (click, focus move, multi-select toggle).
             // Mutate only the rows whose selection/focus/order actually changed.
-            for (slot, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+            for (slot, ((item, &order), &stack_order)) in
+                slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+            {
                 let model_index = (start + slot) as i32;
                 let selected = self.selection.selected.contains(&item.id);
                 let focused = (start + slot) == self.selection.focused_index && self.total_items > 0;
@@ -1396,11 +1444,13 @@ impl ControllerState {
                         || card.selected != selected
                         || card.focused != focused
                         || card.select_order != order
+                        || card.stack_order != stack_order
                     {
                         card.model_index = model_index;
                         card.selected = selected;
                         card.focused = focused;
                         card.select_order = order;
+                        card.stack_order = stack_order;
                         self.visible_model.set_row_data(slot, card);
                     }
                 }
@@ -1435,16 +1485,19 @@ impl ControllerState {
                     let focused =
                         (start + new_pos + k) == self.selection.focused_index && self.total_items > 0;
                     let order = orders[new_pos + k];
+                    let stack_order = stack_orders[new_pos + k];
                     if let Some(mut card) = self.visible_model.row_data(k) {
                         if card.model_index != model_index
                             || card.selected != selected
                             || card.focused != focused
                             || card.select_order != order
+                            || card.stack_order != stack_order
                         {
                             card.model_index = model_index;
                             card.selected = selected;
                             card.focused = focused;
                             card.select_order = order;
+                            card.stack_order = stack_order;
                             self.visible_model.set_row_data(k, card);
                         }
                     }
@@ -1462,6 +1515,7 @@ impl ControllerState {
                         now,
                         bg_rgb,
                         orders[i],
+                        stack_orders[i],
                     );
                     self.visible_model.insert(0, card);
                 }
@@ -1478,6 +1532,7 @@ impl ControllerState {
                         now,
                         bg_rgb,
                         orders[i],
+                        stack_orders[i],
                     );
                     self.visible_model.push(card);
                 }
@@ -1486,7 +1541,9 @@ impl ControllerState {
             } else {
                 // Disjoint scroll jump: full swap.
                 let mut cards = Vec::with_capacity(slice.len());
-                for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+                for (idx, ((item, &order), &stack_order)) in
+                    slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+                {
                     cards.push(Self::build_card_data(
                         &self.api,
                         &self.saving,
@@ -1498,6 +1555,7 @@ impl ControllerState {
                         now,
                         bg_rgb,
                         order,
+                        stack_order,
                     ));
                 }
                 self.visible_model.set_vec(cards);
@@ -1507,7 +1565,9 @@ impl ControllerState {
         } else {
             // General path C: initial load, empty list, or full reload.
             let mut cards = Vec::with_capacity(slice.len());
-            for (idx, (item, &order)) in slice.iter().zip(orders.iter()).enumerate() {
+            for (idx, ((item, &order), &stack_order)) in
+                slice.iter().zip(orders.iter()).zip(stack_orders.iter()).enumerate()
+            {
                 cards.push(Self::build_card_data(
                     &self.api,
                     &self.saving,
@@ -1519,6 +1579,7 @@ impl ControllerState {
                     now,
                     bg_rgb,
                     order,
+                    stack_order,
                 ));
             }
             self.visible_model.set_vec(cards);
@@ -1539,6 +1600,16 @@ impl ControllerState {
         let foc_idx = self.selection.focused_index as i32;
         if window.get_focused_card_index() != foc_idx {
             window.set_focused_card_index(foc_idx);
+        }
+        let (stack_count, stack_armed) = {
+            let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+            (stack.len().min(i32::MAX as usize) as i32, stack.is_armed())
+        };
+        if window.get_stack_count() != stack_count {
+            window.set_stack_count(stack_count);
+        }
+        if window.get_stack_armed() != stack_armed {
+            window.set_stack_armed(stack_armed);
         }
     }
 
@@ -1611,6 +1682,10 @@ impl ControllerState {
         }
         let mut failed = None;
         for item in &pending {
+            self.paste_stack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove_item(&item.id);
             if let Err(err) = self.api.delete(&item.id) {
                 failed = Some(err);
             }
@@ -2252,6 +2327,7 @@ impl ShelfController {
             theme: ThemeMode::Dark,
             // Tests and screenshots load previews inline; the agent decodes on a worker.
             preview: preview_view::PreviewView::new(&window, !subscribe_live),
+            paste_stack: Arc::new(std::sync::Mutex::new(cloudwind_shelf_core::PasteStack::new())),
         }));
 
         Self::wire_callbacks(&window, &state);
@@ -2354,6 +2430,10 @@ impl ShelfController {
     pub fn suspend(&self) {
         self.window.set_reorder_source(-1);
         self.window.set_reorder_target(-1);
+        self.window.set_editor_open(false);
+        self.window.set_editor_item_id("".into());
+        self.window.set_editor_title("".into());
+        self.window.set_editor_body("".into());
         let mut state = self.state.borrow_mut();
         // A hidden shelf can't offer Undo any more.
         state.commit_pending_delete(&self.window);
@@ -2734,6 +2814,16 @@ impl ShelfController {
         self.state.borrow_mut().commit_pending_delete(&self.window);
     }
 
+    /// Shared Paste Stack state machine for native hosts to arm/advance/disarm.
+    pub fn paste_stack(&self) -> Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>> {
+        Arc::clone(&self.state.borrow().paste_stack)
+    }
+
+    /// Refresh the Paste Stack pill count, armed label, and visible card `#N` badges.
+    pub fn sync_paste_stack(&self) {
+        self.state.borrow().sync_paste_stack_ui(&self.window);
+    }
+
     fn wire_callbacks(window: &ShelfWindow, state: &Rc<RefCell<ControllerState>>) {
         window.on_is_search_text(|text| {
             // Slint encodes named keys (arrows, function keys, etc.) as private-use chars.
@@ -2763,8 +2853,7 @@ impl ShelfController {
             });
         }
 
-        // Collection keys: Tab / Shift+Tab cycle the lanes (Cmd+digits pick cards on macOS, so
-        // Ctrl+digits jump to collections there).
+        // Lane cycling: Tab / Shift+Tab cycle the lanes; Cmd+digits pick cards on macOS.
         window.set_mac_keys(cfg!(target_os = "macos"));
         {
             let weak = window.as_weak();
@@ -3710,6 +3799,200 @@ impl ShelfController {
                 }
             });
         }
+        // Inline clip editor (New clip / Edit clip / Rename title)
+        {
+            let weak = window.as_weak();
+            window.on_open_new_clip(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_show_about(false);
+                    w.set_category_menu_open(false);
+                    w.set_pill_menu_open(false);
+                    w.set_editor_mode("new".into());
+                    w.set_editor_item_id("".into());
+                    w.set_editor_title("".into());
+                    w.set_editor_body("".into());
+                    w.set_editor_open(true);
+                    w.invoke_request_text_focus();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_open_edit_clip(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let item = st.borrow().api.store().get(&ItemId(id.to_string()));
+                    let Some(item) = item else { return };
+                    let (mode, body) = match &item.payload {
+                        Payload::Text(text) => ("edit", text.clone()),
+                        _ => ("rename", String::new()),
+                    };
+                    w.set_show_about(false);
+                    w.set_category_menu_open(false);
+                    w.set_pill_menu_open(false);
+                    w.set_editor_mode(mode.into());
+                    w.set_editor_item_id(item.id.0.into());
+                    w.set_editor_title(item.custom_title.unwrap_or_default().into());
+                    w.set_editor_body(body.into());
+                    w.set_editor_open(true);
+                    w.invoke_request_text_focus();
+                }
+            });
+        }
+        {
+            let weak = window.as_weak();
+            window.on_clip_editor_cancel(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_editor_open(false);
+                    w.set_editor_item_id("".into());
+                    w.set_editor_title("".into());
+                    w.set_editor_body("".into());
+                    w.invoke_focus_cards();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_clip_editor_save(move |mode, id, title, body| {
+                if let Some(w) = weak.upgrade() {
+                    let title_opt = {
+                        let t = title.trim();
+                        if t.is_empty() { None } else { Some(t.to_owned()) }
+                    };
+                    let result = {
+                        let mut s = st.borrow_mut();
+                        let res = match mode.as_str() {
+                            "new" => {
+                                let cat = match &s.active_tab {
+                                    ActiveTab::Category(c) => Some(CategoryId(c.clone())),
+                                    _ => None,
+                                };
+                                s.api.create_text_clip(body.to_string(), title_opt, cat)
+                            }
+                            "edit" => s.api.update_item(
+                                &ItemId(id.to_string()),
+                                Some(body.to_string()),
+                                Some(title_opt),
+                            ),
+                            "rename" => s.api.update_item(
+                                &ItemId(id.to_string()),
+                                None,
+                                Some(title_opt),
+                            ),
+                            _ => return,
+                        };
+                        match res {
+                            Ok(_) => {
+                                s.reload_all(&w);
+                                let msg = match mode.as_str() {
+                                    "new" => "Clip saved",
+                                    "edit" => "Clip updated",
+                                    _ => "Title updated",
+                                };
+                                s.toast(&w, ToastKind::Success, msg);
+                                Ok(())
+                            }
+                            Err(err) => {
+                                s.show_error(&w, err.to_string());
+                                Err(())
+                            }
+                        }
+                    };
+                    if result.is_ok() {
+                        w.set_editor_open(false);
+                        w.set_editor_item_id("".into());
+                        w.set_editor_title("".into());
+                        w.set_editor_body("".into());
+                        w.invoke_focus_cards();
+                    }
+                }
+            });
+        }
+
+        // Paste Stack controls
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_toggle_card(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    let added = {
+                        let mut stack = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+                        stack.toggle(ItemId(id.to_string()))
+                    };
+                    s.sync_paste_stack_ui(&w);
+                    if let Some(pos) = added {
+                        s.toast(&w, ToastKind::Info, format!("Added to paste stack (#{pos})"));
+                    } else {
+                        s.toast(&w, ToastKind::Info, "Removed from paste stack");
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_toggle_focused(move || {
+                if let Some(w) = weak.upgrade() {
+                    let focused_id = {
+                        let s = st.borrow();
+                        let idx = s.selection.focused_index;
+                        s.window_items
+                            .get(idx.saturating_sub(s.window_offset))
+                            .filter(|_| idx >= s.window_offset)
+                            .map(|it| it.id.0.clone())
+                    };
+                    if let Some(id) = focused_id {
+                        w.invoke_stack_toggle_card(id.into());
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_clear(move || {
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    s.paste_stack
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    s.sync_paste_stack_ui(&w);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_arm(move || {
+                // Default handler for standalone / test windows; native hosts override this to
+                // install the temporary OS paste hook and show the top-centre StatusNotch.
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    let first = s
+                        .paste_stack
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .arm("standalone");
+                    if let Some(first_id) = first {
+                        if let Err(err) = s.api.copy_to_clipboard(&first_id) {
+                            s.show_error(&w, err.to_string());
+                            return;
+                        }
+                        let n = s
+                            .paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .len();
+                        s.sync_paste_stack_ui(&w);
+                        s.toast(&w, ToastKind::Info, format!("Paste stack armed ({n})"));
+                    }
+                }
+            });
+        }
+
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
@@ -4211,6 +4494,14 @@ pub enum StatusNotice {
     /// A capture shortcut saved nothing; for [`CaptureNote::Failed`] the `device` text is the
     /// message.
     CaptureNote(CaptureNote),
+    /// Paste Stack armed with `count` items staged (item #1 on clipboard).
+    PasteStackArmed(u32),
+    /// Paste Stack advanced to the next item with `remaining` items left.
+    PasteStackRemaining(u32),
+    /// Paste Stack finished pasting the final item and auto-disarmed.
+    PasteStackDone,
+    /// Paste Stack disarmed early (Esc or foreground app switch).
+    PasteStackDisarmed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4254,6 +4545,18 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
                 CaptureNote::Failed => device,
             };
             return (text, String::new());
+        }
+        StatusNotice::PasteStackArmed(count) => {
+            return (format!("Paste stack armed ({count})"), String::new());
+        }
+        StatusNotice::PasteStackRemaining(remaining) => {
+            return ("Paste stack:".to_owned(), format!("{remaining} left"));
+        }
+        StatusNotice::PasteStackDone => {
+            return ("Paste stack done".to_owned(), String::new());
+        }
+        StatusNotice::PasteStackDisarmed => {
+            return ("Paste stack disarmed".to_owned(), String::new());
         }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
@@ -4339,6 +4642,9 @@ pub fn configure_status_notch(
         StatusNotice::CaptureNote(CaptureNote::Copied) => (0, 0.0),
         StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
         StatusNotice::CaptureNote(_) => (4, 1.0),
+        StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),
+        StatusNotice::PasteStackDone => (0, 0.0),
+        StatusNotice::PasteStackDisarmed => (4, 1.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);

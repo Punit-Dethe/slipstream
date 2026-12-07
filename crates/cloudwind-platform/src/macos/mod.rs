@@ -17,10 +17,14 @@ use crate::{
 mod clipboard;
 mod drag;
 mod hotkey;
+mod paste_watch;
 
 pub(crate) use crate::stub::{
     create_hot_zone, create_hover_zone, media_info, open_video, run_video_helper, shell_thumbnail,
     watch_clipboard, ClipGuardInner, HotZoneInner, HoverZoneInner,
+};
+pub(crate) use paste_watch::{
+    current_foreground_target_id, watch_paste_advance, PasteWatchGuardInner,
 };
 pub use clipboard::{clipboard_change_count, read_clipboard};
 pub(crate) use clipboard::{

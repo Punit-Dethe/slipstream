@@ -940,10 +940,8 @@ export component SettingsPage inherits Rectangle {
 
                 Text {
                     text: SettingsState.compositor-shortcuts
-                        ? "Inside the Shelf: Alt+0 opens All, Alt+1–9 a collection, and Tab moves between them."
-                        : SettingsState.is-macos
-                        ? "None are set by default. Shortcuts work in any app; one already used elsewhere is refused. Inside the Shelf: ⌃0 opens All, ⌃1–9 a collection, and Tab moves between them."
-                        : "None are set by default. Shortcuts work in any app; one already used elsewhere is refused. Inside the Shelf: Alt+0 opens All, Alt+1–9 a collection, and Tab moves between them.";
+                        ? "Inside the Shelf: Tab and Shift+Tab move between lanes, or type a collection name and press Tab to jump."
+                        : "None are set by default. Shortcuts work in any app; one already used elsewhere is refused. Inside the Shelf: Tab and Shift+Tab move between lanes, or type a collection name and press Tab to jump.";
                     wrap: word-wrap;
                     color: Theme.ink-3;
                     font-family: Theme.font-sans;

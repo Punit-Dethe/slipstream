@@ -431,13 +431,8 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&out_dir.join("13b_keyboard_focus.png"), false)?;
     ctrl.window().set_keyboard_nav(false);
 
-    // 13c. Alt held: collection key digits on the pills (Alt+0 All, Alt+1..9 collections).
-    ctrl.window().set_keyboard_active(true);
-    ctrl.window().set_collection_keys_held(true);
-    render_window_to_png(&out_dir.join("13c_collection_keys_held.png"), false)?;
-    ctrl.window().set_collection_keys_held(false);
-
     // 13d. Search-to-jump: a query that starts a collection name offers it (Tab enters it).
+    ctrl.window().set_keyboard_active(true);
     ctrl.set_search("insp");
     ctrl.window().invoke_focus_search();
     render_window_to_png(&out_dir.join("13d_search_jump_chip.png"), false)?;

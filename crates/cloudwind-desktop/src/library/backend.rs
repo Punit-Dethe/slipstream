@@ -144,6 +144,8 @@ pub struct Summary {
     pub favorite: bool,
     pub category: Option<String>,
     pub text: String,
+    #[serde(default)]
+    pub custom_title: Option<String>,
     pub size: u64,
     pub link_title: Option<String>,
     pub link_description: Option<String>,

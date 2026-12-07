@@ -8,7 +8,9 @@
 //! Routes (ids are path segments, JSON bodies are small):
 //! - `GET  /api/shelf/overview` -> counts per tab and the category list
 //! - `GET  /api/shelf/items?tab=&type=&q=&offset=&limit=` -> one page of item summaries
+//! - `POST /api/shelf/items` `{"text","custom_title"?,"category"?}` -> create a manual text clip
 //! - `GET  /api/shelf/items/{id}` -> full detail (whole text, file path, link, colour)
+//! - `POST /api/shelf/items/{id}/update` `{"text"?,"custom_title"?}` -> edit text / custom title
 //! - `GET  /api/shelf/items/{id}/thumb` | `/preview` | `/icon` -> image bytes
 //! - `POST /api/shelf/items/{id}/copy` | `/open` | `/reveal` | `/delete` | `/save` (export a Quick Send file) | `/promote` (keep a library copy)
 //! - `POST /api/shelf/items/{id}/favorite` `{"favorite":bool}`
@@ -136,6 +138,8 @@ struct ItemSummary {
     category: Option<String>,
     /// Text preview (first characters), URL, `#RRGGBB` or file name.
     text: String,
+    /// Optional user-assigned custom title.
+    custom_title: Option<String>,
     /// Full payload size in bytes (file size or text length).
     size: u64,
     link_title: Option<String>,
@@ -197,6 +201,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         favorite: item.favorite,
         category: item.category.as_ref().map(|c| c.0.clone()),
         text,
+        custom_title: item.custom_title.clone(),
         size: item.payload.size(),
         link_title: link.and_then(|m| m.title.clone()),
         link_description: link.and_then(|m| m.description.clone()),
@@ -216,6 +221,36 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         }),
         source_device: item.origin.device.clone(),
     }
+}
+
+fn detail_of(item: &Item, api: &AgentShelfApi) -> ItemDetail {
+    let (full_text, truncated) = match &item.payload {
+        Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => {
+            truncate_bytes(t, MAX_DETAIL_TEXT)
+        }
+        Payload::File { name, .. } => (name.clone(), false),
+    };
+    let path = api.item_file_path(&item.id);
+    ItemDetail {
+        summary: summary(item, api),
+        full_text,
+        truncated,
+        file_exists: path.is_some(),
+        file_provenance: match &item.payload {
+            Payload::File { path, .. } => Some(api.file_provenance(&item.id, path)),
+            _ => None,
+        },
+        path: path.map(|p| p.to_string_lossy().into_owned()),
+    }
+}
+
+fn deserialize_double_option<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {
@@ -355,6 +390,26 @@ pub(crate) fn handle(
             write_response(&mut stream, status, JSON, b"");
         }
         ("GET", ["items"]) => list(&mut stream, &api, &store, query),
+        ("POST", ["items"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                text: String,
+                #[serde(default)]
+                custom_title: Option<String>,
+                #[serde(default)]
+                category: Option<String>,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            let category = req
+                .category
+                .map(|c| c.trim().to_owned())
+                .filter(|c| !c.is_empty())
+                .map(CategoryId);
+            match api.create_text_clip(req.text, req.custom_title, category) {
+                Ok(item) => send_json(&mut stream, &detail_of(&item, &api)),
+                Err(e) => send_shelf_error(&mut stream, e),
+            }
+        }
         ("GET", ["events"]) => events(stream, &store, query),
         ("GET", ["devices"]) => {
             let devices: Vec<_> = api
@@ -462,23 +517,21 @@ fn item_route(
     let id = item.id.clone();
     match (method, rest) {
         ("GET", []) => {
-            let (full_text, truncated) = match &item.payload {
-                Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => truncate_bytes(t, MAX_DETAIL_TEXT),
-                Payload::File { name, .. } => (name.clone(), false),
-            };
-            let path = api.item_file_path(&id);
-            let detail = ItemDetail {
-                summary: summary(&item, api),
-                full_text,
-                truncated,
-                file_exists: path.is_some(),
-                file_provenance: match &item.payload {
-                    Payload::File { path, .. } => Some(api.file_provenance(&id, path)),
-                    _ => None,
-                },
-                path: path.map(|p| p.to_string_lossy().into_owned()),
-            };
-            send_json(stream, &detail);
+            send_json(stream, &detail_of(&item, api));
+        }
+        ("POST", ["update"]) | ("PATCH", []) => {
+            #[derive(Deserialize)]
+            struct Req {
+                #[serde(default)]
+                text: Option<String>,
+                #[serde(default, deserialize_with = "deserialize_double_option")]
+                custom_title: Option<Option<String>>,
+            }
+            let Some(req) = parse_body::<Req>(stream, body) else { return };
+            match api.update_item(&id, req.text, req.custom_title) {
+                Ok(updated) => send_json(stream, &detail_of(&updated, api)),
+                Err(e) => send_shelf_error(stream, e),
+            }
         }
         ("GET", ["thumb"]) => {
             let thumb = item
@@ -1015,6 +1068,84 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert!(persisted["shelf"].get("capture_rules").is_none());
         assert_eq!(persisted["shelf"]["keep_grain_out_of_all"], false);
+
+        runtime.request_shutdown();
+        server.unblock();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn create_manual_clip_and_update_item_via_http() {
+        use crate::{
+            drops::DropStore,
+            runtime::Runtime,
+            shelf_runtime::{LogShelfUi, ShelfRuntime},
+        };
+        use serde_json::Value;
+
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(Runtime::new(
+            None,
+            dir.path().join("received"),
+            3600,
+            0,
+            0,
+            String::new(),
+            None,
+            String::new(),
+        ));
+        let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+        let ui = Arc::new(LogShelfUi::new(&runtime));
+        let _shelf = ShelfRuntime::start(dir.path(), runtime.clone(), drops.clone(), ui).unwrap();
+
+        let server = crate::web::start(0).unwrap();
+        let root = format!("http://{}", server.addr());
+        let (rt2, srv2) = (runtime.clone(), server.clone());
+        let worker = std::thread::spawn(move || crate::web::serve(rt2, drops, srv2));
+
+        // 1. Create a manual text clip with a custom title.
+        let created: Value = ureq::post(&format!("{root}/api/shelf/items"))
+            .send_json(json!({
+                "text": "123 Market St, Suite 400",
+                "custom_title": "Shipping Address"
+            }))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        let id = created["id"].as_str().unwrap().to_owned();
+        assert_eq!(created["custom_title"], "Shipping Address");
+        assert_eq!(created["full_text"], "123 Market St, Suite 400");
+
+        // 2. Search finds it by custom title.
+        let page: Value = ureq::get(&format!("{root}/api/shelf/items?tab=all&q=Shipping"))
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(page["total"], 1);
+        assert_eq!(page["items"][0]["id"], id);
+        assert_eq!(page["items"][0]["custom_title"], "Shipping Address");
+
+        // 3. Update body text and custom title.
+        let updated: Value = ureq::post(&format!("{root}/api/shelf/items/{id}/update"))
+            .send_json(json!({
+                "text": "456 Mission St, Floor 2",
+                "custom_title": "Office Address"
+            }))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert_eq!(updated["custom_title"], "Office Address");
+        assert_eq!(updated["full_text"], "456 Mission St, Floor 2");
+
+        // 4. Clear custom title with null while keeping text untouched.
+        let cleared: Value = ureq::post(&format!("{root}/api/shelf/items/{id}/update"))
+            .send_json(json!({ "custom_title": null }))
+            .unwrap()
+            .into_json()
+            .unwrap();
+        assert!(cleared["custom_title"].is_null());
+        assert_eq!(cleared["full_text"], "456 Mission St, Floor 2");
 
         runtime.request_shutdown();
         server.unblock();

@@ -283,6 +283,7 @@ fn parity_on_sample_data() {
             favorite: it.favorite,
             category: it.category.clone(),
             thumb: it.thumb.clone(),
+            custom_title: it.custom_title.clone(),
         };
         let a = fake.insert(n.clone()).unwrap();
         let b = sql.insert(n).unwrap();
@@ -565,7 +566,7 @@ fn link_metadata_migrates_from_v9_and_round_trips() {
     assert_eq!(store.get(&id).unwrap().link_meta, Some(meta.clone()));
     meta.description = Some("Updated description".into());
     item.link_meta = Some(meta);
-    store.update_item(&item).unwrap();
+    store.replace_item(&item).unwrap();
     assert_eq!(store.get(&id).unwrap().link_meta, item.link_meta);
 }
 
@@ -1289,7 +1290,7 @@ fn external_links() {
     let mut upd = b.clone();
     upd.expires_at = Some(99);
     upd.payload = Payload::Text("changed".into());
-    s.update_item(&upd).unwrap();
+    s.replace_item(&upd).unwrap();
     assert_eq!(s.get(&b.id), Some(upd.clone()));
     assert_eq!(
         texts(&s.list(&Query::Search("chang".into()), 10, 0)),
@@ -1297,7 +1298,7 @@ fn external_links() {
     );
     upd.id = ItemId("missing".into());
     assert!(matches!(
-        s.update_item(&upd),
+        s.replace_item(&upd),
         Err(ShelfError::ItemNotFound(_))
     ));
 
@@ -2162,7 +2163,7 @@ fn v13_to_v14_migration_item_formats_lazy_load_and_cascade_delete() {
     let db_path = dir.path().join(DB_FILE_NAME);
     let shelf_dir = dir.path().join(SHELF_DIR_NAME);
 
-    // 1. Build a v13 database with an existing plain item and migrate it to v14.
+    // 1. Build a v13 database with an existing plain item and migrate it to current schema.
     {
         let mut conn = Connection::open(&db_path).unwrap();
         conn.pragma_update(None, "foreign_keys", true).unwrap();
@@ -2274,6 +2275,135 @@ fn v13_to_v14_migration_item_formats_lazy_load_and_cascade_delete() {
     // 7. Unknown item id returns ItemNotFound.
     assert!(matches!(
         store.set_rich_formats(&ItemId("missing".into()), Some(b"<p>x</p>"), None),
+        Err(ShelfError::ItemNotFound(_))
+    ));
+}
+
+#[test]
+fn migration_v13_to_v15_update_item_fts_search_and_sync_rev_bump() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("shelf.db");
+    let files = dir.path().join("files");
+
+    // 1. Build a v13 database with a shared category and an existing item.
+    {
+        let mut conn = rusqlite::Connection::open(&db).unwrap();
+        schema::migrate_to(&mut conn, 13).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), 13);
+        conn.execute(
+            "INSERT INTO categories(id, name, position, shared) VALUES ('shared-cat', 'Snippets', 0, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO items(seq, id, kind, lane, ptype, text, origin_device, created_at, category, search_body)
+             VALUES (1, 'it-legacy', 'text', 'clipboard', 'text', 'ssh root@10.0.0.1', 'pc', 1000, 'shared-cat', 'ssh root@10.0.0.1')",
+            [],
+        )
+        .unwrap();
+    }
+
+    // 2. Reopen via SqliteStore: migrates v13 -> current schema cleanly.
+    let store = SqliteStore::open(&db, &files).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), schema::SCHEMA_VERSION);
+        assert!(schema::SCHEMA_VERSION >= 15);
+    }
+
+    let legacy = store.get(&ItemId("it-legacy".into())).unwrap();
+    assert_eq!(legacy.custom_title, None);
+
+    let p0 = store.sync_changes(None, 50).unwrap();
+
+    // 3. Rename custom_title only -> searchable via FTS5 & bumps sync rev.
+    let updated = store
+        .update_item(
+            &ItemId("it-legacy".into()),
+            None,
+            Some(Some("  Prod SSH Bastion  ".into())),
+        )
+        .unwrap();
+    assert_eq!(updated.custom_title.as_deref(), Some("Prod SSH Bastion"));
+    assert_eq!(updated.payload, Payload::Text("ssh root@10.0.0.1".into()));
+
+    let hits = store.list(&Query::Search("bastion".into()), 10, 0);
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].id, ItemId("it-legacy".into()));
+
+    let p1 = store.sync_changes(Some(&p0.cursor), 50).unwrap();
+    assert!(!p1.full);
+    assert_eq!(p1.items.len(), 1);
+    assert_eq!(
+        p1.items[0].item.custom_title.as_deref(),
+        Some("Prod SSH Bastion")
+    );
+
+    // 4. Edit text body + keep title unchanged (custom_title = None) -> bumps sync rev & updates FTS5.
+    let updated2 = store
+        .update_item(
+            &ItemId("it-legacy".into()),
+            Some("ssh admin@prod.internal".into()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(updated2.custom_title.as_deref(), Some("Prod SSH Bastion"));
+    assert_eq!(
+        updated2.payload,
+        Payload::Text("ssh admin@prod.internal".into())
+    );
+    assert_eq!(store.list(&Query::Search("10.0.0.1".into()), 10, 0).len(), 0);
+    assert_eq!(
+        store.list(&Query::Search("prod.internal".into()), 10, 0).len(),
+        1
+    );
+    let p2 = store.sync_changes(Some(&p1.cursor), 50).unwrap();
+    assert_eq!(p2.items.len(), 1);
+    assert_eq!(
+        p2.items[0].item.payload,
+        Payload::Text("ssh admin@prod.internal".into())
+    );
+
+    // 5. Clear custom_title explicitly with Some(None).
+    let cleared = store
+        .update_item(&ItemId("it-legacy".into()), None, Some(None))
+        .unwrap();
+    assert_eq!(cleared.custom_title, None);
+    assert_eq!(store.list(&Query::Search("bastion".into()), 10, 0).len(), 0);
+    let p3 = store.sync_changes(Some(&p2.cursor), 50).unwrap();
+    assert_eq!(p3.items.len(), 1);
+    assert_eq!(p3.items[0].item.custom_title, None);
+
+    // 6. Non-text items can rename custom_title, but reject body text edits.
+    let link = store
+        .insert(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "https://slipstream.example.com",
+                Origin::pc(None),
+                2000,
+            )
+            .with_custom_title(Some("Docs Home".into())),
+        )
+        .unwrap();
+    assert_eq!(link.custom_title.as_deref(), Some("Docs Home"));
+    assert_eq!(store.list(&Query::Search("docs home".into()), 10, 0).len(), 1);
+    assert!(matches!(
+        store.update_item(&link.id, Some("not allowed".into()), None),
+        Err(ShelfError::InvalidInput(_))
+    ));
+    let renamed_link = store
+        .update_item(&link.id, None, Some(Some("API Reference".into())))
+        .unwrap();
+    assert_eq!(renamed_link.custom_title.as_deref(), Some("API Reference"));
+
+    // 7. Reject empty text body and missing item ids.
+    assert!(matches!(
+        store.update_item(&ItemId("it-legacy".into()), Some("   ".into()), None),
+        Err(ShelfError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.update_item(&ItemId("missing".into()), None, Some(Some("x".into()))),
         Err(ShelfError::ItemNotFound(_))
     ));
 }

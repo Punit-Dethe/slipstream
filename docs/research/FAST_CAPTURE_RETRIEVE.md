@@ -181,7 +181,7 @@ Reuse `StatusNotch` (`status_notch.slint`, `notch_queue.rs`) — **no new UI sur
 | --- | --- | --- | --- | --- | --- | --- |
 | **A. Global per-collection open shortcuts** (opt-in, e.g. `Alt+Shift+G` → Grain) | **2 chords:** `Alt+Shift+G` → `Ctrl+2` | **0 B / 0 threads** (multiplexed handler) | Low when opt-in (0 bound by default); **High** if bound by default (`Alt+1..9` breaks browsers/VS Code) | Full | Awkward for dynamic collections; works for 3 fixed portal slots | Low |
 | **B. Leader-key / chord mode** (1 global chord → tiny focused **Leader Notch** → 1 letter, e.g. `Alt+Shift+Space` → `G`) | **3 steps:** `Leader` → `G` → `Ctrl+2` | **0 B / 0 threads** (transient notch; **no** `WH_KEYBOARD_LL` hook) | **Lowest** (only 1 global hotkey) | Full | **Works cleanly** (uses portal's single activation token) | Medium |
-| **C. Inside-shelf fast collection switching** (`Alt+1..9` / `⌃1..9`, `Tab`/`Shift+Tab`, + **search-to-jump**) | **3 steps:** `Ctrl+Shift+V` → `Alt+2` (or `gr`+`Tab`) → `Ctrl+2` | **0 B / 0 threads** (pure Slint UI while open) | **Zero** (scoped to focused shelf) | Full | **Full** | **Very Low** |
+| **C. Inside-shelf fast collection switching** (`Tab`/`Shift+Tab`, + **search-to-jump**) | **3 steps:** `Ctrl+Shift+V` → `gr`+`Tab` → `Ctrl+2` | **0 B / 0 threads** (pure Slint UI while open) | **Zero** (scoped to focused shelf) | Full | **Full** | **Very Low** |
 
 #### Why a closed-shelf global keyboard hook is rejected for Leader Mode
 Waiting silently for a 2nd key without showing a window would require `WH_KEYBOARD_LL` on Windows (which [HOVER_TRIGGER.md](../HOVER_TRIGGER.md) already rejected due to win32k stall risk and game anti-cheat friction), `CGEventTap` + Input Monitoring on macOS, and is **impossible** on Wayland. If Leader Mode is added, it should use a tiny transient focused **Leader Notch** (`[G] Grain  [I] Insp  [P] Prompts  [C] Capture  [S] Shot`) that lives only during the 2-second chord window — **0 B idle RAM, 0 hooks, Wayland-safe, and discoverable without memorization**.
@@ -208,8 +208,7 @@ Adding **optional auto-paste on Windows** for keyboard picks (`Enter` / `Ctrl+1.
 | **Global (anywhere)** | Screenshot region to **All** | `Alt+Shift+S` | `⌃⌥S` | Uses OS screenshot tool; works when capture is OFF |
 | **Global (opt-in)** | Open `<Collection>` directly | User-assigned (e.g. `Alt+Shift+G`) | User-assigned (e.g. `⌃⌥G`) | Opens shelf straight onto that collection (`ShowReason::HotkeyCollection`) |
 | **Global (opt-in)** | Capture to `<Collection>` | User-assigned (e.g. `Alt+Shift+I`) | User-assigned (e.g. `⌃⌥I`) | Saves directly to collection + Status Notch |
-| **Inside open shelf** | Pick & paste visible card 1..9 | `Ctrl+1..9` *(existing)* | `⌘1..9` *(split from `⌃` in `app.slint:1143`)* | Shows `1..9` footer badges while focused |
-| **Inside open shelf** | Jump to collection pill 1..9 / All | `Alt+1..9` (`Alt+0` = All) | `⌃1..9` (`⌃0` = All) | Holding `Alt`/`⌃` shows subtle `1..9` badges on pills |
+| **Inside open shelf** | Pick & paste visible card 1..9 | `Ctrl+1..9` *(existing)* | `⌘1..9` *(split from `⌃` in `app.slint`)* | Shows `1..9` footer badges while focused |
 | **Inside open shelf** | Cycle collections | `Tab` / `Shift+Tab` *(or `Ctrl+Tab` in search)* | `Tab` / `Shift+Tab` *(or `⌃Tab` in search)* | Moves across Favorites → Quick Send → All → Collections |
 | **Inside open shelf** | **Search-to-jump** to a collection | Type prefix (e.g. `gr`) → **`Tab`** | Type prefix (e.g. `gr`) → **`Tab`** | Inline `Grain ⇥` chip appears in search bar; `Tab` enters collection & clears query; `Enter` still picks focused card |
 
@@ -217,7 +216,7 @@ Adding **optional auto-paste on Windows** for keyboard picks (`Enter` / `Ctrl+1.
 
 - **Collect an item into Inspiration:** Select → `Alt+Shift+I` (`⌃⌥I`) → Status Notch `"Saved to Inspiration"` (**1 chord**).
 - **Retrieve from a favourite collection (direct shortcut bound):** `Alt+Shift+G` (`⌃⌥G`) → `Ctrl+2` (`⌘2`) → pasted (**2 chords**).
-- **Retrieve from any collection (no per-collection shortcut bound):** `Ctrl+Shift+V` → `Alt+2` (or `gr` + `Tab`) → `Ctrl+2` → pasted (**3 steps, zero setup, scales to 30 collections**).
+- **Retrieve from any collection (no per-collection shortcut bound):** `Ctrl+Shift+V` → `gr` + `Tab` → `Ctrl+2` → pasted (**3 steps, zero setup, scales to 30 collections**).
 
 ---
 
@@ -247,7 +246,7 @@ Adding **optional auto-paste on Windows** for keyboard picks (`Enter` / `Ctrl+1.
 
 | Phase | Scope | Idle RAM / thread delta | Rough effort |
 | --- | --- | --- | --- |
-| **Phase 1 — Fast Retrieval & Multiplexed Hotkeys** | Inside-shelf `Tab`/`Shift+Tab`, `Alt+1..9` (`⌃1..9` on macOS, splitting `⌘1..9` card pick), search-to-jump `Collection ⇥` chip; single-HWND / single-Carbon / shared-X11 hotkey multiplexer; opt-in per-collection **Open** shortcuts in Settings (+ 3 fixed Wayland portal slots); Windows optional auto-paste on keyboard pick. | **0 B / 0 threads** | **4–5 days** |
+| **Phase 1 — Fast Retrieval & Multiplexed Hotkeys** | Inside-shelf `Tab`/`Shift+Tab`, search-to-jump `Collection ⇥` chip; single-HWND / single-Carbon / shared-X11 hotkey multiplexer; opt-in per-collection **Open** shortcuts in Settings (+ 3 fixed Wayland portal slots); Windows optional auto-paste on keyboard pick. | **0 B / 0 threads** | **4–5 days** |
 | **Phase 2 — Capture Shortcuts ("Micros") & Status Notch Feedback** | Capture-to-All (`Alt+Shift+C` / `⌃⌥C`) + opt-in per-collection capture shortcuts; modifier-release wait + synthetic copy + terminal `SIGINT` guard + bounded transient restore + clipboard/`PRIMARY` fallback; `StatusNotice::Captured` on Windows + port on-demand `StatusNotch` to macOS/Linux. | **0 B / 0 threads** | **5–7 days** |
 | **Phase 3 — OS-Delegated Screenshot Capture** | Screenshot-to-All (`Alt+Shift+S` / `⌃⌥S`) + opt-in per-collection screenshot shortcuts; Windows `ms-screenclip:` one-shot clipboard arm, macOS `screencapture -i -x <tmp>`, Linux `org.freedesktop.portal.Screenshot` via existing `zbus`. | **0 B / 0 threads** | **3–4 days** |
 | **Phase 4 — Optional Additions (Deferred)** | (a) Single-hotkey **Leader Notch** (`Alt+Shift+Space` → letter) for heavy multi-collection / Wayland users (**2–3 days**); (b) iOS APNs visible alert push on the shared relay once enrolled in the paid Apple Developer Program (**2–3 days**). | **0 B / 0 threads** | **2–6 days** (optional) |
@@ -261,7 +260,7 @@ Adding **optional auto-paste on Windows** for keyboard picks (`Enter` / `Ctrl+1.
 1. **Default chords:** Confirm **`Alt+Shift+C`** (capture to All) and **`Alt+Shift+S`** (screenshot to All) on Windows/Linux, paired with **`⌃⌥C`** and **`⌃⌥S`** on macOS.
 2. **Clipboard restore after Capture:** Restore the prior clipboard when safe (standard formats ≤ 4 MiB, marked transient like Grain) — **or** leave the captured selection on the clipboard knowingly (simpler, zero race if you paste right after)?
 3. **Windows auto-paste on pick:** Should picking a card with `Enter` or `Ctrl+1..9` on Windows **auto-paste (`Ctrl+V`)** into the previous app (matching macOS), or stay copy-and-hide?
-4. **Leader Notch:** Is **inside-shelf switching (`Alt+1..9` / `Tab` / search-to-jump) + opt-in per-collection direct shortcuts** sufficient, or do you also want the single-hotkey **Leader Notch** (`Alt+Shift+Space` → letter) in Phase 4?
+4. **Leader Notch:** Is **inside-shelf switching (`Tab` / search-to-jump) + opt-in per-collection direct shortcuts** sufficient, or do you also want the single-hotkey **Leader Notch** (`Alt+Shift+Space` → letter) in Phase 4?
 5. **macOS/Linux Status Notch parity:** Port the on-demand `StatusNotch` window to macOS and Linux as part of Phase 2 so Capture and Screenshot feedback feels identical across all three desktop OSes?
 6. **iOS push timeline:** Confirm iOS APNs stays parked (foreground sync + Share Extension only) until enrolled in the paid Apple Developer Program ($99/yr).
 
@@ -298,11 +297,8 @@ The owner picked: the default chords above, restore when safe, Windows auto-past
 
 ### In the shelf
 
-- **Collection jumps.**
-  - `Alt+0` opens All, and `Alt+1..9` opens the Nth collection. On macOS the modifier is `⌃`, because `⌘1..9` picks cards there; the card badges read `⌘N` on macOS.
-  - Holding the modifier shows the digits on the pills.
-  - On Windows the shelf swallows `WM_SYSCHAR`, so these keys don't beep.
-- **Tab cycling.** `Tab` / `Shift+Tab` cycle Favorites → Quick Send → All → collections. `Ctrl+Tab` always cycles, even from search.
+- **Card picks.** `Ctrl+1..9` picks visible cards (`⌘1..9` on macOS, where card badges read `⌘N`).
+- **Tab cycling.** `Tab` / `Shift+Tab` cycle Favorites → Quick Send → All → collections. `Ctrl+Tab` always cycles, even from search. *(Note: `Alt+0..9` / `⌃0..9` collection digit jumps were subsequently removed in favour of `Tab` cycling and search-to-jump.)*
 - **Search-to-jump.** When the query starts a collection name (ignoring case), a `Name [Tab]` chip appears and `Tab` enters that collection. The chip shows a "Tab" keycap rather than `⇥`, because the bundled font may not have that glyph.
 - **Auto-paste (Windows).** `Enter` / `Ctrl+1..9` on Windows also pastes into the app that was in front when the shelf opened. Before sending `Ctrl+V` it checks three things:
   - That app is in front again.

@@ -1557,6 +1557,7 @@ impl Lan {
             favorite: false,
             category: None,
             thumb: None,
+            custom_title: None,
         };
         Ok(store.insert_external(external_id, new_item)?)
     }

@@ -64,11 +64,15 @@ mod drop_target;
 mod hot_zone;
 mod hover_zone;
 mod ole;
+mod paste_watch;
 
 pub(crate) use drag_out::start_drag;
 pub(crate) use drop_target::{register_drop_target, DropGuardInner};
 pub(crate) use hot_zone::{create_hot_zone, HotZoneInner};
 pub(crate) use hover_zone::{create_hover_zone, HoverZoneInner};
+pub(crate) use paste_watch::{
+    current_foreground_target_id, watch_paste_advance, PasteWatchGuardInner,
+};
 
 fn todo<T>(what: &'static str) -> Result<T> {
     Err(PlatformError::NotImplemented(what))

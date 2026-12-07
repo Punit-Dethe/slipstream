@@ -272,6 +272,12 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     state.on_set_category_private(|id, private| with_lib(|l| l.set_category_private(&id, private)));
     state.on_close_detail(|| with_lib(|l| l.close_detail()));
     state.on_load_devices(|| with_lib(|l| l.load_devices()));
+    state.on_open_new_clip(|| with_lib(|l| l.open_new_clip()));
+    state.on_open_edit_clip(|id| with_lib(|l| l.open_edit_clip(&id)));
+    state.on_save_editor(|mode, id, title, body| {
+        with_lib(|l| l.save_editor(&mode, &id, &title, &body))
+    });
+    state.on_cancel_editor(|| with_lib(|l| l.cancel_editor()));
 
     lib.update_tabs();
     lib.reload(true);
@@ -1200,6 +1206,158 @@ impl Library {
         }
     }
 
+    fn open_new_clip(&self) {
+        if let Some(ui) = self.ui() {
+            let state = ui.global::<LibraryState>();
+            state.set_editor_mode("new".into());
+            state.set_editor_item_id("".into());
+            state.set_editor_title("".into());
+            state.set_editor_body("".into());
+            state.set_editor_open(true);
+        }
+    }
+
+    fn cancel_editor(&self) {
+        if let Some(ui) = self.ui() {
+            let state = ui.global::<LibraryState>();
+            state.set_editor_open(false);
+        }
+    }
+
+    fn open_edit_clip(&self, id: &str) {
+        let Some(summary) = self.summary(id) else {
+            return;
+        };
+        let is_text = matches!(summary.kind.as_str(), "text" | "code");
+        let title = summary.custom_title.clone().unwrap_or_default();
+        if !is_text {
+            if let Some(ui) = self.ui() {
+                let state = ui.global::<LibraryState>();
+                state.set_editor_mode("rename".into());
+                state.set_editor_item_id(id.into());
+                state.set_editor_title(title.into());
+                state.set_editor_body("".into());
+                state.set_editor_open(true);
+            }
+            return;
+        }
+        let id_for_fetch = id.to_owned();
+        let id_for_done = id.to_owned();
+        let fallback_body = summary.text.clone();
+        self.spawn(
+            true,
+            move |b| {
+                backend::get_json::<Detail>(
+                    b,
+                    &format!("/api/shelf/items/{}", backend::encode(&id_for_fetch)),
+                )
+            },
+            move |lib, res| {
+                let (t, body) = match res {
+                    Ok(detail) => (
+                        detail.summary.custom_title.unwrap_or(title),
+                        detail.full_text,
+                    ),
+                    Err(_) => (title, fallback_body),
+                };
+                if let Some(ui) = lib.ui() {
+                    let state = ui.global::<LibraryState>();
+                    state.set_editor_mode("edit".into());
+                    state.set_editor_item_id(id_for_done.into());
+                    state.set_editor_title(t.into());
+                    state.set_editor_body(body.into());
+                    state.set_editor_open(true);
+                }
+            },
+        );
+    }
+
+    fn save_editor(&self, mode: &str, id: &str, title: &str, body: &str) {
+        let trimmed_title = title.trim();
+        let title_val = if trimmed_title.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::Value::String(trimmed_title.to_owned())
+        };
+        match mode {
+            "new" => {
+                if body.trim().is_empty() {
+                    self.error_toast("Clip text cannot be empty");
+                    return;
+                }
+                let category = self
+                    .st
+                    .borrow()
+                    .tab
+                    .strip_prefix("cat:")
+                    .map(str::to_owned);
+                let payload = json!({
+                    "text": body,
+                    "custom_title": title_val,
+                    "category": category,
+                });
+                self.cancel_editor();
+                self.spawn(
+                    true,
+                    move |b| b.post("/api/shelf/items", &payload).map(|_| ()),
+                    move |lib, res| match res {
+                        Ok(()) => {
+                            lib.toast("Clip saved");
+                            lib.reload(false);
+                        }
+                        Err(e) => lib.error_toast(error_text(&e)),
+                    },
+                );
+            }
+            "edit" | "rename" => {
+                if id.is_empty() {
+                    return;
+                }
+                if mode == "edit" && body.trim().is_empty() {
+                    self.error_toast("Clip text cannot be empty");
+                    return;
+                }
+                let payload = if mode == "edit" {
+                    json!({ "text": body, "custom_title": title_val })
+                } else {
+                    json!({ "custom_title": title_val })
+                };
+                let id_owned = id.to_owned();
+                let toast_msg = if mode == "edit" {
+                    "Clip updated"
+                } else {
+                    "Title updated"
+                };
+                self.cancel_editor();
+                self.spawn(
+                    true,
+                    move |b| {
+                        let path = format!("/api/shelf/items/{}/update", backend::encode(&id_owned));
+                        b.post(&path, &payload)
+                            .and_then(|bytes| Ok(serde_json::from_slice::<Detail>(&bytes)?))
+                    },
+                    move |lib, res| match res {
+                        Ok(updated) => {
+                            let id = updated.summary.id.clone();
+                            lib.set_local(&id, |s| *s = updated.summary.clone());
+                            if lib.st.borrow().detail.as_deref() == Some(id.as_str()) {
+                                if let Some(ui) = lib.ui() {
+                                    let st = lib.st.borrow();
+                                    ui.global::<LibraryState>()
+                                        .set_detail(detail_from(&updated.summary, Some(&updated), &st));
+                                }
+                            }
+                            lib.toast(toast_msg);
+                            lib.reload(false);
+                        }
+                        Err(e) => lib.error_toast(error_text(&e)),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
+
     fn action(&self, name: &str, id: &str, arg: &str) {
         if id.is_empty() {
             return;
@@ -1545,6 +1703,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
     let mut card = LibCard {
         id: s.id.clone().into(),
         kind: s.kind.clone().into(),
+        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         has_thumb: thumb.is_some(),
         thumb: thumb.unwrap_or_default(),
         time: format::relative_time(s.created_at, now).into(),
@@ -1611,6 +1770,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
     let mut out = LibDetail {
         id: s.id.clone().into(),
         kind: s.kind.clone().into(),
+        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         loading: d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
         created: format::local_datetime(s.created_at).into(),
         source: if s.source_device == "pc" {

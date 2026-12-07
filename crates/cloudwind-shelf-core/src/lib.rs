@@ -24,6 +24,7 @@ mod kind;
 mod library;
 mod model;
 mod multi_copy;
+pub mod paste_stack;
 mod retention;
 mod store;
 pub mod transforms;
@@ -71,6 +72,7 @@ pub use retention::{
 pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
+pub use paste_stack::PasteStack;
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};
 pub use transforms::TransformKind;
 

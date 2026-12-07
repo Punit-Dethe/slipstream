@@ -526,6 +526,39 @@ pub trait ShelfApi: Send + Sync {
     fn set_category(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
         self.store().set_category(id, category)
     }
+
+    /// Edit a text item's body text and/or any item's custom title.
+    fn update_item(
+        &self,
+        id: &ItemId,
+        text: Option<String>,
+        custom_title: Option<Option<String>>,
+    ) -> Result<crate::Item> {
+        self.store().update_item(id, text, custom_title)
+    }
+
+    /// Manually create a new text clip (with optional custom title) in History or a collection.
+    fn create_text_clip(
+        &self,
+        text: String,
+        custom_title: Option<String>,
+        category: Option<CategoryId>,
+    ) -> Result<crate::Item> {
+        if text.trim().is_empty() {
+            return Err(crate::ShelfError::InvalidInput(
+                "Clip text cannot be empty".into(),
+            ));
+        }
+        let item = crate::NewItem::from_text(
+            crate::Lane::Clipboard,
+            text,
+            crate::Origin::pc(None),
+            crate::now_secs(),
+        )
+        .in_category(category)
+        .with_custom_title(custom_title);
+        self.store().insert(item)
+    }
     /// Whether a category is shared with the paired phone (`docs/SHELF_SYNC.md`); `None` if
     /// unknown or the implementation has no sync.
     fn category_shared(&self, _id: &CategoryId) -> Option<bool> {

@@ -132,6 +132,8 @@ pub(crate) struct WireItem {
     kind: &'static str,
     text: Option<String>,
     title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    custom_title: Option<String>,
     description: Option<String>,
     image_kind: Option<cloudwind_shelf_core::LinkImageKind>,
     url: Option<String>,
@@ -185,6 +187,7 @@ impl WireItem {
             kind: wire_kind(it.kind),
             text: None,
             title: it.link_meta.as_ref().and_then(|m| m.title.clone()),
+            custom_title: it.custom_title.clone(),
             description: it.link_meta.as_ref().and_then(|m| m.description.clone()),
             image_kind: it.link_meta.as_ref().map(|m| m.image_kind),
             url: None,
@@ -757,6 +760,7 @@ impl ShelfSync {
             favorite: false,
             category: Some(category),
             thumb: None,
+            custom_title: None,
         };
         self.insert_new(client_id, n)
     }

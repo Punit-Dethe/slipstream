@@ -638,6 +638,41 @@ impl StatusNotchScheduler {
             }
         }
 
+        // 5. Paste Stack updates morph/update cleanly in place while a stack notice is open.
+        if let NotchEvent::Single {
+            notice:
+                next @ (StatusNotice::PasteStackArmed(_)
+                | StatusNotice::PasteStackRemaining(_)
+                | StatusNotice::PasteStackDone
+                | StatusNotice::PasteStackDisarmed),
+            ..
+        } = event
+        {
+            if matches!(
+                active.presentation.notice,
+                StatusNotice::PasteStackArmed(_)
+                    | StatusNotice::PasteStackRemaining(_)
+                    | StatusNotice::PasteStackDone
+                    | StatusNotice::PasteStackDisarmed
+            ) {
+                active.presentation.notice = next;
+                active.presentation.device.clear();
+                active.hold_deadline = now + NOTCH_HOLD;
+                active.base_hold_deadline = active.hold_deadline;
+                return if matches!(next, StatusNotice::PasteStackDone | StatusNotice::PasteStackDisarmed) {
+                    NotchAction::MorphInPlace {
+                        presentation: active.presentation.clone(),
+                        hold: NOTCH_HOLD,
+                    }
+                } else {
+                    NotchAction::UpdateInPlace {
+                        presentation: active.presentation.clone(),
+                        reschedule_hold: Some(NOTCH_HOLD),
+                    }
+                };
+            }
+        }
+
         // 4. Unrelated notice arrived while another notch is open:
         //    Queue it. If the current notch is still playing its 250 ms open animation, wait
         //    until open finishes before starting the 200 ms close; otherwise close now so the

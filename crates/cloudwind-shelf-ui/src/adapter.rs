@@ -759,6 +759,7 @@ pub fn item_to_card_data(
         save_state: Default::default(),
         show_save_button: false,
         title: title.into(),
+        custom_title: item.custom_title.as_deref().unwrap_or("").into(),
         subtitle: subtitle.into(),
         body_text: body_text.into(),
         thumbnail: thumbnail.unwrap_or_default(),
@@ -789,6 +790,7 @@ pub fn item_to_card_data(
         selected,
         focused,
         select_order: 0,
+        stack_order: 0,
     }
 }
 

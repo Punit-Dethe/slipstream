@@ -272,6 +272,24 @@ pub struct Item {
     pub thumb: Option<PathBuf>,
     /// Title + preview image, only if the user opted in.
     pub link_meta: Option<LinkMeta>,
+    /// Optional user-assigned title (searchable and shown on cards).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+}
+
+/// Normalize a user-supplied custom title: collapse line breaks, trim, drop empty, cap length.
+pub fn normalize_custom_title(title: Option<String>) -> Option<String> {
+    let raw = title?;
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.chars().take(160).collect())
 }
 
 impl Item {
@@ -290,6 +308,7 @@ impl Item {
             category: n.category,
             thumb: n.thumb,
             link_meta: None,
+            custom_title: normalize_custom_title(n.custom_title),
         }
     }
 
@@ -324,6 +343,8 @@ pub struct NewItem {
     pub category: Option<CategoryId>,
     #[serde(default)]
     pub thumb: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
 }
 
 impl NewItem {
@@ -347,6 +368,7 @@ impl NewItem {
             favorite: false,
             category: None,
             thumb: None,
+            custom_title: None,
         }
     }
 
@@ -383,6 +405,7 @@ impl NewItem {
             favorite: false,
             category: None,
             thumb: None,
+            custom_title: None,
         }
     }
 
@@ -401,6 +424,12 @@ impl NewItem {
     /// Mark as favorite (builder style).
     pub fn favorited(mut self, fav: bool) -> Self {
         self.favorite = fav;
+        self
+    }
+
+    /// Attach an optional custom title (builder style).
+    pub fn with_custom_title(mut self, title: Option<String>) -> Self {
+        self.custom_title = normalize_custom_title(title);
         self
     }
 }

@@ -182,6 +182,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
+        super::paste_stack_host::disarm_silent();
         HOVER_STATE.set_open(false, false);
         HOVER_STATE.set_hwnd(None);
         let host = HOST.with_borrow_mut(Option::take);
@@ -927,6 +928,33 @@ impl DesktopWindow {
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
+        ui.on_stack_arm(|| {
+            let info = with_window(|window| {
+                let target = window
+                    .previous_app
+                    .borrow()
+                    .as_ref()
+                    .map(|app| (format!("hwnd:{}", app.id as usize), app.id));
+                (window.controller.paste_stack(), target)
+            });
+            let Some((stack, target)) = info else { return };
+            let target_id = target.as_ref().map(|(id, _)| id.clone());
+            let prev_hwnd = target.map(|(_, hwnd)| hwnd);
+            queue(move |host| {
+                let api: Arc<dyn ShelfApi> = host.api.clone();
+                host.hide();
+                if let Some(hwnd) = prev_hwnd {
+                    cloudwind_platform::selection::activate_window(hwnd);
+                }
+                let show_notice = Arc::new(|notice: StatusNotice| {
+                    queue(move |host| host.show_notch(notice, "", None));
+                });
+                let on_sync = Box::new(|| {
+                    with_window(|w| w.controller.sync_paste_stack());
+                });
+                let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+            });
+        });
         ui.window().on_close_requested(|| {
             queue(Host::hide);
             slint::CloseRequestResponse::KeepWindowShown
@@ -1015,6 +1043,8 @@ impl DesktopWindow {
             }
         };
         if !was_shown {
+            // Disarm any active Paste Stack OS hook as soon as the shelf opens.
+            super::paste_stack_host::disarm_silent();
             // Remember the app the shelf opens over, for keyboard paste-back.
             let own = self.hwnd() as isize;
             self.previous_app.replace(

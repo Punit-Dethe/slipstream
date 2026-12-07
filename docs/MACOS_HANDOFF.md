@@ -118,7 +118,6 @@ Stop only the scratch instance with `kill "$agent_pid"; wait "$agent_pid"`.
   - Clicking the notch opens the shelf on that collection.
   - After it retracts, `vmmap`/Activity Monitor show no lingering notch window.
 - [ ] **Shelf keys:**
-  - `⌃0` opens All and `⌃1..9` open collections; holding `⌃` shows the digits.
   - `⌘1..9` still picks cards (badges read `⌘N`).
   - `Tab` / `⇧Tab` cycle the lanes.
   - Typing `ins` then `Tab` enters "Inspiration".

@@ -32,6 +32,7 @@ export struct CardData {
     save-state: string,
     show-save-button: bool,
     title: string,
+    custom-title: string,
     subtitle: string,
     body-text: string,
     thumbnail: image,
@@ -64,6 +65,8 @@ export struct CardData {
     // Position in a multi-selection (1, 2, 3… in on-screen order); 0 when fewer than two
     // cards are selected.
     select-order: int,
+    // 1-based position in the Paste Stack queue; 0 when not queued.
+    stack-order: int,
 }
 
 export struct TabChipData {
