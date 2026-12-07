@@ -3,6 +3,7 @@
 mod clipboard;
 mod wayland;
 mod x11;
+pub(crate) mod selection;
 
 pub use x11::{accept_keyboard, place, prepare_window, release_display, window_id};
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};

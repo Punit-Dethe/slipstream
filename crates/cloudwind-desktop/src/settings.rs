@@ -1,19 +1,22 @@
 //! Settings page controller: Shelf, Clipboard, Folders, Startup, and the
 //! session activity log. The desktop app is the only Cloudwind UI (the web dashboard is retired).
 
-use std::thread;
+use std::{cell::RefCell, collections::BTreeMap, thread};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, ModelRc, VecModel, Weak};
 
 use crate::{
     api::Api,
     send::fmt_ago,
-    ActivityView, MainWindow, SettingsState,
+    ActivityView, MainWindow, SettingsState, ShortcutRowView,
 };
 
 /// Rows shown in the Recent activity list.
 const ACTIVITY_ROWS: usize = 8;
+
+/// Wayland portal capture slots (matches the agent).
+const PORTAL_SLOTS: usize = 3;
 
 #[derive(Deserialize, Default)]
 struct SettingsPayload {
@@ -42,6 +45,27 @@ struct SettingsPayload {
     shelf_allowed_edges: Option<Vec<String>>,
     #[serde(default)]
     accessibility_granted: Option<bool>,
+    #[serde(default)]
+    shelf_collections: Vec<CollectionPayload>,
+    #[serde(default)]
+    shortcut_focus: Option<String>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct CollectionPayload {
+    id: String,
+    name: String,
+}
+
+/// One collection's global shortcuts (absent = not set).
+#[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
+struct CollectionKeys {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    open: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    screenshot: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -77,6 +101,14 @@ struct ShelfPayload {
     show_previews: bool,
     #[serde(default)]
     retention: RetentionPayload,
+    #[serde(default)]
+    capture_hotkey: String,
+    #[serde(default)]
+    screenshot_hotkey: String,
+    #[serde(default)]
+    collection_shortcuts: BTreeMap<String, CollectionKeys>,
+    #[serde(default)]
+    portal_capture_slots: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -324,6 +356,45 @@ pub fn attach(window: &MainWindow, api: Api) {
         });
     }
 
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_save_shortcut(move |target, spec| {
+            if target == "open" {
+                if let Some(w) = weak.upgrade() {
+                    w.global::<SettingsState>().invoke_save_hotkey(spec);
+                }
+                return;
+            }
+            save_shortcut(weak.clone(), api.clone(), target.to_string(), spec.to_string());
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_clear_shortcut(move |target| {
+            save_shortcut(weak.clone(), api.clone(), target.to_string(), String::new());
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_portal_slot(move |slot, choice| {
+            let Some(slots) = SHORTCUTS.with_borrow(|cache| {
+                let slot = usize::try_from(slot).ok().filter(|slot| *slot < PORTAL_SLOTS)?;
+                let mut slots = cache.slots.clone();
+                slots.resize(PORTAL_SLOTS, String::new());
+                slots[slot] = usize::try_from(choice)
+                    .ok()
+                    .and_then(|choice| choice.checked_sub(1))
+                    .and_then(|at| cache.collections.get(at))
+                    .map(|c| c.id.clone())
+                    .unwrap_or_default();
+                Some(slots)
+            }) else {
+                return;
+            };
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "portal_capture_slots": slots } }), "Capture slot updated");
+        });
+    }
+
     // Folders & Quick Send
     {
         let (weak, api) = (weak.clone(), api.clone());
@@ -480,7 +551,7 @@ pub fn handle_shortcut_event(
                     _ => match recorded_spec(&key, *modifiers) {
                         Ok(spec) => {
                             state.set_recording(false);
-                            state.invoke_save_hotkey(spec.into());
+                            state.invoke_save_shortcut(state.get_recording_target(), spec.into());
                         }
                         Err(message) => crate::notifications::show(&window.as_weak(), message, true),
                     },
@@ -650,6 +721,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
 
     match snap.shelf {
         Some(shelf) => {
+            apply_shortcuts(&s, &shelf, snap.shelf_collections, snap.shortcut_focus);
             let allowed = |edge: &str| {
                 snap.shelf_allowed_edges.as_ref().is_none_or(|edges| {
                     edges.iter().any(|candidate| candidate == edge)
@@ -714,6 +786,131 @@ fn apply_status(w: &MainWindow, st: StatusPayload) {
 }
 
 
+/// Settings → Shortcuts: the per-collection map and collections the last settings load reported,
+/// used to build the replacement map a change sends (UI thread only).
+#[derive(Default)]
+struct ShortcutCache {
+    keys: BTreeMap<String, CollectionKeys>,
+    collections: Vec<CollectionPayload>,
+    slots: Vec<String>,
+}
+
+thread_local! {
+    static SHORTCUTS: RefCell<ShortcutCache> = RefCell::new(ShortcutCache::default());
+}
+
+/// The `/api/settings` body that sets (or, with an empty `spec`, clears) the shortcut `target`
+/// names: `open`, `capture`, `screenshot`, or `<kind>:<collection id>`.
+fn shortcut_patch(
+    keys: &BTreeMap<String, CollectionKeys>,
+    target: &str,
+    spec: &str,
+) -> Option<serde_json::Value> {
+    let spec = spec.trim();
+    let field = match target {
+        "open" if !spec.is_empty() => "hotkey",
+        "capture" => "capture_hotkey",
+        "screenshot" => "screenshot_hotkey",
+        _ => {
+            let (kind, id) = target.split_once(':')?;
+            let mut keys = keys.clone();
+            let entry = keys.entry(id.to_owned()).or_default();
+            let slot = match kind {
+                "open" => &mut entry.open,
+                "capture" => &mut entry.capture,
+                "screenshot" => &mut entry.screenshot,
+                _ => return None,
+            };
+            *slot = (!spec.is_empty()).then(|| spec.to_owned());
+            keys.retain(|_, k| k.open.is_some() || k.capture.is_some() || k.screenshot.is_some());
+            return Some(serde_json::json!({ "shelf": { "collection_shortcuts": keys } }));
+        }
+    };
+    Some(serde_json::json!({ "shelf": { field: spec } }))
+}
+
+/// Collection rows for Settings → Shortcuts, with `focus` (the Shelf's "Shortcut…" request) first.
+fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
+    let mut rows: Vec<ShortcutRowView> = cache
+        .collections
+        .iter()
+        .map(|collection| {
+            let keys = cache.keys.get(&collection.id).cloned().unwrap_or_default();
+            let label = |spec: Option<String>| shortcut_label(spec.as_deref().unwrap_or("")).into();
+            ShortcutRowView {
+                id: collection.id.as_str().into(),
+                name: collection.name.as_str().into(),
+                open: label(keys.open),
+                capture: label(keys.capture),
+                screenshot: label(keys.screenshot),
+            }
+        })
+        .collect();
+    if let Some(at) = rows.iter().position(|row| row.id == focus) {
+        let row = rows.remove(at);
+        rows.insert(0, row);
+    }
+    rows
+}
+
+fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<CollectionPayload>, focus: Option<String>) {
+    s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
+    s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
+    if let Some(focus) = focus {
+        s.set_focus_collection(focus.into());
+        s.set_category("Shortcuts".into());
+    }
+    let focus = s.get_focus_collection();
+    let names: Vec<slint::SharedString> = std::iter::once("All".into())
+        .chain(collections.iter().map(|c| c.name.as_str().into()))
+        .collect();
+    let slot_choices: Vec<i32> = (0..PORTAL_SLOTS)
+        .map(|i| {
+            let id = shelf.portal_capture_slots.get(i).map(String::as_str).unwrap_or("");
+            collections
+                .iter()
+                .position(|c| !id.is_empty() && c.id == id)
+                .map_or(0, |at| at as i32 + 1)
+        })
+        .collect();
+    SHORTCUTS.with_borrow_mut(|cache| {
+        cache.keys = shelf.collection_shortcuts.clone();
+        cache.collections = collections;
+        cache.slots = shelf.portal_capture_slots.clone();
+        s.set_collection_shortcuts(ModelRc::new(VecModel::from(shortcut_rows(cache, &focus))));
+    });
+    s.set_collection_names(ModelRc::new(VecModel::from(names)));
+    s.set_slot_choices(ModelRc::new(VecModel::from(slot_choices)));
+}
+
+fn save_shortcut(weak: Weak<MainWindow>, api: Api, target: String, spec: String) {
+    let Some(body) = SHORTCUTS.with_borrow(|cache| shortcut_patch(&cache.keys, &target, &spec)) else {
+        return;
+    };
+    let Some(w) = weak.upgrade() else { return };
+    let state = w.global::<SettingsState>();
+    state.set_recording_target(target.as_str().into());
+    state.set_saving_shortcut(true);
+    let message = if spec.trim().is_empty() { "Shortcut removed" } else { "Shortcut saved" };
+    thread::spawn(move || {
+        let res: anyhow::Result<SettingsPayload> = api.post("/api/settings", &body);
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_saving_shortcut(false);
+            }
+            match res {
+                Ok(snap) => {
+                    if let Some(w) = weak.upgrade() {
+                        apply_settings(&w, snap);
+                    }
+                    crate::notifications::show(&weak, message, false);
+                }
+                Err(err) => crate::notifications::show(&weak, err.to_string(), true),
+            }
+        });
+    });
+}
+
 fn default_true() -> bool {
     true
 }
@@ -756,5 +953,57 @@ mod card_size_tests {
         assert!(old.show_previews);
         let off: super::ShelfPayload = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_targets_become_settings_patches() {
+        let mut keys = BTreeMap::new();
+        keys.insert(
+            "insp".to_owned(),
+            CollectionKeys { open: Some("Ctrl+Alt+I".into()), ..CollectionKeys::default() },
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "capture", " Alt+Shift+C "),
+            Some(serde_json::json!({ "shelf": { "capture_hotkey": "Alt+Shift+C" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "screenshot", ""),
+            Some(serde_json::json!({ "shelf": { "screenshot_hotkey": "" } }))
+        );
+        // The open-shelf shortcut cannot be turned off.
+        assert_eq!(shortcut_patch(&keys, "open", ""), None);
+        assert_eq!(
+            shortcut_patch(&keys, "capture:grain", "Alt+Shift+G"),
+            Some(serde_json::json!({ "shelf": { "collection_shortcuts": {
+                "insp": { "open": "Ctrl+Alt+I" },
+                "grain": { "capture": "Alt+Shift+G" },
+            } } }))
+        );
+        // Clearing a collection's last shortcut drops it from the map.
+        assert_eq!(
+            shortcut_patch(&keys, "open:insp", ""),
+            Some(serde_json::json!({ "shelf": { "collection_shortcuts": {} } }))
+        );
+        assert_eq!(shortcut_patch(&keys, "paste:insp", "Ctrl+1"), None);
+    }
+
+    #[test]
+    fn requested_collection_row_comes_first() {
+        let cache = ShortcutCache {
+            collections: vec![
+                CollectionPayload { id: "a".into(), name: "Alpha".into() },
+                CollectionPayload { id: "b".into(), name: "Beta".into() },
+            ],
+            ..ShortcutCache::default()
+        };
+        let rows = shortcut_rows(&cache, "b");
+        assert_eq!(rows[0].id, "b");
+        assert_eq!(rows[1].name, "Alpha");
+        assert_eq!(rows[1].open, "");
     }
 }

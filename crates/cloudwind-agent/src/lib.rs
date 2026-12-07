@@ -28,6 +28,10 @@ mod shelf_services;
 mod shelf_sync;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
 mod shelf_ui;
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+mod capture_flow;
+#[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
+mod shortcuts;
 mod state;
 mod tray;
 #[cfg(feature = "shelf")]

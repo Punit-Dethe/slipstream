@@ -161,6 +161,8 @@ component TextTabChip inherits Rectangle {
     in property <bool> pulse: false;
     in property <bool> menu-open: false;
     in property <bool> reorderable: false;
+    // The collection key digit, shown while its modifier is held.
+    in property <string> key-hint: "";
     private property <bool> reordered: false;
     private property <length> press-x;
     callback drag-start(length);
@@ -239,6 +241,23 @@ component TextTabChip inherits Rectangle {
         padding-right: Theme.tab-pad-x;
         spacing: 5px;
         alignment: center;
+
+        if root.key-hint != "" : Rectangle {
+            y: (Theme.tab-height - 15px) / 2;
+            width: max(15px, key-text.preferred-width + 6px);
+            height: 15px;
+            border-radius: 4px;
+            background: tab.active ? #00000026 : #ffffff1f;
+            key-text := Text {
+                text: root.key-hint;
+                color: tab.active ? Theme.tab-active-fg : tab.has-color ? tab.pill-fg : Theme.ink;
+                font-family: Theme.font-sans;
+                font-size: 10px;
+                font-weight: 650;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
 
         if tab.is-category && tab.private-cat : LockIcon {
             y: (Theme.tab-height - 11px) / 2;
@@ -584,6 +603,12 @@ export component ShelfWindow inherits Window {
     in property <int> quick-send-count: 0;
     in property <int> history-count: 0;
     in property <[TabChipData]> tabs;
+    // Collection keys: Alt+0..9 (Ctrl on macOS, where Cmd+1..9 picks cards), Tab cycling, and
+    // search-to-jump (the controller fills `search-jump-*` with the collection the query starts).
+    in property <bool> mac-keys: false;
+    in-out property <bool> collection-keys-held: false;
+    in property <string> search-jump-id: "";
+    in property <string> search-jump-label: "";
     in property <[CategoryOption]> categories;
 
     // Type-filter mode & staggered pill-row swap transition (driven by Rust PillSwap).
@@ -787,6 +812,8 @@ export component ShelfWindow inherits Window {
     callback category-set-color(category-id: string, color-hex: string);
     callback category-toggle-private(category-id: string);
     callback category-delete(category-id: string);
+    callback category-shortcut(category-id: string);
+    callback cycle-tab(step: int);
     callback visible-range-changed(first-index: int, visible-count: int);
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
     callback card-open(id: string);
@@ -813,6 +840,9 @@ export component ShelfWindow inherits Window {
     callback request-close();
     callback request-text-focus();
     callback item-picked();
+    // Set just before `item-picked` when Enter or Ctrl+1..9 picked (the host may paste into the
+    // previous app); mouse picks leave it false. The host clears it.
+    in-out property <bool> pick-from-keyboard: false;
     callback drop-on-history();
     callback drop-on-category(category-id: string);
     callback select-device(device-id: string);
@@ -1134,13 +1164,44 @@ export component ShelfWindow inherits Window {
                 return reject;
             }
 
+            // Collection keys: Alt+0 is All, Alt+N the Nth collection (Ctrl on macOS). Holding
+            // the modifier shows the digits on the pills.
+            if root.mac-keys ? ev.text == Key.Control : ev.text == Key.Alt {
+                root.collection-keys-held = true;
+                return reject;
+            }
+            if (root.mac-keys
+                    ? ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                    : ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta)
+                && ev.text.character-count == 1 && ev.text.is-float()
+                && ev.text.to-float() >= 0 && ev.text.to-float() <= 9 {
+                if ev.text.to-float() < root.tabs.length {
+                    root.close-pill-menu();
+                    root.tab-selected(root.tabs[ev.text.to-float()].id);
+                }
+                return accept;
+            }
+
+            // Tab / Shift+Tab cycle the lanes; with a search that names a collection, Tab enters it.
+            if ev.text == Key.Tab || ev.text == Key.Backtab {
+                let back = ev.text == Key.Backtab || ev.modifiers.shift;
+                root.close-pill-menu();
+                if !back && !ev.modifiers.control && root.search-jump-id != "" && root.search-query != "" {
+                    root.tab-selected(root.search-jump-id);
+                    key-scope.focus();
+                } else {
+                    root.cycle-tab(back ? -1 : 1);
+                }
+                return accept;
+            }
+
             if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "f" || ev.text == "F") {
                 root.focus-search();
                 return accept;
             }
 
-            // Ctrl+1..9 (also while typing in search): pick the Nth visible card.
-            if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt
+            // Ctrl+1..9 (Cmd on macOS; also while typing in search): pick the Nth visible card.
+            if (root.mac-keys ? ev.modifiers.meta && !ev.modifiers.control : ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt
                 && ev.text.character-count == 1 && ev.text.is-float()
                 && ev.text.to-float() >= 1 && ev.text.to-float() <= 9 {
                 root.key-pick(root.first-pick-index + ev.text.to-float() - 1);
@@ -1204,6 +1265,13 @@ export component ShelfWindow inherits Window {
                 root.focus-search();
                 root.search-changed(root.search-query);
                 return accept;
+            }
+            reject
+        }
+
+        key-released(ev) => {
+            if ev.text == Key.Alt || ev.text == Key.AltGr || ev.text == Key.Control || ev.text == Key.ControlR {
+                root.collection-keys-held = false;
             }
             reject
         }
@@ -1285,6 +1353,57 @@ export component ShelfWindow inherits Window {
                                     }
                                     accepted => {
                                         key-scope.focus();
+                                    }
+                                }
+                            }
+
+                            // Search-to-jump: Tab enters the collection the query names.
+                            if root.search-jump-id != "" && root.search-query != "" : Rectangle {
+                                y: 3px;
+                                width: jump-row.preferred-width;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: jump-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                                accessible-role: button;
+                                accessible-label: "Go to " + root.search-jump-label;
+
+                                jump-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.tab-selected(root.search-jump-id);
+                                        key-scope.focus();
+                                    }
+                                }
+
+                                jump-row := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 6px;
+                                    spacing: 5px;
+                                    Text {
+                                        text: root.search-jump-label;
+                                        color: Theme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        max-width: 120px;
+                                    }
+                                    Rectangle {
+                                        y: 3px;
+                                        width: tab-key.preferred-width + 8px;
+                                        height: 14px;
+                                        border-radius: 4px;
+                                        background: #ffffff14;
+                                        tab-key := Text {
+                                            text: "Tab";
+                                            color: Theme.ink-2;
+                                            font-family: Theme.font-sans;
+                                            font-size: 9.5px;
+                                            font-weight: 600;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
                                     }
                                 }
                             }
@@ -1523,6 +1642,7 @@ export component ShelfWindow inherits Window {
                                             width: parent.width;
                                             tab: tab;
                                             reorderable: tab.is-category && root.mode == UiShelfMode.normal && !root.card-dragging;
+                                            key-hint: root.collection-keys-held && root.keyboard-active && i <= 9 ? "" + i : "";
                                             enabled: !root.show-filter-row
                                                 && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
                                             opacity: root.pill-stagger-opacity(i + 1);
@@ -2051,7 +2171,7 @@ export component ShelfWindow inherits Window {
                                 shortcut-hint: root.show-pick-hints
                                     && card.model-index >= root.first-pick-index
                                     && card.model-index < root.first-pick-index + 9
-                                    ? "Ctrl " + (card.model-index - root.first-pick-index + 1) : "";
+                                    ? (root.mac-keys ? "⌘" : "Ctrl ") + (card.model-index - root.first-pick-index + 1) : "";
                                 force-hover: root.force-hover-card-id != "" && root.force-hover-card-id == card.id;
                                 menu-open: root.category-menu-open && root.category-menu-item-id == card.id;
                                 focus-visible: root.keyboard-nav && card.focused;
@@ -2416,6 +2536,24 @@ export component ShelfWindow inherits Window {
                                 root.close-pill-menu();
                             }
                             LockIcon { y: 7px; width: 12px; height: 12px; icon-color: Theme.ink-2; }
+                        }
+
+                        MenuRow {
+                            text: "Shortcut…";
+                            clicked => {
+                                root.close-pill-menu();
+                                root.category-shortcut(root.pill-menu-cat-id);
+                            }
+                            // A keycap.
+                            Rectangle {
+                                y: 7.5px;
+                                width: 13px;
+                                height: 11px;
+                                border-radius: 2.5px;
+                                border-width: 1.2px;
+                                border-color: Theme.ink-2;
+                                Rectangle { y: 6.5px; x: 3.5px; width: 6px; height: 1.2px; background: Theme.ink-2; }
+                            }
                         }
 
                         MenuSeparator {}

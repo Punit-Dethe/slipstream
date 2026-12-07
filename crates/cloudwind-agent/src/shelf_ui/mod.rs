@@ -25,6 +25,10 @@ use macos as native;
 mod linux;
 #[cfg(target_os = "linux")]
 mod linux_portal;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod notch_presenter;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_portal::portal_screenshot;
 #[cfg(target_os = "linux")]
 use linux as native;
 
@@ -72,6 +76,10 @@ impl ShelfUiHandle for SlintShelfUi {
         windows::dispatch_batch(update);
         #[cfg(not(windows))]
         let _ = update;
+    }
+
+    fn capture_feedback(&self, feedback: crate::shelf_runtime::CaptureFeedback) {
+        native::dispatch_feedback(feedback);
     }
 
     fn hover_window_state(&self) -> HoverWindowState {
@@ -232,4 +240,113 @@ fn outgoing_files(input: &cloudwind_shelf_core::capture::CaptureInput) -> Vec<Ou
             }
         })
         .collect()
+}
+
+/// Remembers which collection each recent "Saved to <name>" notch stands for, so a click opens
+/// that tab. Bounded: only the last few names.
+#[derive(Default)]
+struct CaptureTargets(Vec<(String, Option<cloudwind_shelf_core::CategoryId>)>);
+
+impl CaptureTargets {
+    fn remember(&mut self, name: &str, target: Option<cloudwind_shelf_core::CategoryId>) {
+        self.0.retain(|(known, _)| known != name);
+        if self.0.len() >= 8 {
+            self.0.remove(0);
+        }
+        self.0.push((name.to_owned(), target));
+    }
+
+    fn get(&self, name: &str) -> Option<cloudwind_shelf_core::CategoryId> {
+        self.0
+            .iter()
+            .find(|(known, _)| known == name)
+            .and_then(|(_, target)| target.clone())
+    }
+}
+
+/// The status notch for a capture result: the notice and its text run (the collection name, or
+/// the failure message).
+fn capture_notice(
+    feedback: &crate::shelf_runtime::CaptureFeedback,
+) -> (cloudwind_shelf_ui::StatusNotice, String) {
+    use crate::shelf_runtime::CaptureResult;
+    use cloudwind_shelf_ui::{CaptureNote, StatusNotice};
+    match &feedback.result {
+        CaptureResult::Saved { count, screenshot } => (
+            StatusNotice::Captured {
+                count: *count,
+                screenshot: *screenshot,
+            },
+            feedback.target_name.clone(),
+        ),
+        CaptureResult::Nothing => (StatusNotice::CaptureNote(CaptureNote::Nothing), String::new()),
+        CaptureResult::Private => (StatusNotice::CaptureNote(CaptureNote::Private), String::new()),
+        CaptureResult::Failed(message) => {
+            (StatusNotice::CaptureNote(CaptureNote::Failed), message.clone())
+        }
+    }
+}
+
+/// With the shelf open the saved card shows up by itself; anything else becomes a toast.
+/// The collection pill's "Shortcut…" item: open Settings → Shortcuts at that collection's row.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn open_shortcut_settings(runtime: &crate::runtime::Runtime, collection: &str) {
+    runtime.focus_shortcut_row(collection.to_owned());
+    crate::desktop_launch::open_desktop(&runtime.ui_url, Some("shortcuts"));
+}
+
+fn capture_toast(feedback: &crate::shelf_runtime::CaptureFeedback) -> Option<String> {
+    use crate::shelf_runtime::CaptureResult;
+    match &feedback.result {
+        CaptureResult::Saved { .. } => None,
+        CaptureResult::Nothing => Some("Nothing to capture".into()),
+        CaptureResult::Private => Some("Private content not saved".into()),
+        CaptureResult::Failed(message) => Some(message.clone()),
+    }
+}
+
+#[cfg(test)]
+mod capture_feedback_tests {
+    use cloudwind_shelf_core::CategoryId;
+    use cloudwind_shelf_ui::{status_notch_text, CaptureNote, StatusNotice};
+
+    use super::*;
+    use crate::shelf_runtime::{CaptureFeedback, CaptureResult};
+
+    #[test]
+    fn capture_results_become_notch_text_and_click_targets() {
+        let saved = CaptureFeedback {
+            target: Some(CategoryId("insp".into())),
+            target_name: "Inspiration".into(),
+            result: CaptureResult::Saved {
+                count: 1,
+                screenshot: false,
+            },
+        };
+        let (notice, device) = capture_notice(&saved);
+        assert_eq!(
+            status_notch_text(notice, &device),
+            ("Saved to".to_owned(), "Inspiration".to_owned())
+        );
+        assert_eq!(capture_toast(&saved), None);
+
+        let failed = CaptureFeedback {
+            target: None,
+            target_name: String::new(),
+            result: CaptureResult::Failed("Snipping Tool unavailable".into()),
+        };
+        let (notice, device) = capture_notice(&failed);
+        assert_eq!(notice, StatusNotice::CaptureNote(CaptureNote::Failed));
+        assert_eq!(status_notch_text(notice, &device).0, "Snipping Tool unavailable");
+
+        let mut targets = CaptureTargets::default();
+        targets.remember("Inspiration", Some(CategoryId("insp".into())));
+        targets.remember("All", None);
+        assert_eq!(targets.get("Inspiration"), Some(CategoryId("insp".into())));
+        assert_eq!(targets.get("All"), None);
+        for n in 0..20 {
+            targets.remember(&format!("c{n}"), None);
+        }
+        assert_eq!(targets.0.len(), 8);
+    }
 }

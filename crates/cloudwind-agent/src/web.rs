@@ -441,7 +441,12 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             write_response(&mut stream, "200 OK", "application/json; charset=utf-8", br#"{"ok":true}"#);
         }
         ("GET", "/api/settings") => {
-            let snap = runtime.settings_snapshot();
+            #[allow(unused_mut)]
+            let mut snap = runtime.settings_snapshot();
+            #[cfg(feature = "shelf")]
+            {
+                snap.shortcut_focus = runtime.take_shortcut_focus();
+            }
             let body = serde_json::to_vec(&snap).unwrap_or_else(|_| b"{}".to_vec());
             write_response(&mut stream, "200 OK", "application/json; charset=utf-8", &body);
         }

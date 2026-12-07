@@ -3,8 +3,8 @@
 //! [`ShelfServices`] runs one `shelf-services` thread that follows the live Shelf settings:
 //! - **Clipboard capture** (`enabled && clipboard_capture`, off by default): the platform
 //!   clipboard watcher feeds [`execute_capture`] with a [`CapturePolicy`] built from the
-//!   settings and the temporary pause flag. While capture is on, the pause hotkey
-//!   ([`DEFAULT_PAUSE_HOTKEY`]) is registered on this thread, which also pumps its messages.
+//!   settings and the temporary pause flag. The pause hotkey
+//!   ([`DEFAULT_PAUSE_HOTKEY`]) is one of the UI thread's global shortcuts (`crate::shortcuts`).
 //!   Only non-content activity events are recorded (on/off, paused/resumed); clipboard text is
 //!   never logged.
 //! - **Thumbnails**: a [`ThumbCache`] (Windows shell thumbnails) for file-backed items, requested
@@ -30,7 +30,8 @@ use std::{
 
 use cloudwind_platform::ClipboardSnapshot;
 use cloudwind_shelf_core::{
-    capture::{execute_owned_capture, CaptureFile, CaptureImage, CaptureInput, CaptureOutcome},
+    capture::{
+        execute_owned_capture, execute_owned_capture_in_category, CaptureFile, CaptureImage, CaptureInput, CaptureOutcome},
     linkmeta::{log_host, sqlite_image_writer, LinkEvent, LinkPreviewConfig, LinkPreviewer},
     now_secs,
     sqlite::{SqliteStore, ThumbnailJob},
@@ -128,6 +129,7 @@ struct Shared {
     runtime: Arc<Runtime>,
     store: Arc<SqliteStore>,
     capture_paused: AtomicBool,
+    gate: CaptureGate,
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     wake: Arc<Wake>,
     thumbs: Option<ThumbCache>,
@@ -216,6 +218,7 @@ impl ShelfServices {
             runtime,
             store,
             capture_paused: AtomicBool::new(false),
+            gate: CaptureGate::default(),
             #[cfg(any(target_os = "macos", target_os = "linux"))]
             wake: wake.clone(),
             thumbs,
@@ -359,7 +362,10 @@ fn run(
                 clipboard = if active {
                     let target = shared.clone();
                     match cloudwind_platform::watch_clipboard(Box::new(move |snapshot| {
-                        target.capture(capture_input(snapshot), &target.policy());
+                        let input = capture_input(snapshot);
+                        if !target.gate.suppresses(&input) {
+                            target.capture(input, &target.policy());
+                        }
                     })) {
                         Ok(guard) => Some(guard),
                         Err(error) => {
@@ -437,7 +443,10 @@ fn run(
                     let count = cloudwind_platform::macos::clipboard_change_count();
                     if clipboard.is_some_and(|(previous, _)| previous != count) {
                         if let Some(snapshot) = cloudwind_platform::macos::read_clipboard(count) {
-                            shared.capture(capture_input(snapshot), &shared.policy());
+                            let input = capture_input(snapshot);
+                            if !shared.gate.suppresses(&input) {
+                                shared.capture(input, &shared.policy());
+                            }
                         }
                     }
                     clipboard = Some((count, now + Duration::from_millis(500)));
@@ -691,28 +700,133 @@ fn debug_log(message: impl FnOnce() -> String) {
     }
 }
 
+/// How long the watcher ignores a snapshot equal to what a capture shortcut just took.
+const CLAIM_WINDOW: Duration = Duration::from_secs(3);
+
+/// Keeps the automatic clipboard watcher from also capturing what a capture shortcut copies
+/// (docs/research/FAST_CAPTURE_RETRIEVE.md §3.4): while a shortcut's synthetic copy and restore
+/// run the watcher skips everything, afterwards it skips the same content for a few seconds, and
+/// while a screenshot is armed it leaves images to the shortcut.
+#[derive(Default)]
+struct CaptureGate {
+    busy: AtomicBool,
+    screenshot_armed: AtomicBool,
+    claimed: Mutex<Option<(u64, std::time::Instant)>>,
+}
+
+impl CaptureGate {
+    fn suppresses(&self, input: &CaptureInput) -> bool {
+        if self.busy.load(Ordering::Acquire) {
+            return true;
+        }
+        if input.image.is_some() && self.screenshot_armed.load(Ordering::Acquire) {
+            return true;
+        }
+        let claimed = *self.claimed.lock().unwrap_or_else(|e| e.into_inner());
+        claimed.is_some_and(|(print, at)| {
+            at.elapsed() < CLAIM_WINDOW && print == fingerprint(input)
+        })
+    }
+}
+
+/// Content hash of a capture input (text, HTML, file list, image pixels).
+fn fingerprint(input: &CaptureInput) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    input.text.hash(&mut hasher);
+    input.html.hash(&mut hasher);
+    for file in &input.files {
+        file.path.hash(&mut hasher);
+    }
+    if let Some(image) = &input.image {
+        (image.width, image.height).hash(&mut hasher);
+        image.rgba.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Exclusive use of the capture shortcuts' clipboard work. Dropping it reopens the watcher.
+pub(crate) struct ShortcutCapture {
+    shared: Arc<Shared>,
+}
+
+/// Start a shortcut capture, or `None` while another one runs or the services are stopped.
+pub(crate) fn begin_shortcut_capture() -> Option<ShortcutCapture> {
+    let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone()?.upgrade()?;
+    if shared.gate.busy.swap(true, Ordering::AcqRel) {
+        return None;
+    }
+    Some(ShortcutCapture { shared })
+}
+
+/// Leave images to an armed screenshot shortcut (Windows snips arrive on the clipboard).
+#[cfg(windows)]
+pub(crate) fn set_screenshot_armed(armed: bool) {
+    let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(shared) = shared.and_then(|weak| weak.upgrade()) {
+        shared.gate.screenshot_armed.store(armed, Ordering::Release);
+    }
+}
+
+impl ShortcutCapture {
+    /// Store `input` into `category` (`None` = All) regardless of the automatic capture setting
+    /// and pause, keeping the password-manager blocklist and privacy markers.
+    pub(crate) fn capture(
+        &self,
+        input: CaptureInput,
+        category: Option<cloudwind_shelf_core::CategoryId>,
+    ) -> anyhow::Result<CaptureOutcome> {
+        *self.shared.gate.claimed.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some((fingerprint(&input), std::time::Instant::now()));
+        let policy = CapturePolicy {
+            enabled: true,
+            paused: false,
+            ..CapturePolicy::default()
+        };
+        let _work = self.shared.runtime.begin_background_work();
+        let outcome = execute_owned_capture_in_category(
+            &*self.shared.store,
+            &*self.shared.store,
+            input,
+            &policy,
+            now_secs(),
+            category,
+        )?;
+        if let CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } = &outcome {
+            for result in items.iter().filter(|result| !result.inserted) {
+                self.shared.request_link_preview(&result.item);
+            }
+        }
+        Ok(outcome)
+    }
+}
+
+impl Drop for ShortcutCapture {
+    fn drop(&mut self) {
+        self.shared.gate.busy.store(false, Ordering::Release);
+    }
+}
+
 #[cfg(windows)]
 mod native {
     use std::{ptr::null_mut, sync::Arc};
 
-    use cloudwind_platform::{register_global_hotkey, watch_clipboard, ClipGuard, HotkeyGuard};
-    use cloudwind_shelf_core::DEFAULT_PAUSE_HOTKEY;
+    use cloudwind_platform::{watch_clipboard, ClipGuard};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
     };
 
     use super::{capture_input, Shared};
 
-    /// OS registrations owned by the services thread (the hotkey must be dropped there).
+    /// The clipboard watcher, owned by the services thread. The pause hotkey lives with the other
+    /// global shortcuts on the UI thread (`crate::shortcuts`).
     #[derive(Default)]
     pub(super) struct Capture {
         watcher: Option<ClipGuard>,
-        hotkey: Option<HotkeyGuard>,
     }
 
     impl Capture {
         pub(super) fn set(&mut self, shared: &Arc<Shared>, on: bool) {
-            self.hotkey.take();
             self.watcher.take();
             if !on {
                 return;
@@ -724,29 +838,15 @@ mod native {
                 if !policy.is_active() || shared.runtime.is_shutdown() {
                     return;
                 }
-                shared.capture(capture_input(snapshot), &policy);
+                let input = capture_input(snapshot);
+                if !shared.gate.suppresses(&input) {
+                    shared.capture(input, &policy);
+                }
             })) {
                 Ok(guard) => self.watcher = Some(guard),
-                Err(err) => {
-                    shared
-                        .runtime
-                        .record_error(format!("Clipboard capture unavailable: {err}"));
-                    return;
-                }
-            }
-            let weak = Arc::downgrade(shared);
-            match register_global_hotkey(
-                DEFAULT_PAUSE_HOTKEY,
-                Box::new(move || {
-                    if let Some(shared) = weak.upgrade() {
-                        shared.toggle_pause();
-                    }
-                }),
-            ) {
-                Ok(guard) => self.hotkey = Some(guard),
-                Err(err) => shared.runtime.record_error(format!(
-                    "Clipboard pause hotkey {DEFAULT_PAUSE_HOTKEY} unavailable: {err}"
-                )),
+                Err(err) => shared
+                    .runtime
+                    .record_error(format!("Clipboard capture unavailable: {err}")),
             }
         }
     }

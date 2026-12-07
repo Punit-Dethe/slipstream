@@ -311,7 +311,7 @@ pub(super) fn external_drag_source() -> Option<SourceProcess> {
         .and_then(SourceProcess::open)
 }
 
-fn process_path(process: HANDLE) -> Option<PathBuf> {
+pub(super) fn process_path(process: HANDLE) -> Option<PathBuf> {
     fn query(process: HANDLE, buf: &mut [u16]) -> windows::core::Result<PathBuf> {
         let mut len = buf.len() as u32;
         unsafe {

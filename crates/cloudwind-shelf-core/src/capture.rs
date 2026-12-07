@@ -694,9 +694,21 @@ pub fn execute_capture_in_category<S: ItemStore + ?Sized, W: OwnedFileWriter + ?
 pub fn execute_owned_capture<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(
     store: &S,
     writer: &W,
+    input: CaptureInput,
+    policy: &CapturePolicy,
+    now: u64,
+) -> Result<CaptureOutcome> {
+    execute_owned_capture_in_category(store, writer, input, policy, now, None)
+}
+
+/// [`execute_owned_capture`] into a destination collection (`None` = History / All).
+pub fn execute_owned_capture_in_category<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(
+    store: &S,
+    writer: &W,
     mut input: CaptureInput,
     policy: &CapturePolicy,
     now: u64,
+    category: Option<CategoryId>,
 ) -> Result<CaptureOutcome> {
     let image = input.image.take();
     execute_plan(
@@ -704,7 +716,7 @@ pub fn execute_owned_capture<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>
         writer,
         plan_capture_with_image(&input, image, policy, now),
         policy,
-        None,
+        category,
     )
 }
 

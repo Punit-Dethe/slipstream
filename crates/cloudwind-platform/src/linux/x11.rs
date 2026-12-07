@@ -276,10 +276,10 @@ pub fn place(window: u32, rect: Rect) -> Result<()> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input {
-    Open,
-    Pause,
+    /// The shortcut at this index of the `shortcuts` passed to [`X11Inputs::start`].
+    Shortcut(usize),
     Motion,
 }
 
@@ -288,22 +288,21 @@ pub struct X11Inputs {
 }
 
 impl X11Inputs {
+    /// Grab every shortcut on one connection and one worker thread. Failures are returned per
+    /// shortcut index (`None` for edge hover) while the rest stay active.
     pub fn start(
-        open: Option<&HotkeySpec>,
-        pause: Option<&HotkeySpec>,
+        shortcuts: &[HotkeySpec],
         hover: bool,
         callback: impl Fn(Input) + Send + 'static,
-    ) -> Result<(Self, Vec<String>)> {
+    ) -> Result<(Self, Vec<(Option<usize>, String)>)> {
         let (conn, index) = x11rb::connect(None).map_err(error)?;
         let root = conn.setup().roots[index].root;
         let mut bindings = Vec::new();
         let mut failures = Vec::new();
-        for (spec, action) in [(open, Input::Open), (pause, Input::Pause)] {
-            if let Some(spec) = spec {
-                match grab(&conn, root, spec) {
-                    Ok(binding) => bindings.push((binding, action)),
-                    Err(err) => failures.push(format!("Shortcut {spec}: {err}")),
-                }
+        for (index, spec) in shortcuts.iter().enumerate() {
+            match grab(&conn, root, spec) {
+                Ok(binding) => bindings.push((binding, Input::Shortcut(index))),
+                Err(err) => failures.push((Some(index), format!("Shortcut {spec}: {err}"))),
             }
         }
         if hover {
@@ -330,7 +329,7 @@ impl X11Inputs {
                 Ok(())
             };
             if let Err(err) = subscribe() {
-                failures.push(format!("Edge hover: {err}"));
+                failures.push((None, format!("Edge hover: {err}")));
             }
         }
         let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |_, event| {

@@ -238,6 +238,7 @@ impl Drop for PointerMonitor {
 }
 
 mod paste;
+pub(crate) mod selection;
 pub use paste::{accessibility_granted, paste_into_previous_app, restore_previous_app};
 
 pub fn mouse_button_down() -> bool {

@@ -426,6 +426,20 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&out_dir.join("13b_keyboard_focus.png"), false)?;
     ctrl.window().set_keyboard_nav(false);
 
+    // 13c. Alt held: collection key digits on the pills (Alt+0 All, Alt+1..9 collections).
+    ctrl.window().set_keyboard_active(true);
+    ctrl.window().set_collection_keys_held(true);
+    render_window_to_png(&out_dir.join("13c_collection_keys_held.png"), false)?;
+    ctrl.window().set_collection_keys_held(false);
+
+    // 13d. Search-to-jump: a query that starts a collection name offers it (Tab enters it).
+    ctrl.set_search("insp");
+    ctrl.window().invoke_focus_search();
+    render_window_to_png(&out_dir.join("13d_search_jump_chip.png"), false)?;
+    ctrl.window().invoke_focus_cards();
+    ctrl.select_tab("history");
+    ctrl.window().set_keyboard_active(false);
+
     // 14. Inline "+" Add-category flow
     ctrl.select_tab("history");
     ctrl.window().set_adding_category(true);
@@ -1857,6 +1871,31 @@ fn status_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
             ShelfEdge::Top,
         ),
     ];
+    let captured = [
+        (
+            "70_notch_saved_collection.png",
+            StatusNotice::Captured { count: 1, screenshot: false },
+            "Inspiration",
+        ),
+        (
+            "71_notch_saved_screenshot.png",
+            StatusNotice::Captured { count: 1, screenshot: true },
+            "",
+        ),
+        (
+            "72_notch_saved_items.png",
+            StatusNotice::Captured { count: 3, screenshot: false },
+            "Inspiration",
+        ),
+        (
+            "73_notch_private_not_saved.png",
+            StatusNotice::CaptureNote(cloudwind_shelf_ui::CaptureNote::Private),
+            "",
+        ),
+    ];
+    let shots = shots
+        .into_iter()
+        .chain(captured.into_iter().map(|(name, notice, device)| (name, notice, device, ShelfEdge::Top)));
     for (name, notice, device, edge) in shots {
         // Each new window becomes the one `render_edge_to_png` captures.
         let notch = StatusNotch::new()?;

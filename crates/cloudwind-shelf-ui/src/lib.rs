@@ -1634,7 +1634,10 @@ impl ControllerState {
     fn pick_focused(&mut self, window: &ShelfWindow) {
         if let Some(ids) = self.multi_selected_ids() {
             match self.api.copy_items_to_clipboard(&ids) {
-                Ok(()) => window.invoke_item_picked(),
+                Ok(()) => {
+                    window.set_pick_from_keyboard(true);
+                    window.invoke_item_picked();
+                }
                 Err(err) => self.show_error(window, err.to_string()),
             }
             return;
@@ -1642,7 +1645,10 @@ impl ControllerState {
         let ids = self.ordered_selected_ids();
         if let Some(first) = ids.first() {
             match self.api.copy_to_clipboard(first) {
-                Ok(()) => window.invoke_item_picked(),
+                Ok(()) => {
+                    window.set_pick_from_keyboard(true);
+                    window.invoke_item_picked();
+                }
                 Err(err) => self.show_error(window, err.to_string()),
             }
         }
@@ -2016,6 +2022,45 @@ impl ControllerState {
             hook();
         }
     }
+}
+
+/// Lane order for Tab cycling: Favorites, Quick Send, then the `tabs` pills (All and the
+/// collections), wrapping around.
+fn cycled_tab(active: &str, tabs: &[String], step: i32) -> String {
+    let order: Vec<&str> = ["favorites", "quick-send"]
+        .into_iter()
+        .chain(tabs.iter().map(String::as_str))
+        .collect();
+    let len = order.len() as i32;
+    let at = order.iter().position(|id| *id == active).map_or(1, |i| i as i32);
+    order[(at + step).rem_euclid(len) as usize].to_owned()
+}
+
+/// The collection a search query names: the first whose name starts with the query, ignoring
+/// case (`tabs` holds `(id, label)` pairs; All is not a target).
+fn search_jump_target<'a>(
+    query: &str,
+    tabs: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Option<(&'a str, &'a str)> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return None;
+    }
+    tabs.into_iter()
+        .filter(|(id, _)| *id != "history")
+        .find(|(_, label)| label.to_lowercase().starts_with(&query))
+}
+
+fn refresh_search_jump(window: &ShelfWindow, query: &str) {
+    let tabs: Vec<(slint::SharedString, slint::SharedString)> = window
+        .get_tabs()
+        .iter()
+        .map(|tab| (tab.id, tab.label))
+        .collect();
+    let target = search_jump_target(query, tabs.iter().map(|(id, label)| (id.as_str(), label.as_str())));
+    let (id, label) = target.unwrap_or_default();
+    window.set_search_jump_id(id.into());
+    window.set_search_jump_label(label.into());
 }
 
 fn reorder_target(pills: &[Option<(f32, f32)>], count: usize, source: usize, center: f32) -> usize {
@@ -2672,6 +2717,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_search_changed(move |query| {
                 if let Some(w) = weak.upgrade() {
+                    refresh_search_jump(&w, &query);
                     {
                         let mut s = st.borrow_mut();
                         s.search_query = query.to_string();
@@ -2681,6 +2727,20 @@ impl ShelfController {
                     w.invoke_reset_scroll();
                     #[cfg(windows)]
                     cloudwind_platform::input_trace::mark("search-updated", 0);
+                }
+            });
+        }
+
+        // Collection keys: Tab / Shift+Tab cycle the lanes (Cmd+digits pick cards on macOS, so
+        // Ctrl+digits jump to collections there).
+        window.set_mac_keys(cfg!(target_os = "macos"));
+        {
+            let weak = window.as_weak();
+            window.on_cycle_tab(move |step| {
+                if let Some(w) = weak.upgrade() {
+                    let tabs: Vec<String> = w.get_tabs().iter().map(|tab| tab.id.to_string()).collect();
+                    let next = cycled_tab(&w.get_active_tab_id(), &tabs, step);
+                    w.invoke_tab_selected(next.into());
                 }
             });
         }
@@ -3866,6 +3926,7 @@ impl ShelfController {
 
     /// Apply a search query programmatically (combines with the current tab and active type filter).
     pub fn set_search(&self, query: &str) {
+        refresh_search_jump(&self.window, query);
         {
             let mut s = self.state.borrow_mut();
             s.search_query = query.to_owned();
@@ -3992,6 +4053,21 @@ pub enum StatusNotice {
         total: u32,
         failed: u32,
     },
+    /// A capture or screenshot shortcut saved `count` items into the collection named by the
+    /// notice's `device` text (`All` or a collection name). Rapid captures coalesce.
+    Captured { count: u32, screenshot: bool },
+    /// A capture shortcut saved nothing; for [`CaptureNote::Failed`] the `device` text is the
+    /// message.
+    CaptureNote(CaptureNote),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureNote {
+    /// Nothing selected and nothing on the clipboard.
+    Nothing,
+    /// A password manager or privacy marker: deliberately not saved.
+    Private,
+    Failed,
 }
 
 /// The notch's two text runs: `("Received from", "Pixel 8")`, or just `("Received", "")` when the
@@ -4000,6 +4076,25 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
     let device = device.split_whitespace().collect::<Vec<_>>().join(" ");
     let named = !device.is_empty() && device != cloudwind_shelf_core::Origin::THIS_PC;
     let (lead, bare) = match notice {
+        StatusNotice::Captured { count, screenshot } => {
+            let lead = match (count, screenshot) {
+                (1, true) => "Saved screenshot to".to_owned(),
+                (1, false) => "Saved to".to_owned(),
+                (count, true) => format!("Saved {count} screenshots to"),
+                (count, false) => format!("Saved {count} items to"),
+            };
+            let target = if device.is_empty() { "All".to_owned() } else { device };
+            return (lead, target);
+        }
+        StatusNotice::CaptureNote(note) => {
+            let text = match note {
+                CaptureNote::Nothing => "Nothing to capture".to_owned(),
+                CaptureNote::Private => "Private content not saved".to_owned(),
+                CaptureNote::Failed if device.is_empty() => "Couldn't capture".to_owned(),
+                CaptureNote::Failed => device,
+            };
+            return (text, String::new());
+        }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
             format!("Received {count} files from"),
@@ -4088,6 +4183,8 @@ pub fn configure_status_notch(
             succeeded, failed, ..
         } if failed > 0 && succeeded > 0 => (4, 1.0),
         StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
+        StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
+        StatusNotice::CaptureNote(_) => (4, 1.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);
@@ -4279,6 +4376,22 @@ mod tests {
         assert_eq!(status(), "saved");
         ui.invoke_card_save(item.id.0.into());
         assert!(worker_started.try_recv().is_err());
+    }
+
+    #[test]
+    fn tab_cycles_lanes_and_search_names_a_collection() {
+        let tabs = vec!["history".to_owned(), "grain".to_owned(), "insp".to_owned()];
+        assert_eq!(cycled_tab("history", &tabs, 1), "grain");
+        assert_eq!(cycled_tab("insp", &tabs, 1), "favorites");
+        assert_eq!(cycled_tab("favorites", &tabs, -1), "insp");
+        assert_eq!(cycled_tab("quick-send", &tabs, 1), "history");
+        assert_eq!(cycled_tab("gone", &tabs, 1), "history");
+
+        let pills = [("history", "All"), ("grain", "Grain"), ("gr2", "Groceries")];
+        assert_eq!(search_jump_target(" gR", pills), Some(("grain", "Grain")));
+        assert_eq!(search_jump_target("groc", pills), Some(("gr2", "Groceries")));
+        assert_eq!(search_jump_target("al", pills), None);
+        assert_eq!(search_jump_target("", pills), None);
     }
 
     #[test]

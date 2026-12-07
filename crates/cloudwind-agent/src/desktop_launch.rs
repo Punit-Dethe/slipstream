@@ -19,6 +19,7 @@ pub fn normalize_page(page: Option<&str>) -> &'static str {
         Some("send") => "send",
         Some("devices") => "devices",
         Some("settings") => "settings",
+        Some("shortcuts") => "shortcuts",
         _ => DEFAULT_PAGE,
     }
 }

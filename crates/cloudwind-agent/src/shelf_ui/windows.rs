@@ -11,6 +11,7 @@ use std::{
 
 use anyhow::Result;
 use cloudwind_platform::{
+    selection::ForegroundWindow,
     client_area_animations, edge_rect, place_notch, register_drop_target, register_global_hotkey,
     shelf_monitor, DropGuard, DropSink, HotkeyGuard, HoverWindowState, IncomingDrag,
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
@@ -42,12 +43,15 @@ use crate::{
     runtime::{BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
     shelf_runtime::{
-        arrival_suppressed, BatchTransferUpdate, HoverStateSnapshot, NativeInputs, ShelfUiHandle,
-        ShowReason,
+        arrival_suppressed, BatchTransferUpdate, CaptureFeedback, HoverStateSnapshot, NativeInputs,
+        ShelfUiHandle, ShowReason,
     },
 };
 
-use super::{drop_input, finish_hide, platform_edge, send_drop, Command, SlintShelfUi, Visibility};
+use super::{
+    drop_input, finish_hide, platform_edge, send_drop, CaptureTargets, Command, SlintShelfUi,
+    Visibility,
+};
 
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
 const DROP_GRACE: Duration = Duration::from_millis(180);
@@ -104,6 +108,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Show(ShowReason::Hotkey) => host.hotkey(),
         Command::Show(ShowReason::Hover(point)) => host.hover_open(point),
         Command::Show(ShowReason::Arrival(id)) => host.arrival(id),
+        Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
         Command::Hide => host.hide(),
         Command::Toggle if host.is_shown() || host.pending.borrow().is_some() => host.hide(),
         Command::Toggle => host.reveal(Reveal::Browse),
@@ -113,6 +118,10 @@ pub(super) fn dispatch(command: Command) {
 
 pub(super) fn dispatch_batch(update: BatchTransferUpdate) {
     queue(move |host| host.handle_batch_update(update));
+}
+
+pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
+    queue(move |host| host.capture_feedback(feedback));
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {
@@ -137,6 +146,7 @@ impl DesktopShelf {
                 notch: RefCell::new(None),
                 notch_scheduler: RefCell::new(StatusNotchScheduler::new()),
                 notch_generation: Cell::new(0),
+                capture_targets: RefCell::new(CaptureTargets::default()),
             }));
         });
         perf_probe::install(runtime.clone());
@@ -199,6 +209,9 @@ enum Reveal {
     /// item that arrived.
     Notch(Option<ItemId>),
     SendFailure,
+    /// A collection open shortcut (`Some`) or a click on a "Saved to" notch: shown focused on
+    /// that tab (`None` = All).
+    Collection(Option<CategoryId>),
 }
 
 /// The small "Received from" / "Sent to" notch shown while the shelf is closed. Its own
@@ -224,6 +237,8 @@ struct Host {
     notch_scheduler: RefCell<StatusNotchScheduler>,
     /// Bumped on every notch show or dismissal; stale hold/retract timers see a newer value.
     notch_generation: Cell<u64>,
+    /// Which collection a "Saved to <name>" notch opens when clicked.
+    capture_targets: RefCell<CaptureTargets>,
 }
 
 impl Host {
@@ -366,6 +381,38 @@ impl Host {
             notice: StatusNotice::Received,
             device,
             item: Some(id),
+        });
+    }
+
+    /// Open the shelf on a collection (`None` = All), or switch an open shelf to it.
+    fn open_collection(&self, target: Option<CategoryId>) {
+        let shown = self.window.borrow().clone().filter(|window| window.visibility.is_open());
+        match shown {
+            Some(window) => {
+                window.select_collection(target.as_ref());
+                window.activate();
+            }
+            None => self.reveal(Reveal::Collection(target)),
+        }
+    }
+
+    /// A capture / screenshot shortcut finished. While the shelf is open the new card (or a toast
+    /// for nothing saved) is the feedback; otherwise the status notch drops down.
+    fn capture_feedback(&self, feedback: CaptureFeedback) {
+        if self.is_shown() {
+            if let Some(message) = super::capture_toast(&feedback) {
+                with_window(|window| window.controller.show_toast(message));
+            }
+            return;
+        }
+        let (notice, device) = super::capture_notice(&feedback);
+        self.capture_targets
+            .borrow_mut()
+            .remember(&device, feedback.target.clone());
+        self.handle_notch_event(NotchEvent::Single {
+            notice,
+            device,
+            item: None,
         });
     }
 
@@ -589,6 +636,17 @@ impl Host {
 
     /// The notch was clicked: open the full shelf in its place.
     fn notch_clicked(&self) {
+        let capture = self.notch_scheduler.borrow().active_presentation().and_then(|shown| {
+            match shown.notice {
+                StatusNotice::Captured { .. } => Some(self.capture_targets.borrow().get(&shown.device)),
+                StatusNotice::CaptureNote(_) => Some(None),
+                _ => None,
+            }
+        });
+        if let Some(target) = capture {
+            self.reveal(Reveal::Collection(target));
+            return;
+        }
         let item = self
             .notch
             .borrow()
@@ -686,6 +744,8 @@ struct DesktopWindow {
     placed_edge: Cell<Option<ShelfEdge>>,
     /// The monitor the shelf was last placed on (the preview grows the canvas there).
     placed_metrics: Cell<Option<MonitorMetrics>>,
+    /// The app in front when the shelf opened: a keyboard pick pastes back into it.
+    previous_app: RefCell<Option<ForegroundWindow>>,
 }
 
 impl DesktopWindow {
@@ -726,6 +786,7 @@ impl DesktopWindow {
             drop_pending: Cell::new(false),
             placed_edge: Cell::new(None),
             placed_metrics: Cell::new(None),
+            previous_app: RefCell::new(None),
         });
 
         // A Quick Send dropped in drag mode shows its result in the drag view; once the status
@@ -764,7 +825,29 @@ impl DesktopWindow {
             });
         });
         ui.on_request_close(|| queue(Host::hide));
-        ui.on_item_picked(|| queue(Host::hide));
+        ui.on_category_shortcut(|id| {
+            queue(Host::hide);
+            if let Some(runtime) = with_host(|host| host.runtime.clone()) {
+                super::open_shortcut_settings(&runtime, &id);
+            }
+        });
+        ui.on_item_picked(|| {
+            // Enter or Ctrl+1..9 also pastes into the app that was in front (copy-only for
+            // terminals and elevated apps); a mouse pick only copies.
+            let paste = with_window(|window| {
+                let keyboard = window.ui().get_pick_from_keyboard();
+                window.ui().set_pick_from_keyboard(false);
+                keyboard.then(|| window.previous_app.borrow().clone()).flatten()
+            })
+            .flatten();
+            let sequence = cloudwind_platform::selection::clipboard_sequence();
+            queue(move |host| {
+                host.hide();
+                if let Some(app) = paste {
+                    crate::capture_flow::paste_back(app, sequence);
+                }
+            });
+        });
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
@@ -778,6 +861,11 @@ impl DesktopWindow {
 
     fn ui(&self) -> &ShelfWindow {
         self.controller.window()
+    }
+
+    fn select_collection(&self, target: Option<&CategoryId>) {
+        self.controller
+            .select_tab(target.map_or("history", |id| id.0.as_str()));
     }
 
     fn hwnd(&self) -> HWND {
@@ -799,7 +887,7 @@ impl DesktopWindow {
             self.finish_hide();
         }
         let drag = matches!(reason, Reveal::Drag);
-        let hotkey = matches!(reason, Reveal::Hotkey);
+        let hotkey = matches!(reason, Reveal::Hotkey | Reveal::Collection(_));
         let send_failure = matches!(reason, Reveal::SendFailure);
         // An arrival can update the model while the user is already working in the shelf.
         if matches!(reason, Reveal::Arrival(_))
@@ -844,7 +932,19 @@ impl DesktopWindow {
                 self.arrival_idle.set(None);
                 (MonitorChoice::UnderCursor, false)
             }
+            Reveal::Collection(ref target) => {
+                self.arrival_idle.set(None);
+                self.select_collection(target.as_ref());
+                (MonitorChoice::UnderCursor, false)
+            }
         };
+        if !was_shown {
+            // Remember the app the shelf opens over, for keyboard paste-back.
+            let own = self.hwnd() as isize;
+            self.previous_app.replace(
+                cloudwind_platform::selection::foreground().filter(|app| app.id != own),
+            );
+        }
         if let Some((size, text_size, text_weight)) = with_host(|host| {
             host.runtime.with_shelf_settings(|s| (s.card_size, s.text_size, s.text_weight))
         }) {

@@ -112,6 +112,36 @@ Extract the tarball into scratch and run its `bin/cloudwind` with the explicit c
 - [ ] **Grain integration:** Follow the [Grain contract](integrations/GRAIN.md). Use a Grain build that writes the Linux MIME marker, or run `cargo run -p cloudwind-platform --example grain_fake_dictation` (and `--transient`) on X11. Repeat one dictation UUID and expect one item. Copy a restore with the transient MIME and expect zero new items. Check the Grain category, the “Keep Grain dictations out of All” setting, search and send. Expect no background capture where data-control is absent.
 - [ ] **Autostart & `.deb` package:** Download the `linux-packages` CI artifact (`slipstream-0.1.2-linux-x86_64.deb` and `.tar.gz`), install the `.deb` with `sudo apt install ./slipstream-0.1.2-linux-x86_64.deb`, verify the app launcher appears in GNOME Overview with its icon, and test toggling **Launch at login** in scratch Settings (`$scratch/xdg/autostart/app.slipstream.agent.desktop` created with `X-GNOME-Autostart-enabled=true` and removed when disabled).
 
+### Fast capture and retrieval shortcuts (FAST_CAPTURE_RETRIEVE.md § As built)
+
+- [ ] **X11 capture (`Alt+Shift+C`):**
+  - Select text in Firefox, gedit and LibreOffice, then capture.
+  - Expect one item, a notch at the shelf edge, and the previous text or file clipboard restored. The restore must not appear as an item.
+  - In GNOME Terminal and Konsole, select text and capture: no `Ctrl+C` may reach the shell (a running `sleep 100` must survive), and the PRIMARY selection is filed instead.
+  - Check Caps Lock and Num Lock variants.
+- [ ] **Wayland capture:** select text and press the portal `capture` binding. PRIMARY is filed (then CLIPBOARD), nothing is injected, and the result is listed in Settings → About → Recent activity (no notch on Wayland).
+- [ ] **Screenshot (`Alt+Shift+S` or the portal `screenshot` binding):**
+  - The GNOME/KDE screenshot UI opens.
+  - Taking a shot files one image, and the source file in `~/Pictures` stays.
+  - Cancelling reports "Nothing to capture".
+- [ ] **Wayland portal slots:**
+  - Settings → Shortcuts shows three capture-slot pickers.
+  - Point slot 1 at a collection, bind `capture-1` in the desktop's shortcut settings, and confirm it files there.
+  - Deleting that collection resets the slot to All.
+- [ ] **X11 notch:**
+  - Captures with the shelf closed show the notch on the pointer's output, and rapid captures add up.
+  - Clicking opens the shelf on the collection.
+  - The window is gone after it retracts (`xwininfo -root -tree | grep -i slipstream`).
+- [ ] **Shelf keys:**
+  - `Alt+0..9` jumps; holding Alt shows digits.
+  - `Tab` / `Shift+Tab` cycle the lanes.
+  - A prefix then `Tab` enters the collection.
+  - Check the window manager doesn't swallow `Alt+digit` (some bind it to workspaces).
+- [ ] **Settings → Shortcuts (X11):**
+  - Record per-collection chords.
+  - A chord grabbed by another client is refused with "already used by another app".
+  - Right-click pill → **Shortcut…** opens the row.
+
 ## Memory and speed
 
 Build release and use the same synthetic workload on each session. The image-rich 5,000-item corpus takes substantial time and disk. Generate in a large scratch directory. Keep link previews and capture off for baseline runs, then run an additional capture-on sample to isolate watcher cost.

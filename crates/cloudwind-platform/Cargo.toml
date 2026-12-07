@@ -31,7 +31,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
-x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput"] }
+x11rb = { version = "0.13", features = ["randr", "xfixes", "xinput", "xtest"] }
 xkeysym = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wayland-client = "0.31"

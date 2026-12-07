@@ -731,3 +731,82 @@ fn live_copy_from_shelf_is_not_captured() {
     );
     drop(services);
 }
+
+#[test]
+fn shortcut_capture_files_into_a_collection_without_a_duplicate_in_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let services =
+        ShelfServices::start_with(rt.clone(), store.clone(), options(Default::default()));
+    let id = cloudwind_shelf_core::CategoryId("insp".into());
+    store
+        .upsert_category(cloudwind_shelf_core::Category {
+            id: id.clone(),
+            name: "Inspiration".into(),
+            position: 0,
+            color: None,
+        })
+        .unwrap();
+    // Automatic capture on: the watcher would also see the synthetic copy.
+    rt.load_shelf_settings(settings(|s| s.clipboard_capture = true));
+    let shared = services.shared.clone();
+    assert!(!shared.gate.busy.swap(true, Ordering::AcqRel));
+    let shortcut = ShortcutCapture {
+        shared: shared.clone(),
+    };
+    // While the shortcut runs, the watcher skips everything.
+    assert!(shared.gate.suppresses(&text_input("anything")));
+
+    let Ok(CaptureOutcome::Stored(stored)) =
+        shortcut.capture(text_input("a quote worth keeping"), Some(id.clone()))
+    else {
+        panic!("expected the shortcut capture to be stored");
+    };
+    assert_eq!(stored[0].item.category, Some(id.clone()));
+    drop(shortcut);
+    assert!(!shared.gate.busy.load(Ordering::Acquire));
+
+    // A late watcher snapshot of the same copy is skipped; other content is captured as usual.
+    assert!(shared.gate.suppresses(&text_input("a quote worth keeping")));
+    assert!(!shared.gate.suppresses(&text_input("something else")));
+    assert_eq!(store.list(&Query::Category(id), 10, 0).len(), 1);
+    assert_eq!(store.list(&Query::Lane(Lane::Clipboard), 10, 0).len(), 1);
+
+    // Capture off and paused: the shortcut still works and still honours the blocklist.
+    rt.load_shelf_settings(settings(|s| s.clipboard_capture = false));
+    shared.capture_paused.store(true, Ordering::SeqCst);
+    let shortcut = ShortcutCapture {
+        shared: shared.clone(),
+    };
+    assert!(matches!(
+        shortcut.capture(text_input("captured while off"), None),
+        Ok(CaptureOutcome::Stored(_))
+    ));
+    let blocked = CaptureInput {
+        source: Some(cloudwind_shelf_core::SourceApp {
+            name: "1Password.exe".into(),
+            key: None,
+            icon_png: None,
+        }),
+        ..text_input("hunter2")
+    };
+    assert!(matches!(
+        shortcut.capture(blocked, None),
+        Ok(CaptureOutcome::Skipped(SkipReason::BlocklistedApp(_)))
+    ));
+
+    // An armed screenshot leaves images (only) to the shortcut.
+    shared.gate.screenshot_armed.store(true, Ordering::Release);
+    let image = CaptureInput {
+        image: Some(CaptureImage {
+            width: 1,
+            height: 1,
+            rgba: vec![1, 2, 3, 255],
+        }),
+        ..CaptureInput::default()
+    };
+    drop(shortcut);
+    assert!(shared.gate.suppresses(&image));
+    assert!(!shared.gate.suppresses(&text_input("plain text copy")));
+}

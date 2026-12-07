@@ -2,6 +2,7 @@
 //! (WP-M) and by `fake::FakeShelfApi` for UI work.
 
 use std::{
+    collections::BTreeMap,
     fmt,
     sync::{mpsc::Receiver, Arc},
 };
@@ -17,6 +18,23 @@ use crate::{
 
 /// Default global hotkey (SHELF_PLAN 11.2).
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Shift+V";
+/// Default "capture the current selection into All" chord. `Alt+Shift` never types characters on
+/// Windows/Linux and has no menu or AltGr clash; macOS uses `⌃⌥` (`Ctrl+Alt`) because `⌥` types
+/// characters there (docs/research/FAST_CAPTURE_RETRIEVE.md §1.2).
+pub const DEFAULT_CAPTURE_HOTKEY: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Alt+C"
+} else {
+    "Alt+Shift+C"
+};
+/// Default "screenshot a region into All" chord (same modifier family as capture).
+pub const DEFAULT_SCREENSHOT_HOTKEY: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Alt+S"
+} else {
+    "Alt+Shift+S"
+};
+/// Wayland's GlobalShortcuts portal binds a fixed action list, so per-collection capture there
+/// uses this many "Capture to slot N" actions whose target is picked in Settings.
+pub const PORTAL_CAPTURE_SLOTS: usize = 3;
 /// Default dwell time before resting at the top-center edge opens the shelf.
 pub const DEFAULT_HOVER_OPEN_DELAY_MS: u32 = 220;
 /// Lower bound for the top-center hover dwell delay (avoids accidental fast passes).
@@ -173,6 +191,85 @@ pub enum ShelfTextWeight {
     Bold,
 }
 
+/// What a per-collection global shortcut does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutKind {
+    /// Open the shelf straight on the collection.
+    Open,
+    /// Save the current selection (or clipboard) into the collection.
+    Capture,
+    /// Snip a screen region into the collection with the OS screenshot tool.
+    Screenshot,
+}
+
+impl ShortcutKind {
+    pub const ALL: [Self; 3] = [Self::Open, Self::Capture, Self::Screenshot];
+}
+
+/// Opt-in global shortcuts of one collection. None are bound by default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CollectionShortcuts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<String>,
+}
+
+impl CollectionShortcuts {
+    pub fn get(&self, kind: ShortcutKind) -> Option<&str> {
+        match kind {
+            ShortcutKind::Open => self.open.as_deref(),
+            ShortcutKind::Capture => self.capture.as_deref(),
+            ShortcutKind::Screenshot => self.screenshot.as_deref(),
+        }
+    }
+
+    /// Set or clear (`None` or blank) one shortcut.
+    pub fn set(&mut self, kind: ShortcutKind, spec: Option<String>) {
+        let spec = spec
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        match kind {
+            ShortcutKind::Open => self.open = spec,
+            ShortcutKind::Capture => self.capture = spec,
+            ShortcutKind::Screenshot => self.screenshot = spec,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.open.is_none() && self.capture.is_none() && self.screenshot.is_none()
+    }
+}
+
+/// What a global capture/screenshot/open shortcut does. The shelf's own open shortcut and the
+/// capture pause toggle are separate settings.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ShortcutAction {
+    /// Capture the selection into All (`None`) or a collection.
+    Capture(Option<CategoryId>),
+    /// Screenshot a region into All (`None`) or a collection.
+    Screenshot(Option<CategoryId>),
+    /// Open the shelf on a collection.
+    Open(CategoryId),
+}
+
+impl ShortcutAction {
+    /// Short label for conflict messages, e.g. `Capture to All`.
+    pub fn describe(&self, name_of: impl Fn(&CategoryId) -> String) -> String {
+        match self {
+            Self::Capture(None) => "Capture to All".into(),
+            Self::Screenshot(None) => "Screenshot to All".into(),
+            Self::Capture(Some(id)) => format!("Capture to {}", name_of(id)),
+            Self::Screenshot(Some(id)) => format!("Screenshot to {}", name_of(id)),
+            Self::Open(id) => format!("Open {}", name_of(id)),
+        }
+    }
+}
+
 /// Shelf settings, persisted in the agent's existing config (SHELF_PLAN 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,6 +306,62 @@ pub struct ShelfSettings {
     /// default; configs written before the setting existed load as on. An open preview holds
     /// one raster at panel size and grows the shelf window (docs/SHELF_PREVIEW.md).
     pub show_previews: bool,
+    /// Global "capture the selection into All" chord. Empty turns it off. Works even while
+    /// `clipboard_capture` is off: pressing it is an explicit request to save.
+    pub capture_hotkey: String,
+    /// Global "screenshot a region into All" chord. Empty turns it off.
+    pub screenshot_hotkey: String,
+    /// Opt-in per-collection shortcuts keyed by `CategoryId`. Per machine: never synced to
+    /// phones (macOS and Windows modifiers differ).
+    pub collection_shortcuts: BTreeMap<String, CollectionShortcuts>,
+    /// Wayland only: the collections behind the fixed "Capture to slot 1..3" portal actions
+    /// (an empty string leaves a slot unused).
+    pub portal_capture_slots: Vec<String>,
+}
+
+impl ShelfSettings {
+    /// Every global capture/screenshot/open binding in a stable order: the two defaults first,
+    /// then collections by ID. Blank specs are skipped. The open-shelf `hotkey` and the capture
+    /// pause chord are not included.
+    pub fn shortcut_bindings(&self) -> Vec<(String, ShortcutAction)> {
+        let mut out = Vec::new();
+        let mut push = |spec: &str, action| {
+            let spec = spec.trim();
+            if !spec.is_empty() {
+                out.push((spec.to_owned(), action));
+            }
+        };
+        push(&self.capture_hotkey, ShortcutAction::Capture(None));
+        push(&self.screenshot_hotkey, ShortcutAction::Screenshot(None));
+        for (id, keys) in &self.collection_shortcuts {
+            let id = CategoryId(id.clone());
+            for kind in ShortcutKind::ALL {
+                if let Some(spec) = keys.get(kind) {
+                    let action = match kind {
+                        ShortcutKind::Open => ShortcutAction::Open(id.clone()),
+                        ShortcutKind::Capture => ShortcutAction::Capture(Some(id.clone())),
+                        ShortcutKind::Screenshot => ShortcutAction::Screenshot(Some(id.clone())),
+                    };
+                    push(spec, action);
+                }
+            }
+        }
+        out
+    }
+
+    /// Drop shortcuts and portal slots of collections that no longer exist. Returns whether
+    /// anything changed.
+    pub fn prune_collection_shortcuts(&mut self, exists: impl Fn(&str) -> bool) -> bool {
+        let before = (self.collection_shortcuts.len(), self.portal_capture_slots.clone());
+        self.collection_shortcuts
+            .retain(|id, keys| exists(id) && !keys.is_empty());
+        for slot in &mut self.portal_capture_slots {
+            if !slot.is_empty() && !exists(slot) {
+                slot.clear();
+            }
+        }
+        before != (self.collection_shortcuts.len(), self.portal_capture_slots.clone())
+    }
 }
 
 impl Default for ShelfSettings {
@@ -230,6 +383,10 @@ impl Default for ShelfSettings {
             text_size: ShelfTextSize::default(),
             text_weight: ShelfTextWeight::default(),
             show_previews: true,
+            capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
+            screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
+            collection_shortcuts: BTreeMap::new(),
+            portal_capture_slots: Vec::new(),
         }
     }
 }
@@ -399,6 +556,59 @@ mod tests {
             );
         }
         assert!(serde_json::from_str::<ShelfSettings>(r#"{"position":"middle"}"#).is_err());
+    }
+
+    #[test]
+    fn shortcut_defaults_and_bindings() {
+        let old: ShelfSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(old.capture_hotkey, DEFAULT_CAPTURE_HOTKEY);
+        assert_eq!(old.screenshot_hotkey, DEFAULT_SCREENSHOT_HOTKEY);
+        if cfg!(target_os = "macos") {
+            assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Ctrl+Alt+C");
+            assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Ctrl+Alt+S");
+        } else {
+            assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Alt+Shift+C");
+            assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Alt+Shift+S");
+        }
+        assert!(old.collection_shortcuts.is_empty());
+
+        let mut s = ShelfSettings {
+            screenshot_hotkey: " ".into(),
+            ..ShelfSettings::default()
+        };
+        let mut keys = CollectionShortcuts::default();
+        keys.set(ShortcutKind::Capture, Some(" Alt+Shift+I ".into()));
+        keys.set(ShortcutKind::Open, Some(String::new()));
+        assert_eq!(keys.open, None);
+        s.collection_shortcuts.insert("insp".into(), keys);
+        assert_eq!(
+            s.shortcut_bindings(),
+            vec![
+                (DEFAULT_CAPTURE_HOTKEY.to_owned(), ShortcutAction::Capture(None)),
+                (
+                    "Alt+Shift+I".to_owned(),
+                    ShortcutAction::Capture(Some(CategoryId("insp".into())))
+                ),
+            ]
+        );
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(
+            json["collection_shortcuts"]["insp"],
+            serde_json::json!({ "capture": "Alt+Shift+I" })
+        );
+        let back: ShelfSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
+
+        s.portal_capture_slots = vec!["insp".into(), "gone".into()];
+        assert!(s.prune_collection_shortcuts(|id| id == "insp"));
+        assert_eq!(s.portal_capture_slots, vec!["insp".to_owned(), String::new()]);
+        assert!(!s.prune_collection_shortcuts(|id| id == "insp"));
+        assert!(s.prune_collection_shortcuts(|_| false));
+        assert!(s.collection_shortcuts.is_empty());
+        assert_eq!(
+            ShortcutAction::Open(CategoryId("g".into())).describe(|_| "Grain".into()),
+            "Open Grain"
+        );
     }
 
     #[test]
