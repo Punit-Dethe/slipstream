@@ -152,14 +152,19 @@ jobs:
           echo "" >> shots/overview.json
           curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=history" | tee shots/items.json
           echo "" >> shots/items.json
-          python3 - shots/items.json <<'PY'
+          # Grain dictations go to the built-in Grain collection and are hidden from History/All
+          # by default, so read that collection by id from the overview.
+          grain_id=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(c["id"] for c in d["categories"] if c["name"]=="Grain"))' shots/overview.json)
+          curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=cat:$grain_id" | tee shots/grain-items.json
+          echo "" >> shots/grain-items.json
+          python3 - shots/items.json shots/grain-items.json <<'PY'
           import json, pathlib, sys
-          data = json.loads(pathlib.Path(sys.argv[1]).read_text())
-          items = data.get("items", [])
-          texts = [it.get("text", "") or "" for it in items]
-          assert any("Grain macOS dictation test." in t for t in texts), f"missing Grain item in {texts}"
-          assert not any("Restored previous clipboard should be skipped." in t for t in texts), f"transient item leaked into {texts}"
-          grain_items = [it for it in items if "Grain macOS dictation test." in (it.get("text") or "")]
+          history = json.loads(pathlib.Path(sys.argv[1]).read_text()).get("items", [])
+          grain = json.loads(pathlib.Path(sys.argv[2]).read_text()).get("items", [])
+          all_texts = [it.get("text", "") or "" for it in history + grain]
+          assert not any("Restored previous clipboard should be skipped." in t for t in all_texts), f"transient item leaked into {all_texts}"
+          grain_items = [it for it in grain if "Grain macOS dictation test." in (it.get("text") or "")]
+          assert grain_items, f"missing Grain item in Grain collection: {[it.get('text') for it in grain]}"
           assert grain_items[0].get("source_app") == "Grain", f"expected source_app=Grain, got {grain_items[0]}"
           print("Grain smoke verified:", grain_items[0].get("source_app"), grain_items[0].get("kind"))
           PY
