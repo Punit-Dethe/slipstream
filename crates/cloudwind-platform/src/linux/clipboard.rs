@@ -43,6 +43,8 @@ x11rb::atom_manager! {
         PLAIN_UTF8: b"text/plain;charset=utf-8",
         PLAIN_UTF8_UPPER: b"text/plain;charset=UTF-8",
         HTML: b"text/html",
+        RTF: b"text/rtf",
+        APP_RTF: b"application/rtf",
         PNG: b"image/png",
         GRAIN: b"application/x-grain-dictation-v1",
         TRANSIENT: b"application/x-grain-transient-v1",
@@ -188,6 +190,8 @@ enum Stage {
     UriList,
     Text,
     Grain,
+    RichHtml,
+    RichRtf,
     Png,
     Html,
     Done,
@@ -276,16 +280,6 @@ impl Read {
         if !self.snapshot.files.is_empty() {
             return None;
         }
-        if self.snapshot.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
-            if self.stage == Stage::Text && self.offered.contains(&atoms.GRAIN) {
-                return Some((Stage::Grain, atoms.GRAIN));
-            }
-            return None;
-        }
-        if self.snapshot.image.is_some() || self.stage == Stage::Html || self.stage == Stage::Grain {
-            return None;
-        }
-
         let after = |candidate: Stage| -> bool {
             let rank = |s: Stage| match s {
                 Stage::Targets => 0,
@@ -293,12 +287,37 @@ impl Read {
                 Stage::UriList => 2,
                 Stage::Text => 3,
                 Stage::Grain => 4,
-                Stage::Png => 5,
-                Stage::Html => 6,
-                Stage::Done => 7,
+                Stage::RichHtml => 5,
+                Stage::RichRtf => 6,
+                Stage::Png => 7,
+                Stage::Html => 8,
+                Stage::Done => 9,
             };
             rank(candidate) > rank(self.stage)
         };
+
+        if self.snapshot.text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+            if after(Stage::Grain) && self.offered.contains(&atoms.GRAIN) {
+                return Some((Stage::Grain, atoms.GRAIN));
+            }
+            if after(Stage::RichHtml) && self.offered.contains(&atoms.HTML) {
+                return Some((Stage::RichHtml, atoms.HTML));
+            }
+            if after(Stage::RichRtf) {
+                if let Some(target) = preferred_target(&self.offered, &[atoms.RTF, atoms.APP_RTF]) {
+                    return Some((Stage::RichRtf, target));
+                }
+            }
+            return None;
+        }
+        if self.snapshot.image.is_some()
+            || matches!(
+                self.stage,
+                Stage::Html | Stage::Grain | Stage::RichHtml | Stage::RichRtf
+            )
+        {
+            return None;
+        }
 
         if after(Stage::GnomeFiles) && self.offered.contains(&atoms.GNOME_COPIED_FILES) {
             return Some((Stage::GnomeFiles, atoms.GNOME_COPIED_FILES));
@@ -351,7 +370,13 @@ impl Read {
         } else if self.target == atoms.PNG {
             self.snapshot.image = decode_png(value);
         } else if self.target == atoms.HTML {
-            self.snapshot.html = decode_html_bytes(value);
+            if self.stage != Stage::RichHtml || value.len() <= crate::MAX_RICH_FORMAT_BYTES {
+                self.snapshot.html = decode_html_bytes(value);
+            }
+        } else if self.target == atoms.RTF || self.target == atoms.APP_RTF {
+            if !value.is_empty() && value.len() <= crate::MAX_RICH_FORMAT_BYTES {
+                self.snapshot.rtf = Some(value.to_vec());
+            }
         } else if self.target == atoms.GRAIN {
             if self.snapshot.text.is_some() {
                 self.snapshot.grain_dictation_id = crate::grain::parse_grain_marker(value);
@@ -394,17 +419,33 @@ pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
 }
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, paths, false)
+    set_selection(text, None, None, paths, false)
+}
+
+pub(crate) fn write_rich_text(
+    plain: &str,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+) -> Result<()> {
+    set_selection(Some(plain), html, rtf, &[], false)
 }
 
 /// Like [`set_clipboard_mixed`], also offering the transient marker (docs/integrations/GRAIN.md §2) so
 /// clipboard managers skip it: used to put the user's clipboard back after a synthetic copy.
 pub(crate) fn set_clipboard_transient(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, paths, true)
+    set_selection(text, None, None, paths, true)
 }
 
-fn set_selection(text: Option<&str>, paths: &[PathBuf], transient: bool) -> Result<()> {
+fn set_selection(
+    text: Option<&str>,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+    paths: &[PathBuf],
+    transient: bool,
+) -> Result<()> {
     let text = text.map(|text| text.as_bytes().to_vec());
+    let html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
+    let rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
     let (files, gnome_files) = if paths.is_empty() {
         (None, None)
     } else {
@@ -427,7 +468,14 @@ fn set_selection(text: Option<&str>, paths: &[PathBuf], transient: bool) -> Resu
     if is_wayland() {
         // GNOME can bridge the X11 selection to native Wayland clients when XWayland is present.
         // Keep background capture unavailable in that session.
-        match super::wayland::write(text.as_deref(), files.as_deref(), gnome_files.as_deref(), transient) {
+        match super::wayland::write(
+            text.as_deref(),
+            html.as_deref(),
+            rtf.as_deref(),
+            files.as_deref(),
+            gnome_files.as_deref(),
+            transient,
+        ) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
             result => return result,
         }
@@ -443,6 +491,13 @@ fn set_selection(text: Option<&str>, paths: &[PathBuf], transient: bool) -> Resu
     }
     if text.is_some() {
         offered.extend([atoms.UTF8_STRING, atoms.PLAIN_UTF8, atoms.PLAIN, atoms.TEXT]);
+    }
+    if html.is_some() {
+        offered.push(atoms.HTML);
+    }
+    if rtf.is_some() {
+        offered.push(atoms.RTF);
+        offered.push(atoms.APP_RTF);
     }
     if files.is_some() {
         offered.push(atoms.URI_LIST);
@@ -482,6 +537,10 @@ fn set_selection(text: Option<&str>, paths: &[PathBuf], transient: bool) -> Resu
                 files.as_deref()
             } else if target == atoms.GNOME_COPIED_FILES {
                 gnome_files.as_deref()
+            } else if target == atoms.HTML {
+                html.as_deref()
+            } else if target == atoms.RTF || target == atoms.APP_RTF {
+                rtf.as_deref()
             } else {
                 text.as_deref()
             }

@@ -63,7 +63,7 @@ use crate::{
     health::{default_message, StorageHealth, StorageHealthKind},
     model::{
         Category, CategoryId, Item, ItemId, Kind, Lane, LinkMeta, NewItem, Origin, Payload,
-        SourceApp,
+        RichFormats, SourceApp,
     },
     retention::RetentionPolicy,
     store::{Counts, ItemStore, Query, ShelfEvent},
@@ -93,7 +93,7 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id"
+            "link_image_kind, link_description, grain_dictation_id, has_rich"
         )
     };
 }
@@ -320,6 +320,7 @@ fn decode_item(
         created_at: from_db(r.get(o + 13)?),
         expires_at: r.get::<_, Option<i64>>(o + 14)?.map(from_db),
         favorite: r.get(o + 15)?,
+        has_rich: r.get::<_, i64>(o + 26)? != 0,
         category: r.get::<_, Option<String>>(o + 16)?.map(CategoryId),
         thumb: r.get::<_, Option<String>>(o + 17)?.map(PathBuf::from),
         link_meta: if link_present {
@@ -2262,6 +2263,82 @@ impl ItemStore for SqliteStore {
             Ok(())
         })();
         self.observe(res, true)
+    }
+
+    fn set_rich_formats(
+        &self,
+        id: &ItemId,
+        html: Option<&[u8]>,
+        rtf: Option<&[u8]>,
+    ) -> Result<()> {
+        let html = html.filter(|b| !b.is_empty());
+        let rtf = rtf.filter(|b| !b.is_empty());
+        let has_rich = i64::from(html.is_some() || rtf.is_some());
+        let res = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let prev: Option<i64> = tx
+                .query_row("SELECT has_rich FROM items WHERE id = ?1", [&id.0], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .db()?;
+            let Some(prev_has_rich) = prev else {
+                return Err(ShelfError::ItemNotFound(id.0.clone()));
+            };
+            tx.execute("DELETE FROM item_formats WHERE item_id = ?1", [&id.0])
+                .db()?;
+            if let Some(bytes) = html {
+                tx.execute(
+                    "INSERT INTO item_formats (item_id, format, data) VALUES (?1, 'html', ?2)",
+                    params![id.0, bytes],
+                )
+                .db()?;
+            }
+            if let Some(bytes) = rtf {
+                tx.execute(
+                    "INSERT INTO item_formats (item_id, format, data) VALUES (?1, 'rtf', ?2)",
+                    params![id.0, bytes],
+                )
+                .db()?;
+            }
+            if prev_has_rich != has_rich {
+                tx.execute(
+                    "UPDATE items SET has_rich = ?1 WHERE id = ?2",
+                    params![has_rich, id.0],
+                )
+                .db()?;
+            }
+            tx.commit().db()?;
+            if prev_has_rich != has_rich {
+                self.emit([ShelfEvent::Changed(id.clone())]);
+            }
+            Ok(())
+        })();
+        self.observe(res, true)
+    }
+
+    fn get_rich_formats(&self, id: &ItemId) -> Result<RichFormats> {
+        let res = (|| -> rusqlite::Result<RichFormats> {
+            let conn = self.lock();
+            let mut stmt = conn.prepare_cached(
+                "SELECT format, data FROM item_formats WHERE item_id = ?1",
+            )?;
+            let mut rich = RichFormats::default();
+            let mut rows = stmt.query([&id.0])?;
+            while let Some(row) = rows.next()? {
+                let format: String = row.get(0)?;
+                let data: Vec<u8> = row.get(1)?;
+                match format.as_str() {
+                    "html" => rich.html = Some(data),
+                    "rtf" => rich.rtf = Some(data),
+                    _ => {}
+                }
+            }
+            Ok(rich)
+        })()
+        .db();
+        self.observe(res, false)
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {

@@ -491,6 +491,29 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
+        if root.shortcut-hint == "" && data.has-rich && (data.kind == CardKind.text || data.kind == CardKind.link) : Rectangle {
+            horizontal-stretch: 0;
+            y: (root.footer-h - self.height) / 2;
+            width: rich-text.preferred-width + 8px;
+            height: min(root.footer-h, CardMetrics.hint-size + 7px);
+            border-radius: 4px;
+            background: root.is-media-bg
+                ? Theme.hint-bg-on-dark-media
+                : Theme.card-hint-bg;
+
+            rich-text := Text {
+                width: 100%;
+                height: 100%;
+                text: "Rich";
+                color: root.is-media-bg ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.hint-size;
+                font-weight: CardMetrics.weight(600);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
         if root.shortcut-hint == "" && data.size-text != "" && data.kind != CardKind.file : Text {
             horizontal-stretch: 0;
             height: root.footer-h;

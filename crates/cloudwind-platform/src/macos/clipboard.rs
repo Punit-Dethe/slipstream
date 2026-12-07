@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSPasteboardTypePNG, NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardWriting,
     NSWorkspace,
 };
-use objc2_foundation::{ns_string, NSArray, NSDictionary, NSString, NSURL};
+use objc2_foundation::{ns_string, NSArray, NSData, NSDictionary, NSString, NSURL};
 
 use crate::{ClipboardSnapshot, Image, PlatformError, Result, SourceApp};
 
@@ -137,6 +137,15 @@ fn read_clipboard_from(
                 });
             if let Some(text) = text {
                 snapshot.grain_dictation_id = read_grain_dictation_id(board);
+                snapshot.html = board
+                    .dataForType(unsafe { NSPasteboardTypeHTML })
+                    .filter(|d| d.len() > 0 && d.len() <= crate::MAX_RICH_FORMAT_BYTES)
+                    .and_then(|d| String::from_utf8(d.to_vec()).ok())
+                    .filter(|s| !s.trim().is_empty());
+                snapshot.rtf = board
+                    .dataForType(ns_string!("public.rtf"))
+                    .filter(|d| d.len() > 0 && d.len() <= crate::MAX_RICH_FORMAT_BYTES)
+                    .map(|d| d.to_vec());
                 snapshot.text = Some(text);
             } else if let Some(image) = read_image(board) {
                 snapshot.image = Some(image);
@@ -298,10 +307,41 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     write_to_board(&board, text, paths)
 }
 
+fn write_rich_to_board(
+    board: &NSPasteboard,
+    plain: &str,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+) -> Result<()> {
+    let item = NSPasteboardItem::new();
+    item.setString_forType(&NSString::from_str(plain), unsafe { NSPasteboardTypeString });
+    if let Some(html) = html.filter(|b| !b.is_empty()) {
+        item.setData_forType(&NSData::with_bytes(html), unsafe { NSPasteboardTypeHTML });
+    }
+    if let Some(rtf) = rtf.filter(|b| !b.is_empty()) {
+        item.setData_forType(&NSData::with_bytes(rtf), ns_string!("public.rtf"));
+    }
+    item.setString_forType(ns_string!("1"), ns_string!("app.slipstream.clipboard"));
+    let writer = ProtocolObject::from_ref(&*item);
+    board.clearContents();
+    if !board.writeObjects(&NSArray::from_slice(&[writer])) {
+        return Err(PlatformError::Unsupported("pasteboard write"));
+    }
+    Ok(())
+}
+
+pub(crate) fn write_rich_text(
+    plain: &str,
+    html: Option<&[u8]>,
+    rtf: Option<&[u8]>,
+) -> Result<()> {
+    let board = NSPasteboard::generalPasteboard();
+    write_rich_to_board(&board, plain, html, rtf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_foundation::NSData;
 
     fn fresh_board() -> Retained<NSPasteboard> {
         NSPasteboard::pasteboardWithUniqueName()
@@ -412,5 +452,37 @@ mod tests {
         let snap = read_clipboard_from(&board, board.changeCount(), false).unwrap();
         assert!(snap.excluded);
         assert!(snap.text.is_none());
+
+        // 8. Rich HTML + RTF captured alongside plain text, and rich write sets self-copy marker
+        board.clearContents();
+        let item = NSPasteboardItem::new();
+        item.setString_forType(ns_string!("Bold text"), unsafe { NSPasteboardTypeString });
+        item.setData_forType(&NSData::with_bytes(b"<b>Bold text</b>"), unsafe {
+            NSPasteboardTypeHTML
+        });
+        item.setData_forType(
+            &NSData::with_bytes(b"{\\rtf1\\ansi {\\b Bold text}}"),
+            ns_string!("public.rtf"),
+        );
+        let writer = ProtocolObject::from_ref(&*item);
+        assert!(board.writeObjects(&NSArray::from_slice(&[writer])));
+        let snap = read_clipboard_from(&board, board.changeCount(), false).unwrap();
+        assert!(!snap.excluded);
+        assert_eq!(snap.text.as_deref(), Some("Bold text"));
+        assert_eq!(snap.html.as_deref(), Some("<b>Bold text</b>"));
+        assert_eq!(
+            snap.rtf.as_deref(),
+            Some(&b"{\\rtf1\\ansi {\\b Bold text}}"[..])
+        );
+
+        write_rich_to_board(
+            &board,
+            "Bold text",
+            Some(b"<b>Bold text</b>"),
+            Some(b"{\\rtf1\\ansi {\\b Bold text}}"),
+        )
+        .unwrap();
+        let snap = read_clipboard_from(&board, board.changeCount(), false).unwrap();
+        assert!(snap.excluded);
     }
 }

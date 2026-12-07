@@ -521,6 +521,7 @@ fn inject_capture_burst(count: usize) -> usize {
             grain_dictation_id: None,
             text: None,
             html: None,
+            rtf: None,
             files: Vec::new(),
             image: None,
             source: None,

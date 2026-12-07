@@ -26,6 +26,7 @@ mod model;
 mod multi_copy;
 mod retention;
 mod store;
+pub mod transforms;
 
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
@@ -48,7 +49,7 @@ pub use capture::{
     execute_capture, html_to_plain_text, plan_capture, CaptureDecision, CaptureFile, CaptureImage,
     CaptureInput, CaptureItemResult, CaptureOutcome, CapturePolicy, FileMode, OwnedFileWriter,
     PlannedItem, SkipReason, DEFAULT_COPY_FILES_UP_TO_BYTES, DEFAULT_MAX_IMAGE_BYTES,
-    DEFAULT_MAX_TEXT_BYTES, DEFAULT_PAUSE_HOTKEY,
+    DEFAULT_MAX_RICH_FORMAT_BYTES, DEFAULT_MAX_TEXT_BYTES, DEFAULT_PAUSE_HOTKEY,
 };
 pub use dedupe::{dedupe_key, find_duplicate, is_duplicate, is_history_recopy, DEDUPE_WINDOW_SECS};
 pub use error::{Result, ShelfError};
@@ -59,8 +60,8 @@ pub use kind::{
 pub use library::{looks_like_code, LibraryFilter, LibraryPage, LibraryTab, TypeFilter};
 pub use model::{
     Category, CategoryColorPreset, CategoryId, FileProvenance, Item, ItemId, Kind, Lane,
-    LinkImageKind, LinkMeta, NewItem, Origin, Payload, SourceApp, CATEGORY_COLORS_MUTED,
-    CATEGORY_COLORS_TONAL,
+    LinkImageKind, LinkMeta, NewItem, Origin, Payload, RichFormats, SourceApp,
+    CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL,
 };
 pub use retention::{
     clipboard_survivors, is_exempt, items_to_expire, quick_send_expires_at, RetentionPolicy,
@@ -71,6 +72,7 @@ pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};
+pub use transforms::TransformKind;
 
 /// Current time as Unix seconds (saturating to 0 if the clock is before 1970).
 pub fn now_secs() -> u64 {

@@ -40,7 +40,9 @@ pub(crate) use video::{open_video, run_video_helper};
 pub use video::open_video_in_process;
 
 pub(crate) use clipboard::{watch_clipboard, ClipGuardInner};
-pub(crate) use clipboard_write::{set_clipboard_files, set_clipboard_mixed, set_clipboard_text};
+pub(crate) use clipboard_write::{
+    set_clipboard_files, set_clipboard_mixed, set_clipboard_text, write_rich_text,
+};
 pub(crate) use hotkey::{register_global_hotkey, HotkeyGuardInner};
 mod input;
 pub(crate) use clipboard::{read_now as read_clipboard_now, restore_transient, save_for_restore, SavedClipboard};

@@ -18,7 +18,7 @@ use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
     CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
     Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize, ShelfTextSize,
-    ShelfTextWeight, StorageHealth, StorageHealthKind, TypeFilter,
+    ShelfTextWeight, StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
 };
 pub use slint;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -1658,6 +1658,31 @@ impl ControllerState {
         }
     }
 
+    /// Copy the focused (or selected) card as plain text only (never writing HTML/RTF) and hand
+    /// focus back, as Alt+Enter does.
+    fn pick_focused_plain(&mut self, window: &ShelfWindow) {
+        if let Some(ids) = self.multi_selected_ids() {
+            match self.api.copy_items_to_clipboard(&ids) {
+                Ok(()) => {
+                    window.set_pick_from_keyboard(true);
+                    window.invoke_item_picked();
+                }
+                Err(err) => self.show_error(window, err.to_string()),
+            }
+            return;
+        }
+        let ids = self.ordered_selected_ids();
+        if let Some(first) = ids.first() {
+            match self.api.copy_as_plain_text(first) {
+                Ok(()) => {
+                    window.set_pick_from_keyboard(true);
+                    window.invoke_item_picked();
+                }
+                Err(err) => self.show_error(window, err.to_string()),
+            }
+        }
+    }
+
     /// What dragging `id` carries: the whole multi-selection (on-screen order) when `id` is part
     /// of it, otherwise just `id`.
     fn drag_ids_for(&mut self, id: &ItemId) -> Vec<ItemId> {
@@ -3069,6 +3094,45 @@ impl ShelfController {
             });
         }
 
+        // Copy as plain text action (never writes HTML/RTF)
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_copy_plain(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    match s.api.copy_as_plain_text(&ItemId(id.to_string())) {
+                        Ok(()) => {
+                            s.toast(&w, ToastKind::Success, "Copied as plain text");
+                            w.invoke_item_picked();
+                        }
+                        Err(err) => s.show_error(&w, err.to_string()),
+                    }
+                }
+            });
+        }
+
+        // Quick Transform & copy action
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_transform(move |id, transform_id| {
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    let Some(transform) = TransformKind::from_id(transform_id.as_str()) else {
+                        return;
+                    };
+                    match s.api.copy_transformed(&ItemId(id.to_string()), transform) {
+                        Ok(()) => {
+                            s.toast(&w, ToastKind::Success, transform.toast_label());
+                            w.invoke_item_picked();
+                        }
+                        Err(err) => s.show_error(&w, err.to_string()),
+                    }
+                }
+            });
+        }
+
         // Favorite toggle
         {
             let st = Rc::clone(state);
@@ -3396,6 +3460,15 @@ impl ShelfController {
             window.on_key_enter(move || {
                 if let Some(w) = weak.upgrade() {
                     st.borrow_mut().pick_focused(&w);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_key_enter_plain(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().pick_focused_plain(&w);
                 }
             });
         }

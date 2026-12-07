@@ -234,6 +234,23 @@ pub struct LinkMeta {
     pub fetched_at: u64,
 }
 
+/// Lazy-loaded rich clipboard representations (HTML and/or RTF) for a single item.
+///
+/// Stored out-of-line in SQLite (`item_formats`) so card-list queries and UI models never carry
+/// rich blobs in memory.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RichFormats {
+    pub html: Option<Vec<u8>>,
+    pub rtf: Option<Vec<u8>>,
+}
+
+impl RichFormats {
+    pub fn is_empty(&self) -> bool {
+        self.html.as_deref().is_none_or(<[u8]>::is_empty)
+            && self.rtf.as_deref().is_none_or(<[u8]>::is_empty)
+    }
+}
+
 /// A stored shelf item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
@@ -247,6 +264,9 @@ pub struct Item {
     /// Unix seconds; `None` = permanent.
     pub expires_at: Option<u64>,
     pub favorite: bool,
+    /// Whether this item has lazy-loaded rich formats (`html` and/or `rtf`) in `item_formats`.
+    #[serde(default)]
+    pub has_rich: bool,
     pub category: Option<CategoryId>,
     /// Cached thumbnail file, if any.
     pub thumb: Option<PathBuf>,
@@ -266,6 +286,7 @@ impl Item {
             created_at: n.created_at,
             expires_at: n.expires_at,
             favorite: n.favorite,
+            has_rich: false,
             category: n.category,
             thumb: n.thumb,
             link_meta: None,

@@ -2153,3 +2153,127 @@ fn quick_send_promotion_preserves_expiry_and_library_favorite() {
     assert_eq!(store.get(&item.id).unwrap().expires_at, Some(200));
     assert!(store.has_library_copy(&item));
 }
+
+#[test]
+fn v13_to_v14_migration_item_formats_lazy_load_and_cascade_delete() {
+    use crate::{LibraryFilter, LibraryTab, RichFormats};
+
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join(DB_FILE_NAME);
+    let shelf_dir = dir.path().join(SHELF_DIR_NAME);
+
+    // 1. Build a v13 database with an existing plain item and migrate it to v14.
+    {
+        let mut conn = Connection::open(&db_path).unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        schema::migrate_to(&mut conn, 13).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), 13);
+        conn.execute(
+            "INSERT INTO items (seq, id, kind, lane, ptype, text, origin_device, created_at, favorite, link_present, search_body)
+             VALUES (1, 'legacy-1', 'text', 'clipboard', 'text', 'legacy plain', 'pc', 100, 0, 0, 'legacy plain')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let store = SqliteStore::open(&db_path, &shelf_dir).unwrap();
+    assert_eq!(schema::user_version(&store.lock()).unwrap(), SCHEMA_VERSION);
+
+    let legacy = store.get(&ItemId("legacy-1".into())).unwrap();
+    assert!(!legacy.has_rich);
+    assert_eq!(
+        store.get_rich_formats(&legacy.id).unwrap(),
+        RichFormats::default()
+    );
+
+    // 2. Store rich HTML + RTF lazily and verify has_rich flag updates.
+    let rich_item = store.insert(clip("Bold heading", 200)).unwrap();
+    assert!(!rich_item.has_rich);
+    let html_blob = b"<b>Bold heading</b>";
+    let rtf_blob = b"{\\rtf1\\ansi {\\b Bold heading}}";
+    store
+        .set_rich_formats(&rich_item.id, Some(html_blob), Some(rtf_blob))
+        .unwrap();
+
+    let fetched = store.get(&rich_item.id).unwrap();
+    assert!(fetched.has_rich);
+    assert_eq!(fetched.payload, Payload::Text("Bold heading".into()));
+
+    let rich = store.get_rich_formats(&rich_item.id).unwrap();
+    assert_eq!(rich.html.as_deref(), Some(&html_blob[..]));
+    assert_eq!(rich.rtf.as_deref(), Some(&rtf_blob[..]));
+
+    // 3. Verify list() and try_list_cards() carry has_rich flag WITHOUT touching item_formats.
+    let listed = store.list(&Query::Lane(Lane::Clipboard), 10, 0);
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().find(|i| i.id == rich_item.id).unwrap().has_rich);
+    assert!(!listed.iter().find(|i| i.id == legacy.id).unwrap().has_rich);
+
+    let filter = LibraryFilter {
+        tab: LibraryTab::History,
+        kind: None,
+        search: String::new(),
+    };
+    let cards = store.try_list_cards(&filter).unwrap();
+    assert!(cards.iter().find(|i| i.id == rich_item.id).unwrap().has_rich);
+    assert!(
+        !COLS.contains("item_formats") && !CARD_COLS.contains("item_formats"),
+        "list and card projections must never query item_formats blobs"
+    );
+
+    // Confirm SQLite query plan for card list never references item_formats.
+    {
+        let conn = store.lock();
+        let mut st = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN SELECT {CARD_COLS} FROM items WHERE lane = 'clipboard'"))
+            .unwrap();
+        let plan: Vec<String> = st
+            .query_map([], |r| r.get::<_, String>(3))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert!(
+            plan.iter().all(|line| !line.contains("item_formats")),
+            "card list query plan must never touch item_formats: {plan:?}"
+        );
+    }
+
+    // 4. Clearing rich formats removes rows and clears has_rich.
+    store.set_rich_formats(&rich_item.id, None, None).unwrap();
+    assert!(!store.get(&rich_item.id).unwrap().has_rich);
+    assert!(store.get_rich_formats(&rich_item.id).unwrap().is_empty());
+
+    // 5. Re-attach rich formats and verify ON DELETE CASCADE cleans item_formats on delete().
+    store
+        .set_rich_formats(&rich_item.id, Some(html_blob), Some(rtf_blob))
+        .unwrap();
+    let count_rows = || -> i64 {
+        store
+            .lock()
+            .query_row("SELECT COUNT(*) FROM item_formats", [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(count_rows(), 2);
+    store.delete(&rich_item.id).unwrap();
+    assert_eq!(count_rows(), 0, "ON DELETE CASCADE must remove item_formats rows");
+
+    // 6. Verify ON DELETE CASCADE also cleans item_formats on retention sweep().
+    let expiring = store.insert(clip("old rich clip", 50)).unwrap();
+    store
+        .set_rich_formats(&expiring.id, Some(b"<i>old</i>"), None)
+        .unwrap();
+    assert_eq!(count_rows(), 1);
+    let policy = RetentionPolicy {
+        clipboard_max_items: 1,
+        ..Default::default()
+    };
+    let removed = store.sweep(300, &policy);
+    assert_eq!(removed, 1);
+    assert_eq!(count_rows(), 0, "retention sweep must cascade-delete item_formats");
+
+    // 7. Unknown item id returns ItemNotFound.
+    assert!(matches!(
+        store.set_rich_formats(&ItemId("missing".into()), Some(b"<p>x</p>"), None),
+        Err(ShelfError::ItemNotFound(_))
+    ));
+}

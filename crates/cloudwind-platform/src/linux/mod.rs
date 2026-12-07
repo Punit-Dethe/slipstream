@@ -8,7 +8,7 @@ pub(crate) mod selection;
 pub use x11::{accept_keyboard, place, prepare_window, release_display, window_id};
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
 
-pub(crate) use clipboard::{set_clipboard_mixed, watch_clipboard, Watch};
+pub(crate) use clipboard::{set_clipboard_mixed, watch_clipboard, write_rich_text, Watch};
 
 pub fn is_wayland() -> bool {
     crate::linux_logic::prefer_wayland(

@@ -529,8 +529,16 @@ pub trait ShelfApi: Send + Sync {
     fn open(&self, id: &ItemId);
     /// Show the item's file in Explorer.
     fn reveal(&self, id: &ItemId);
-    /// Text / URL / hex as text; files as a file list (CF_HDROP on Windows).
+    /// Text / URL / hex as text (including rich HTML/RTF when stored); files as a file list.
     fn copy_to_clipboard(&self, id: &ItemId) -> Result<()>;
+    /// Copy the item as plain text only (never writes rich HTML/RTF formats).
+    fn copy_as_plain_text(&self, id: &ItemId) -> Result<()> {
+        self.copy_to_clipboard(id)
+    }
+    /// Apply a quick transform to a Text, Link, or Color item and copy the result to the clipboard.
+    fn copy_transformed(&self, _id: &ItemId, _transform: crate::TransformKind) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("quick transforms".into()))
+    }
     /// Several items as one clipboard write, in the given order: text joined by line breaks,
     /// files as one file list, both formats for a mixed selection
     /// ([`crate::combine_for_clipboard`]). One id is the same as [`Self::copy_to_clipboard`].
