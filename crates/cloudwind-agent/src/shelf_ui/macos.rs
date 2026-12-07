@@ -671,7 +671,8 @@ impl Host {
         let Some(edge) = screen.edges.resolve(platform_edge(settings.position)) else {
             return Ok(());
         };
-        let (work, top_inset) = screen.layout(edge);
+        let floating = settings.style == ShelfStyle::Floating;
+        let (work, top_inset) = screen.layout(edge, floating);
         if self.placement.get() == Some((work, edge)) {
             return self.fit_canvas();
         }
@@ -921,7 +922,7 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
         place: Box::new(|ui: &StatusNotch| {
             let mtm = MainThreadMarker::new().context("notch off the AppKit thread")?;
             let screen = macos::screen(mtm, macos::pointer()).context("no display")?;
-            let (work, _) = screen.layout(Edge::Top);
+            let (work, _) = screen.layout(Edge::Top, false);
             let size = Size {
                 width: ui.get_canvas_width().ceil() as u32,
                 height: ui.get_canvas_height().ceil() as u32,
