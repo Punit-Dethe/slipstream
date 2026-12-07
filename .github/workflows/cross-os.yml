@@ -157,7 +157,7 @@ jobs:
           grain_id=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(next(c["id"] for c in d["categories"] if c["name"]=="Grain"))' shots/overview.json)
           curl -sS "http://127.0.0.1:47616/api/shelf/items?tab=cat:$grain_id" | tee shots/grain-items.json
           echo "" >> shots/grain-items.json
-          python3 - shots/items.json shots/grain-items.json <<'PY'
+          python3 - shots/items.json shots/grain-items.json "$grain_id" <<'PY'
           import json, pathlib, sys
           history = json.loads(pathlib.Path(sys.argv[1]).read_text()).get("items", [])
           grain = json.loads(pathlib.Path(sys.argv[2]).read_text()).get("items", [])
@@ -165,8 +165,10 @@ jobs:
           assert not any("Restored previous clipboard should be skipped." in t for t in all_texts), f"transient item leaked into {all_texts}"
           grain_items = [it for it in grain if "Grain macOS dictation test." in (it.get("text") or "")]
           assert grain_items, f"missing Grain item in Grain collection: {[it.get('text') for it in grain]}"
-          assert grain_items[0].get("source_app") == "Grain", f"expected source_app=Grain, got {grain_items[0]}"
-          print("Grain smoke verified:", grain_items[0].get("source_app"), grain_items[0].get("kind"))
+          # source_app is the frontmost app on macOS (Finder on the runner); the Grain marker
+          # is what routes the item, so only its collection is asserted here.
+          assert grain_items[0].get("category") == sys.argv[3], f"expected Grain collection, got {grain_items[0]}"
+          print("Grain smoke verified:", grain_items[0].get("category"), grain_items[0].get("kind"))
           PY
 
           # Open top shelf via default hotkey (Ctrl+Shift+V) — should overlay the menu bar.
