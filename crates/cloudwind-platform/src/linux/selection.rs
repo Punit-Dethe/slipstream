@@ -1,7 +1,9 @@
 //! Linux side of [`crate::selection`]. X11: `_NET_ACTIVE_WINDOW`, XTest Ctrl+C / Ctrl+V, the
-//! CLIPBOARD / PRIMARY selections and an XFixes change watch. Wayland: no synthetic input or
-//! foreground window exists for regular clients; only one-shot data-control reads of the
-//! clipboard and primary selection.
+//! CLIPBOARD / PRIMARY selections and an XFixes change watch. Terminals (GNOME Terminal, Konsole,
+//! Alacritty, Kitty, WezTerm, xterm, etc.) are flagged via `WM_CLASS` (`is_terminal_app`) so both
+//! synthetic Ctrl+C (SIGINT) and synthetic Ctrl+V (literal control characters in shells/TUI apps)
+//! fall back conservatively to copy-only. Wayland: no synthetic input or foreground window exists
+//! for regular clients; only one-shot data-control reads of the clipboard and primary selection.
 
 use std::path::PathBuf;
 

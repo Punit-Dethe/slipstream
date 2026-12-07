@@ -185,4 +185,67 @@ fn multi_select_copy_and_drag_to_send() {
     ctrl.set_dragged_card_for_test(Some(&picked));
     assert_eq!(ctrl.dragged_items(), selected);
     ctrl.set_dragged_card_for_test(None);
+
+    // Shift+Enter ("Paste, Keep Shelf Open") vs plain Enter ("Paste & Close"):
+    let picks: Rc<std::cell::RefCell<Vec<(bool, bool)>>> = Rc::default();
+    {
+        let picks = Rc::clone(&picks);
+        let weak = w.as_weak();
+        w.on_item_picked(move || {
+            let ui = weak.upgrade().unwrap();
+            picks
+                .borrow_mut()
+                .push((ui.get_pick_from_keyboard(), ui.get_pick_keep_open()));
+            ui.set_pick_from_keyboard(false);
+            ui.set_pick_keep_open(false);
+        });
+    }
+    w.invoke_clear_selection_clicked();
+    w.invoke_visible_range_changed(0, 6);
+    w.invoke_key_jump(false);
+    w.invoke_focus_cards();
+
+    // Plain Enter: keyboard pick, close shelf (`pick_keep_open == false`).
+    w.invoke_key_enter();
+    assert_eq!(*picks.borrow(), vec![(true, false)]);
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0)))
+    );
+
+    // Shift+Enter callback: keyboard pick, keep shelf open (`pick_keep_open == true`).
+    w.invoke_key_enter_keep_open();
+    assert_eq!(*picks.borrow(), vec![(true, false), (true, true)]);
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0)))
+    );
+
+    // Real Slint Shift+Return key event routes to keep-open as well.
+    use cloudwind_shelf_ui::slint::platform::{Key, WindowEvent};
+    w.invoke_focus_cards();
+    w.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    w.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Return.into(),
+    });
+    w.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Return.into(),
+    });
+    w.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert_eq!(
+        *picks.borrow(),
+        vec![(true, false), (true, true), (true, true)]
+    );
+
+    // Mouse copy keeps both keyboard and keep-open false.
+    let first_id = card_id(&ctrl, 0);
+    w.invoke_card_copy(first_id.0.into());
+    assert_eq!(
+        *picks.borrow(),
+        vec![(true, false), (true, true), (true, true), (false, false)]
+    );
 }

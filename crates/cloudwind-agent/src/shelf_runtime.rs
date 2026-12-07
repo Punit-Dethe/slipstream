@@ -63,6 +63,10 @@ pub(crate) enum CaptureResult {
     Nothing,
     /// A password manager or a privacy marker: deliberately not saved.
     Private,
+    /// Neutral status notice (e.g. "Nothing captured yet" on Paste Last Capture).
+    Notice(String),
+    /// Copy-only fallback confirmation (e.g. "Copied last capture").
+    Copied(String),
     Failed(String),
 }
 

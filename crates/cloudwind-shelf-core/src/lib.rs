@@ -41,8 +41,8 @@ pub use api::{
     SendHandle, SendProgress, SendState, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSettings,
     ShelfSize, ShelfStyle, ShelfTextSize, ShelfTextWeight, ShortcutAction, ShortcutKind,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
-    DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS, MIN_HOVER_OPEN_DELAY_MS,
-    PORTAL_CAPTURE_SLOTS,
+    DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
+    MIN_HOVER_OPEN_DELAY_MS, PORTAL_CAPTURE_SLOTS,
 };
 pub use capture::{
     execute_capture, html_to_plain_text, plan_capture, CaptureDecision, CaptureFile, CaptureImage,

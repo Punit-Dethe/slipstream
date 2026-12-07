@@ -39,10 +39,12 @@ export global SettingsState {
     in-out property <bool> shelf-enabled: true;
     in-out property <string> hotkey-label: "Ctrl+Shift+V";
     in-out property <bool> recording;
-    // What is being recorded: "open" | "capture" | "screenshot" | "<kind>:<collection id>".
+    // What is being recorded: "open" | "capture" | "screenshot" | "paste_last" | "<kind>:<collection id>".
     in-out property <string> recording-target: "open";
     in-out property <string> capture-label: "";
     in-out property <string> screenshot-label: "";
+    in-out property <string> paste-last-label: "";
+    in-out property <bool> restore-clipboard-after-capture: true;
     in-out property <[ShortcutRowView]> collection-shortcuts: [];
     // The row the Shelf's "Shortcut…" menu asked for (listed first and highlighted).
     in-out property <string> focus-collection: "";
@@ -111,6 +113,7 @@ export global SettingsState {
     callback save-hotkey(string);
     callback save-shortcut(string, string);
     callback clear-shortcut(string);
+    callback set-restore-clipboard-after-capture(bool);
     callback set-portal-slot(int, int);
     callback set-hot-zone-enabled(bool);
     callback set-shelf-position(string);
@@ -849,6 +852,26 @@ export component SettingsPage inherits Rectangle {
                                 ? "Take a screenshot with your desktop's tool and save it. Your desktop manages the keys."
                                 : "Take a screenshot with the system tool and save it.";
                             ShortcutKey { target: "screenshot"; label: SettingsState.screenshot-label; }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Paste last capture";
+                            subtitle: SettingsState.compositor-shortcuts
+                                ? "Copies the last item saved by any capture or screenshot shortcut. Your desktop manages the keys."
+                                : "Paste the last item saved by any capture or screenshot shortcut, even if you copied something else.";
+                            ShortcutKey { target: "paste_last"; label: SettingsState.paste-last-label; }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Restore previous clipboard";
+                            subtitle: SettingsState.restore-clipboard-after-capture
+                                ? "After a capture or paste-last shortcut, restore what was already on your clipboard."
+                                : "Keep the captured selection on your clipboard after a capture shortcut.";
+                            ToggleSwitch {
+                                checked: SettingsState.restore-clipboard-after-capture;
+                                y: (parent.height - self.height) / 2;
+                                toggled(v) => { SettingsState.set-restore-clipboard-after-capture(v); }
+                            }
                         }
                     }
                 }

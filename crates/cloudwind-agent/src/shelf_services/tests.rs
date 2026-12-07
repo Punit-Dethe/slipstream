@@ -810,3 +810,103 @@ fn shortcut_capture_files_into_a_collection_without_a_duplicate_in_all() {
     assert!(shared.gate.suppresses(&image));
     assert!(!shared.gate.suppresses(&text_input("plain text copy")));
 }
+
+#[test]
+fn last_shortcut_captured_item_tracks_shortcuts_and_ignores_passive_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    rt.load_shelf_settings(settings(|s| s.clipboard_capture = true));
+    let services = ShelfServices::start_with(rt, store.clone(), options(Default::default()));
+    let cat_id = cloudwind_shelf_core::CategoryId("notes".into());
+    store
+        .upsert_category(cloudwind_shelf_core::Category {
+            id: cat_id.clone(),
+            name: "Notes".into(),
+            position: 0,
+            color: None,
+        })
+        .unwrap();
+
+    // Nothing captured via shortcut yet.
+    assert_eq!(services.last_shortcut_captured_item(), None);
+
+    // Passive clipboard monitoring NEVER sets `last_shortcut_captured_item`.
+    assert!(matches!(
+        services.capture(&text_input("regular ctrl-c before shortcut")),
+        Some(CaptureOutcome::Stored(_))
+    ));
+    assert_eq!(services.last_shortcut_captured_item(), None);
+
+    // Shortcut capture to All updates `last_shortcut_captured_item`.
+    let shared = services.shared.clone();
+    let first_id = {
+        let shortcut = ShortcutCapture {
+            shared: shared.clone(),
+        };
+        let Ok(CaptureOutcome::Stored(items)) =
+            shortcut.capture(text_input("captured via alt+shift+c"), None)
+        else {
+            panic!("expected shortcut capture to store item");
+        };
+        items[0].item.id.clone()
+    };
+    assert_eq!(services.last_shortcut_captured_item(), Some(first_id.clone()));
+
+    // Another passive Ctrl+C copy MUST NOT overwrite `last_shortcut_captured_item`!
+    assert!(matches!(
+        services.capture(&text_input("regular ctrl-c after shortcut")),
+        Some(CaptureOutcome::Stored(_))
+    ));
+    assert_eq!(services.last_shortcut_captured_item(), Some(first_id.clone()));
+
+    // Per-collection shortcut capture updates `last_shortcut_captured_item`.
+    let second_id = {
+        let shortcut = ShortcutCapture {
+            shared: shared.clone(),
+        };
+        let Ok(CaptureOutcome::Stored(items)) =
+            shortcut.capture(text_input("captured into collection"), Some(cat_id))
+        else {
+            panic!("expected collection shortcut capture to store item");
+        };
+        items[0].item.id.clone()
+    };
+    assert_ne!(second_id, first_id);
+    assert_eq!(services.last_shortcut_captured_item(), Some(second_id.clone()));
+
+    // Re-capturing an already stored item via shortcut (dedupe) still updates the pointer.
+    {
+        let shortcut = ShortcutCapture {
+            shared: shared.clone(),
+        };
+        let Ok(CaptureOutcome::Stored(items)) =
+            shortcut.capture(text_input("captured via alt+shift+c"), None)
+        else {
+            panic!("expected deduped shortcut capture to succeed");
+        };
+        assert!(!items[0].inserted);
+        assert_eq!(items[0].item.id, first_id);
+    }
+    assert_eq!(services.last_shortcut_captured_item(), Some(first_id.clone()));
+
+    // Skipped shortcut captures (e.g. empty or blocklisted app) keep the previous item intact.
+    {
+        let shortcut = ShortcutCapture {
+            shared: shared.clone(),
+        };
+        let blocked = CaptureInput {
+            source: Some(cloudwind_shelf_core::SourceApp {
+                name: "KeePassXC.exe".into(),
+                key: None,
+                icon_png: None,
+            }),
+            ..text_input("secret")
+        };
+        assert!(matches!(
+            shortcut.capture(blocked, None),
+            Ok(CaptureOutcome::Skipped(SkipReason::BlocklistedApp(_)))
+        ));
+    }
+    assert_eq!(services.last_shortcut_captured_item(), Some(first_id));
+}

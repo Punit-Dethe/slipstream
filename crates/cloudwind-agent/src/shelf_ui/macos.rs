@@ -13,9 +13,10 @@ use cloudwind_platform::{
         AutoCloseSample, AutoCloseState, HoverAction, HoverAutoCloseMachine, HoverBandConfig,
         HoverSample, HoverState, HoverTriggerMachine,
     },
-    macos, register_drop_target, register_global_hotkey, DropGuard, DropSink, Edge, HotkeyGuard,
-    HoverWindowState, IncomingDrag, Point, Rect, ShelfWindowHandle, Size, StyleOpts,
-    DEFAULT_AUTO_CLOSE_DELAY,
+    macos, register_drop_target, register_global_hotkey,
+    selection::{ClipboardChangeWatch, ForegroundWindow},
+    DropGuard, DropSink, Edge, HotkeyGuard, HoverWindowState, IncomingDrag, Point, Rect,
+    ShelfWindowHandle, Size, StyleOpts, DEFAULT_AUTO_CLOSE_DELAY,
 };
 use cloudwind_shelf_core::{
     clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfAppearance, ShelfEdge, ShelfStyle,
@@ -92,14 +93,14 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => {
                     host.focus_search_shortcut()
                 }
-                Command::Toggle if host.visibility.is_open() => host.hide(false),
+                Command::Toggle if host.visibility.is_open() => host.hide(),
                 Command::Show(ShowReason::Hotkey) | Command::Toggle | Command::Drag => {
                     host.show(cursor, false, None)
                 }
                 Command::Show(ShowReason::Hover(point)) => host.show(point, true, None),
                 Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
                 Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
-                Command::Hide => host.hide(false),
+                Command::Hide => host.hide(),
             };
             host.report(result);
         });
@@ -142,7 +143,8 @@ impl DesktopShelf {
             timer: Timer::default(),
             close_timer: Timer::default(),
             arrival_timer: Timer::default(),
-            previous_pid: Cell::new(None),
+            previous_app: RefCell::new(None),
+            paste_in_flight: Cell::new(0),
             started: Instant::now(),
             hotkey: RefCell::new(ShelfShortcuts::default()),
             pointer_monitor: RefCell::new(None),
@@ -179,7 +181,7 @@ impl Drop for DesktopShelf {
     fn drop(&mut self) {
         super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
-            host.report(host.hide(false));
+            host.report(host.hide());
         }
     }
 }
@@ -197,7 +199,8 @@ struct Host {
     timer: Timer,
     close_timer: Timer,
     arrival_timer: Timer,
-    previous_pid: Cell<Option<i32>>,
+    previous_app: RefCell<Option<ForegroundWindow>>,
+    paste_in_flight: Cell<u32>,
     started: Instant,
     hotkey: RefCell<ShelfShortcuts>,
     pointer_monitor: RefCell<Option<macos::PointerMonitor>>,
@@ -225,7 +228,7 @@ impl Host {
             )
         });
         if !enabled {
-            self.report(self.hide(false));
+            self.report(self.hide());
         } else if let Some(controller) = self.controller.borrow().clone() {
             let settings = self.runtime.shelf_settings();
             let floating = settings.style == ShelfStyle::Floating;
@@ -234,7 +237,7 @@ impl Host {
                     || (edge == Edge::Top && floating != controller.shelf_floating())
             });
             if self.visibility.is_open() && edge_changed {
-                self.report(self.hide(false));
+                self.report(self.hide());
             } else {
                 let theme = resolve_theme(
                     settings.appearance,
@@ -372,6 +375,7 @@ impl Host {
 
     fn update_hover_close(&self, point: Point) {
         let engaged = macos::drag_in_progress()
+            || self.paste_in_flight.get() > 0
             || self.controller.borrow().as_ref().is_some_and(|controller| {
                 let ui = controller.window();
                 controller.is_dragging()
@@ -420,7 +424,16 @@ impl Host {
         }
         drop(machine);
         if action == AutoCloseAction::Close {
-            self.report(self.hide(false));
+            self.report(self.hide());
+        }
+    }
+
+    fn maybe_log_accessibility_hint(&self) {
+        if !macos::accessibility_granted() && !self.accessibility_hint_logged.replace(true) {
+            self.runtime.record_info(
+                "Copied to clipboard. Allow Slipstream in System Settings → Privacy & Security → Accessibility for automatic paste."
+                    .into(),
+            );
         }
     }
 
@@ -436,8 +449,84 @@ impl Host {
             super::open_shortcut_settings(&runtime, &id);
         });
         ui.on_item_picked(|| {
-            let _ = slint::invoke_from_event_loop(|| {
-                with_host(|host| host.report(host.hide(true)));
+            let picked = with_host(|host| {
+                let (keyboard, keep_open) = host
+                    .controller
+                    .borrow()
+                    .as_ref()
+                    .map(|c| {
+                        let ui = c.window();
+                        let kb = ui.get_pick_from_keyboard();
+                        let keep = ui.get_pick_keep_open();
+                        ui.set_pick_from_keyboard(false);
+                        ui.set_pick_keep_open(false);
+                        (kb, keep)
+                    })
+                    .unwrap_or((false, false));
+                let app = host.previous_app.borrow().clone();
+                (keyboard, keep_open, app)
+            });
+            let Some((keyboard, keep_open, app)) = picked else {
+                return;
+            };
+            let watch = ClipboardChangeWatch::start();
+            if keep_open {
+                if let Some(app) = app.filter(|a| keyboard && crate::capture_flow::can_paste_to(a))
+                {
+                    with_host(|host| {
+                        host.paste_in_flight.set(host.paste_in_flight.get() + 1);
+                    });
+                    macos::restore_previous_app(app.id as i32);
+                    crate::capture_flow::paste_back_then(
+                        app,
+                        watch,
+                        Some(Box::new(|pasted| {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with_host(|host| {
+                                    host.paste_in_flight
+                                        .set(host.paste_in_flight.get().saturating_sub(1));
+                                    if host.visibility.is_open() {
+                                        if host.paste_in_flight.get() == 0 {
+                                            host.report(host.focus_search());
+                                            if let Some(c) = host.controller.borrow().as_ref() {
+                                                c.window().invoke_focus_cards();
+                                            }
+                                        }
+                                        if !pasted {
+                                            if let Some(c) = host.controller.borrow().as_ref() {
+                                                c.show_toast("Copied");
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        })),
+                    );
+                } else {
+                    with_host(|host| {
+                        if keyboard {
+                            host.maybe_log_accessibility_hint();
+                        }
+                        if let Some(c) = host.controller.borrow().as_ref() {
+                            c.show_toast("Copied");
+                        }
+                    });
+                }
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                with_host(|host| {
+                    host.report(host.hide());
+                    if keyboard {
+                        if let Some(app) = app {
+                            if crate::capture_flow::can_paste_to(&app) {
+                                crate::capture_flow::paste_back(app, watch);
+                            } else {
+                                host.maybe_log_accessibility_hint();
+                            }
+                        }
+                    }
+                });
             });
         });
         ui.on_request_text_focus(|| {
@@ -538,15 +627,17 @@ impl Host {
         controller.set_card_size(settings.card_size);
         controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
-        self.previous_pid
-            .set(macos::frontmost_pid().filter(|pid| *pid != std::process::id() as i32));
+        self.previous_app.replace(
+            cloudwind_platform::selection::foreground()
+                .filter(|app| app.pid != std::process::id()),
+        );
         self.placement.set(Some((work, edge)));
         controller.resume();
         if arrival.is_some() {
             controller.select_tab("quick-send");
             self.arrival_timer
                 .start(slint::TimerMode::SingleShot, Duration::from_secs(5), || {
-                    with_host(|host| host.report(host.hide(false)));
+                    with_host(|host| host.report(host.hide()));
                 });
         }
         self.visibility.map();
@@ -586,7 +677,7 @@ impl Host {
                             .map_err(anyhow::Error::from)
                             .and_then(|_| host.finish_show(&ui));
                         if result.is_err() {
-                            host.report(host.hide(false));
+                            host.report(host.hide());
                         }
                         host.report(result);
                     });
@@ -599,7 +690,7 @@ impl Host {
         })();
         // Use the same rollback path if opening failed after creating the renderer.
         if result.is_err() {
-            self.report(self.hide(false));
+            self.report(self.hide());
             return result;
         }
         self.hover_open.set(hover);
@@ -778,12 +869,13 @@ impl Host {
         self.report(spawned.map(|_| ()).map_err(Into::into));
     }
 
-    fn hide(&self, paste: bool) -> Result<()> {
+    fn hide(&self) -> Result<()> {
         if !self.visibility.begin_hide() {
             return Ok(());
         }
         self.close_timer.stop();
         self.arrival_timer.stop();
+        self.paste_in_flight.set(0);
         if let Some(task) = self.pending_window.borrow_mut().take() {
             task.abort();
         }
@@ -821,27 +913,8 @@ impl Host {
         // Schedule the 2.5 s quiet settle (and 65 s follow-up) so allocations freed
         // asynchronously by the exiting thumbnail worker and AppKit runloop drain are returned.
         self.runtime.note_background_activity();
-        if let Some(pid) = self.previous_pid.take() {
-            macos::restore_previous_app(pid);
-            if paste {
-                let sequence = macos::clipboard_change_count();
-                Timer::single_shot(Duration::from_millis(150), move || {
-                    // If focus moved to another app or Accessibility is disabled, the user
-                    // can still paste the item from the clipboard.
-                    if macos::clipboard_change_count() == sequence {
-                        if !macos::paste_into_previous_app(pid) && !macos::accessibility_granted() {
-                            with_host(|host| {
-                                if !host.accessibility_hint_logged.replace(true) {
-                                    host.runtime.record_info(
-                                        "Copied to clipboard. Allow Slipstream in System Settings → Privacy & Security → Accessibility for automatic paste."
-                                            .into(),
-                                    );
-                                }
-                            });
-                        }
-                    }
-                });
-            }
+        if let Some(app) = self.previous_app.borrow_mut().take() {
+            macos::restore_previous_app(app.id as i32);
         }
         result
     }

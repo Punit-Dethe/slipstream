@@ -1633,13 +1633,15 @@ impl ControllerState {
         true
     }
 
-    /// Copy the focused (or selected) card and hand focus back, as Enter does. A multi-selection
-    /// goes on the clipboard as one entry, in on-screen order.
-    fn pick_focused(&mut self, window: &ShelfWindow) {
+    /// Copy the focused (or selected) card and hand focus back, as Enter does (or keep the shelf
+    /// open when `keep_open` is true, as Shift+Enter does). A multi-selection goes on the
+    /// clipboard as one entry, in on-screen order.
+    fn pick_focused(&mut self, window: &ShelfWindow, keep_open: bool) {
         if let Some(ids) = self.multi_selected_ids() {
             match self.api.copy_items_to_clipboard(&ids) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
+                    window.set_pick_keep_open(keep_open);
                     window.invoke_item_picked();
                 }
                 Err(err) => self.show_error(window, err.to_string()),
@@ -1651,6 +1653,7 @@ impl ControllerState {
             match self.api.copy_to_clipboard(first) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
+                    window.set_pick_keep_open(keep_open);
                     window.invoke_item_picked();
                 }
                 Err(err) => self.show_error(window, err.to_string()),
@@ -3047,6 +3050,7 @@ impl ShelfController {
                                 }
                             }
                         }
+                        w.set_pick_keep_open(false);
                         w.invoke_item_picked();
                     }
                 }
@@ -3062,7 +3066,10 @@ impl ShelfController {
                     let s = st.borrow();
                     match s.api.copy_to_clipboard(&ItemId(id.to_string())) {
                         // The shelf closes and focus returns to the app: no toast.
-                        Ok(()) => w.invoke_item_picked(),
+                        Ok(()) => {
+                            w.set_pick_keep_open(false);
+                            w.invoke_item_picked();
+                        }
                         Err(err) => s.show_error(&w, err.to_string()),
                     }
                 }
@@ -3395,7 +3402,16 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_key_enter(move || {
                 if let Some(w) = weak.upgrade() {
-                    st.borrow_mut().pick_focused(&w);
+                    st.borrow_mut().pick_focused(&w, false);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_key_enter_keep_open(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().pick_focused(&w, true);
                 }
             });
         }
@@ -3496,7 +3512,7 @@ impl ShelfController {
                     s.selection.clear();
                     s.selection.focused_index = index;
                     s.invalidate_selection_order();
-                    s.pick_focused(&w);
+                    s.pick_focused(&w, false);
                 }
             });
         }
@@ -4130,6 +4146,10 @@ pub enum CaptureNote {
     Nothing,
     /// A password manager or privacy marker: deliberately not saved.
     Private,
+    /// Informational notice (e.g. "Nothing captured yet"); uses `device` text.
+    Notice,
+    /// Copy-only fallback confirmation (e.g. "Copied last capture"); uses `device` text.
+    Copied,
     Failed,
 }
 
@@ -4153,6 +4173,10 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             let text = match note {
                 CaptureNote::Nothing => "Nothing to capture".to_owned(),
                 CaptureNote::Private => "Private content not saved".to_owned(),
+                CaptureNote::Notice if device.is_empty() => "Nothing captured yet".to_owned(),
+                CaptureNote::Notice => device,
+                CaptureNote::Copied if device.is_empty() => "Copied".to_owned(),
+                CaptureNote::Copied => device,
                 CaptureNote::Failed if device.is_empty() => "Couldn't capture".to_owned(),
                 CaptureNote::Failed => device,
             };
@@ -4239,6 +4263,7 @@ pub fn configure_status_notch(
             succeeded, failed, ..
         } if failed > 0 && succeeded > 0 => (4, 1.0),
         StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
+        StatusNotice::CaptureNote(CaptureNote::Copied) => (0, 0.0),
         StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
         StatusNotice::CaptureNote(_) => (4, 1.0),
         _ => (0, 0.0),

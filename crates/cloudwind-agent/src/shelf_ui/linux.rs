@@ -19,6 +19,7 @@ use cloudwind_platform::{
         HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine,
     },
     linux::{self, Input, PointerSample, X11Inputs},
+    selection::{ClipboardChangeWatch, ForegroundWindow},
     Edge, HoverWindowState, IncomingDrag, Rect, ShelfWindowHandle, Size, DEFAULT_AUTO_CLOSE_DELAY,
 };
 use cloudwind_shelf_core::{
@@ -179,6 +180,8 @@ impl DesktopShelf {
             dropped_files: RefCell::new(Vec::new()),
             pending_window: RefCell::new(None),
             portal_prefers_light: Cell::new(None),
+            previous_app: RefCell::new(None),
+            paste_in_flight: Cell::new(0),
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
@@ -242,6 +245,10 @@ struct Host {
     dropped_files: RefCell<Vec<PathBuf>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
     portal_prefers_light: Cell<Option<bool>>,
+    /// The X11 window that was active when the shelf opened, for keyboard auto-paste.
+    /// Always `None` on Wayland (copy-only).
+    previous_app: RefCell<Option<ForegroundWindow>>,
+    paste_in_flight: Cell<u32>,
 }
 
 impl Host {
@@ -431,7 +438,8 @@ impl Host {
                 return;
             };
             let mut machine = self.auto_close.borrow_mut();
-            let engaged = self.controller.borrow().as_ref().is_some_and(|controller| {
+            let engaged = self.paste_in_flight.get() > 0
+                || self.controller.borrow().as_ref().is_some_and(|controller| {
                 let ui = controller.window();
                 controller.is_dragging()
                     || ui.get_keyboard_active()
@@ -543,7 +551,81 @@ impl Host {
             SlintShelfUi.hide();
             super::open_shortcut_settings(&runtime, &id);
         });
-        ui.on_item_picked(|| SlintShelfUi.hide());
+        ui.on_item_picked(|| {
+            // Enter or Ctrl+1..9 pastes into the previous X11 window (terminals and Wayland stay
+            // safely copy-only); Shift+Enter pastes without closing the shelf; mouse picks copy.
+            let mut picked = None;
+            with_host(|host| {
+                let (keyboard, keep_open) = host
+                    .controller
+                    .borrow()
+                    .as_ref()
+                    .map(|c| {
+                        let ui = c.window();
+                        let kb = ui.get_pick_from_keyboard();
+                        let keep = ui.get_pick_keep_open();
+                        ui.set_pick_from_keyboard(false);
+                        ui.set_pick_keep_open(false);
+                        (kb, keep)
+                    })
+                    .unwrap_or((false, false));
+                let app = keyboard
+                    .then(|| host.previous_app.borrow().clone())
+                    .flatten();
+                picked = Some((keep_open, app));
+            });
+            let Some((keep_open, paste)) = picked else {
+                return;
+            };
+            let watch = ClipboardChangeWatch::start();
+            if keep_open {
+                if let Some(app) = paste.filter(crate::capture_flow::can_paste_to) {
+                    with_host(|host| {
+                        host.paste_in_flight.set(host.paste_in_flight.get() + 1);
+                    });
+                    crate::capture_flow::paste_back_then(
+                        app,
+                        watch,
+                        Some(Box::new(|pasted| {
+                            let _ = slint::invoke_from_event_loop(move || {
+                                with_host(|host| {
+                                    host.paste_in_flight
+                                        .set(host.paste_in_flight.get().saturating_sub(1));
+                                    if host.visibility.is_open() {
+                                        if host.paste_in_flight.get() == 0 {
+                                            host.report(host.focus(false));
+                                            if let Some(c) = host.controller.borrow().as_ref() {
+                                                c.window().invoke_focus_cards();
+                                            }
+                                        }
+                                        if !pasted {
+                                            if let Some(c) = host.controller.borrow().as_ref() {
+                                                c.show_toast("Copied");
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                        })),
+                    );
+                } else {
+                    with_host(|host| {
+                        if let Some(c) = host.controller.borrow().as_ref() {
+                            c.show_toast("Copied");
+                        }
+                    });
+                }
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                with_host(|host| {
+                    host.report(host.hide());
+                    if let Some(app) = paste {
+                        crate::capture_flow::paste_back(app, watch);
+                    }
+                });
+            });
+        });
         ui.on_request_text_focus(|| with_host(|host| host.report(host.focus(false))));
         ui.window().on_close_requested(|| {
             SlintShelfUi.hide();
@@ -633,6 +715,14 @@ impl Host {
             return Ok(());
         }
         super::notch_presenter::dismiss();
+        // Remember the active X11 window before mapping the shelf, for keyboard auto-paste.
+        // Wayland returns None (no active window query or synthetic key injection).
+        self.previous_app.replace(
+            (!linux::is_wayland())
+                .then(cloudwind_platform::selection::foreground)
+                .flatten()
+                .filter(|app| app.pid != std::process::id()),
+        );
         let sample = if linux::is_wayland() {
             None
         } else {
@@ -912,6 +1002,8 @@ impl Host {
         }
         self.hover_timer.stop();
         self.arrival_timer.stop();
+        self.paste_in_flight.set(0);
+        self.previous_app.borrow_mut().take();
         self.hover_open.set(false);
         self.placement.set(None);
         self.bounds.set(None);
@@ -992,6 +1084,11 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         description: "Screenshot to All".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::Screenshot(None))),
     });
+    bindings.push(PortalBinding {
+        id: "paste-last".into(),
+        description: "Paste last shortcut capture".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PasteLastCapture)),
+    });
     for slot in 0..cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS {
         let name = config
             .slots
@@ -1014,6 +1111,7 @@ fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
         "pause" => return Some(Binding::Pause),
         "capture" => ShortcutAction::Capture(None),
         "screenshot" => ShortcutAction::Screenshot(None),
+        "paste-last" => ShortcutAction::PasteLastCapture,
         slot => {
             let index: usize = slot.strip_prefix("capture-")?.parse().ok()?;
             let target = runtime.with_shelf_settings(|s| {
