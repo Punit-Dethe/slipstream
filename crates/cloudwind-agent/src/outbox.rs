@@ -465,6 +465,8 @@ impl State {
     }
 }
 
+pub(crate) type ReadyHook = Arc<dyn Fn(&str) + Send + Sync>;
+
 struct Inner {
     dir: PathBuf,
     state: Mutex<State>,
@@ -473,6 +475,9 @@ struct Inner {
     stop: AtomicBool,
     reference_threshold: AtomicU64,
     worker_idle_exit_ms: AtomicU64,
+    /// Called (under the state lock; must stay cheap and non-blocking) when items become
+    /// visible to a phone. Used by Slipstream push wake (`push_wake.rs`).
+    ready_hook: Mutex<Option<ReadyHook>>,
 }
 
 struct WorkerExitGuard {
@@ -575,6 +580,17 @@ fn clean_mime(mime: String) -> String {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn notify_ready(&self, device_id: &str) {
+        let hook = self
+            .ready_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hook) = hook {
+            hook(device_id);
+        }
     }
 
     fn data_path(&self, id: &str) -> PathBuf {
@@ -959,6 +975,7 @@ impl Inner {
             state.pending.sort_by_key(|entry| entry.item.created);
             for dev_id in woken_devices {
                 state.bump_generation(&dev_id);
+                self.notify_ready(&dev_id);
             }
             self.ready.notify_all();
             created_blobs.retain(|stem| !committed_blobs.contains(stem));
@@ -1070,6 +1087,7 @@ impl Outbox {
             stop: AtomicBool::new(false),
             reference_threshold: AtomicU64::new(DEFAULT_REFERENCE_THRESHOLD),
             worker_idle_exit_ms: AtomicU64::new(WORKER_IDLE_EXIT.as_millis() as u64),
+            ready_hook: Mutex::new(None),
         });
         let outbox = Self {
             inner,
@@ -1266,6 +1284,26 @@ impl Outbox {
                 .last_seen
                 .is_some_and(|seen| now.saturating_sub(seen) < ONLINE_SECS),
         )
+    }
+
+    /// Register the callback run when queued items become visible to a phone (one per
+    /// commit and phone). It runs under the outbox lock, so it must only signal.
+    pub(crate) fn set_ready_hook(&self, hook: Option<ReadyHook>) {
+        *self
+            .inner
+            .ready_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
+    /// Whether `device_id` still has items waiting (listed but not yet acknowledged counts).
+    pub(crate) fn has_pending_for(&self, device_id: &str) -> bool {
+        self.lock().has_pending_for(device_id)
+    }
+
+    /// Whether `device_id` has an Instant receive listener parked right now.
+    pub(crate) fn has_event_listener(&self, device_id: &str) -> bool {
+        self.lock().event_devices.contains(device_id)
     }
 
     pub(crate) fn last_seen(&self) -> Option<u64> {
@@ -1761,6 +1799,7 @@ impl Outbox {
             });
             for dev_id in &targets {
                 state.bump_generation(dev_id);
+                self.inner.notify_ready(dev_id);
             }
             self.inner.ready.notify_all();
             return Ok(batch_id);

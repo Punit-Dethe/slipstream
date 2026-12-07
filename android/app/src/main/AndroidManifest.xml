@@ -104,6 +104,28 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 
+        <!-- Slipstream push wake (docs/PUSH_WAKE_SETUP.md): FCM wake signal -> short LAN receive. -->
+        <service
+            android:name=".SlipstreamMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".SlipstreamWakeService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <!-- No FCM token until the app asks for one (paired, and the build includes push wake). -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_analytics_collection_deactivated"
+            android:value="true" />
+
         <receiver
             android:name=".InstantReceiveRestart"
             android:exported="false">

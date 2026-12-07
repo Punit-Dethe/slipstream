@@ -50,6 +50,48 @@ pub struct PairedDevice {
     pub paired_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<u64>,
+    /// Slipstream push-wake registration (FCM token + relay ticket), sent by the phone at pairing
+    /// or via `PUT /lan/v1/push`. Removed with the record on unpair. docs/PUSH_WAKE_SETUP.md.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slipstream_push: Option<PushRegistration>,
+}
+
+/// What the PC needs to ask the slipstream-wake relay to wake one phone. Never logged.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PushRegistration {
+    pub fcm_token: String,
+    pub ticket: String,
+    pub updated_at: u64,
+}
+
+impl std::fmt::Debug for PushRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushRegistration")
+            .field("updated_at", &self.updated_at)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PushRegistration {
+    /// Validates the phone-supplied values. FCM tokens are opaque `[A-Za-z0-9_:.-]` strings; the
+    /// relay ticket is base64url(HMAC-SHA256) without padding (43 chars).
+    pub fn new(fcm_token: &str, ticket: &str, now: u64) -> Option<Self> {
+        let token = fcm_token.trim();
+        let ticket = ticket.trim();
+        let token_ok = (20..=4096).contains(&token.len())
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'.' | b'-'));
+        let ticket_ok = ticket.len() == 43
+            && ticket
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'));
+        (token_ok && ticket_ok).then(|| Self {
+            fcm_token: token.to_owned(),
+            ticket: ticket.to_owned(),
+            updated_at: now,
+        })
+    }
 }
 
 impl PairedDevice {
@@ -258,6 +300,7 @@ impl PairedDevices {
                     legacy: true,
                     paired_at: last_seen.unwrap_or(now),
                     last_seen,
+                    slipstream_push: None,
                 });
                 (file, true)
             } else {
@@ -416,6 +459,7 @@ impl PairedDevices {
             legacy: false,
             paired_at: now,
             last_seen: Some(now),
+            slipstream_push: None,
         };
         g.file.devices.push(device.clone());
         // If there is no active legacy phone, disable legacy shared-key LAN auth so a revoked
@@ -481,6 +525,7 @@ impl PairedDevices {
                         legacy: true,
                         paired_at: now,
                         last_seen: Some(now),
+                        slipstream_push: None,
                     });
                     g.file.devices.len() - 1
                 };
@@ -523,6 +568,56 @@ impl PairedDevices {
             return false;
         }
         dev.reported_name = Some(name);
+        let _ = self.persist_locked(&mut g);
+        true
+    }
+
+    /// Store (`Some`) or clear (`None`) a phone's push-wake registration. Returns `true` if it
+    /// changed. Unknown devices are ignored.
+    pub fn set_push(&self, device_id: &str, reg: Option<PushRegistration>) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dev) = g.file.devices.iter_mut().find(|d| d.id == device_id) else {
+            return false;
+        };
+        let same = match (&dev.slipstream_push, &reg) {
+            (Some(a), Some(b)) => a.fcm_token == b.fcm_token && a.ticket == b.ticket,
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            return false;
+        }
+        dev.slipstream_push = reg;
+        let _ = self.persist_locked(&mut g);
+        true
+    }
+
+    /// The phone's push-wake registration, if it sent one.
+    #[cfg_attr(not(feature = "shelf"), allow(dead_code))]
+    pub fn push_registration(&self, device_id: &str) -> Option<PushRegistration> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.file
+            .devices
+            .iter()
+            .find(|d| d.id == device_id)
+            .and_then(|d| d.slipstream_push.clone())
+    }
+
+    /// Forget a registration the relay reported as dead, unless the phone already sent a newer one.
+    #[cfg_attr(not(feature = "shelf"), allow(dead_code))]
+    pub fn clear_push_if_token(&self, device_id: &str, fcm_token: &str) -> bool {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(dev) = g.file.devices.iter_mut().find(|d| d.id == device_id) else {
+            return false;
+        };
+        if dev
+            .slipstream_push
+            .as_ref()
+            .is_none_or(|p| p.fcm_token != fcm_token)
+        {
+            return false;
+        }
+        dev.slipstream_push = None;
         let _ = self.persist_locked(&mut g);
         true
     }
@@ -734,6 +829,41 @@ mod tests {
                 legacy: false,
             }
         );
+    }
+
+    #[test]
+    fn push_registration_is_validated_persisted_and_removed_on_unpair() {
+        let d = tempfile::tempdir().unwrap();
+        let store = PairedDevices::load(d.path(), None).unwrap();
+        let offer = store.create_offer(100).unwrap();
+        let (dev, _tok) = store.redeem_offer(&offer, Some("Phone"), 101).unwrap().unwrap();
+        assert!(store.push_registration(&dev.id).is_none());
+
+        let token = "fcm-token_0123456789:ABCDEFGHIJ.klmnop";
+        let ticket = "A".repeat(43);
+        assert!(PushRegistration::new("short", &ticket, 1).is_none());
+        assert!(PushRegistration::new(token, "bad ticket", 1).is_none());
+        assert!(PushRegistration::new(&format!("{token} x"), &ticket, 1).is_none());
+        let reg = PushRegistration::new(token, &ticket, 102).unwrap();
+        assert!(!format!("{reg:?}").contains(token));
+
+        assert!(!store.set_push("dev-unknown", Some(reg.clone())));
+        assert!(store.set_push(&dev.id, Some(reg.clone())));
+        assert!(!store.set_push(&dev.id, Some(reg.clone())), "same token+ticket is a no-op");
+        let reloaded = PairedDevices::load(d.path(), None).unwrap();
+        assert_eq!(reloaded.push_registration(&dev.id), Some(reg.clone()));
+
+        // A dead-token report only clears the token it was about.
+        assert!(!reloaded.clear_push_if_token(&dev.id, "some-other-token-0123456789"));
+        assert!(reloaded.clear_push_if_token(&dev.id, token));
+        assert!(reloaded.push_registration(&dev.id).is_none());
+
+        // Unpair removes the registration with the record.
+        assert!(reloaded.set_push(&dev.id, Some(reg)));
+        assert!(reloaded.revoke(&dev.id).unwrap());
+        assert!(reloaded.push_registration(&dev.id).is_none());
+        let raw = fs::read_to_string(d.path().join("paired_devices.json")).unwrap();
+        assert!(!raw.contains(token));
     }
 
     #[test]

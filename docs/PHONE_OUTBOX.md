@@ -3,7 +3,8 @@
 PC-to-phone Quick Send uses the existing LAN server in the PC's Shelf build. The Android app initiates the requests on
 home Wi-Fi, using its paired TLS certificate pin and `Authorization: Bearer <per-device LAN token>` (or legacy
 library-key token before re-pairing), as for `/lan/v1/hello`. Requests without valid authorization receive `401`
-(`{"error":"device_revoked"}` after unpair). The app checks the queue while open and during its periodic background work. The optional Instant receive
+(`{"error":"device_revoked"}` after unpair). The app checks the queue while open and during its periodic background work. With push wake configured
+(docs/PUSH_WAKE_SETUP.md), the PC wakes a closed app to check right away. The optional Instant receive
 mode also checks it when the PC signals an enqueue. Payloads, listings, and acknowledgements all transfer over LAN. Pending deliveries stay in the PC queue.
 
 ## Instant receive

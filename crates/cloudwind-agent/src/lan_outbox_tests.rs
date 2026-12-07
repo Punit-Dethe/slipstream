@@ -1470,3 +1470,210 @@ fn lan_batch_transfers_emit_one_batch_stream_and_preserve_backward_compat() {
     lan_server.unblock();
     lan_thread.join().unwrap();
 }
+
+/// Slipstream push wake over real pinned TLS: registration at pairing and via `/push`, the
+/// `/hello` capability, one wake for a silent phone, none for a phone already draining, and a
+/// pre-push phone (no `push` field) pairing exactly as before.
+#[test]
+fn push_wake_registration_and_wake_over_pinned_tls() {
+    use crate::push_wake::{Timing, WakeOutcome, WakeSender};
+
+    let dir = tempfile::tempdir().unwrap();
+    let state_dir = dir.path().join("state");
+    let key = LibraryKey::generate();
+    let state = Arc::new(State::load(&state_dir).unwrap());
+    let identity = load_or_create_identity(&state_dir).unwrap();
+    let (lan_server, addr) = start(&identity, "127.0.0.1", 0).unwrap();
+    let outbox = Arc::new(Outbox::open(&state_dir).unwrap());
+    let paired = Arc::new(PairedDevices::load(&state_dir, None).unwrap());
+    let wakes: Arc<Mutex<Vec<(String, String, String)>>> = Arc::default();
+    let log = wakes.clone();
+    let sender: WakeSender = Arc::new(move |relay, reg, pc| {
+        log.lock().unwrap().push((relay.to_owned(), reg.fcm_token.clone(), pc.to_owned()));
+        WakeOutcome::Sent
+    });
+    let timing = Timing {
+        grace: Duration::from_millis(400),
+        connect_timeout: Duration::from_secs(10),
+        ..Timing::default()
+    };
+    let receiver = Arc::new(
+        Lan::new(state, &key)
+            .with_paired_devices(paired.clone())
+            .with_outbox(Some(outbox.clone()))
+            .with_push_wake_sender(Some("https://relay.test".into()), sender, timing),
+    );
+    let lan_thread = {
+        let server = lan_server.clone();
+        thread::spawn(move || serve(receiver, server))
+    };
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(pem_to_der(&identity.cert_pem).unwrap().into()).unwrap();
+    let tls = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let client = ureq::AgentBuilder::new()
+        .tls_config(Arc::new(tls))
+        .resolver(move |_: &str| Ok(vec![addr]))
+        .timeout(Duration::from_secs(10))
+        .build();
+    let base = format!("https://cloudwind.local:{}/lan/v1", addr.port());
+    let ticket = "T".repeat(43);
+
+    // A new phone registers during pairing.
+    let offer = paired.create_offer(outbox::now_secs()).unwrap();
+    let reply: Value = client
+        .post(&format!("{base}/pair"))
+        .send_json(json!({
+            "pair_token": offer,
+            "device_name": "Test phone",
+            "push": { "v": 1, "fcm_token": "token-at-pairing-0123456789", "ticket": ticket },
+        }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(reply["push_wake"], 1);
+    assert_eq!(reply["push_registered"], true);
+    let dev = reply["device_id"].as_str().unwrap().to_owned();
+    let auth = format!("Bearer {}", reply["lan_token"].as_str().unwrap());
+    assert_eq!(
+        paired.push_registration(&dev).unwrap().fcm_token,
+        "token-at-pairing-0123456789"
+    );
+
+    let hello: Value = client
+        .get(&format!("{base}/hello"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(hello["push_wake"], 1);
+
+    // Token refresh: the phone sends the new one on its next LAN contact.
+    let put = |body: Value| {
+        client
+            .put(&format!("{base}/push"))
+            .set("Authorization", &auth)
+            .send_json(body)
+    };
+    assert!(matches!(
+        put(json!({ "v": 1, "fcm_token": "bad token", "ticket": ticket })),
+        Err(ureq::Error::Status(400, _))
+    ));
+    assert!(matches!(
+        put(json!({ "v": 2, "fcm_token": "refreshed-token-0123456789", "ticket": ticket })),
+        Err(ureq::Error::Status(400, _))
+    ));
+    assert_eq!(
+        put(json!({ "v": 1, "fcm_token": "refreshed-token-0123456789", "ticket": ticket }))
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(
+        paired.push_registration(&dev).unwrap().fcm_token,
+        "refreshed-token-0123456789"
+    );
+    let unauthorized = client
+        .put(&format!("{base}/push"))
+        .send_json(json!({ "v": 1, "fcm_token": "x-0123456789-0123456789", "ticket": ticket }))
+        .unwrap_err();
+    assert!(matches!(unauthorized, ureq::Error::Status(401, _)));
+
+    // A send to a silent phone produces exactly one wake carrying only the pairing id.
+    outbox
+        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("for the phone".into())])
+        .unwrap();
+    outbox
+        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("same burst".into())])
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "no wake sent");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // The woken phone connects over the LAN and drains the outbox.
+    let listing: Value = client
+        .get(&format!("{base}/outbox"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    for item in listing["items"].as_array().unwrap() {
+        let id = item["id"].as_str().unwrap();
+        client
+            .post(&format!("{base}/outbox/{id}/ack"))
+            .set("Authorization", &auth)
+            .call()
+            .unwrap();
+    }
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(
+        wakes.lock().unwrap().clone(),
+        vec![(
+            "https://relay.test".to_owned(),
+            "refreshed-token-0123456789".to_owned(),
+            dev.clone()
+        )]
+    );
+
+    // A phone that is already draining (app open) gets no wake.
+    outbox
+        .enqueue_for(&[dev.clone()], vec![outbox::Outgoing::Text("while open".into())])
+        .unwrap();
+    let listing: Value = client
+        .get(&format!("{base}/outbox"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let id = listing["items"][0]["id"].as_str().unwrap().to_owned();
+    client
+        .post(&format!("{base}/outbox/{id}/ack"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap();
+    thread::sleep(Duration::from_millis(800));
+    assert_eq!(wakes.lock().unwrap().len(), 1);
+
+    // DELETE turns push wake off for this phone.
+    let deleted = client
+        .delete(&format!("{base}/push"))
+        .set("Authorization", &auth)
+        .call()
+        .unwrap();
+    assert_eq!(deleted.status(), 204);
+    assert!(paired.push_registration(&dev).is_none());
+
+    // An older phone pairs without `push`: same reply as before plus the capability flag.
+    let offer = paired.create_offer(outbox::now_secs()).unwrap();
+    let old: Value = client
+        .post(&format!("{base}/pair"))
+        .send_json(json!({ "pair_token": offer, "device_name": "Old phone" }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert!(old.get("push_registered").is_none());
+    assert!(paired
+        .push_registration(old["device_id"].as_str().unwrap())
+        .is_none());
+
+    // A malformed `push` value never fails pairing.
+    let offer = paired.create_offer(outbox::now_secs()).unwrap();
+    let odd: Value = client
+        .post(&format!("{base}/pair"))
+        .send_json(json!({ "pair_token": offer, "push": "nope" }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert!(odd["lan_token"].is_string());
+    assert!(odd.get("push_registered").is_none());
+
+    outbox.shutdown();
+    lan_server.unblock();
+    lan_thread.join().unwrap();
+}
