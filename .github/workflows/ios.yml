@@ -1,0 +1,138 @@
+name: iOS
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  pull_request:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.96.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-live-agent
+
+      - name: Set up XcodeGen and iPhone simulator
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+          simulator=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.state == "Booted" and (.name | startswith("iPhone")))][0].udid // empty')
+          if [[ -z "$simulator" ]]; then
+            simulator=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid // empty')
+            test -n "$simulator"
+            xcrun simctl boot "$simulator"
+          fi
+          echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$simulator" -b
+          xcrun simctl status_bar "$simulator" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+
+      - name: Build Rust agent for the loopback test
+        run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind-agent
+
+      - name: Build simulator app, extension and test bundle
+        run: |
+          xcodegen generate --spec ios/project.yml
+          xcodebuild -project ios/Slipstream.xcodeproj -scheme Slipstream \
+            -configuration Debug -destination "id=$SIMULATOR" -derivedDataPath ios/build/simulator \
+            CODE_SIGNING_ALLOWED=NO build-for-testing
+          test -d ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app/PlugIns/SlipstreamShare.appex
+
+      - name: Run protocol and loopback XCTest tests
+        shell: bash
+        run: |
+          test_home=$(mktemp -d "$RUNNER_TEMP/slipstream-agent.XXXXXXXX")
+          agent="$GITHUB_WORKSPACE/target/debug/cloudwind-agent"
+          mkdir -p "$test_home/received" "$test_home/config" "$test_home/data"
+          isolated=(env HOME="$test_home" USERPROFILE="$test_home" XDG_CONFIG_HOME="$test_home/config" XDG_DATA_HOME="$test_home/data")
+          "${isolated[@]}" "$agent" --config "$test_home/agent.json" init
+          jq --arg dir "$test_home/received" '.receive_dir = $dir' "$test_home/agent.json" > "$test_home/agent-config.json"
+          printf AAAA > "$test_home/from-pc-a.bin"
+          printf BBBB > "$test_home/from-pc-b.bin"
+          "${isolated[@]}" "$agent" --config "$test_home/agent-config.json" run --bind 127.0.0.1 \
+            --port 49715 --ui-port 49716 --no-tray > "$test_home/agent.log" 2>&1 &
+          agent_pid=$!
+          trap 'kill "$agent_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 60); do
+            grep -q 'listening on 127.0.0.1:49715' "$test_home/agent.log" && break
+            if ! kill -0 "$agent_pid" 2>/dev/null; then cat "$test_home/agent.log"; exit 1; fi
+            sleep 1
+          done
+          grep -q 'listening on 127.0.0.1:49715' "$test_home/agent.log"
+          fixture=$(find ios/build/simulator/Build/Products/Debug-iphonesimulator -path '*/SlipstreamTests.xctest/live-agent.json' -print -quit)
+          test -n "$fixture"
+          jq -n --arg a "$test_home/from-pc-a.bin" --arg b "$test_home/from-pc-b.bin" \
+            '{ apiPort: 49716, lanPort: 49715, files: [$a, $b] }' > "$fixture"
+          xcodebuild -project ios/Slipstream.xcodeproj -scheme Slipstream \
+            -configuration Debug -destination "id=$SIMULATOR" -derivedDataPath ios/build/simulator \
+            -parallel-testing-enabled NO -resultBundlePath ios/build/SlipstreamTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO test-without-building
+
+      - name: Capture simulator screenshots
+        run: |
+          mkdir -p ios/build/screenshots
+          app=ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app
+          xcrun simctl install "$SIMULATOR" "$app"
+          for screen in shelf category settings; do
+            xcrun simctl terminate "$SIMULATOR" dev.cloudwind.slipstream || true
+            xcrun simctl launch "$SIMULATOR" dev.cloudwind.slipstream "--screenshot-$screen"
+            sleep 2
+            xcrun simctl io "$SIMULATOR" screenshot "ios/build/screenshots/$screen.png"
+          done
+          ditto -c -k --keepParent "$app" ios/build/Slipstream-simulator.zip
+
+      - name: Package unsigned arm64 device IPAs
+        run: |
+          xcodebuild -project ios/Slipstream.xcodeproj -scheme Slipstream -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath ios/build/device \
+            CODE_SIGNING_ALLOWED=NO ARCHS=arm64 build
+          app=ios/build/device/Build/Products/Release-iphoneos/Slipstream.app
+          test -d "$app/PlugIns/SlipstreamShare.appex"
+          mkdir -p ios/build/ipa/Payload ios/build/fallback/Payload
+          ditto "$app" ios/build/ipa/Payload/Slipstream.app
+          ditto "$app" ios/build/fallback/Payload/Slipstream.app
+          fallback=ios/build/fallback/Payload/Slipstream.app
+          rm -r "$fallback/PlugIns"
+          /usr/libexec/PlistBuddy -c 'Add :SlipstreamStandalone bool true' "$fallback/Info.plist"
+          (cd ios/build/ipa && zip -qry ../Slipstream-unsigned.ipa Payload)
+          (cd ios/build/fallback && zip -qry ../Slipstream-standalone-unsigned.ipa Payload)
+          sed 's/$(SLIPSTREAM_IDENTIFIER_PREFIX)/dev.cloudwind/g' ios/Config/Shared.entitlements > ios/build/Slipstream-AppGroup.entitlements
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slipstream-ios-simulator
+          path: ios/build/Slipstream-simulator.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slipstream-ios-screenshots
+          path: ios/build/screenshots/*.png
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slipstream-ios-unsigned-ipas
+          path: |
+            ios/build/*.ipa
+            ios/build/Slipstream-AppGroup.entitlements
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: slipstream-ios-test-results
+          path: ios/build/SlipstreamTests.xcresult
