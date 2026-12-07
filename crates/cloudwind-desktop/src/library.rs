@@ -280,6 +280,13 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     lib
 }
 
+pub fn refresh_after_reconnect() {
+    with_lib(|lib| {
+        lib.reload(true);
+        lib.load_settings();
+    });
+}
+
 impl Library {
     fn ui(&self) -> Option<MainWindow> {
         self.window.upgrade()

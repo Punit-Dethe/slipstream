@@ -20,6 +20,15 @@ impl Api {
         &self.base
     }
 
+    pub fn is_agent_reachable(&self) -> bool {
+        ureq::get(&format!("{}/api/settings", self.base))
+            .timeout(std::time::Duration::from_millis(500))
+            .call()
+            .ok()
+            .and_then(|response| response.into_json::<serde_json::Value>().ok())
+            .is_some_and(|settings| settings["version"].is_string() && settings["ui_port"].is_u64())
+    }
+
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let resp = ureq::get(&format!("{}{path}", self.base))
             .timeout(std::time::Duration::from_secs(5))

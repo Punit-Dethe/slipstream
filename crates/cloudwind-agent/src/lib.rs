@@ -593,67 +593,53 @@ fn try_flock_path(path: &Path) -> std::io::Result<Option<std::fs::File>> {
     }
 }
 
-/// Returns `Some(guard)` if we are the primary instance, or `None` if already running.
-fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
-    #[cfg(windows)]
+#[cfg(windows)]
+const AGENT_MUTEX_NAME: &str = "Local\\CloudwindAgentSingleInstance";
+#[cfg(unix)]
+const AGENT_LOCK_FILE: &str = "agent.lock";
+
+#[cfg(windows)]
+fn try_agent_mutex(name: &str) -> Option<SingleInstanceGuard> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
+        System::Threading::{CreateMutexExW, SYNCHRONIZATION_SYNCHRONIZE},
+    };
+    let name: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        use windows_sys::Win32::{
-            Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS},
-            System::Threading::CreateMutexW,
-        };
-        let name: Vec<u16> = "Local\\CloudwindAgentSingleInstance\0".encode_utf16().collect();
-        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
-        if h.is_null() {
-            return Some(SingleInstanceGuard { handle: std::ptr::null_mut() });
+        // Read-only access allows a non-elevated launch to see an elevated peer.
+        let handle = CreateMutexExW(std::ptr::null(), name.as_ptr(), 0, SYNCHRONIZATION_SYNCHRONIZE);
+        if handle.is_null() {
+            return None;
         }
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            CloseHandle(h);
+            CloseHandle(handle);
             return None;
         }
-        Some(SingleInstanceGuard { handle: h })
+        Some(SingleInstanceGuard { handle })
     }
-    #[cfg(target_os = "linux")]
+}
+
+fn try_acquire_single_instance() -> Option<SingleInstanceGuard> {
+    #[cfg(windows)]
     {
-        let Ok(dir) = xdg::runtime_dir() else {
-            return None;
-        };
-        match try_flock_path(&dir.join("agent.lock")) {
-            Ok(Some(file)) => Some(SingleInstanceGuard { _lock: file }),
-            Ok(None) | Err(_) => None,
-        }
+        try_agent_mutex(AGENT_MUTEX_NAME)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let Ok(dir) = macos_paths::runtime_dir() else {
-            return None;
-        };
-        match try_flock_path(&dir.join("agent.lock")) {
-            Ok(Some(file)) => Some(SingleInstanceGuard { _lock: file }),
-            Ok(None) | Err(_) => None,
-        }
+        #[cfg(target_os = "linux")]
+        let dir = xdg::runtime_dir().ok()?;
+        #[cfg(target_os = "macos")]
+        let dir = macos_paths::runtime_dir().ok()?;
+        try_flock_path(&dir.join(AGENT_LOCK_FILE)).ok().flatten()
+            .map(|file| SingleInstanceGuard { _lock: file })
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
+        #[cfg(unix)]
+        return try_flock_path(&std::env::temp_dir().join(AGENT_LOCK_FILE)).ok().flatten()
+            .map(|file| SingleInstanceGuard { _lock: file });
+        #[cfg(not(unix))]
         Some(SingleInstanceGuard {})
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum SingleInstanceOutcome<T> {
-    Start(Option<T>),
-    ExitQuietly,
-}
-
-fn resolve_single_instance<T>(
-    enforce: bool,
-    acquire: impl FnOnce() -> Option<T>,
-) -> SingleInstanceOutcome<T> {
-    if !enforce {
-        return SingleInstanceOutcome::Start(None);
-    }
-    match acquire() {
-        Some(guard) => SingleInstanceOutcome::Start(Some(guard)),
-        None => SingleInstanceOutcome::ExitQuietly,
     }
 }
 
@@ -695,21 +681,12 @@ struct RunOpts<'a> {
     ui_port: Option<u16>,
     no_ui: bool,
     no_tray: bool,
-    enforce_single_instance: bool,
 }
 
 fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -> Result<()> {
     use std::io::Write;
 
     let ui_port = opts.ui_port.or(cfg.ui_port).unwrap_or(web::DEFAULT_UI_PORT);
-
-    let _single_guard = match resolve_single_instance(
-        opts.enforce_single_instance,
-        try_acquire_single_instance,
-    ) {
-        SingleInstanceOutcome::Start(guard) => guard,
-        SingleInstanceOutcome::ExitQuietly => return Ok(()),
-    };
 
     let state = Arc::new(state::State::load(&state_dir)?);
     let drop_store = Arc::new(drops::DropStore::load(&state_dir)?);
@@ -997,10 +974,18 @@ fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
 
 /// Entry point for the windowless desktop launcher (`cloudwind-app`).
 pub fn run_desktop_app() -> Result<()> {
-    let config = match parse_desktop_app_args(std::env::args_os().skip(1))? {
+    run_app_action(parse_desktop_app_args(std::env::args_os().skip(1))?, try_acquire_single_instance)
+}
+
+fn run_app_action(
+    action: DesktopAppAction,
+    acquire: impl FnOnce() -> Option<SingleInstanceGuard>,
+) -> Result<()> {
+    let config = match action {
         DesktopAppAction::Uninstall => return install::uninstall(),
         DesktopAppAction::Run { config } => config,
     };
+    let Some(_single_guard) = acquire() else { return Ok(()) };
     let custom_config = config.is_some();
     let path = config.map_or_else(default_config_path, Ok)?;
     if !custom_config {
@@ -1018,7 +1003,6 @@ pub fn run_desktop_app() -> Result<()> {
             ui_port: None,
             no_ui: false,
             no_tray: false,
-            enforce_single_instance: !custom_config,
         },
     )
 }
@@ -1077,9 +1061,16 @@ pub fn run_cli() -> Result<()> {
             println!("{qr}\nScan this with the Slipstream app (if it won't scan, try `cloudwind pair --light`). Keep this pairing code private.\n\nOr paste this code into the app:\n{code}");
         }
         Cmd::Run { bind, port, ui_port, no_ui, no_tray } => {
-            let (cfg, key) = load(&path)?;
             let custom_ports = port.is_some() || ui_port.is_some();
             let custom_config = cli.config.is_some();
+            // Explicit CLI profiles support isolated diagnostics.
+            let _single_guard = if custom_ports || custom_config {
+                None
+            } else {
+                let Some(guard) = try_acquire_single_instance() else { return Ok(()) };
+                Some(guard)
+            };
+            let (cfg, key) = load(&path)?;
             daemon(
                 cfg,
                 key,
@@ -1091,7 +1082,6 @@ pub fn run_cli() -> Result<()> {
                     ui_port,
                     no_ui,
                     no_tray,
-                    enforce_single_instance: !custom_ports && !custom_config,
                 },
             )?;
         }
@@ -1252,21 +1242,34 @@ mod tests {
         assert!(Cli::try_parse_from(["cloudwind", "run", "--open"]).is_err());
     }
 
+    #[cfg(any(windows, unix))]
     #[test]
-    fn single_instance_second_launch_exits_quietly_and_wall_jump_triggers_resume() {
-        assert_eq!(
-            resolve_single_instance(false, || -> Option<()> { panic!("must not lock") }),
-            SingleInstanceOutcome::Start(None)
-        );
-        assert_eq!(
-            resolve_single_instance(true, || Some(42u32)),
-            SingleInstanceOutcome::Start(Some(42u32))
-        );
-        assert_eq!(
-            resolve_single_instance(true, || -> Option<u32> { None }),
-            SingleInstanceOutcome::ExitQuietly
-        );
+    fn second_agent_launch_exits_before_accessing_its_config() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(windows)]
+        let acquire = || {
+            assert_eq!(AGENT_MUTEX_NAME, "Local\\CloudwindAgentSingleInstance");
+            try_agent_mutex(&format!("{AGENT_MUTEX_NAME}-test-{}", std::process::id()))
+        };
+        #[cfg(unix)]
+        let acquire = || {
+            assert_eq!(AGENT_LOCK_FILE, "agent.lock");
+            try_flock_path(&dir.path().join(AGENT_LOCK_FILE)).unwrap()
+                .map(|file| SingleInstanceGuard { _lock: file })
+        };
+        let primary = acquire().expect("primary acquires the lock");
+        let missing = dir.path().join("missing-config.json");
+        let action = parse_desktop_app_args([
+            std::ffi::OsStr::new("--config"), missing.as_os_str(),
+        ]).unwrap();
+        run_app_action(action, acquire).unwrap();
+        assert!(!missing.exists());
+        drop(primary);
+        assert!(acquire().is_some());
+    }
 
+    #[test]
+    fn wall_jump_triggers_resume() {
         assert!(!is_suspend_resume_jump(1000, 1060));
         assert!(is_suspend_resume_jump(1000, 1120));
         assert!(!is_suspend_resume_jump(1000, 900));

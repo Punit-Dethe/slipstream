@@ -585,6 +585,27 @@ export component SettingsPage inherits Rectangle {
 
             if SettingsState.category == "General": DevicesSection { container-width: root.width; }
 
+            if SettingsState.category == "General" && SettingsState.supports-install && SettingsState.lan-port != "": SurfaceCard {
+                VerticalLayout {
+                    padding: 15px;
+                    spacing: 6px;
+                    Text {
+                        text: "If your phone can?t connect";
+                        color: Theme.ink;
+                        font-size: 13px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "Use a trusted Wi-Fi or Ethernet network with the Windows network profile set to Private. If transfers are still blocked, rerun Slipstream Setup with its firewall option, or ask an administrator to create a Custom inbound rule for the agent below. Select TCP local port "
+                            + SettingsState.lan-port + ", remote IP Local subnet, Allow the connection, and Private only.";
+                        wrap: word-wrap;
+                        color: Theme.ink-2;
+                        font-size: 12px;
+                    }
+                    PathValue { full-path: SettingsState.exe-path; }
+                }
+            }
+
             if SettingsState.category == "General": VerticalLayout {
                 spacing: 10px;
                 SectionHeader { title: "Received files"; }

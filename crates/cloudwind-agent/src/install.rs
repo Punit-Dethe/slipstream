@@ -14,7 +14,31 @@ pub fn install_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("Programs").join("Cloudwind"))
 }
 
+#[cfg(windows)]
+fn setup_app_exe() -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{94759D5B-ADB8-4112-A5F7-8CFF930C4C2F}_is1");
+    let value = wide("InstallLocation");
+    let mut buffer = [0u16; 1024];
+    let mut bytes = std::mem::size_of_val(&buffer) as u32;
+    let result = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), value.as_ptr(), RRF_RT_REG_SZ,
+            std::ptr::null_mut(), buffer.as_mut_ptr().cast(), &mut bytes)
+    };
+    if result != 0 || bytes <= 2 {
+        return None;
+    }
+    use std::os::windows::ffi::OsStringExt;
+    let dir = std::ffi::OsString::from_wide(&buffer[..bytes as usize / 2 - 1]);
+    let app = PathBuf::from(dir).join("cloudwind-app.exe");
+    app.is_file().then_some(app)
+}
+
 pub fn installed_app_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(app) = setup_app_exe() {
+        return Some(app);
+    }
     install_dir().map(|d| d.join("cloudwind-app.exe"))
 }
 
@@ -36,6 +60,19 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
         System::Registry::{RegCloseKey, RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE},
     };
 
+    if let Some(app) = setup_app_exe() {
+        let dir = app.parent().context("installed executable has no parent directory")?;
+        if let Some(lnk) = start_menu_shortcut() {
+            if let Some(parent) = lnk.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            create_shortcut(&lnk, &app, "", dir, "Slipstream")?;
+        }
+        if enable_autostart {
+            crate::autostart::set_enabled(true)?;
+        }
+        return Ok(None);
+    }
     let dir = install_dir().context("LOCALAPPDATA not set")?;
     fs::create_dir_all(&dir)?;
 
@@ -119,7 +156,10 @@ pub fn install(enable_autostart: bool, lan_port: u16) -> Result<Option<String>> 
         println!("Startup: Enabled (Slipstream will start quietly in the tray when Windows starts).");
     }
     let warning = (!allow_private_lan(&dst_app, lan_port)).then(|| {
-        format!("Slipstream is installed. Windows Firewall setup failed for TCP port {lan_port}. Run Install as administrator, or allow cloudwind-app.exe on Private networks in Windows Security.")
+        format!(
+            "Phone transfers still need firewall access. As an administrator, open Windows Defender Firewall with Advanced Security > Inbound Rules > New Rule > Custom. Select {}, TCP local port {lan_port}, remote IP Local subnet, Allow the connection, and Private only.",
+            dst_app.display()
+        )
     });
     Ok(warning)
 }
@@ -141,7 +181,8 @@ fn firewall_rule(verb: &str, args: &[&str]) -> bool {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
-    std::process::Command::new("netsh.exe")
+    let Some(system_dir) = std::env::var_os("SystemRoot") else { return false };
+    std::process::Command::new(PathBuf::from(system_dir).join("System32/netsh.exe"))
         .creation_flags(CREATE_NO_WINDOW)
         .args(["advfirewall", "firewall", verb, "rule"])
         .args(args)

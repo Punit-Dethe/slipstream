@@ -110,6 +110,17 @@ jobs:
           desktop=target/Slipstream.app/Contents/MacOS/cloudwind-desktop
           SLINT_DESTROY_WINDOW_ON_HIDE=1 "$app" --config "$cfg" > "$scratch/agent.log" 2>&1 &
           pid=$!
+          dpid=
+          cleanup() {
+            if [[ -n "${dpid:-}" ]]; then
+              kill "$dpid" 2>/dev/null || true
+              wait "$dpid" 2>/dev/null || true
+            fi
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            cp "$scratch"/agent*.log shots/ || true
+          }
+          trap cleanup EXIT
           sleep 6
           # Shelf-only launch: starting the agent must never launch the desktop window.
           if pgrep -x cloudwind-desktop >/dev/null 2>&1; then
@@ -117,7 +128,7 @@ jobs:
             exit 1
           fi
           # Second launch must exit cleanly without opening the desktop window.
-          "$app" --config "$cfg" > "$scratch/agent-second.log" 2>&1 || true
+          "$app" --config "$cfg" > "$scratch/agent-second.log" 2>&1
           sleep 1
           if pgrep -x cloudwind-desktop >/dev/null 2>&1; then
             echo "ERROR: second launch started cloudwind-desktop unexpectedly" | tee -a shots/memory.txt
@@ -208,12 +219,11 @@ jobs:
             screencapture -x "shots/04-macos-desktop-${page}.png" || true
             kill "$dpid" || true
             wait "$dpid" 2>/dev/null || true
+            dpid=
           done
 
-          kill -0 "$pid" && echo "agent alive"
-          kill "$pid" || true
-          sleep 2
-          cp "$scratch/agent.log" shots/ || true
+          kill -0 "$pid"
+          echo "agent alive"
 
       - name: Measure shelf memory
         env:
