@@ -1119,6 +1119,8 @@ mod harness {
                         category: None,
                         thumb: Some(thumbs[slot].clone()),
                         custom_title: None,
+                        secret_kind: None,
+                        secret_concealed: false,
                     }
                 }
                 1 | 6 => NewItem::from_text(
