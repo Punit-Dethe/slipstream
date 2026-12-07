@@ -119,6 +119,66 @@ framework and runtime state.
   Animation still reads. The CGImage snapshot keeps that ownership
   simple at the cost of a visible-frame copy.
 
+## Readiness-pass quick wins
+
+Zero-speed-cost follow-up changes layered on top of the software destroy-on-hide
+baseline above:
+
+- **Autorelease-pool wrap before allocator trim on hide** (`crates/cloudwind-agent/src/shelf_ui/macos.rs`):
+  dropping `ShelfController` (which owns the Slint/winit window and AppKit/Core
+  Animation wrappers) inside `objc2::rc::autoreleasepool` ensures AppKit
+  autoreleased objects are freed *before* `malloc_zone_pressure_relief` runs,
+  instead of waiting for a later run-loop drain.
+- **2.5 s quiet-settle pass after hide and menu-bar work** (`crates/cloudwind-agent/src/shelf_ui/macos.rs`,
+  `crates/cloudwind-agent/src/tray.rs`): calling `runtime.note_background_activity()`
+  on hide and menu-bar actions, and holding `BackgroundWorkGuard` during
+  `refresh_inputs`, triggers a second trim + SQLite cache release once
+  post-hide background activity settles.
+- **Per-event autorelease pools** (`crates/cloudwind-agent/src/shelf_ui/macos.rs`,
+  `crates/cloudwind-agent/src/tray.rs`, `crates/cloudwind-platform/src/macos/clipboard.rs`):
+  pointer hover polling, menu-bar callbacks, and pasteboard/icon snapshots drain
+  short-lived Objective-C temporaries immediately.
+- **Lazy priority-ordered pasteboard reads and bounded icon cache**
+  (`crates/cloudwind-platform/src/macos/clipboard.rs`): read only the highest-priority
+  matching pasteboard representation per copy event (files → image → HTML/text)
+  and cache at most 16 source-app 32×32 PNG icons by bundle ID.
+- **Smaller helper thread stack** (`crates/cloudwind-agent/src/shelf_ui/macos.rs`):
+  256 KiB stack on the `shelf-drop` helper thread instead of the default 512 KiB/2 MiB.
+
+Single release runs on GitHub-hosted Apple arm64 macOS 15.8.2 (`tools/macos-shelf-memory.sh`
+with `SLIPSTREAM_MEMORY_CAPTURE=1`). Values are software baseline (`47681164620`) →
+readiness pass (`47792268989`). Memory is in MiB. All samples reported 0 KiB
+swapped or compressed.
+
+| Items | State | Physical footprint | RSS | Dirty | Threads |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Never opened | 9.4 → 9.3 | 33.0 → 33.2 | 9.4 → 9.3 | 12 → 13 |
+| 0 | First open | 14.5 → 14.4 | 63.3 → 63.1 | 14.5 → 14.4 | 13 → 12 |
+| 0 | Closed 10 s | 10.4 → 10.3 | 62.4 → 62.2 | 10.5 → 10.3 | 12 → 12 |
+| 500 | Never opened | 9.5 → 9.4 | 33.5 → 33.5 | 9.5 → 9.4 | 13 → 13 |
+| 500 | First open | 15.4 → 15.3 | 64.7 → 64.4 | 15.4 → 15.3 | 12 → 13 |
+| 500 | Closed 10 s | 12.9 → 12.2 | 63.8 → 63.6 | 12.9 → 12.2 | 12 → 13 |
+| 5,000 | Never opened | 9.7 → 9.6 | 34.9 → 35.3 | 9.7 → 9.6 | 13 → 12 |
+| 5,000 | First open | 15.8 → 15.2 | 66.6 → 66.0 | 15.9 → 15.2 | 13 → 13 |
+| 5,000 | Closed 10 s | 11.8 → 12.5 | 65.6 → 65.3 | 11.8 → 12.5 | 12 → 13 |
+| 5,000 | Closed 60 s | 11.8 → 12.5 | 65.6 → 65.3 | 11.8 → 12.5 | 11 → 13 |
+| 5,000 | Closed 10 s after 20 cycles | 11.9 → 10.5 | 71.9 → 69.3 | 11.9 → 10.5 | 12 → 12 |
+
+At 5,000 items after 20 open/hide cycles, physical footprint drops from
+**11.9 MiB → 10.5 MiB (−1.4 MiB)** (and **10.7 MiB** on the earlier identical
+measurement run `47783386495`), sitting only **+0.9 MiB** above the
+never-opened floor (down from +2.2 MiB), with RSS down from **71.9 → 69.3 MiB**.
+Malloc zones retain **3.10 MiB** of live allocations (`3179K`) vs 3.61 MiB
+before, and dirty malloc pages grew by only **+0.52 MiB** across 20 cycles
+(`4352K → 4880K`) vs +1.8 MiB before. Single-hide closed-10s/60s variance
+between runs (11.3 MiB in `47783386495`, 12.5 MiB in `47792268989`) comes from
+macOS allocator fragmentation (`3756K` vs `2571K` fragmented pages) before
+subsequent cycles trigger zone reclamation. Closed idle wakeups over 10 seconds
+dropped from **16 → 13** with clipboard capture enabled and stayed **0** with
+capture disabled (both 0.0% CPU).
+[Software baseline artifacts](https://github.com/Punit-Dethe/slipstream/actions/runs/47681164620) ·
+[Readiness pass artifacts](https://github.com/Punit-Dethe/slipstream/actions/runs/47792268989)
+
 ## Verify on a real Mac
 
 - Check the top shelf against a notched display and an external display with
