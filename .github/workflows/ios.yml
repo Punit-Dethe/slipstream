@@ -40,11 +40,6 @@ jobs:
             xcrun simctl boot "$simulator"
           fi
           echo "SIMULATOR=$simulator" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$simulator" -b
-          xcrun simctl status_bar "$simulator" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
-
-      - name: Build Rust agent for the loopback test
-        run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind-agent
 
       - name: Build simulator app, extension and test bundle
         run: |
@@ -54,9 +49,13 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build-for-testing
           test -d ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app/PlugIns/SlipstreamShare.appex
 
+      - name: Build Rust agent for the loopback test
+        run: cargo build --locked -p cloudwind-agent --features shelf --bin cloudwind-agent
+
       - name: Run protocol and loopback XCTest tests
         shell: bash
         run: |
+          xcrun simctl bootstatus "$SIMULATOR" -b
           test_home=$(mktemp -d "$RUNNER_TEMP/slipstream-agent.XXXXXXXX")
           agent="$GITHUB_WORKSPACE/target/debug/cloudwind-agent"
           mkdir -p "$test_home/received" "$test_home/config" "$test_home/data"
@@ -87,6 +86,7 @@ jobs:
       - name: Capture simulator screenshots
         run: |
           mkdir -p ios/build/screenshots
+          xcrun simctl status_bar "$SIMULATOR" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           app=ios/build/simulator/Build/Products/Debug-iphonesimulator/Slipstream.app
           xcrun simctl install "$SIMULATOR" "$app"
           for screen in shelf category settings; do
