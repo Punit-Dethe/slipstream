@@ -275,6 +275,12 @@ pub struct Item {
     /// Optional user-assigned title (searchable and shown on cards).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
+    /// Detected secret classification, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_kind: Option<crate::secrets::SecretKind>,
+    /// `true` while the secret's plaintext is encrypted at rest and redacted from `payload`.
+    #[serde(default)]
+    pub secret_concealed: bool,
 }
 
 /// Normalize a user-supplied custom title: collapse line breaks, trim, drop empty, cap length.
@@ -309,18 +315,24 @@ impl Item {
             thumb: n.thumb,
             link_meta: None,
             custom_title: normalize_custom_title(n.custom_title),
+            secret_kind: n.secret_kind,
+            secret_concealed: n.secret_concealed,
         }
     }
 
-    /// Favorites and categorized items never expire (SHELF_PLAN 2.2).
+    /// Favorites and categorized items never expire (SHELF_PLAN 2.2), except concealed secrets
+    /// which always honor their configured `expires_at`.
     pub fn is_exempt(&self) -> bool {
         crate::retention::is_exempt(self)
     }
 
     /// When this item will actually expire by TTL: `None` if permanent or exempt.
+    /// Concealed secrets always honor `expires_at` even if favorited or categorized.
     /// (Clipboard items can additionally be evicted by the 500 / 15-day rule.)
     pub fn effective_expires_at(&self) -> Option<u64> {
-        if self.is_exempt() {
+        if self.secret_concealed {
+            self.expires_at
+        } else if self.is_exempt() {
             None
         } else {
             self.expires_at
@@ -345,6 +357,10 @@ pub struct NewItem {
     pub thumb: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_kind: Option<crate::secrets::SecretKind>,
+    #[serde(default)]
+    pub secret_concealed: bool,
 }
 
 impl NewItem {
@@ -369,6 +385,8 @@ impl NewItem {
             category: None,
             thumb: None,
             custom_title: None,
+            secret_kind: None,
+            secret_concealed: false,
         }
     }
 
@@ -406,6 +424,8 @@ impl NewItem {
             category: None,
             thumb: None,
             custom_title: None,
+            secret_kind: None,
+            secret_concealed: false,
         }
     }
 

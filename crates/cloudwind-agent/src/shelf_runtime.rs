@@ -243,7 +243,7 @@ impl ShelfRuntime {
         ui: Arc<dyn ShelfUiHandle>,
     ) -> Result<Self> {
         let store = match SqliteStore::open_in_state_dir(state_dir) {
-            Ok(store) => Arc::new(store),
+            Ok(store) => Arc::new(store.with_sealer(cloudwind_platform::secret_sealer())),
             Err(err) => {
                 runtime.set_shelf_health(StorageHealth::from_shelf_error(&err));
                 return Err(err.into());

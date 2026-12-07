@@ -647,7 +647,15 @@ pub fn item_to_card_data(
         (Some(_), Some(_)) => LinkArtwork::Favicon,
         _ => LinkArtwork::Globe,
     };
-    let (title, subtitle, body_text, size_text, file_ext) =
+    let (title, subtitle, body_text, size_text, file_ext) = if item.secret_concealed {
+        (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    } else {
         match (&item.kind, &item.payload) {
             (Kind::Image | Kind::Video, Payload::File { name, size, .. }) => (
                 name.clone(),
@@ -705,7 +713,8 @@ pub fn item_to_card_data(
                 String::new(),
                 String::new(),
             ),
-        };
+        }
+    };
 
     let (swatch_color, swatch_dark_text) = match &item.payload {
         Payload::Hex(hex) => {
@@ -735,9 +744,17 @@ pub fn item_to_card_data(
 
     let ttl_remaining = item
         .effective_expires_at()
-        .filter(|_| item.lane == Lane::QuickSend)
+        .filter(|_| item.lane == Lane::QuickSend || item.secret_concealed)
         .map(|at| at.saturating_sub(now));
-    let ttl_text = if item.lane == Lane::QuickSend {
+    let ttl_text = if item.secret_concealed {
+        format_ttl_countdown(item, now)
+            .map(|t| match t.strip_prefix("expires in ") {
+                Some(rest) => format!("Expires in {rest}"),
+                None if t == "expired" => "Expired".to_owned(),
+                None => t,
+            })
+            .unwrap_or_default()
+    } else if item.lane == Lane::QuickSend {
         // Compact form for the card footer pill: "expires in 3h" -> "3h left".
         format_ttl_countdown(item, now)
             .map(|t| match t.strip_prefix("expires in ") {
@@ -771,7 +788,14 @@ pub fn item_to_card_data(
         link_description: link.and_then(|m| m.description.as_deref()).unwrap_or("").into(),
         size_text: size_text.into(),
         relative_time: format_relative_time(item.created_at, now).into(),
-        ttl_urgent: !ttl_text.is_empty() && ttl_remaining.is_some_and(|rem| rem < 3600),
+        ttl_urgent: !ttl_text.is_empty()
+            && ttl_remaining.is_some_and(|rem| {
+                if item.secret_concealed {
+                    rem < 300
+                } else {
+                    rem < 3600
+                }
+            }),
         ttl_text: ttl_text.into(),
         source_name: source_name.into(),
         source_monogram: source_monogram.into(),
@@ -791,6 +815,15 @@ pub fn item_to_card_data(
         focused,
         select_order: 0,
         stack_order: 0,
+        secret_concealed: item.secret_concealed,
+        secret_label: if item.secret_concealed {
+            item.secret_kind
+                .map(|k| k.label())
+                .unwrap_or("Secret")
+                .into()
+        } else {
+            SharedString::default()
+        },
     }
 }
 

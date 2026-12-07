@@ -508,6 +508,9 @@ fn set_thumb(store: &SqliteStore, id: &ItemId, path: &Path) -> bool {
 }
 
 fn unpreviewed_url(item: &Item) -> Option<&str> {
+    if item.secret_concealed {
+        return None;
+    }
     let Payload::Url(url) = &item.payload else {
         return None;
     };
@@ -562,13 +565,15 @@ impl Shared {
     }
 
     fn policy(&self) -> CapturePolicy {
-        CapturePolicy {
-            enabled: self
-                .runtime
-                .with_shelf_settings(|s| s.enabled && s.clipboard_capture),
-            paused: self.capture_paused.load(Ordering::SeqCst),
+        let paused = self.capture_paused.load(Ordering::SeqCst);
+        self.runtime.with_shelf_settings(|s| CapturePolicy {
+            enabled: s.enabled && s.clipboard_capture,
+            paused,
+            blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
+            detect_secrets: s.detect_secrets,
+            secret_auto_expire_secs: s.secret_auto_expire_secs,
             ..CapturePolicy::default()
-        }
+        })
     }
 
     fn on_added(&self, id: &ItemId, backlog: &mut ThumbBacklog) -> bool {
@@ -820,11 +825,14 @@ impl ShortcutCapture {
             sequence,
             at: std::time::Instant::now(),
         });
-        let policy = CapturePolicy {
+        let policy = self.shared.runtime.with_shelf_settings(|s| CapturePolicy {
             enabled: true,
             paused: false,
+            blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
+            detect_secrets: s.detect_secrets,
+            secret_auto_expire_secs: s.secret_auto_expire_secs,
             ..CapturePolicy::default()
-        };
+        });
         let _work = self.shared.runtime.begin_background_work();
         let outcome = execute_owned_capture_in_category(
             &*self.shared.store,

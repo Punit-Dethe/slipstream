@@ -153,6 +153,11 @@ struct ItemSummary {
     icon_key: Option<u64>,
     /// `pc` or the sending device's name.
     source_device: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret_label: Option<&'static str>,
+    secret_concealed: bool,
 }
 
 #[derive(Serialize)]
@@ -169,6 +174,9 @@ struct ItemDetail {
 }
 
 fn kind_name(item: &Item) -> &'static str {
+    if item.secret_concealed {
+        return "secret";
+    }
     match (&item.kind, &item.payload) {
         (Kind::Text, Payload::Text(t)) if looks_like_code(t) => "code",
         (k, _) => k.as_str(),
@@ -183,12 +191,16 @@ fn truncate_chars(s: &str, max: usize) -> (String, bool) {
 }
 
 fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
-    let (text, mime) = match &item.payload {
-        Payload::Text(t) => (truncate_chars(t, PREVIEW_CHARS).0, None),
-        Payload::Url(t) | Payload::Hex(t) => (truncate_chars(t, 2048).0, None),
-        Payload::File { name, mime, .. } => (name.clone(), Some(mime.clone())),
+    let (text, mime) = if item.secret_concealed {
+        (String::new(), None)
+    } else {
+        match &item.payload {
+            Payload::Text(t) => (truncate_chars(t, PREVIEW_CHARS).0, None),
+            Payload::Url(t) | Payload::Hex(t) => (truncate_chars(t, 2048).0, None),
+            Payload::File { name, mime, .. } => (name.clone(), Some(mime.clone())),
+        }
     };
-    let link = item.link_meta.as_ref();
+    let link = item.link_meta.as_ref().filter(|_| !item.secret_concealed);
     let source_icon = item.origin.app.as_ref()
         .filter(|_| item.origin.device == cloudwind_shelf_core::Origin::THIS_PC)
         .and_then(|app| app.icon_png.as_deref());
@@ -202,14 +214,15 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         category: item.category.as_ref().map(|c| c.0.clone()),
         text,
         custom_title: item.custom_title.clone(),
-        size: item.payload.size(),
+        size: if item.secret_concealed { 0 } else { item.payload.size() },
         link_title: link.and_then(|m| m.title.clone()),
         link_description: link.and_then(|m| m.description.clone()),
         link_image_kind: link.map(|m| m.image_kind),
         exported: api.can_save(item) && api.was_exported(&item.id),
-        has_thumb: item.thumb.is_some()
-            || link.is_some_and(|m| m.image.is_some())
-            || item.kind == Kind::Image,
+        has_thumb: !item.secret_concealed
+            && (item.thumb.is_some()
+                || link.is_some_and(|m| m.image.is_some())
+                || item.kind == Kind::Image),
         mime,
         source_app: item.origin.app.as_ref().map(|a| a.name.clone()),
         has_icon: source_icon.is_some(),
@@ -220,15 +233,22 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
             hash.finish()
         }),
         source_device: item.origin.device.clone(),
+        secret_kind: item.secret_kind.map(|k| k.as_str()),
+        secret_label: item.secret_kind.map(|k| k.label()),
+        secret_concealed: item.secret_concealed,
     }
 }
 
 fn detail_of(item: &Item, api: &AgentShelfApi) -> ItemDetail {
-    let (full_text, truncated) = match &item.payload {
-        Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => {
-            truncate_bytes(t, MAX_DETAIL_TEXT)
+    let (full_text, truncated) = if item.secret_concealed {
+        (String::new(), false)
+    } else {
+        match &item.payload {
+            Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => {
+                truncate_bytes(t, MAX_DETAIL_TEXT)
+            }
+            Payload::File { name, .. } => (name.clone(), false),
         }
-        Payload::File { name, .. } => (name.clone(), false),
     };
     let path = api.item_file_path(&item.id);
     ItemDetail {
@@ -485,6 +505,37 @@ pub(crate) fn handle(
                     Err(err) => send_shelf_error(&mut stream, err),
                 }
             });
+        }
+        ("POST", ["items", id, "reveal-secret"]) => {
+            let id = ItemId((*id).to_owned());
+            // OS auth prompts block until the user confirms; run off the single-threaded API loop.
+            std::thread::spawn(move || {
+                match api.reveal_secret(&id) {
+                    Ok(text) => send_json(&mut stream, &json!({ "text": text })),
+                    Err(err) => send_shelf_error(&mut stream, err),
+                }
+            });
+        }
+        ("POST", ["items", id, "copy"]) => {
+            let id = ItemId((*id).to_owned());
+            let is_secret = store
+                .try_get_item(&id)
+                .ok()
+                .flatten()
+                .is_some_and(|it| it.secret_concealed);
+            if is_secret {
+                std::thread::spawn(move || {
+                    match api.copy_to_clipboard(&id) {
+                        Ok(()) => ok(&mut stream),
+                        Err(err) => send_shelf_error(&mut stream, err),
+                    }
+                });
+            } else {
+                match api.copy_to_clipboard(&id) {
+                    Ok(()) => ok(&mut stream),
+                    Err(err) => send_shelf_error(&mut stream, err),
+                }
+            }
         }
         (_, ["items", id, rest @ ..]) => {
             let id = ItemId((*id).to_owned());

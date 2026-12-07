@@ -53,6 +53,13 @@ pub(crate) fn write_rich_text(
     write_formats(formats)
 }
 
+/// Write secret text to the clipboard tagged with Windows privacy/exclusion formats
+/// (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`,
+/// `CanUploadToCloudClipboard = 0`) plus Slipstream's own self-write marker.
+pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
+    write_transient(vec![(CF_UNICODETEXT.0.into(), text_bytes(text)?)])
+}
+
 pub(crate) fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
     if paths.is_empty() {
         return Err(PlatformError::InvalidArgument(

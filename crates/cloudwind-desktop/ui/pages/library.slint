@@ -571,7 +571,7 @@ export component LibraryPage inherits Rectangle {
                             save(id) => { LibraryState.action("save", id, ""); }
                             favorite(id, on) => { LibraryState.action(on ? "favorite" : "unfavorite", id, ""); }
                             drag(id, x, y) => {
-                                if root.external-drag-id == "" {
+                                if !card.secret-concealed && root.external-drag-id == "" {
                                     if x < 0px || y < 0px || x >= root.window-width || y >= root.window-height {
                                         root.drag-id = "";
                                         root.external-drag-id = id;
@@ -715,7 +715,23 @@ export component LibraryPage inherits Rectangle {
             menu-col := VerticalLayout {
                 width: parent.width;
                 padding: 5px;
-                if root.menu-mode == "card" : VerticalLayout {
+                if root.menu-mode == "card" && root.menu-card.secret-concealed : VerticalLayout {
+                    MenuRow {
+                        text: "Reveal / Copy secret";
+                        detail: "Enter";
+                        clicked => { root.act("copy", ""); }
+                        CopyIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    MenuSeparator { }
+                    MenuRow {
+                        text: "Delete secret";
+                        detail: "Del";
+                        danger: true;
+                        clicked => { root.act("delete", ""); }
+                        TrashIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.red; }
+                    }
+                }
+                if root.menu-mode == "card" && !root.menu-card.secret-concealed : VerticalLayout {
                     MenuRow {
                         text: "Copy";
                         detail: "Enter";

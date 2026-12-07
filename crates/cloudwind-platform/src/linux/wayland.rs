@@ -43,6 +43,7 @@ const LIMIT: u64 = 32 * 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_millis(500);
 const OWN: &str = "application/x-slipstream-selection";
 const TRANSIENT: &str = "application/x-grain-transient-v1";
+const SENSITIVE: &str = "x-kde-passwordManagerHint";
 const FILES: &str = "text/uri-list";
 const GNOME_FILES: &str = "x-special/gnome-copied-files";
 const TEXT: &str = "text/plain;charset=utf-8";
@@ -72,6 +73,7 @@ pub(super) fn write(
     files: Option<&[u8]>,
     gnome_files: Option<&[u8]>,
     transient: bool,
+    sensitive: bool,
 ) -> Result<()> {
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
     let (connection, mut queue, mut state) = connect()?;
@@ -84,6 +86,7 @@ pub(super) fn write(
     let types = [
         Some(OWN),
         transient.then_some(TRANSIENT),
+        sensitive.then_some(SENSITIVE),
         state.text.as_ref().map(|_| TEXT),
         state.text.as_ref().map(|_| "text/plain"),
         state.html.as_ref().map(|_| HTML),
@@ -321,6 +324,7 @@ macro_rules! data_control {
                             TEXT | "text/plain" => state.text.as_deref(),
                             HTML => state.html.as_deref(),
                             RTF | APP_RTF => state.rtf.as_deref(),
+                            SENSITIVE => Some(&b"secret"[..]),
                             _ => None,
                         };
                         if let Some(bytes) = bytes {

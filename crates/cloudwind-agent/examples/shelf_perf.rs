@@ -374,6 +374,8 @@ mod harness {
                         category: None,
                         thumb: Some(thumb),
                         custom_title: None,
+                        secret_kind: None,
+                        secret_concealed: false,
                     }
                 }
                 1 | 6 => NewItem::from_text(Lane::Clipboard, format!("https://example.com/articles/{i}/{}", WORDS[i % WORDS.len()]), origin, created_at),
@@ -405,6 +407,8 @@ mod harness {
                 category: None,
                 thumb: None,
                 custom_title: None,
+                secret_kind: None,
+                secret_concealed: false,
             })?;
         }
         Ok(())
@@ -469,6 +473,8 @@ mod harness {
                     category: None,
                     thumb,
                     custom_title: None,
+                    secret_kind: None,
+                    secret_concealed: false,
                 })
             };
             const MIXED: [&str; 10] =

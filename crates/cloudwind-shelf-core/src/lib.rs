@@ -26,6 +26,7 @@ mod model;
 mod multi_copy;
 pub mod paste_stack;
 mod retention;
+pub mod secrets;
 mod store;
 pub mod transforms;
 
@@ -47,10 +48,11 @@ pub use api::{
     MIN_HOVER_OPEN_DELAY_MS, PORTAL_CAPTURE_SLOTS,
 };
 pub use capture::{
-    execute_capture, html_to_plain_text, plan_capture, CaptureDecision, CaptureFile, CaptureImage,
-    CaptureInput, CaptureItemResult, CaptureOutcome, CapturePolicy, FileMode, OwnedFileWriter,
-    PlannedItem, SkipReason, DEFAULT_COPY_FILES_UP_TO_BYTES, DEFAULT_MAX_IMAGE_BYTES,
-    DEFAULT_MAX_RICH_FORMAT_BYTES, DEFAULT_MAX_TEXT_BYTES, DEFAULT_PAUSE_HOTKEY,
+    default_blocklist, effective_blocklist, execute_capture, html_to_plain_text, plan_capture,
+    CaptureDecision, CaptureFile, CaptureImage, CaptureInput, CaptureItemResult, CaptureOutcome,
+    CapturePolicy, FileMode, OwnedFileWriter, PlannedItem, SkipReason, DEFAULT_BLOCKLIST,
+    DEFAULT_COPY_FILES_UP_TO_BYTES, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_RICH_FORMAT_BYTES,
+    DEFAULT_MAX_TEXT_BYTES, DEFAULT_PAUSE_HOTKEY,
 };
 pub use dedupe::{dedupe_key, find_duplicate, is_duplicate, is_history_recopy, DEDUPE_WINDOW_SECS};
 pub use error::{Result, ShelfError};
@@ -73,6 +75,9 @@ pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
 pub use paste_stack::PasteStack;
+pub use secrets::{
+    detect_secret, SecretKind, SecretSealer, TestSealer, DEFAULT_SECRET_AUTO_EXPIRE_SECS,
+};
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};
 pub use transforms::TransformKind;
 

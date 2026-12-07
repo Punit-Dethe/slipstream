@@ -128,6 +128,9 @@ pub struct SettingsSnapshot {
     #[cfg(feature = "shelf")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shortcut_focus: Option<String>,
+    /// Built-in password manager process names excluded from clipboard capture by default.
+    #[cfg(feature = "shelf")]
+    pub default_excluded_apps: Vec<&'static str>,
 }
 
 #[derive(Deserialize, Default, Debug)]
@@ -194,6 +197,20 @@ pub struct ShelfSettingsPatch {
     collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
     /// Wayland portal capture slots (collection IDs; empty = All).
     portal_capture_slots: Option<Vec<String>>,
+    detect_secrets: Option<bool>,
+    require_auth_for_secrets: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    secret_auto_expire_secs: Option<Option<u64>>,
+    excluded_apps: Option<Vec<String>>,
+}
+
+#[cfg(feature = "shelf")]
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 #[cfg(feature = "shelf")]
@@ -270,6 +287,41 @@ impl ShelfSettingsPatch {
         s.style = self.style.unwrap_or(s.style);
         s.appearance = self.appearance.unwrap_or(s.appearance);
         s.shelf_size = self.shelf_size.unwrap_or(s.shelf_size);
+        s.detect_secrets = self.detect_secrets.unwrap_or(s.detect_secrets);
+        s.require_auth_for_secrets = self
+            .require_auth_for_secrets
+            .unwrap_or(s.require_auth_for_secrets);
+        if let Some(expire) = self.secret_auto_expire_secs {
+            s.secret_auto_expire_secs = expire.filter(|&secs| secs > 0);
+        }
+        if let Some(apps) = self.excluded_apps {
+            let mut cleaned = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for raw in apps {
+                let name: String = raw
+                    .trim()
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(128)
+                    .collect();
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    continue;
+                }
+                let key = name
+                    .to_ascii_lowercase()
+                    .strip_suffix(".exe")
+                    .unwrap_or(&name.to_ascii_lowercase())
+                    .to_owned();
+                if seen.insert(key) {
+                    cleaned.push(name);
+                    if cleaned.len() >= 100 {
+                        break;
+                    }
+                }
+            }
+            s.excluded_apps = cleaned;
+        }
         if let Some(retention) = self.retention {
             if retention.clipboard_max_items == Some(0)
                 || retention
@@ -676,6 +728,8 @@ impl Runtime {
             shelf_collections,
             #[cfg(feature = "shelf")]
             shortcut_focus: None,
+            #[cfg(feature = "shelf")]
+            default_excluded_apps: cloudwind_shelf_core::DEFAULT_BLOCKLIST.to_vec(),
             #[cfg(feature = "shelf")]
             shelf_allowed_edges: {
                 use cloudwind_platform::{native_shelf_edges, Edge};
@@ -1348,6 +1402,45 @@ mod desktop_settings_tests {
         assert_eq!(super::clean_host_name("MacBook-Pro.local"), "MacBook-Pro");
         assert_eq!(super::clean_host_name("  Studio-PC  "), "Studio-PC");
         assert_eq!(super::clean_host_name(&"開".repeat(30)).len(), 63);
+    }
+
+    #[cfg(feature = "shelf")]
+    #[test]
+    fn secret_and_excluded_apps_settings_patch_roundtrips() {
+        let patch: super::SettingsPatch = serde_json::from_value(serde_json::json!({
+            "shelf": {
+                "detect_secrets": false,
+                "require_auth_for_secrets": false,
+                "secret_auto_expire_secs": null,
+                "excluded_apps": ["  Slack.exe ", "slack.exe", "KeePassXC\n", ""]
+            }
+        }))
+        .unwrap();
+        let shelf = patch.shelf.unwrap();
+        assert_eq!(shelf.detect_secrets, Some(false));
+        assert_eq!(shelf.require_auth_for_secrets, Some(false));
+        assert_eq!(shelf.secret_auto_expire_secs, Some(None));
+        assert_eq!(
+            shelf.excluded_apps,
+            Some(vec![
+                "  Slack.exe ".into(),
+                "slack.exe".into(),
+                "KeePassXC\n".into(),
+                "".into()
+            ])
+        );
+
+        // Omitted secret_auto_expire_secs stays None (unchanged), while numeric sets Some(Some(n)).
+        let omitted: super::SettingsPatch =
+            serde_json::from_value(serde_json::json!({ "shelf": { "detect_secrets": true } }))
+                .unwrap();
+        assert_eq!(omitted.shelf.unwrap().secret_auto_expire_secs, None);
+
+        let timed: super::SettingsPatch = serde_json::from_value(serde_json::json!({
+            "shelf": { "secret_auto_expire_secs": 900 }
+        }))
+        .unwrap();
+        assert_eq!(timed.shelf.unwrap().secret_auto_expire_secs, Some(Some(900)));
     }
 }
 

@@ -33,15 +33,19 @@ mod clipboard_write;
 mod hotkey;
 mod layered;
 mod monitor;
+mod secrets;
 mod window;
 mod video;
+
+pub(crate) use secrets::{authenticate_secret_access, seal_secret, unseal_secret};
 
 pub(crate) use video::{open_video, run_video_helper};
 pub use video::open_video_in_process;
 
 pub(crate) use clipboard::{watch_clipboard, ClipGuardInner};
 pub(crate) use clipboard_write::{
-    set_clipboard_files, set_clipboard_mixed, set_clipboard_text, write_rich_text,
+    set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_text, set_clipboard_text,
+    write_rich_text,
 };
 pub(crate) use hotkey::{register_global_hotkey, HotkeyGuardInner};
 mod input;

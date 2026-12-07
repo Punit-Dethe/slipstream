@@ -419,7 +419,7 @@ pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
 }
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, None, None, paths, false)
+    set_selection(text, None, None, paths, false, false)
 }
 
 pub(crate) fn write_rich_text(
@@ -427,13 +427,19 @@ pub(crate) fn write_rich_text(
     html: Option<&[u8]>,
     rtf: Option<&[u8]>,
 ) -> Result<()> {
-    set_selection(Some(plain), html, rtf, &[], false)
+    set_selection(Some(plain), html, rtf, &[], false, false)
 }
 
 /// Like [`set_clipboard_mixed`], also offering the transient marker (docs/integrations/GRAIN.md §2) so
 /// clipboard managers skip it: used to put the user's clipboard back after a synthetic copy.
 pub(crate) fn set_clipboard_transient(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, None, None, paths, true)
+    set_selection(text, None, None, paths, true, false)
+}
+
+/// Write secret text tagged with `x-kde-passwordManagerHint` + transient + self-write markers so
+/// clipboard managers and Slipstream's own watcher never re-capture it.
+pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
+    set_selection(Some(text), None, None, &[], true, true)
 }
 
 fn set_selection(
@@ -442,6 +448,7 @@ fn set_selection(
     rtf: Option<&[u8]>,
     paths: &[PathBuf],
     transient: bool,
+    sensitive: bool,
 ) -> Result<()> {
     let text = text.map(|text| text.as_bytes().to_vec());
     let html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
@@ -475,6 +482,7 @@ fn set_selection(
             files.as_deref(),
             gnome_files.as_deref(),
             transient,
+            sensitive,
         ) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
             result => return result,
@@ -488,6 +496,9 @@ fn set_selection(
     let mut offered = vec![atoms.TARGETS, atoms.OWN];
     if transient {
         offered.push(atoms.TRANSIENT);
+    }
+    if sensitive {
+        offered.push(atoms.SENSITIVE);
     }
     if text.is_some() {
         offered.extend([atoms.UTF8_STRING, atoms.PLAIN_UTF8, atoms.PLAIN, atoms.TEXT]);
@@ -533,6 +544,8 @@ fn set_selection(
         let data = |target| {
             if target == atoms.OWN || target == atoms.TRANSIENT {
                 Some(&[][..])
+            } else if target == atoms.SENSITIVE {
+                Some(&b"secret"[..])
             } else if target == atoms.URI_LIST {
                 files.as_deref()
             } else if target == atoms.GNOME_COPIED_FILES {

@@ -339,6 +339,23 @@ pub(crate) fn write_rich_text(
     write_rich_to_board(&board, plain, html, rtf)
 }
 
+/// Write secret text to the macOS pasteboard tagged with `org.nspasteboard.ConcealedType`,
+/// `org.nspasteboard.TransientType`, and Slipstream's own self-write marker so clipboard managers
+/// and Slipstream's own watcher never record it.
+pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
+    let board = NSPasteboard::generalPasteboard();
+    let item = NSPasteboardItem::new();
+    item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.ConcealedType"));
+    item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.TransientType"));
+    item.setString_forType(ns_string!("1"), ns_string!("app.slipstream.clipboard"));
+    let writer = ProtocolObject::from_ref(&*item);
+    board.clearContents();
+    if !board.writeObjects(&NSArray::from_slice(&[writer])) {
+        return Err(PlatformError::Unsupported("pasteboard secret write"));
+    }
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

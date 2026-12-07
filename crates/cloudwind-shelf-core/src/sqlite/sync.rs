@@ -177,6 +177,42 @@ pub(super) fn sync_custom_title(tx: &rusqlite::Transaction<'_>) -> rusqlite::Res
     ))
 }
 
+/// Schema v16: keep concealed secrets strictly local-only so they never enter shared-category sync,
+/// while preserving `custom_title` sync tracking from v15.
+pub(super) fn sync_exclude_secrets(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    let bump = "UPDATE sync_state SET rev = rev + 1 WHERE k = 1;";
+    let cur = "(SELECT rev FROM sync_state WHERE k = 1)";
+    tx.execute_batch(&format!(
+        "DROP TRIGGER IF EXISTS sync_items_ai;
+         CREATE TRIGGER sync_items_ai AFTER INSERT ON items
+         WHEN new.category IN {SHARED} AND new.secret_concealed = 0
+         BEGIN
+             {bump}
+             UPDATE items SET rev = {cur}, updated_ms = {NOW_MS} WHERE seq = new.seq;
+         END;
+         DROP TRIGGER IF EXISTS sync_items_au;
+         CREATE TRIGGER sync_items_au AFTER UPDATE ON items
+         WHEN (old.secret_concealed = 0 OR new.secret_concealed = 0) AND (
+               old.sync_touch IS NOT new.sync_touch
+            OR ((old.category IN {SHARED} OR new.category IN {SHARED}) AND (
+                  old.category IS NOT new.category OR old.favorite IS NOT new.favorite
+               OR old.kind IS NOT new.kind OR old.ptype IS NOT new.ptype OR old.text IS NOT new.text
+               OR old.file_path IS NOT new.file_path OR old.file_name IS NOT new.file_name
+               OR old.file_size IS NOT new.file_size OR old.mime IS NOT new.mime
+               OR old.thumb IS NOT new.thumb OR old.link_image IS NOT new.link_image
+               OR old.link_title IS NOT new.link_title OR old.app_name IS NOT new.app_name
+               OR old.origin_device IS NOT new.origin_device OR old.created_at IS NOT new.created_at
+               OR old.link_description IS NOT new.link_description
+               OR old.link_image_kind IS NOT new.link_image_kind
+               OR old.custom_title IS NOT new.custom_title
+               OR old.secret_concealed IS NOT new.secret_concealed)))
+         BEGIN
+             {bump}
+             UPDATE items SET rev = {cur}, updated_ms = {NOW_MS} WHERE seq = new.seq;
+         END;"
+    ))
+}
+
 /// Ensure existing v3 databases have the current delete triggers (`WHEN old.rev > 0`) so rows
 /// hidden (moved to History/private or category privatized) and then deleted before a reader
 /// catches up still leave a tombstone. No-op when triggers are already up to date.
@@ -381,12 +417,12 @@ fn items_in_range(
     limit: usize,
 ) -> rusqlite::Result<Vec<(Item, u64, bool, u64)>> {
     let filter = if visible_only {
-        format!("rev > ?1 AND rev <= ?2 AND category IN {SHARED}")
+        format!("rev > ?1 AND rev <= ?2 AND category IN {SHARED} AND secret_concealed = 0")
     } else {
         "rev > ?1 AND rev <= ?2".to_owned()
     };
     let sql = format!(
-        "SELECT {COLS}, updated_ms, category IN {SHARED}, rev FROM items WHERE {filter}
+        "SELECT {COLS}, updated_ms, (category IN {SHARED} AND secret_concealed = 0), rev FROM items WHERE {filter}
          ORDER BY rev LIMIT ?3"
     );
     let mut st = conn.prepare(&sql)?;

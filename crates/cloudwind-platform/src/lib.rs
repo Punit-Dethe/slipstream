@@ -586,6 +586,65 @@ pub fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> 
     imp::set_clipboard_mixed(text, paths)
 }
 
+/// Replace the clipboard with sensitive secret text, tagged with OS privacy exclusion markers
+/// (`ExcludeClipboardContentFromMonitorProcessing` + `CanIncludeInClipboardHistory = 0` on
+/// Windows, `org.nspasteboard.ConcealedType` + `TransientType` on macOS,
+/// `x-kde-passwordManagerHint` + transient marker on Linux) so clipboard managers and Slipstream's
+/// own watcher never re-capture it.
+pub fn set_clipboard_secret_text(text: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    return linux::set_clipboard_secret_text(text);
+    #[cfg(not(target_os = "linux"))]
+    imp::set_clipboard_secret_text(text)
+}
+
+/// Encrypt a secret payload at rest using the OS-backed keystore/DPAPI.
+pub fn seal_secret(plaintext: &[u8]) -> Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    return linux::seal_secret(plaintext);
+    #[cfg(not(target_os = "linux"))]
+    imp::seal_secret(plaintext)
+}
+
+/// Decrypt a secret payload sealed by [`seal_secret`].
+pub fn unseal_secret(sealed: &[u8]) -> Result<Vec<u8>> {
+    #[cfg(target_os = "linux")]
+    return linux::unseal_secret(sealed);
+    #[cfg(not(target_os = "linux"))]
+    imp::unseal_secret(sealed)
+}
+
+/// Prompt for OS user verification (Windows Hello / CredUI on Windows, Touch ID / passcode on
+/// macOS, polkit / confirmation fallback on Linux) before revealing or copying a concealed secret.
+/// Always call from a worker thread so the UI never freezes.
+pub fn authenticate_secret_access(reason: &str) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    return linux::authenticate_secret_access(reason);
+    #[cfg(not(target_os = "linux"))]
+    imp::authenticate_secret_access(reason)
+}
+
+/// OS-backed [`cloudwind_shelf_core::SecretSealer`] delegating to [`seal_secret`] / [`unseal_secret`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OsSecretSealer;
+
+impl cloudwind_shelf_core::SecretSealer for OsSecretSealer {
+    fn seal(&self, plaintext: &[u8]) -> cloudwind_shelf_core::Result<Vec<u8>> {
+        seal_secret(plaintext)
+            .map_err(|err| cloudwind_shelf_core::ShelfError::Other(err.into()))
+    }
+
+    fn unseal(&self, sealed: &[u8]) -> cloudwind_shelf_core::Result<Vec<u8>> {
+        unseal_secret(sealed)
+            .map_err(|err| cloudwind_shelf_core::ShelfError::Other(err.into()))
+    }
+}
+
+/// Construct the OS-backed [`cloudwind_shelf_core::SecretSealer`] for persistent storage.
+pub fn secret_sealer() -> Arc<dyn cloudwind_shelf_core::SecretSealer> {
+    Arc::new(OsSecretSealer)
+}
+
 /// The OS double-click interval (falls back to 250 ms where no OS query exists).
 pub fn double_click_time() -> Duration {
     imp::double_click_time()

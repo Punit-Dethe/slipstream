@@ -574,7 +574,12 @@ impl ShelfSync {
                     full: page.full,
                     more: page.more,
                     categories: page.categories.into_iter().map(Into::into).collect(),
-                    items: page.items.into_iter().map(WireItem::new).collect(),
+                    items: page
+                        .items
+                        .into_iter()
+                        .filter(|s| !s.item.secret_concealed)
+                        .map(WireItem::new)
+                        .collect(),
                     deleted: WireDeleted {
                         categories: page.deleted_categories.into_iter().map(|c| c.0).collect(),
                         items: page.deleted_items.into_iter().map(|i| i.0).collect(),
@@ -593,9 +598,12 @@ impl ShelfSync {
         }
     }
 
-    /// The item if the phone may see it (it is in a shared category).
+    /// The item if the phone may see it (it is in a shared category and not a concealed secret).
     fn visible(&self, id: &str) -> Option<SyncItem> {
         let s = self.store.sync_item(&ItemId(id.to_owned()))?;
+        if s.item.secret_concealed {
+            return None;
+        }
         let c = s.item.category.as_ref()?;
         self.store.category_shared(c)?.then_some(s)
     }
@@ -761,6 +769,8 @@ impl ShelfSync {
             category: Some(category),
             thumb: None,
             custom_title: None,
+            secret_kind: None,
+            secret_concealed: false,
         };
         self.insert_new(client_id, n)
     }

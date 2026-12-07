@@ -159,6 +159,12 @@ pub struct Summary {
     pub icon_key: Option<u64>,
     pub has_icon: bool,
     pub source_device: String,
+    #[serde(default)]
+    pub secret_kind: Option<String>,
+    #[serde(default)]
+    pub secret_label: Option<String>,
+    #[serde(default)]
+    pub secret_concealed: bool,
 }
 
 #[derive(Deserialize, Debug)]

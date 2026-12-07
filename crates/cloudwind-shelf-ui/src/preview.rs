@@ -59,8 +59,12 @@ pub const MAX_SVG_BYTES: u64 = 2 * 1024 * 1024;
 /// Text shown in the panel is cut here; the rest stays one Copy away.
 pub const MAX_PREVIEW_CHARS: usize = 20_000;
 
-/// The preview for `item`, or `None` when it has none (files other than images and videos).
+/// The preview for `item`, or `None` when it has none (files other than images and videos,
+/// or concealed secrets which require explicit OS authentication before revealing).
 pub fn classify(item: &Item) -> Option<PreviewKind> {
+    if item.secret_concealed {
+        return None;
+    }
     match (&item.kind, &item.payload) {
         (Kind::Color, Payload::Hex(_)) => Some(PreviewKind::Color),
         (Kind::Link, Payload::Url(_)) => Some(PreviewKind::Link),

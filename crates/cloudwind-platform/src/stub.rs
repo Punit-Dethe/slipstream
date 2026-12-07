@@ -137,6 +137,22 @@ pub(crate) fn watch_paste_advance(
     unsupported("watch_paste_advance")
 }
 
+pub(crate) fn set_clipboard_secret_text(_text: &str) -> Result<()> {
+    unsupported("set_clipboard_secret_text")
+}
+
+pub(crate) fn seal_secret(_plaintext: &[u8]) -> Result<Vec<u8>> {
+    unsupported("seal_secret")
+}
+
+pub(crate) fn unseal_secret(_sealed: &[u8]) -> Result<Vec<u8>> {
+    unsupported("unseal_secret")
+}
+
+pub(crate) fn authenticate_secret_access(_reason: &str) -> Result<bool> {
+    unsupported("authenticate_secret_access")
+}
+
 /// No player on this OS yet: the shelf offers "Open in player" (docs/perf/CROSS_PLATFORM.md).
 pub(crate) fn open_video(
     _path: &Path,

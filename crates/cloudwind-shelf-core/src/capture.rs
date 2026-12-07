@@ -72,6 +72,25 @@ pub fn default_blocklist() -> Vec<String> {
     DEFAULT_BLOCKLIST.iter().map(|s| (*s).to_owned()).collect()
 }
 
+/// Merge [`DEFAULT_BLOCKLIST`] with user-configured `excluded_apps`, trimming whitespace and
+/// deduplicating case-insensitively (ignoring `.exe` suffixes).
+pub fn effective_blocklist(excluded_apps: &[String]) -> Vec<String> {
+    let mut out = default_blocklist();
+    let mut seen: Vec<String> = out.iter().map(|s| normalize_process_name(s)).collect();
+    for raw in excluded_apps {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = normalize_process_name(trimmed);
+        if !norm.is_empty() && !seen.contains(&norm) {
+            seen.push(norm);
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
 /// Policy controlling whether and how clipboard updates are captured into the Clipboard lane.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,6 +112,10 @@ pub struct CapturePolicy {
     /// Copy file lists whose combined size is `<=` this limit into app-owned storage; store
     /// external file references otherwise.
     pub copy_files_up_to_bytes: u64,
+    /// Detect sensitive content (API keys, passwords, credit cards, etc.) and store concealed.
+    pub detect_secrets: bool,
+    /// Auto-expire concealed secrets after this many seconds (`None` = never expire).
+    pub secret_auto_expire_secs: Option<u64>,
 }
 
 impl Default for CapturePolicy {
@@ -105,6 +128,8 @@ impl Default for CapturePolicy {
             max_rich_format_bytes: DEFAULT_MAX_RICH_FORMAT_BYTES,
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             copy_files_up_to_bytes: DEFAULT_COPY_FILES_UP_TO_BYTES,
+            detect_secrets: true,
+            secret_auto_expire_secs: crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS,
         }
     }
 }
@@ -151,6 +176,25 @@ impl CapturePolicy {
         self.blocklist
             .iter()
             .any(|entry| normalize_process_name(entry) == needle)
+    }
+
+    /// Whether `source` matches any entry in [`Self::blocklist`] by either its display name or
+    /// its executable/bundle key (e.g. `exe:C:\...\chrome.exe` matches `chrome.exe`).
+    pub fn is_blocklisted_source(&self, source: &SourceApp) -> bool {
+        if self.is_blocklisted(&source.name) {
+            return true;
+        }
+        if let Some(key) = source.key.as_deref() {
+            let stripped = key
+                .strip_prefix("exe:")
+                .or_else(|| key.strip_prefix("bundle:"))
+                .or_else(|| key.strip_prefix("wmclass:"))
+                .unwrap_or(key);
+            if self.is_blocklisted(stripped) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -459,7 +503,7 @@ fn plan_capture_with_image(
         return CaptureDecision::Skip(SkipReason::ExcludedByFormat);
     }
     if let Some(app) = input.source.as_ref() {
-        if policy.is_blocklisted(&app.name) {
+        if policy.is_blocklisted_source(app) {
             return CaptureDecision::Skip(SkipReason::BlocklistedApp(app.name.clone()));
         }
     }
@@ -528,6 +572,12 @@ fn plan_capture_with_image(
                 }
                 return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
             }
+            if policy.detect_secrets {
+                if let Some(secret_kind) = crate::secrets::detect_secret(text) {
+                    apply_secret_concealment(&mut item, text, secret_kind, policy, now);
+                    return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
+                }
+            }
             if item.kind != Kind::Color {
                 let rich = collect_rich_formats(
                     input.html.as_deref(),
@@ -574,7 +624,13 @@ fn plan_capture_with_image(
             });
         }
         if !plain.trim().is_empty() {
-            let item = NewItem::from_text(Lane::Clipboard, plain, origin, now);
+            let mut item = NewItem::from_text(Lane::Clipboard, &plain, origin, now);
+            if policy.detect_secrets {
+                if let Some(secret_kind) = crate::secrets::detect_secret(&plain) {
+                    apply_secret_concealment(&mut item, &plain, secret_kind, policy, now);
+                    return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
+                }
+            }
             if item.kind != Kind::Color {
                 let rich = collect_rich_formats(
                     Some(raw_html),
@@ -604,6 +660,23 @@ fn collect_rich_formats(
         .filter(|b| !b.is_empty() && b.len() <= max_bytes)
         .map(<[u8]>::to_vec);
     RichFormats { html, rtf }
+}
+
+fn apply_secret_concealment(
+    item: &mut NewItem,
+    raw_text: &str,
+    secret_kind: crate::secrets::SecretKind,
+    policy: &CapturePolicy,
+    now: u64,
+) {
+    // Keep concealed secrets as Text so link previewers never contact URLs (e.g. SignInLink).
+    item.kind = Kind::Text;
+    item.payload = Payload::Text(raw_text.to_owned());
+    item.secret_kind = Some(secret_kind);
+    item.secret_concealed = true;
+    item.expires_at = policy
+        .secret_auto_expire_secs
+        .map(|secs| now.saturating_add(secs));
 }
 
 fn choose_file_mode(files: &[CaptureFile], max_copy_bytes: u64) -> FileMode {
@@ -1874,5 +1947,106 @@ mod tests {
             stored_rich.rtf.as_deref(),
             Some(&b"{\\rtf1\\ansi {\\b Bold title}}"[..])
         );
+    }
+
+    #[test]
+    fn effective_blocklist_merges_and_deduplicates_user_apps() {
+        let merged = effective_blocklist(&[
+            "  MyVault  ".into(),
+            "1Password".into(), // already in DEFAULT_BLOCKLIST (case-insensitive)
+            "myvault".into(),   // duplicate user entry
+            "".into(),
+            "Slack.exe".into(),
+        ]);
+        assert!(merged.iter().any(|s| s.eq_ignore_ascii_case("1Password")));
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|s| s.eq_ignore_ascii_case("MyVault"))
+                .count(),
+            1
+        );
+        assert!(merged.iter().any(|s| s == "Slack.exe"));
+    }
+
+    #[test]
+    fn user_excluded_app_skips_capture() {
+        let mut p = active_policy();
+        p.blocklist = effective_blocklist(&["Signal".into(), "chrome.exe".into()]);
+        let inp = CaptureInput {
+            text: Some("hello from signal".into()),
+            source: Some(SourceApp {
+                name: "Signal".into(),
+                key: None,
+                icon_png: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_capture(&inp, &p, 100),
+            CaptureDecision::Skip(SkipReason::BlocklistedApp("Signal".into()))
+        );
+
+        // Also matches executable basename in `SourceApp.key` when display name differs.
+        let by_exe = CaptureInput {
+            text: Some("hello from chrome".into()),
+            source: Some(SourceApp {
+                name: "Google Chrome".into(),
+                key: Some(r"exe:C:\Program Files\Google\Chrome\Application\chrome.exe".into()),
+                icon_png: None,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan_capture(&by_exe, &p, 101),
+            CaptureDecision::Skip(SkipReason::BlocklistedApp("Google Chrome".into()))
+        );
+    }
+
+    #[test]
+    fn plan_capture_detects_and_conceals_secrets_with_expiry() {
+        let p = active_policy();
+        let inp = CaptureInput {
+            text: Some("ghp_1234567890abcdef1234567890abcdef1234".into()),
+            ..Default::default()
+        };
+        let CaptureDecision::Capture(items) = plan_capture(&inp, &p, 1000) else {
+            panic!("expected Capture");
+        };
+        let PlannedItem::Direct(item) = &items[0] else {
+            panic!("expected Direct");
+        };
+        assert!(item.secret_concealed);
+        assert_eq!(item.secret_kind, Some(crate::SecretKind::ApiKey));
+        assert_eq!(item.expires_at, Some(1000 + 3600));
+        assert_eq!(item.kind, Kind::Text);
+
+        // Magic sign-in link must stay Kind::Text (never Kind::Link) so link previewers never fetch it.
+        let link_in = CaptureInput {
+            text: Some("https://app.example.com/auth/callback?token=abcdef1234567890abcdef".into()),
+            ..Default::default()
+        };
+        let CaptureDecision::Capture(items) = plan_capture(&link_in, &p, 2000) else {
+            panic!("expected Capture");
+        };
+        let PlannedItem::Direct(item) = &items[0] else {
+            panic!("expected Direct");
+        };
+        assert!(item.secret_concealed);
+        assert_eq!(item.secret_kind, Some(crate::SecretKind::SignInLink));
+        assert_eq!(item.kind, Kind::Text);
+
+        // When detect_secrets is false, capture stores plaintext normally.
+        let mut p_off = active_policy();
+        p_off.detect_secrets = false;
+        let CaptureDecision::Capture(items) = plan_capture(&inp, &p_off, 3000) else {
+            panic!("expected Capture");
+        };
+        let PlannedItem::Direct(item) = &items[0] else {
+            panic!("expected Direct");
+        };
+        assert!(!item.secret_concealed);
+        assert_eq!(item.secret_kind, None);
+        assert_eq!(item.expires_at, None);
     }
 }

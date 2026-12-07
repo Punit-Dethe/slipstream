@@ -25,6 +25,7 @@ use crate::{
         SourceApp,
     },
     retention::{items_to_expire, quick_send_expires_at, RetentionPolicy},
+    secrets::SecretSealer,
     store::{Counts, EventWake, ItemStore, Query, ShelfEvent},
     transforms::TransformKind,
 };
@@ -39,6 +40,7 @@ struct State {
     next_id: u64,
     recent_grain_dictations: HashMap<String, u64>,
     rich_formats: HashMap<ItemId, RichFormats>,
+    sealed_secrets: HashMap<ItemId, Vec<u8>>,
 }
 
 impl State {
@@ -218,35 +220,45 @@ impl ItemStore for FakeStore {
         Ok(Some(stored))
     }
 
-    fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)> {
+    fn insert_with_status(&self, mut item: NewItem, refresh_history: bool) -> Result<(Item, bool)> {
         let mut st = self.lock();
         st.check_category(&item.category)?;
-        if let Some((index, dup)) = st
-            .items
-            .iter()
-            .enumerate()
-            .filter(|(_, old)| {
-                crate::is_duplicate(&item, old)
-                    || (refresh_history && crate::is_history_recopy(&item, old))
-            })
-            .min_by_key(|(_, old)| &old.id)
-        {
-            let mut dup = dup.clone();
-            if refresh_history
-                && item.lane == crate::Lane::Clipboard
-                && item.category.is_none()
-                && item.created_at >= dup.created_at
+        if !item.secret_concealed {
+            if let Some((index, dup)) = st
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, old)| {
+                    !old.secret_concealed
+                        && (crate::is_duplicate(&item, old)
+                            || (refresh_history && crate::is_history_recopy(&item, old)))
+                })
+                .min_by_key(|(_, old)| &old.id)
             {
-                dup.created_at = item.created_at;
-                dup.origin = item.origin;
-                st.items.remove(index);
-                st.items.push(dup.clone());
-                st.emit(ShelfEvent::Changed(dup.id.clone()));
+                let mut dup = dup.clone();
+                if refresh_history
+                    && item.lane == crate::Lane::Clipboard
+                    && item.category.is_none()
+                    && item.created_at >= dup.created_at
+                {
+                    dup.created_at = item.created_at;
+                    dup.origin = item.origin;
+                    st.items.remove(index);
+                    st.items.push(dup.clone());
+                    st.emit(ShelfEvent::Changed(dup.id.clone()));
+                }
+                return Ok((dup, false));
             }
-            return Ok((dup, false));
         }
         st.next_id += 1;
         let id = ItemId(format!("fake-{:04}", st.next_id));
+        if item.secret_concealed {
+            let plain = item.payload.as_text().unwrap_or_default().as_bytes().to_vec();
+            let sealer = crate::secrets::TestSealer::default();
+            let sealed = sealer.seal(&plain)?;
+            st.sealed_secrets.insert(id.clone(), sealed);
+            item.payload = crate::Payload::Text(String::new());
+        }
         let stored = Item::from_new(id.clone(), item);
         st.items.push(stored.clone());
         st.emit(ShelfEvent::Added(id));
@@ -352,6 +364,7 @@ impl ItemStore for FakeStore {
             return Err(ShelfError::ItemNotFound(id.0.clone()));
         }
         st.rich_formats.remove(id);
+        st.sealed_secrets.remove(id);
         st.emit(ShelfEvent::Removed(id.clone()));
         st.emit(ShelfEvent::CountsChanged);
         Ok(())
@@ -417,10 +430,23 @@ impl ItemStore for FakeStore {
         st.items.retain(|it| !gone.contains(&it.id));
         for id in &gone {
             st.rich_formats.remove(id);
+            st.sealed_secrets.remove(id);
             st.emit(ShelfEvent::Removed(id.clone()));
         }
         st.emit(ShelfEvent::CountsChanged);
         gone.len()
+    }
+
+    fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
+        let st = self.lock();
+        let Some(sealed) = st.sealed_secrets.get(id) else {
+            return Ok(None);
+        };
+        let sealer = crate::secrets::TestSealer::default();
+        let bytes = sealer.unseal(sealed)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| ShelfError::Other(anyhow::anyhow!("sealed secret is not valid UTF-8")))?;
+        Ok(Some(text))
     }
 
     fn subscribe(&self) -> Receiver<ShelfEvent> {
@@ -635,6 +661,11 @@ impl ShelfApi for FakeShelfApi {
                 .store
                 .get(id)
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if it.secret_concealed {
+                return Err(ShelfError::InvalidInput(
+                    "Concealed secrets stay on this PC and cannot be sent".into(),
+                ));
+            }
             bytes_total += it.payload.size();
         }
         self.record(FakeCall::Send(dev.clone(), items.to_vec()));
@@ -769,6 +800,9 @@ impl ShelfApi for FakeShelfApi {
             .store
             .get(id)
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item.secret_concealed {
+            return Err(ShelfError::InvalidInput("Secret items cannot be transformed".into()));
+        }
         let text = item
             .payload
             .as_text()
@@ -778,6 +812,12 @@ impl ShelfApi for FakeShelfApi {
             .ok_or_else(|| ShelfError::InvalidInput("Transform not applicable".into()))?;
         self.record(FakeCall::CopyTransformed(id.clone(), transform));
         Ok(())
+    }
+
+    fn reveal_secret(&self, id: &ItemId) -> Result<String> {
+        self.store
+            .unseal_secret(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

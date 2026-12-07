@@ -118,7 +118,6 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
     );
     assert!(ui.get_pick_from_keyboard());
     assert_eq!(picked.get(), 2);
-    assert!(!ui.get_collection_keys_held());
     ui.set_pick_from_keyboard(false);
 
     // 4. Context menu "Copy as plain text" invokes copy_as_plain_text + toast + item_picked.

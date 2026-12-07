@@ -73,11 +73,19 @@ pub fn quick_send_expires_at(created_at: u64, policy: &RetentionPolicy) -> u64 {
 
 /// Ids of the items that should be removed at `now` under `policy`. Order: TTL expiries first in
 /// input order, then clipboard evictions oldest-first. Never contains duplicates.
+/// Concealed secrets with `expires_at <= now` always expire even if favorited or categorized.
 pub fn items_to_expire(items: &[Item], now: u64, policy: &RetentionPolicy) -> Vec<ItemId> {
     let policy = &policy.normalized();
     let mut out: Vec<ItemId> = Vec::new();
     let mut clip: Vec<&Item> = Vec::new();
-    for it in items.iter().filter(|it| !is_exempt(it)) {
+    for it in items {
+        if it.secret_concealed && it.expires_at.is_some_and(|t| t <= now) {
+            out.push(it.id.clone());
+            continue;
+        }
+        if is_exempt(it) {
+            continue;
+        }
         if it.expires_at.is_some_and(|t| t <= now) {
             out.push(it.id.clone());
         } else if it.lane == Lane::Clipboard {

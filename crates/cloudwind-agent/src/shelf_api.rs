@@ -204,10 +204,12 @@ impl AgentShelfApi {
                 return Err(ShelfError::CategoryNotFound(category.0.clone()));
             }
         }
-        let policy = CapturePolicy {
+        let policy = self.runtime.with_shelf_settings(|s| CapturePolicy {
             enabled: true,
+            detect_secrets: s.detect_secrets,
+            secret_auto_expire_secs: s.secret_auto_expire_secs,
             ..Default::default()
-        };
+        });
         match execute_capture_in_category(
             store,
             store,
@@ -418,6 +420,11 @@ impl ShelfApi for AgentShelfApi {
                 let item = store
                     .get(id)
                     .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+                if item.secret_concealed {
+                    return Err(ShelfError::InvalidInput(
+                        "Concealed secrets stay on this PC and cannot be sent".into(),
+                    ));
+                }
                 Ok(match item.payload {
                     Payload::File {
                         path, name, mime, ..
@@ -473,6 +480,9 @@ impl ShelfApi for AgentShelfApi {
 
     fn open(&self, id: &ItemId) {
         if let Some(item) = self.store().get(id) {
+            if item.secret_concealed {
+                return;
+            }
             match item.payload {
                 Payload::File { path, .. } => {
                     if let Some(path) = self.file_path(id, path) {
@@ -503,6 +513,11 @@ impl ShelfApi for AgentShelfApi {
             .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+        }
+        if item.secret_concealed {
+            let secret = self.reveal_secret(id)?;
+            return cloudwind_platform::set_clipboard_secret_text(&secret)
+                .map_err(clipboard_error);
         }
         let result = match item.payload {
             Payload::File { path, .. } => {
@@ -543,6 +558,11 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
+        if item.secret_concealed {
+            let secret = self.reveal_secret(id)?;
+            return cloudwind_platform::set_clipboard_secret_text(&secret)
+                .map_err(clipboard_error);
+        }
         let result = match item.payload {
             Payload::File { path, .. } => {
                 let path = self
@@ -568,6 +588,11 @@ impl ShelfApi for AgentShelfApi {
         {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
+        if item.secret_concealed {
+            return Err(ShelfError::InvalidInput(
+                "Secret items cannot be transformed".into(),
+            ));
+        }
         let text = item
             .payload
             .as_text()
@@ -576,6 +601,48 @@ impl ShelfApi for AgentShelfApi {
             .apply(text)
             .ok_or_else(|| ShelfError::InvalidInput("Transform not applicable".into()))?;
         cloudwind_platform::set_clipboard_text(&transformed).map_err(clipboard_error)
+    }
+
+    fn reveal_secret(&self, id: &ItemId) -> Result<String> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item
+            .effective_expires_at()
+            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return Err(ShelfError::Other(anyhow::anyhow!("Secret has expired")));
+        }
+        if !item.secret_concealed {
+            return Ok(item.payload.as_text().unwrap_or_default().to_owned());
+        }
+        let require_auth = self
+            .runtime
+            .with_shelf_settings(|s| s.require_auth_for_secrets);
+        if require_auth {
+            let label = item
+                .secret_kind
+                .map(|k| k.label())
+                .unwrap_or("concealed secret");
+            let reason = format!("Verify your identity to access this {label}");
+            match cloudwind_platform::authenticate_secret_access(&reason) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(ShelfError::InvalidInput(
+                        "Authentication cancelled".into(),
+                    ));
+                }
+                Err(err) => {
+                    return Err(ShelfError::Other(anyhow::anyhow!(
+                        "Authentication unavailable: {err}"
+                    )));
+                }
+            }
+        }
+        self.store()
+            .unseal_secret(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

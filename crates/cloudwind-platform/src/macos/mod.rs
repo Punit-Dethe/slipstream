@@ -18,6 +18,7 @@ mod clipboard;
 mod drag;
 mod hotkey;
 mod paste_watch;
+mod secrets;
 
 pub(crate) use crate::stub::{
     create_hot_zone, create_hover_zone, media_info, open_video, run_video_helper, shell_thumbnail,
@@ -28,8 +29,10 @@ pub(crate) use paste_watch::{
 };
 pub use clipboard::{clipboard_change_count, read_clipboard};
 pub(crate) use clipboard::{
-    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_text, write_rich_text,
+    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_text,
+    set_clipboard_text, write_rich_text,
 };
+pub(crate) use secrets::{authenticate_secret_access, seal_secret, unseal_secret};
 pub use drag::drag_in_progress;
 pub(crate) use drag::{register_drop_target, start_drag, DropGuardInner};
 pub(crate) use hotkey::register_global_hotkey;

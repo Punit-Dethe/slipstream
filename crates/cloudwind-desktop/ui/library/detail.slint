@@ -3,7 +3,7 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
     CopyIcon, StarIcon, TrashIcon, CloseIcon, LinkIcon, FolderIcon, OpenIcon, SendIcon, ExportIcon,
-    PlayIcon, EditIcon,
+    PlayIcon, EditIcon, LockIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibDetail, LibraryState } from "types.slint";
 
@@ -93,6 +93,7 @@ export component DetailPanel inherits Rectangle {
 
     private property <bool> text-like: d.kind == "text" || d.kind == "code";
     private property <bool> file-like: d.kind == "file" || d.kind == "image" || d.kind == "video";
+    private property <bool> secret-like: d.secret-concealed;
 
     border-radius: 16px;
     background: #0e0e10;
@@ -144,18 +145,18 @@ export component DetailPanel inherits Rectangle {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                IconButton {
+                if !d.secret-concealed: IconButton {
                     label: root.text-like ? "Edit clip" : "Rename title";
                     clicked => { LibraryState.open-edit-clip(d.id); }
                     EditIcon { x: 8px; y: 8px; width: 14px; height: 14px; icon-color: Theme.ink-2; }
                 }
-                if !d.is-quick-send: IconButton {
+                if !d.is-quick-send && !d.secret-concealed: IconButton {
                     label: d.favorite ? "Unstar" : "Star";
                     clicked => { root.action(d.favorite ? "unfavorite" : "favorite", d.id, ""); }
                     StarIcon { x: 8px; y: 8px; width: 14px; height: 14px; filled: d.favorite; icon-color: d.favorite ? Theme.star-gold : Theme.ink-2; }
                 }
                 IconButton {
-                    label: "Delete";
+                    label: d.secret-concealed ? "Delete secret" : "Delete";
                     clicked => { root.action("delete", d.id, ""); }
                     TrashIcon { x: 8px; y: 8px; width: 14px; height: 14px; icon-color: Theme.ink-2; }
                 }
@@ -177,16 +178,78 @@ export component DetailPanel inherits Rectangle {
 
             // Preview
             preview := Rectangle {
-                vertical-stretch: text-like ? 1 : 0;
-                min-height: text-like ? 120px : (root.height < 500px ? 136px : d.kind == "color" ? 150px : 220px);
-                max-height: text-like ? 100000px : self.min-height;
+                vertical-stretch: text-like || (secret-like && d.secret-revealed) ? 1 : 0;
+                min-height: text-like || (secret-like && d.secret-revealed) ? 120px : (root.height < 500px ? 136px : d.kind == "color" ? 150px : 220px);
+                max-height: text-like || (secret-like && d.secret-revealed) ? 100000px : self.min-height;
                 border-radius: 14px;
                 clip: true;
-                background: d.kind == "color" ? d.swatch : d.kind == "code" ? #0a0a0b : Theme.card-bg;
+                background: d.kind == "color" ? d.swatch : (d.kind == "code" || (secret-like && d.secret-revealed)) ? #0a0a0b : Theme.card-bg;
                 border-width: 1px;
                 border-color: Theme.card-border;
 
-                if text-like : Flickable {
+                if secret-like && !d.secret-revealed : VerticalLayout {
+                    padding: 18px;
+                    spacing: 10px;
+                    alignment: center;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 22px;
+                            background: #ffffff14;
+                            LockIcon { x: 12px; y: 12px; width: 20px; height: 20px; icon-color: Theme.ink; }
+                        }
+                    }
+                    Text {
+                        text: d.secret-label != "" ? d.secret-label : "Secret";
+                        color: Theme.ink;
+                        font-size: 14px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "••••••••••••";
+                        color: Theme.ink-2;
+                        font-family: Theme.font-mono;
+                        font-size: 16px;
+                        letter-spacing: 2px;
+                        horizontal-alignment: center;
+                    }
+                    Text {
+                        text: "Encrypted at rest · Never synced";
+                        color: Theme.ink-3;
+                        font-size: 11.5px;
+                        horizontal-alignment: center;
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        SecondaryButton {
+                            text: "Reveal secret";
+                            clicked => { root.action("reveal-secret", d.id, ""); }
+                            LockIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.ink; }
+                        }
+                    }
+                }
+
+                if secret-like && d.secret-revealed : Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: secret-body.preferred-height + 28px;
+                    secret-body := Text {
+                        x: 14px;
+                        y: 14px;
+                        width: parent.width - 28px;
+                        text: d.body;
+                        color: Theme.ink;
+                        font-family: Theme.font-mono;
+                        font-size: 12.5px;
+                        wrap: char-wrap;
+                    }
+                }
+
+                if text-like && !secret-like : Flickable {
                     width: 100%;
                     height: 100%;
                     content-width: self.width;
@@ -400,14 +463,19 @@ export component DetailPanel inherits Rectangle {
             }
             if d.ttl != "" : VerticalLayout {
                 spacing: 4px;
-                MetaLabel { text: "QUICK SEND"; }
+                MetaLabel { text: d.secret-concealed ? "AUTO-EXPIRE" : "QUICK SEND"; }
                 MetaValue { text: d.ttl; color: Theme.orange; }
             }
 
-            if !text-like : Rectangle { vertical-stretch: 1; }
+            if !text-like && !(secret-like && d.secret-revealed) : Rectangle { vertical-stretch: 1; }
 
             // Secondary actions
-            HorizontalLayout {
+            if secret-like && d.secret-revealed : SecondaryButton {
+                text: "Hide secret";
+                clicked => { root.action("hide-secret", d.id, ""); }
+                LockIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+            }
+            if !secret-like : HorizontalLayout {
                 spacing: 6px;
                 if d.can-open : SecondaryButton {
                     horizontal-stretch: 1;
@@ -435,7 +503,7 @@ export component DetailPanel inherits Rectangle {
                 }
             }
 
-            if d.can-reveal && d.can-save : SecondaryButton {
+            if !secret-like && d.can-reveal && d.can-save : SecondaryButton {
                 text: "Send to…";
                 clicked(x, y) => { root.send-menu(x, y - 4px); }
                 SendIcon { y: 9.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
@@ -447,7 +515,7 @@ export component DetailPanel inherits Rectangle {
                 border-radius: 11px;
                 background: copy-ta.pressed ? #d8d8dc : copy-ta.has-hover ? #ffffff : #f2f2f4;
                 accessible-role: button;
-                accessible-label: "Copy to clipboard";
+                accessible-label: d.secret-concealed ? "Reveal / Copy secret" : "Copy to clipboard";
                 copy-ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.action("copy", d.id, ""); }
@@ -457,7 +525,7 @@ export component DetailPanel inherits Rectangle {
                     spacing: 8px;
                     CopyIcon { y: 13px; width: 14px; height: 14px; icon-color: #111113; }
                     Text {
-                        text: "Copy to clipboard";
+                        text: d.secret-concealed ? "Reveal / Copy secret" : "Copy to clipboard";
                         color: #111113;
                         font-size: 13px;
                         font-weight: 600;

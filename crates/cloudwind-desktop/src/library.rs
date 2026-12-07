@@ -1017,6 +1017,10 @@ impl Library {
             detail.has_preview = true;
             detail.preview = keep_preview.preview;
         }
+        if keep_preview.id.as_str() == id && keep_preview.secret_concealed && keep_preview.secret_revealed {
+            detail.secret_revealed = true;
+            detail.body = keep_preview.body;
+        }
         let preview_path = match d.summary.kind.as_str() {
             "image" => Some("preview"),
             "video" | "file" if d.summary.has_thumb => Some("thumb"),
@@ -1228,6 +1232,9 @@ impl Library {
         let Some(summary) = self.summary(id) else {
             return;
         };
+        if summary.secret_concealed {
+            return;
+        }
         let is_text = matches!(summary.kind.as_str(), "text" | "code");
         let title = summary.custom_title.clone().unwrap_or_default();
         if !is_text {
@@ -1268,6 +1275,18 @@ impl Library {
                     state.set_editor_body(body.into());
                     state.set_editor_open(true);
                 }
+            },
+        );
+    }
+
+    fn copy_secret(&self, id: &str) {
+        let path = format!("/api/shelf/items/{id}/copy");
+        self.spawn(
+            true,
+            move |b| b.post_export(&path, &json!({})),
+            move |l, res| match res {
+                Ok(_) => l.toast("Copied secret"),
+                Err(e) => l.error_toast(error_text(&e)),
             },
         );
     }
@@ -1358,18 +1377,86 @@ impl Library {
         }
     }
 
+    fn reveal_secret(&self, id: &str) {
+        let item_id = id.to_owned();
+        let path = format!("/api/shelf/items/{id}/reveal-secret");
+        self.spawn(
+            true,
+            move |b| {
+                let raw = b.post_export(&path, &json!({}))?;
+                #[derive(serde::Deserialize)]
+                struct Revealed {
+                    text: String,
+                }
+                Ok::<String, anyhow::Error>(serde_json::from_slice::<Revealed>(&raw)?.text)
+            },
+            move |l, res| match res {
+                Ok(text) => {
+                    if l.st.borrow().detail.as_deref() != Some(item_id.as_str()) {
+                        return;
+                    }
+                    if let Some(ui) = l.ui() {
+                        let state = ui.global::<LibraryState>();
+                        let mut detail = state.get_detail();
+                        if detail.id.as_str() == item_id && detail.secret_concealed {
+                            detail.body = text.into();
+                            detail.secret_revealed = true;
+                            state.set_detail(detail);
+                        }
+                    }
+                }
+                Err(e) => l.error_toast(error_text(&e)),
+            },
+        );
+    }
+
+    fn hide_secret(&self, id: &str) {
+        if let Some(ui) = self.ui() {
+            let state = ui.global::<LibraryState>();
+            let mut detail = state.get_detail();
+            if detail.id.as_str() == id && detail.secret_concealed {
+                detail.body = SharedString::new();
+                detail.secret_revealed = false;
+                state.set_detail(detail);
+            }
+        }
+    }
+
     fn action(&self, name: &str, id: &str, arg: &str) {
         if id.is_empty() {
             return;
         }
+        let is_concealed = self.summary(id).is_some_and(|s| s.secret_concealed)
+            || self.ui().is_some_and(|ui| {
+                let d = ui.global::<LibraryState>().get_detail();
+                d.id.as_str() == id && d.secret_concealed
+            });
         match name {
-            "copy" => self.post_item(id, "copy", json!({}), Some("Copied".into()), false),
-            "open" => self.post_item(id, "open", json!({}), None, false),
-            "reveal" => self.post_item(id, "reveal", json!({}), None, false),
+            "copy" => {
+                if is_concealed {
+                    self.copy_secret(id);
+                } else {
+                    self.post_item(id, "copy", json!({}), Some("Copied".into()), false);
+                }
+            }
+            "reveal-secret" => self.reveal_secret(id),
+            "hide-secret" => self.hide_secret(id),
+            "open" => {
+                if is_concealed {
+                    self.copy_secret(id);
+                } else {
+                    self.post_item(id, "open", json!({}), None, false);
+                }
+            }
+            "reveal" => {
+                if !is_concealed {
+                    self.post_item(id, "reveal", json!({}), None, false);
+                }
+            }
             "save" => self.save_item(id),
             "promote" => self.post_item(id, "promote", json!({}), Some("Saved to All".into()), true),
             "favorite" | "unfavorite" => {
-                if self.summary(id).is_some_and(|item| item.lane == "quick_send") {
+                if is_concealed || self.summary(id).is_some_and(|item| item.lane == "quick_send") {
                     return;
                 }
                 let on = name == "favorite";
@@ -1407,6 +1494,10 @@ impl Library {
                 self.post_item(id, "category", json!({ "category": category }), Some(text), true);
             }
             "send" => {
+                if is_concealed {
+                    self.error_toast("Concealed secrets cannot be sent to other devices");
+                    return;
+                }
                 let alias = {
                     let ui = self.ui();
                     ui.and_then(|ui| {
@@ -1536,6 +1627,9 @@ impl Library {
 
     fn drag_out(&self, id: &str) {
         let Some(s) = self.summary(id) else { return };
+        if s.secret_concealed {
+            return;
+        }
         // A quick local call: the payload must be ready before the OS drag starts.
         let detail = get_json::<Detail>(self.backend.as_ref(), &format!("/api/shelf/items/{id}"));
         let payload = match detail {
@@ -1702,24 +1796,38 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
     let (mono, badge_rgb) = format::badge(&source);
     let mut card = LibCard {
         id: s.id.clone().into(),
-        kind: s.kind.clone().into(),
-        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
-        has_thumb: thumb.is_some(),
-        thumb: thumb.unwrap_or_default(),
+        kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
+        custom_title: if s.secret_concealed {
+            SharedString::new()
+        } else {
+            s.custom_title.as_deref().unwrap_or("").into()
+        },
+        has_thumb: !s.secret_concealed && thumb.is_some(),
+        thumb: if s.secret_concealed { Image::default() } else { thumb.unwrap_or_default() },
         time: format::relative_time(s.created_at, now).into(),
-        ttl: match (s.lane.as_str(), s.expires_at) {
-            ("quick_send", Some(at)) => format::ttl_left(at, now).into(),
+        ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {
+            (true, _, Some(at)) => format::ttl_left(at, now).into(),
+            (_, "quick_send", Some(at)) => format::ttl_left(at, now).into(),
             _ => SharedString::new(),
         },
         source: source.into(),
         source_mono: mono.into(),
         source_color: rgb(badge_rgb),
-        favorite: s.lane != "quick_send" && s.favorite,
+        favorite: !s.secret_concealed && s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
         save_state: export_state(s.exported).into(),
-        can_save: s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
+        can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
+        secret_concealed: s.secret_concealed,
+        secret_label: s
+            .secret_label
+            .clone()
+            .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
+            .into(),
         ..Default::default()
     };
+    if s.secret_concealed {
+        return card;
+    }
     match s.kind.as_str() {
         "text" | "code" => card.title = format::preview(&s.text, CARD_TEXT_CHARS).into(),
         "link" => {
@@ -1766,12 +1874,16 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         .and_then(|c| st.overview.categories.iter().find(|x| &x.id == c))
         .map_or_else(|| "No category".to_owned(), |c| c.name.clone());
     let full = d.map_or(s.text.as_str(), |d| d.full_text.as_str());
-    let file_like = matches!(s.kind.as_str(), "image" | "video" | "file");
+    let file_like = !s.secret_concealed && matches!(s.kind.as_str(), "image" | "video" | "file");
     let mut out = LibDetail {
         id: s.id.clone().into(),
-        kind: s.kind.clone().into(),
-        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
-        loading: d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
+        kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
+        custom_title: if s.secret_concealed {
+            SharedString::new()
+        } else {
+            s.custom_title.as_deref().unwrap_or("").into()
+        },
+        loading: !s.secret_concealed && d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
         created: format::local_datetime(s.created_at).into(),
         source: if s.source_device == "pc" {
             source.clone().into()
@@ -1784,18 +1896,29 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         icon: icon.unwrap_or_default(),
         device: s.source_device.clone().into(),
         category_name: category_name.into(),
-        favorite: s.lane != "quick_send" && s.favorite,
+        favorite: !s.secret_concealed && s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
         save_state: if st.saving.contains(&s.id) { "saving" } else { export_state(s.exported) }.into(),
-        ttl: match (s.lane.as_str(), s.expires_at) {
-            ("quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
+        ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {
+            (true, _, Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
+            (_, "quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
             _ => SharedString::new(),
         },
-        can_open: matches!(s.kind.as_str(), "link") || file_like,
+        can_open: !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
         can_reveal: file_like,
-        can_save: s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
+        can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
+        secret_concealed: s.secret_concealed,
+        secret_label: s
+            .secret_label
+            .clone()
+            .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
+            .into(),
+        secret_revealed: false,
         ..Default::default()
     };
+    if s.secret_concealed {
+        return out;
+    }
     match s.kind.as_str() {
         "text" | "code" => {
             let shown = match full.char_indices().nth(DETAIL_TEXT_CHARS) {

@@ -66,10 +66,14 @@ impl Query {
 
 /// Case-insensitive substring match over the item's text, URL, hex, file name, link title,
 /// source-app name and origin device. An empty / whitespace-only needle matches everything.
+/// Concealed secrets never match non-empty search queries.
 pub(crate) fn search_matches(item: &Item, needle: &str) -> bool {
     let needle = needle.trim().to_lowercase();
     if needle.is_empty() {
         return true;
+    }
+    if item.secret_concealed {
+        return false;
     }
     let hit = |s: &str| s.to_lowercase().contains(&needle);
     let payload_hit = match &item.payload {
@@ -227,6 +231,12 @@ pub trait ItemStore: Send + Sync {
 
     /// Give cached pages back (the shelf just hid). Reads repopulate them from the OS file cache.
     fn release_memory(&self) {}
+
+    /// Decrypt and return the plaintext of a concealed secret on demand (never cached).
+    /// Returns `Ok(None)` if the item does not exist or is not a concealed secret.
+    fn unseal_secret(&self, _id: &ItemId) -> Result<Option<String>> {
+        Err(crate::ShelfError::Unsupported("secret unsealing".into()))
+    }
 
     /// Fallible reads so callers can distinguish storage failures from an empty shelf.
     fn try_list(&self, q: &Query, limit: usize, offset: usize) -> Result<Vec<Item>> {

@@ -88,6 +88,14 @@ export global SettingsState {
     in-out property <bool> keep-grain-out-of-all: true;
     in-out property <string> clipboard-max-items: "500";
     in-out property <string> clipboard-max-days: "15";
+    // Privacy & Secrets + Excluded apps
+    in-out property <bool> detect-secrets: true;
+    in-out property <bool> require-auth-for-secrets: true;
+    // 0 = Never, 900 = 15m, 3600 = 1h, 86400 = 24h
+    in-out property <int> secret-auto-expire-secs: 3600;
+    in-out property <[string]> excluded-apps: [];
+    in-out property <string> default-excluded-apps-text: "";
+    in-out property <string> new-excluded-app: "";
 
     // Folders & Quick Send
     in-out property <string> receive-dir: "";
@@ -131,6 +139,11 @@ export global SettingsState {
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
     callback save-clipboard-retention(string, string);
+    callback set-detect-secrets(bool);
+    callback set-require-auth-for-secrets(bool);
+    callback set-secret-auto-expire(int);
+    callback add-excluded-app(string);
+    callback remove-excluded-app(string);
 
     callback save-receive-dir(string);
     callback open-receive-dir();
@@ -787,9 +800,54 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
-                SectionHeader { title: "Privacy"; }
+                SectionHeader { title: "Privacy & Secrets"; }
                 SurfaceCard {
                     VerticalLayout {
+                        SettingRow {
+                            title: "Detect & conceal secrets";
+                            subtitle: "Automatically encrypt and hide copied API keys, tokens, passwords, private keys, and credit cards.";
+                            ToggleSwitch {
+                                checked: SettingsState.detect-secrets;
+                                y: (parent.height - self.height) / 2;
+                                toggled(v) => { SettingsState.set-detect-secrets(v); }
+                            }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: SettingsState.is-macos
+                                ? "Require Touch ID to reveal"
+                                : "Require Windows Hello / unlock to reveal";
+                            subtitle: SettingsState.is-macos
+                                ? "Verify with Touch ID or your macOS password before revealing or copying a concealed secret."
+                                : "Verify with Windows Hello or your device login before revealing or copying a concealed secret.";
+                            ToggleSwitch {
+                                checked: SettingsState.require-auth-for-secrets;
+                                y: (parent.height - self.height) / 2;
+                                toggled(v) => { SettingsState.set-require-auth-for-secrets(v); }
+                            }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Auto-expire concealed secrets";
+                            subtitle: "Permanently remove concealed secrets after this duration.";
+                            Rectangle {
+                                height: 30px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "15m"; active: SettingsState.secret-auto-expire-secs == 900; clicked => { SettingsState.set-secret-auto-expire(900); } }
+                                    SegChoice { label: "1h"; active: SettingsState.secret-auto-expire-secs == 3600; clicked => { SettingsState.set-secret-auto-expire(3600); } }
+                                    SegChoice { label: "24h"; active: SettingsState.secret-auto-expire-secs == 86400; clicked => { SettingsState.set-secret-auto-expire(86400); } }
+                                    SegChoice { label: "Never"; active: SettingsState.secret-auto-expire-secs == 0; clicked => { SettingsState.set-secret-auto-expire(0); } }
+                                }
+                            }
+                        }
+                        Hairline { }
                         SettingRow {
                             title: "Fetch link previews";
                             subtitle: "Let Slipstream contact websites for link titles and images.";
@@ -816,6 +874,91 @@ export component SettingsPage inherits Rectangle {
                                     label: "Open Settings";
                                     btn-height: 30px;
                                     clicked => { SettingsState.open-accessibility-settings(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SectionHeader { title: "Excluded apps"; }
+                SurfaceCard {
+                    VerticalLayout {
+                        SettingRow {
+                            title: "Never capture from apps";
+                            subtitle: "Skip clipboard capture whenever any of these apps are active.";
+                            HorizontalLayout {
+                                spacing: 8px;
+                                DarkInput {
+                                    width: 210px;
+                                    text <=> SettingsState.new-excluded-app;
+                                    placeholder: "e.g. KeePassXC or slack.exe";
+                                    accepted(_) => {
+                                        if SettingsState.new-excluded-app != "" {
+                                            SettingsState.add-excluded-app(SettingsState.new-excluded-app);
+                                        }
+                                    }
+                                }
+                                PillButton {
+                                    label: "Add";
+                                    btn-height: 32px;
+                                    enabled: SettingsState.new-excluded-app != "";
+                                    clicked => {
+                                        SettingsState.add-excluded-app(SettingsState.new-excluded-app);
+                                    }
+                                }
+                            }
+                        }
+
+                        if SettingsState.excluded-apps.length > 0 : VerticalLayout {
+                            for app in SettingsState.excluded-apps : VerticalLayout {
+                                Hairline { }
+                                HorizontalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    padding-top: 10px;
+                                    padding-bottom: 10px;
+                                    spacing: 12px;
+                                    alignment: space-between;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: app;
+                                        color: Theme.ink;
+                                        font-family: Theme.font-mono;
+                                        font-size: 12.5px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    PillButton {
+                                        label: "Remove";
+                                        variant: "ghost";
+                                        btn-height: 28px;
+                                        hpad: 10px;
+                                        clicked => { SettingsState.remove-excluded-app(app); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if SettingsState.default-excluded-apps-text != "" : VerticalLayout {
+                            Hairline { }
+                            VerticalLayout {
+                                padding: 16px;
+                                padding-left: 18px;
+                                padding-right: 18px;
+                                spacing: 4px;
+                                Text {
+                                    text: "Always excluded (built-in password managers)";
+                                    color: Theme.ink-2;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                }
+                                Text {
+                                    text: SettingsState.default-excluded-apps-text;
+                                    color: Theme.ink-3;
+                                    font-family: Theme.font-mono;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
                                 }
                             }
                         }

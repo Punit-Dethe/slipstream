@@ -407,6 +407,7 @@ struct ControllerState {
     timestamp_timer: Timer,
     open_events: Option<OpenShelfEvents>,
     saving: HashSet<ItemId>,
+    secret_in_flight: bool,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -1725,6 +1726,10 @@ impl ControllerState {
         }
         let ids = self.ordered_selected_ids();
         if let Some(first) = ids.first() {
+            if self.item_by_id(first).is_some_and(|it| it.secret_concealed) {
+                self.spawn_secret_copy(window, first.clone(), true);
+                return;
+            }
             match self.api.copy_to_clipboard(first) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
@@ -1751,6 +1756,10 @@ impl ControllerState {
         }
         let ids = self.ordered_selected_ids();
         if let Some(first) = ids.first() {
+            if self.item_by_id(first).is_some_and(|it| it.secret_concealed) {
+                self.spawn_secret_copy(window, first.clone(), true);
+                return;
+            }
             match self.api.copy_as_plain_text(first) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
@@ -1759,6 +1768,52 @@ impl ControllerState {
                 Err(err) => self.show_error(window, err.to_string()),
             }
         }
+    }
+
+    /// Authenticate, unseal, and copy a concealed secret on a short-lived worker thread so OS
+    /// biometric/PIN prompts never freeze the shelf UI thread.
+    fn spawn_secret_copy(&mut self, window: &ShelfWindow, id: ItemId, from_keyboard: bool) {
+        if self.secret_in_flight {
+            return;
+        }
+        self.secret_in_flight = true;
+        let api = Arc::clone(&self.api);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let error = api.copy_to_clipboard(&id).err().map(|err| err.to_string());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    if error.is_none() && from_keyboard {
+                        w.set_pick_from_keyboard(true);
+                    }
+                    w.invoke_card_secret_copy_finished(
+                        id.0.into(),
+                        error.unwrap_or_default().into(),
+                    );
+                }
+            });
+        });
+    }
+
+    /// Authenticate and unseal a concealed secret on a worker thread for transient preview.
+    fn spawn_secret_reveal(&mut self, window: &ShelfWindow, id: ItemId) {
+        if self.secret_in_flight {
+            return;
+        }
+        self.secret_in_flight = true;
+        let api = Arc::clone(&self.api);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let (text, error) = match api.reveal_secret(&id) {
+                Ok(text) => (text, String::new()),
+                Err(err) => (String::new(), err.to_string()),
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.invoke_card_secret_reveal_finished(id.0.into(), text.into(), error.into());
+                }
+            });
+        });
     }
 
     /// What dragging `id` carries: the whole multi-selection (on-screen order) when `id` is part
@@ -2315,6 +2370,7 @@ impl ShelfController {
             timestamp_timer: Timer::default(),
             open_events: None,
             saving: HashSet::new(),
+            secret_in_flight: false,
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -3132,9 +3188,22 @@ impl ShelfController {
                             if !ctrl && !shift {
                                 let item = s.item_at_loaded(idx);
                                 let preview = Rc::clone(&s.preview);
-                                drop(s);
                                 if let Some(item) = item {
-                                    preview.click(&item);
+                                    if item.secret_concealed {
+                                        let already_open = preview.is_open()
+                                            && preview.target_id().as_ref() == Some(&item.id);
+                                        if already_open {
+                                            drop(s);
+                                            preview.close();
+                                        } else if preview.enabled() {
+                                            s.spawn_secret_reveal(&w, item.id);
+                                        } else {
+                                            s.spawn_secret_copy(&w, item.id, false);
+                                        }
+                                    } else {
+                                        drop(s);
+                                        preview.click(&item);
+                                    }
                                 }
                             }
                         }
@@ -3149,9 +3218,13 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_open(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
+                    let mut s = st.borrow_mut();
                     let item_id = ItemId(id.to_string());
                     if let Some(item) = s.api.store().get(&item_id) {
+                        if item.secret_concealed {
+                            s.spawn_secret_copy(&w, item_id, false);
+                            return;
+                        }
                         match item.kind {
                             // The app opening (or the shelf handing focus back) is the feedback.
                             Kind::Image | Kind::Video | Kind::File | Kind::Link => {
@@ -3177,8 +3250,16 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_copy(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    match s.api.copy_to_clipboard(&ItemId(id.to_string())) {
+                    let mut s = st.borrow_mut();
+                    let item_id = ItemId(id.to_string());
+                    if s.item_by_id(&item_id)
+                        .or_else(|| s.api.store().get(&item_id))
+                        .is_some_and(|it| it.secret_concealed)
+                    {
+                        s.spawn_secret_copy(&w, item_id, false);
+                        return;
+                    }
+                    match s.api.copy_to_clipboard(&item_id) {
                         // The shelf closes and focus returns to the app: no toast.
                         Ok(()) => {
                             w.set_pick_keep_open(false);
@@ -3225,6 +3306,44 @@ impl ShelfController {
                         }
                         Err(err) => s.show_error(&w, err.to_string()),
                     }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_secret_copy_finished(move |_id, error| {
+                let Some(w) = weak.upgrade() else { return };
+                let state = st.borrow();
+                drop(state);
+                st.borrow_mut().secret_in_flight = false;
+                if error.is_empty() {
+                    w.invoke_item_picked();
+                } else {
+                    w.set_pick_from_keyboard(false);
+                    st.borrow().show_error(&w, error.to_string());
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_secret_reveal_finished(move |id, text, error| {
+                let Some(w) = weak.upgrade() else { return };
+                let (item, preview) = {
+                    let mut state = st.borrow_mut();
+                    state.secret_in_flight = false;
+                    if !error.is_empty() {
+                        state.show_error(&w, error.to_string());
+                        return;
+                    }
+                    let item = state
+                        .item_by_id(&ItemId(id.to_string()))
+                        .or_else(|| state.api.store().get(&ItemId(id.to_string())));
+                    (item, Rc::clone(&state.preview))
+                };
+                if let Some(item) = item {
+                    preview.show_revealed_secret(&item, text.to_string());
                 }
             });
         }
@@ -3391,6 +3510,9 @@ impl ShelfController {
                             })
                             .collect();
                         let payload = full_items.and_then(|items| {
+                            if items.iter().any(|it| it.secret_concealed) {
+                                return None;
+                            }
                             let refs: Vec<&Item> = items.iter().collect();
                             drag_payload_for_items(&refs)
                         });
@@ -3581,6 +3703,7 @@ impl ShelfController {
         // actions (Copy = the card's copy and paste-back path, Open = card-open).
         {
             let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_key_preview_toggle(move || {
                 let (item, preview) = {
                     let s = st.borrow();
@@ -3590,6 +3713,12 @@ impl ShelfController {
                 // On an open video preview, Space plays and pauses (Esc closes).
                 if preview.video_active() {
                     preview.video_toggle();
+                } else if preview.is_open() {
+                    preview.close();
+                } else if let Some(it) = item.as_ref().filter(|it| it.secret_concealed) {
+                    if let Some(w) = weak.upgrade() {
+                        st.borrow_mut().spawn_secret_reveal(&w, it.id.clone());
+                    }
                 } else {
                     preview.toggle(item.as_ref());
                 }
@@ -3917,9 +4046,14 @@ impl ShelfController {
             window.on_stack_toggle_card(move |id| {
                 if let Some(w) = weak.upgrade() {
                     let s = st.borrow();
+                    let item_id = ItemId(id.to_string());
+                    if s.item_by_id(&item_id).is_some_and(|it| it.secret_concealed) {
+                        s.toast(&w, ToastKind::Info, "Concealed secrets cannot be queued");
+                        return;
+                    }
                     let added = {
                         let mut stack = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
-                        stack.toggle(ItemId(id.to_string()))
+                        stack.toggle(item_id)
                     };
                     s.sync_paste_stack_ui(&w);
                     if let Some(pos) = added {

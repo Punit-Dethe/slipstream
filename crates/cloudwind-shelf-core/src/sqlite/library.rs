@@ -31,7 +31,7 @@ impl SqliteStore {
             let conn = self.lock();
             let has_pending: bool = conn
                 .query_row(
-                    "SELECT 1 FROM items WHERE is_code IS NULL AND ptype = 'text' LIMIT 1",
+                    "SELECT 1 FROM items WHERE is_code IS NULL AND ptype = 'text' AND secret_concealed = 0 LIMIT 1",
                     [],
                     |_| Ok(true),
                 )
@@ -53,7 +53,7 @@ impl SqliteStore {
             let pending = {
                 let mut stmt = tx
                     .prepare(
-                        "SELECT seq, text FROM items WHERE is_code IS NULL AND ptype = 'text'
+                        "SELECT seq, text FROM items WHERE is_code IS NULL AND ptype = 'text' AND secret_concealed = 0
                      ORDER BY seq LIMIT 32",
                     )
                     .db()?;

@@ -12,7 +12,7 @@ use crate::{
 
 /// The schema version this build writes. Databases with a higher version are refused (a newer
 /// Cloudwind created them), lower versions are migrated step by step.
-pub const SCHEMA_VERSION: i32 = 15;
+pub const SCHEMA_VERSION: i32 = 16;
 
 /// `meta` key: `"1"` when the FTS5 index exists, `"0"` when this SQLite lacks FTS5 (search then
 /// uses the `instr()` fallback).
@@ -296,6 +296,20 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
         15 => {
             tx.execute_batch("ALTER TABLE items ADD COLUMN custom_title TEXT;").db()?;
             super::sync::sync_custom_title(tx).db()?;
+        }
+        16 => {
+            tx.execute_batch(
+                "ALTER TABLE items ADD COLUMN secret_kind TEXT;
+                 ALTER TABLE items ADD COLUMN secret_concealed INTEGER NOT NULL DEFAULT 0;
+                 CREATE TABLE item_secrets (
+                     item_id TEXT PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+                     sealed  BLOB NOT NULL
+                 ) WITHOUT ROWID;
+                 CREATE INDEX items_secret_expiring ON items(expires_at)
+                     WHERE secret_concealed = 1 AND expires_at IS NOT NULL;",
+            )
+            .db()?;
+            super::sync::sync_exclude_secrets(tx).db()?;
         }
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(

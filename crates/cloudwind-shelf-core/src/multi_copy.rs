@@ -34,6 +34,9 @@ pub fn combine_for_clipboard(
     let mut texts: Vec<&str> = Vec::new();
     let mut files = Vec::new();
     for item in items {
+        if item.secret_concealed {
+            continue;
+        }
         if item.effective_expires_at().is_some_and(|at| at <= now) {
             continue;
         }

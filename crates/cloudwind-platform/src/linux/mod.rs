@@ -2,6 +2,7 @@
 
 mod clipboard;
 mod paste_watch;
+mod secrets;
 mod wayland;
 mod x11;
 pub(crate) mod selection;
@@ -9,10 +10,13 @@ pub(crate) mod selection;
 pub use x11::{accept_keyboard, place, prepare_window, release_display, window_id};
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
 
-pub(crate) use clipboard::{set_clipboard_mixed, watch_clipboard, write_rich_text, Watch};
+pub(crate) use clipboard::{
+    set_clipboard_mixed, set_clipboard_secret_text, watch_clipboard, write_rich_text, Watch,
+};
 pub(crate) use paste_watch::{
     current_foreground_target_id, watch_paste_advance, PasteWatchGuardInner,
 };
+pub(crate) use secrets::{authenticate_secret_access, seal_secret, unseal_secret};
 
 pub fn is_wayland() -> bool {
     crate::linux_logic::prefer_wayland(

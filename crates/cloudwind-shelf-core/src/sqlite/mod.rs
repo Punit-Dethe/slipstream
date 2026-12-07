@@ -93,7 +93,7 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title"
+            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed"
         )
     };
 }
@@ -162,6 +162,7 @@ pub struct SqliteStore {
     fts: bool,
     keep_grain_out_of_all: AtomicBool,
     gc_scan: Mutex<Option<(fs::ReadDir, fs::ReadDir)>>,
+    sealer: Mutex<Option<Arc<dyn crate::secrets::SecretSealer>>>,
 }
 
 pub(super) fn classify_rusqlite_error(err: &rusqlite::Error) -> Option<StorageHealthKind> {
@@ -339,11 +340,19 @@ fn decode_item(
             None
         },
         custom_title: r.get(o + 27)?,
+        secret_kind: r
+            .get::<_, Option<String>>(o + 28)?
+            .and_then(|s| crate::secrets::SecretKind::parse(&s)),
+        secret_concealed: r.get::<_, bool>(o + 29)?,
     })
 }
 
 /// Lowercased searchable text, mirroring `store::search_matches` field by field.
+/// Concealed secrets always have an empty `search_body` so they never appear in FTS5 or search.
 fn search_body(it: &Item) -> String {
+    if it.secret_concealed {
+        return String::new();
+    }
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(match &it.payload {
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
@@ -496,6 +505,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     gc_scan: Mutex::new(None),
+                    sealer: Mutex::new(None),
                 };
                 if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
                     eprintln!("warning: shelf blob cleanup deferred: {err}");
@@ -562,6 +572,7 @@ impl SqliteStore {
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
                     gc_scan: Mutex::new(None),
+                    sealer: Mutex::new(None),
                 })
             }
         }
@@ -594,6 +605,7 @@ impl SqliteStore {
             fts,
             keep_grain_out_of_all: AtomicBool::new(true),
             gc_scan: Mutex::new(None),
+            sealer: Mutex::new(None),
         };
         if let Err(err) = store.collect_orphan_blobs(GC_GRACE) {
             eprintln!("warning: shelf blob cleanup deferred: {err}");
@@ -608,6 +620,63 @@ impl SqliteStore {
             .unwrap_or_else(|e| e.into_inner())
             .snapshot
             .clone()
+    }
+
+    /// Configure the OS-backed (or test) sealer used to encrypt concealed secrets at rest.
+    pub fn set_sealer(&self, sealer: Arc<dyn crate::secrets::SecretSealer>) {
+        *self.sealer.lock().unwrap_or_else(|e| e.into_inner()) = Some(sealer);
+    }
+
+    /// Builder-style variant of [`Self::set_sealer`].
+    pub fn with_sealer(self, sealer: Arc<dyn crate::secrets::SecretSealer>) -> Self {
+        self.set_sealer(sealer);
+        self
+    }
+
+    fn current_sealer(&self) -> Result<Arc<dyn crate::secrets::SecretSealer>> {
+        self.sealer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| {
+                ShelfError::Other(anyhow::anyhow!(
+                    "secret sealer is not configured for this store"
+                ))
+            })
+    }
+
+    /// Decrypt and return the plaintext of a concealed secret on demand (never cached in memory).
+    /// Returns `Ok(None)` if the item does not exist or has no sealed secret entry.
+    pub fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
+        let row: Option<(Vec<u8>, Option<i64>, bool)> = {
+            let conn = self.lock();
+            conn.query_row(
+                "SELECT s.sealed, i.expires_at, i.secret_concealed
+                 FROM item_secrets s
+                 JOIN items i ON i.id = s.item_id
+                 WHERE s.item_id = ?1",
+                [&id.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .db()?
+        };
+        let Some((sealed, expires_at, concealed)) = row else {
+            return Ok(None);
+        };
+        if !concealed {
+            return Ok(None);
+        }
+        if let Some(exp) = expires_at.map(from_db) {
+            if exp <= crate::now_secs() {
+                return Err(ShelfError::Other(anyhow::anyhow!("Secret has expired")));
+            }
+        }
+        let sealer = self.current_sealer()?;
+        let bytes = sealer.unseal(&sealed)?;
+        let text = String::from_utf8(bytes)
+            .map_err(|_| ShelfError::Other(anyhow::anyhow!("sealed secret is not valid UTF-8")))?;
+        Ok(Some(text))
     }
 
     pub(super) fn ensure_healthy(&self) -> Result<()> {
@@ -1164,14 +1233,14 @@ impl SqliteStore {
                         dedupe_key=?23, search_body=?24, is_code=?25,
                         thumb_bytes=?26, link_image_bytes=?27, app_key=?28,
                         link_image_kind=?29, link_description=?30, grain_dictation_id=?31,
-                        custom_title=?32
+                        custom_title=?32, secret_kind=?33, secret_concealed=?34
                      WHERE id=?1",
                     params![
                         item.id.0,
                         item.kind.as_str(),
                         item.lane.as_str(),
                         c.ptype,
-                        c.text,
+                        if item.secret_concealed { Some("") } else { c.text },
                         c.file_path,
                         c.file_name,
                         c.file_size,
@@ -1189,9 +1258,9 @@ impl SqliteStore {
                         link.and_then(|m| m.title.as_ref()),
                         c.link_image,
                         link.map(|m| to_db(m.fetched_at)),
-                        dedupe_key(&item.payload),
+                        if item.secret_concealed { None } else { dedupe_key(&item.payload) },
                         search_body(item),
-                        library::payload_is_code(&item.payload),
+                        if item.secret_concealed { false } else { library::payload_is_code(&item.payload) },
                         self.preview_size(item.thumb.as_deref()),
                         self.preview_size(link.and_then(|m| m.image.as_deref())),
                         item.origin.app.as_ref().and_then(|a| a.key.as_deref()),
@@ -1199,6 +1268,8 @@ impl SqliteStore {
                         link.and_then(|m| m.description.as_deref()),
                         item.origin.grain_dictation_id,
                         item.custom_title,
+                        item.secret_kind.map(|k| k.as_str()),
+                        item.secret_concealed,
                     ],
                 )
                 .db()?;
@@ -1619,7 +1690,8 @@ impl SqliteStore {
                     ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
                  ), evictions AS (
                     SELECT seq FROM items
-                    WHERE favorite = 0 AND category IS NULL AND saved_from IS NULL AND expires_at IS NOT NULL
+                    WHERE ((favorite = 0 AND category IS NULL AND saved_from IS NULL) OR secret_concealed = 1)
+                        AND expires_at IS NOT NULL
                         AND ((expires_at BETWEEN 0 AND ?5) OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1))
                         AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')
                     ORDER BY seq LIMIT ?4
@@ -1772,19 +1844,39 @@ fn source_icon_id(conn: &Connection, app: Option<&SourceApp>) -> Result<Option<i
 }
 
 fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Result<Item> {
+    insert_row_with_sealed(conn, n, external_id, None)
+}
+
+fn insert_row_with_sealed(
+    conn: &Connection,
+    mut n: NewItem,
+    external_id: Option<&str>,
+    sealed_secret: Option<&[u8]>,
+) -> Result<Item> {
     let (seq, id) = next_id(conn)?;
+    if n.secret_concealed {
+        // Never persist plaintext in `items.text` or return plaintext in card summaries.
+        n.kind = Kind::Text;
+        n.payload = Payload::Text(String::new());
+    }
     let item = Item::from_new(id, n);
     let c = Cols::of(&item)?;
     let source_icon = source_icon_id(conn, item.origin.app.as_ref())?;
+    let dedupe = if item.secret_concealed {
+        None
+    } else {
+        dedupe_key(&item.payload)
+    };
+    let is_code = !item.secret_concealed && library::payload_is_code(&item.payload);
     // An insert compiles the index and trigger programs too, even for an ordinary
     // History capture that never enters the conditional sync triggers.
     let mut insert = conn.prepare_cached(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id, custom_title)
+            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
     )
     .db()?;
     insert
@@ -1808,15 +1900,24 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
             item.favorite,
             item.category.as_ref().map(|c| &c.0),
             c.thumb,
-            dedupe_key(&item.payload),
+            dedupe,
             search_body(&item),
             external_id,
-            library::payload_is_code(&item.payload),
+            is_code,
             item.origin.app.as_ref().and_then(|a| a.key.as_deref()),
             item.origin.grain_dictation_id,
             item.custom_title,
+            item.secret_kind.map(|k| k.as_str()),
+            item.secret_concealed,
         ])
         .db()?;
+    if let Some(sealed) = sealed_secret {
+        conn.execute(
+            "INSERT INTO item_secrets (item_id, sealed) VALUES (?1, ?2)",
+            params![item.id.0, sealed],
+        )
+        .db()?;
+    }
     Ok(item)
 }
 
@@ -2037,6 +2138,10 @@ impl ItemStore for SqliteStore {
             .release_memory();
     }
 
+    fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
+        SqliteStore::unseal_secret(self, id)
+    }
+
     fn try_list(&self, q: &Query, limit: usize, offset: usize) -> Result<Vec<Item>> {
         self.try_list_items(q, limit, offset)
     }
@@ -2131,80 +2236,90 @@ impl ItemStore for SqliteStore {
 
     fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)> {
         let res = (|| -> Result<(Item, bool)> {
+            // Seal outside the SQLite connection lock so OS keychain / DPAPI calls never block DB readers.
+            let sealed = if item.secret_concealed {
+                let sealer = self.current_sealer()?;
+                let plaintext = item.payload.as_text().unwrap_or_default();
+                Some(sealer.seal(plaintext.as_bytes())?)
+            } else {
+                None
+            };
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
             check_category(&tx, &item.category)?;
-            if let Some(key) = dedupe_key(&item.payload) {
-                let name = match &item.payload {
-                    Payload::File { name, .. } => Some(name.as_str()),
-                    _ => None,
-                };
-                let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));
-                let hi = to_db(item.created_at.saturating_add(DEDUPE_WINDOW_SECS));
-                // Re-copying something already in uncategorized History moves it to the top at
-                // any age (Ditto/CopyQ/Maccy behaviour); everything else only dedupes within the
-                // window.
-                let history =
-                    refresh_history && item.lane == Lane::Clipboard && item.category.is_none();
-                // Signed storage wraps once within the u64 time domain.
-                let time = if history {
-                    "?6 = ?6 AND ?7 = ?7 ORDER BY created_at DESC, seq DESC"
-                } else if lo <= hi {
-                    "created_at BETWEEN ?6 AND ?7 ORDER BY seq"
-                } else {
-                    "(created_at >= ?6 OR created_at <= ?7) ORDER BY seq"
-                };
-                if let Some(mut dup) = query_one(
-                    &tx,
-                    &format!(
-                        "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
-                              AND origin_device = ?4 AND file_name IS ?5
-                              AND grain_dictation_id IS NULL AND {time}"
-                    ),
-                    &[
-                        &key,
-                        &item.lane.as_str(),
-                        &item.category.as_ref().map(|c| &c.0),
-                        &item.origin.device,
-                        &name,
-                        &lo,
-                        &hi,
-                    ],
-                )? {
-                    if refresh_history
-                        && item.lane == Lane::Clipboard
-                        && item.category.is_none()
-                        && item.created_at >= dup.created_at
-                    {
-                        dup.created_at = item.created_at;
-                        let order = next_order(&tx)?;
-                        tx.execute(
-                            "UPDATE items SET created_at = ?1, refreshed_order = ?2 WHERE id = ?3",
-                            params![to_db(dup.created_at), order, dup.id.0],
-                        )
-                        .db()?;
-                        if dup.origin.app != item.origin.app {
-                            dup.origin = item.origin;
+            if !item.secret_concealed {
+                if let Some(key) = dedupe_key(&item.payload) {
+                    let name = match &item.payload {
+                        Payload::File { name, .. } => Some(name.as_str()),
+                        _ => None,
+                    };
+                    let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));
+                    let hi = to_db(item.created_at.saturating_add(DEDUPE_WINDOW_SECS));
+                    // Re-copying something already in uncategorized History moves it to the top at
+                    // any age (Ditto/CopyQ/Maccy behaviour); everything else only dedupes within the
+                    // window.
+                    let history =
+                        refresh_history && item.lane == Lane::Clipboard && item.category.is_none();
+                    // Signed storage wraps once within the u64 time domain.
+                    let time = if history {
+                        "?6 = ?6 AND ?7 = ?7 ORDER BY created_at DESC, seq DESC"
+                    } else if lo <= hi {
+                        "created_at BETWEEN ?6 AND ?7 ORDER BY seq"
+                    } else {
+                        "(created_at >= ?6 OR created_at <= ?7) ORDER BY seq"
+                    };
+                    if let Some(mut dup) = query_one(
+                        &tx,
+                        &format!(
+                            "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
+                                  AND origin_device = ?4 AND file_name IS ?5
+                                  AND grain_dictation_id IS NULL AND secret_concealed = 0 AND {time}"
+                        ),
+                        &[
+                            &key,
+                            &item.lane.as_str(),
+                            &item.category.as_ref().map(|c| &c.0),
+                            &item.origin.device,
+                            &name,
+                            &lo,
+                            &hi,
+                        ],
+                    )? {
+                        if refresh_history
+                            && item.lane == Lane::Clipboard
+                            && item.category.is_none()
+                            && item.created_at >= dup.created_at
+                        {
+                            dup.created_at = item.created_at;
+                            let order = next_order(&tx)?;
                             tx.execute(
-                                "UPDATE items SET app_name = ?1, app_key = ?2, source_icon_id = ?3,
-                                    search_body = ?4 WHERE id = ?5",
-                                params![
-                                    dup.origin.app.as_ref().map(|app| &app.name),
-                                    dup.origin.app.as_ref().and_then(|app| app.key.as_deref()),
-                                    source_icon_id(&tx, dup.origin.app.as_ref())?,
-                                    search_body(&dup),
-                                    dup.id.0,
-                                ],
+                                "UPDATE items SET created_at = ?1, refreshed_order = ?2 WHERE id = ?3",
+                                params![to_db(dup.created_at), order, dup.id.0],
                             )
                             .db()?;
+                            if dup.origin.app != item.origin.app {
+                                dup.origin = item.origin;
+                                tx.execute(
+                                    "UPDATE items SET app_name = ?1, app_key = ?2, source_icon_id = ?3,
+                                        search_body = ?4 WHERE id = ?5",
+                                    params![
+                                        dup.origin.app.as_ref().map(|app| &app.name),
+                                        dup.origin.app.as_ref().and_then(|app| app.key.as_deref()),
+                                        source_icon_id(&tx, dup.origin.app.as_ref())?,
+                                        search_body(&dup),
+                                        dup.id.0,
+                                    ],
+                                )
+                                .db()?;
+                            }
+                            tx.commit().db()?;
+                            self.emit([ShelfEvent::Changed(dup.id.clone())]);
                         }
-                        tx.commit().db()?;
-                        self.emit([ShelfEvent::Changed(dup.id.clone())]);
+                        return Ok((dup, false));
                     }
-                    return Ok((dup, false));
                 }
             }
-            let stored = insert_row(&tx, item, None)?;
+            let stored = insert_row_with_sealed(&tx, item, None, sealed.as_deref())?;
             tx.commit().db()?;
             self.emit([
                 ShelfEvent::Added(stored.id.clone()),
@@ -2269,6 +2384,11 @@ impl ItemStore for SqliteStore {
                         "Only text clips can edit their body".into(),
                     ));
                 }
+                if item.secret_concealed {
+                    return Err(ShelfError::InvalidInput(
+                        "Concealed secrets cannot be edited".into(),
+                    ));
+                }
                 if new_text.trim().is_empty() {
                     return Err(ShelfError::InvalidInput(
                         "Clip text cannot be empty".into(),
@@ -2296,11 +2416,11 @@ impl ItemStore for SqliteStore {
                   WHERE id = ?1",
                 params![
                     item.id.0,
-                    c.text,
+                    if item.secret_concealed { Some("") } else { c.text },
                     item.custom_title,
-                    dedupe_key(&item.payload),
+                    if item.secret_concealed { None } else { dedupe_key(&item.payload) },
                     search_body(&item),
-                    library::payload_is_code(&item.payload),
+                    if item.secret_concealed { false } else { library::payload_is_code(&item.payload) },
                     i64::from(item.has_rich),
                 ],
             )

@@ -1558,6 +1558,8 @@ impl Lan {
             category: None,
             thumb: None,
             custom_title: None,
+            secret_kind: None,
+            secret_concealed: false,
         };
         Ok(store.insert_external(external_id, new_item)?)
     }

@@ -284,6 +284,8 @@ fn parity_on_sample_data() {
             category: it.category.clone(),
             thumb: it.thumb.clone(),
             custom_title: it.custom_title.clone(),
+            secret_kind: it.secret_kind,
+            secret_concealed: it.secret_concealed,
         };
         let a = fake.insert(n.clone()).unwrap();
         let b = sql.insert(n).unwrap();
@@ -2406,4 +2408,162 @@ fn migration_v13_to_v15_update_item_fts_search_and_sync_rev_bump() {
         store.update_item(&ItemId("missing".into()), None, Some(Some("x".into()))),
         Err(ShelfError::ItemNotFound(_))
     ));
+}
+
+#[test]
+fn migrates_v13_to_v16_and_preserves_existing_items() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join(DB_FILE_NAME);
+    {
+        let mut conn = Connection::open(&db).unwrap();
+        schema::migrate_to(&mut conn, 13).unwrap();
+        assert_eq!(schema::user_version(&conn).unwrap(), 13);
+        conn.execute_batch(
+            "INSERT INTO items (seq, id, kind, lane, ptype, text, origin_device, created_at,
+                                favorite, search_body)
+             VALUES (1, 'it-000000000001-aaaa', 'text', 'clipboard', 'text', 'pre-migration note',
+                     'pc', 1000, 0, 'pre-migration note');",
+        )
+        .unwrap();
+    }
+    let store = SqliteStore::open(&db, &d.path().join(SHELF_DIR_NAME))
+        .unwrap()
+        .with_sealer(Arc::new(crate::TestSealer::default()));
+    assert_eq!(schema::user_version(&store.lock()).unwrap(), SCHEMA_VERSION);
+
+    let existing = store.get(&ItemId("it-000000000001-aaaa".into())).unwrap();
+    assert_eq!(existing.payload, Payload::Text("pre-migration note".into()));
+    assert!(!existing.secret_concealed);
+    assert_eq!(existing.secret_kind, None);
+
+    // Concealed secret works right after migration.
+    let now = crate::now_secs();
+    let mut secret_item = clip("sk-proj-secret1234567890abcdef", now);
+    secret_item.secret_kind = Some(crate::SecretKind::ApiKey);
+    secret_item.secret_concealed = true;
+    secret_item.expires_at = Some(now + 3600);
+    let inserted = store.insert(secret_item).unwrap();
+    assert!(inserted.secret_concealed);
+    assert_eq!(
+        store.unseal_secret(&inserted.id).unwrap().as_deref(),
+        Some("sk-proj-secret1234567890abcdef")
+    );
+}
+
+#[test]
+fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() {
+    let d = tempfile::tempdir().unwrap();
+    let store = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
+    store.upsert_category(cat("work", "Work", 0)).unwrap();
+
+    let now = crate::now_secs();
+    let plaintext = "ghp_1234567890abcdef1234567890abcdef1234";
+    let mut n = clip(plaintext, now).in_category(Some("work".into()));
+    n.secret_kind = Some(crate::SecretKind::ApiKey);
+    n.secret_concealed = true;
+    n.expires_at = Some(now + 3600);
+    let item = store.insert(n).unwrap();
+
+    // 1. Returned Item and store.get() never contain plaintext.
+    assert!(item.secret_concealed);
+    assert_eq!(item.secret_kind, Some(crate::SecretKind::ApiKey));
+    assert_eq!(item.payload, Payload::Text(String::new()));
+    let fetched = store.get(&item.id).unwrap();
+    assert_eq!(fetched.payload, Payload::Text(String::new()));
+
+    // 2. Raw SQLite columns contain ZERO plaintext (items.text, search_body, dedupe_key, item_secrets.sealed).
+    {
+        let conn = store.lock();
+        let (text, search_body, dedupe_key): (String, String, Option<String>) = conn
+            .query_row(
+                "SELECT text, search_body, dedupe_key FROM items WHERE id = ?1",
+                rusqlite::params![item.id.0],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(text, "");
+        assert_eq!(search_body, "");
+        assert_eq!(dedupe_key, None);
+
+        let sealed: Vec<u8> = conn
+            .query_row(
+                "SELECT sealed FROM item_secrets WHERE item_id = ?1",
+                rusqlite::params![item.id.0],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!sealed.is_empty());
+        assert!(
+            !sealed.windows(8).any(|w| w == &plaintext.as_bytes()[..8]),
+            "sealed blob must not contain plaintext bytes"
+        );
+    }
+
+    // 3. FTS5 & card search never match concealed secret plaintext.
+    assert!(store.list(&Query::Search("ghp_1234".into()), 10, 0).is_empty());
+    assert!(store
+        .try_list_cards_window(
+            &crate::LibraryFilter {
+                search: "ghp_1234".into(),
+                ..Default::default()
+            },
+            10,
+            0,
+            &[],
+        )
+        .unwrap()
+        .is_empty());
+
+    // 4. Sync changes never emit concealed secrets even inside a shared category.
+    let sync = store.sync_changes(None, 100).unwrap();
+    assert!(
+        sync.items.iter().all(|it| it.item.id != item.id),
+        "concealed secret must never appear in sync_changes"
+    );
+
+    // 5. Explicit unseal recovers the exact plaintext.
+    assert_eq!(
+        store.unseal_secret(&item.id).unwrap().as_deref(),
+        Some(plaintext)
+    );
+
+    // 6. Expired concealed secret is refused even before sweep runs.
+    let mut expired = clip(concat!("sk_live_", "expired1234567890abcdef1234567890"), 1000);
+    expired.secret_kind = Some(crate::SecretKind::ApiKey);
+    expired.secret_concealed = true;
+    expired.expires_at = Some(2000);
+    let expired_item = store.insert(expired).unwrap();
+    assert!(store.unseal_secret(&expired_item.id).is_err());
+}
+
+#[test]
+fn expired_concealed_secret_sweeps_even_if_favorited_or_categorized_and_cascades() {
+    let d = tempfile::tempdir().unwrap();
+    let store = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
+    store.upsert_category(cat("vault", "Vault", 0)).unwrap();
+
+    let mut n = clip(concat!("sk_live_", "51abcdef1234567890abcdef1234567890"), 1000)
+        .in_category(Some("vault".into()))
+        .expiring_at(Some(2000));
+    n.favorite = true;
+    n.secret_kind = Some(crate::SecretKind::ApiKey);
+    n.secret_concealed = true;
+    let item = store.insert(n).unwrap();
+
+    // Before expiry: still present.
+    assert_eq!(store.sweep(1999, &RetentionPolicy::default()), 0);
+    assert!(store.get(&item.id).is_some());
+
+    // At expiry: swept despite favorite + category, and item_secrets row is cascade-deleted.
+    assert_eq!(store.sweep(2000, &RetentionPolicy::default()), 1);
+    assert!(store.get(&item.id).is_none());
+    let secret_rows: i64 = store
+        .lock()
+        .query_row(
+            "SELECT COUNT(*) FROM item_secrets WHERE item_id = ?1",
+            rusqlite::params![item.id.0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(secret_rows, 0);
 }

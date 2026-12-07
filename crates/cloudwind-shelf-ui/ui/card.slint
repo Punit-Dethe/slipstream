@@ -28,6 +28,7 @@ import {
     PhoneIcon,
     FileGlyph,
     GlobeIcon,
+    LockIcon,
 } from "icons.slint";
 
 component OverlayButton inherits Rectangle {
@@ -421,7 +422,7 @@ export component ShelfCard inherits Rectangle {
     }
 
     // ── Text: optional custom title + body bottom-aligned above the footer ─────────────
-    if data.kind == CardKind.text : VerticalLayout {
+    if data.kind == CardKind.text && !data.secret-concealed : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
@@ -450,6 +451,48 @@ export component ShelfCard inherits Rectangle {
             overflow: elide;
             height: min(self.preferred-height, min(root.content-h, root.line-budget(root.content-h, data.custom-title != "" ? 2 : 3)));
             vertical-alignment: top;
+        }
+    }
+
+    // ── Concealed secret: lock icon, masked bullets, and secret kind label ─────────────
+    if data.secret-concealed : VerticalLayout {
+        x: root.pad;
+        y: root.content-top;
+        width: root.content-w;
+        height: root.content-h;
+        alignment: end;
+        spacing: CardMetrics.size == 0 ? 3px : 5px;
+
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
+
+            LockIcon {
+                y: (parent.height - self.height) / 2;
+                width: CardMetrics.size == 0 ? 12px : 13px;
+                height: self.width;
+                icon-color: Theme.orange;
+            }
+
+            Text {
+                text: data.secret-label != "" ? data.secret-label : "Secret";
+                color: Theme.card-ink-2;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.label-size + 0.5px;
+                font-weight: CardMetrics.weight(600);
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: "••••••••••••";
+            color: Theme.card-ink;
+            font-family: Theme.font-mono;
+            font-size: CardMetrics.body-size + 1px;
+            font-weight: CardMetrics.weight(600);
+            letter-spacing: 1.5px;
+            overflow: elide;
         }
     }
 
@@ -715,8 +758,8 @@ export component ShelfCard inherits Rectangle {
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
             } else if ev.kind == PointerEventKind.move && root.pointer-down && !root.drag-fired {
-                // Threshold-based drag-out in ANY direction; the card row never pans on press-drag.
-                if abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
+                // Threshold-based drag-out in ANY direction; concealed secrets are not dragged out.
+                if !data.secret-concealed && (abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px) {
                     root.drag-fired = true;
                     root.pointer-down = false;
                     root.drag-started(data.id);
@@ -762,7 +805,7 @@ export component ShelfCard inherits Rectangle {
                 x: root.delete-button-x;
                 y: 6px;
                 on-media: root.dark-hover-band;
-                label: "Delete";
+                label: data.secret-concealed ? "Delete secret" : "Delete";
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 TrashIcon {
@@ -778,7 +821,7 @@ export component ShelfCard inherits Rectangle {
                 x: root.copy-button-x;
                 y: 6px;
                 on-media: root.dark-hover-band;
-                label: "Copy";
+                label: data.secret-concealed ? "Reveal / Copy secret" : "Copy";
                 clicked => { root.copy-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 CopyIcon {

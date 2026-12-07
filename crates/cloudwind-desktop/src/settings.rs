@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::BTreeMap, thread};
 
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, ModelRc, VecModel, Weak};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, Weak};
 
 use crate::{
     api::Api,
@@ -49,6 +49,8 @@ struct SettingsPayload {
     shelf_collections: Vec<CollectionPayload>,
     #[serde(default)]
     shortcut_focus: Option<String>,
+    #[serde(default)]
+    default_excluded_apps: Vec<String>,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -119,6 +121,14 @@ struct ShelfPayload {
     collection_shortcuts: BTreeMap<String, CollectionKeys>,
     #[serde(default)]
     portal_capture_slots: Vec<String>,
+    #[serde(default = "default_true")]
+    detect_secrets: bool,
+    #[serde(default = "default_true")]
+    require_auth_for_secrets: bool,
+    #[serde(default = "default_secret_expire")]
+    secret_auto_expire_secs: Option<u64>,
+    #[serde(default)]
+    excluded_apps: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -396,6 +406,97 @@ pub fn attach(window: &MainWindow, api: Api) {
                     }
                 }),
                 "Clipboard retention saved",
+            );
+        });
+    }
+
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_detect_secrets(move |v| {
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "detect_secrets": v } }),
+                "Secret detection updated",
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_require_auth_for_secrets(move |v| {
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "require_auth_for_secrets": v } }),
+                "Secret authentication updated",
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_secret_auto_expire(move |secs| {
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_secret_auto_expire_secs(secs);
+            }
+            let val = if secs <= 0 {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(secs as u64)
+            };
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "secret_auto_expire_secs": val } }),
+                "Secret auto-expiry updated",
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_add_excluded_app(move |raw| {
+            let trimmed = raw.trim().to_owned();
+            if trimmed.is_empty() {
+                return;
+            }
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<SettingsState>();
+            let mut list: Vec<String> = state
+                .get_excluded_apps()
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+            if list.iter().any(|existing| existing.eq_ignore_ascii_case(&trimmed)) {
+                state.set_new_excluded_app(SharedString::new());
+                crate::notifications::show(&weak, "App is already excluded", false);
+                return;
+            }
+            list.push(trimmed);
+            state.set_new_excluded_app(SharedString::new());
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "excluded_apps": list } }),
+                "Excluded app added",
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_remove_excluded_app(move |app| {
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<SettingsState>();
+            let target = app.as_str();
+            let list: Vec<String> = state
+                .get_excluded_apps()
+                .iter()
+                .map(|s| s.to_string())
+                .filter(|existing| !existing.eq_ignore_ascii_case(target))
+                .collect();
+            patch(
+                weak.clone(),
+                api.clone(),
+                serde_json::json!({ "shelf": { "excluded_apps": list } }),
+                "Excluded app removed",
             );
         });
     }
@@ -816,6 +917,21 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
                 format!("{days:.1}")
             };
             s.set_clipboard_max_days(days_str.into());
+            s.set_detect_secrets(shelf.detect_secrets);
+            s.set_require_auth_for_secrets(shelf.require_auth_for_secrets);
+            s.set_secret_auto_expire_secs(
+                shelf
+                    .secret_auto_expire_secs
+                    .map(|secs| secs.min(i32::MAX as u64) as i32)
+                    .unwrap_or(0),
+            );
+            let user_excluded: Vec<SharedString> = shelf
+                .excluded_apps
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            s.set_excluded_apps(ModelRc::new(VecModel::from(user_excluded)));
+            s.set_default_excluded_apps_text(snap.default_excluded_apps.join(", ").into());
         }
         None => {
             s.set_shelf_available(false);
@@ -980,6 +1096,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_secret_expire() -> Option<u64> {
+    Some(3600)
+}
+
 /// The agent sends "small" | "compact" | "default" | "large" (older agents send "medium" for
 /// Default); anything else shows Default.
 fn normalize_card_size(raw: &str) -> &'static str {
@@ -1047,6 +1167,23 @@ mod card_size_tests {
         let no_restore: super::ShelfPayload =
             serde_json::from_str(r#"{"restore_clipboard_after_capture":false}"#).unwrap();
         assert!(!no_restore.restore_clipboard_after_capture);
+    }
+
+    #[test]
+    fn secret_settings_defaults_and_never_null() {
+        let old: super::ShelfPayload = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(old.detect_secrets);
+        assert!(old.require_auth_for_secrets);
+        assert_eq!(old.secret_auto_expire_secs, Some(3600));
+        assert!(old.excluded_apps.is_empty());
+
+        let never: super::ShelfPayload =
+            serde_json::from_str(r#"{"detect_secrets":false,"require_auth_for_secrets":false,"secret_auto_expire_secs":null,"excluded_apps":["Slack"]}"#)
+                .unwrap();
+        assert!(!never.detect_secrets);
+        assert!(!never.require_auth_for_secrets);
+        assert_eq!(never.secret_auto_expire_secs, None);
+        assert_eq!(never.excluded_apps, vec!["Slack"]);
     }
 
     #[test]

@@ -395,6 +395,14 @@ pub struct ShelfSettings {
     /// Wayland only: the collections behind the fixed "Capture to slot 1..3" portal actions
     /// (an empty string leaves a slot unused).
     pub portal_capture_slots: Vec<String>,
+    /// Detect sensitive content (API keys, passwords, credit cards, etc.) and store concealed.
+    pub detect_secrets: bool,
+    /// Require OS authentication (Windows Hello / Touch ID / polkit) to reveal or copy secrets.
+    pub require_auth_for_secrets: bool,
+    /// Auto-expire concealed secrets after this many seconds (`None` = never expire).
+    pub secret_auto_expire_secs: Option<u64>,
+    /// User-configured app names excluded from clipboard capture (merged with `DEFAULT_BLOCKLIST`).
+    pub excluded_apps: Vec<String>,
 }
 
 impl ShelfSettings {
@@ -471,6 +479,10 @@ impl Default for ShelfSettings {
             restore_clipboard_after_capture: true,
             collection_shortcuts: BTreeMap::new(),
             portal_capture_slots: Vec::new(),
+            detect_secrets: true,
+            require_auth_for_secrets: true,
+            secret_auto_expire_secs: crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS,
+            excluded_apps: Vec::new(),
         }
     }
 }
@@ -582,6 +594,8 @@ pub trait ShelfApi: Send + Sync {
     /// Show the item's file in Explorer.
     fn reveal(&self, id: &ItemId);
     /// Text / URL / hex as text (including rich HTML/RTF when stored); files as a file list.
+    /// For concealed secrets, implementations authenticate via the OS and write using sensitive
+    /// clipboard markers so clipboard managers do not re-capture the value.
     fn copy_to_clipboard(&self, id: &ItemId) -> Result<()>;
     /// Copy the item as plain text only (never writes rich HTML/RTF formats).
     fn copy_as_plain_text(&self, id: &ItemId) -> Result<()> {
@@ -590,6 +604,11 @@ pub trait ShelfApi: Send + Sync {
     /// Apply a quick transform to a Text, Link, or Color item and copy the result to the clipboard.
     fn copy_transformed(&self, _id: &ItemId, _transform: crate::TransformKind) -> Result<()> {
         Err(crate::ShelfError::Unsupported("quick transforms".into()))
+    }
+    /// Authenticate (when `require_auth_for_secrets` is enabled) and unseal a concealed secret
+    /// for transient display in a preview panel. Never caches the plaintext.
+    fn reveal_secret(&self, _id: &ItemId) -> Result<String> {
+        Err(crate::ShelfError::Unsupported("secret reveal".into()))
     }
     /// Several items as one clipboard write, in the given order: text joined by line breaks,
     /// files as one file list, both formats for a mixed selection

@@ -33,6 +33,8 @@ export struct LibCard {
     selected: bool,
     can-save: bool,
     save-state: string,
+    secret-concealed: bool,
+    secret-label: string,
 }
 
 export struct LibTab {
@@ -90,6 +92,9 @@ export struct LibDetail {
     can-reveal: bool,
     can-save: bool,
     save-state: string,
+    secret-concealed: bool,
+    secret-label: string,
+    secret-revealed: bool,
 }
 
 // State of the Library page. A global so Rust can drive it while the page is shown.

@@ -917,6 +917,9 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             icon_key: None,
             has_icon: false,
             source_device: if drop.source == "localsend" { "LAN" } else { "Phone" }.into(),
+            secret_kind: None,
+            secret_label: None,
+            secret_concealed: false,
         },
         fallback_path: Some(drop.path),
     }

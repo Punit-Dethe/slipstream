@@ -621,3 +621,62 @@ fn category_link_item_extracts_url_from_browser_share_shape() {
     assert_eq!(link["kind"], "link");
     assert_eq!(link["url"], "https://example.com/guide");
 }
+
+#[test]
+fn concealed_secrets_never_sync_to_phone_even_in_shared_category() {
+    let e = env();
+    let store = e.store();
+    store.set_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default()));
+    let (s, cat) = e.json(
+        "POST",
+        "/shelf/categories",
+        json!({"client_id": "cat-sec", "name": "Shared"}),
+    );
+    assert_eq!(s, 200);
+    let cid = cat["id"].as_str().unwrap().to_owned();
+
+    let mut secret_item = NewItem::from_text(
+        Lane::Clipboard,
+        "ghp_1234567890abcdef1234567890abcdef1234",
+        Origin::pc(None),
+        cloudwind_shelf_core::now_secs(),
+    )
+    .in_category(Some(CategoryId(cid.clone())));
+    secret_item.secret_kind = Some(cloudwind_shelf_core::SecretKind::ApiKey);
+    secret_item.secret_concealed = true;
+    secret_item.expires_at = Some(cloudwind_shelf_core::now_secs() + 3600);
+    let inserted = store.insert(secret_item).unwrap();
+
+    // Also insert a normal item in the same category so we prove sync works for non-secrets.
+    let normal = store
+        .insert(
+            NewItem::from_text(
+                Lane::Clipboard,
+                "normal shared note",
+                Origin::pc(None),
+                cloudwind_shelf_core::now_secs(),
+            )
+            .in_category(Some(CategoryId(cid))),
+        )
+        .unwrap();
+
+    let changes = e.changes("?since=0&limit=50");
+    let items = changes["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|it| it["id"].as_str() == Some(normal.id.0.as_str())),
+        "normal item should sync"
+    );
+    assert!(
+        items
+            .iter()
+            .all(|it| it["id"].as_str() != Some(inserted.id.0.as_str())),
+        "concealed secret must never sync in /shelf/changes: {changes}"
+    );
+
+    // Direct item file fetch must also return 404 for concealed secrets.
+    let status = e.status(
+        e.req("GET", &format!("/shelf/items/{}/file", inserted.id.0))
+            .call(),
+    );
+    assert_eq!(status, 404);
+}

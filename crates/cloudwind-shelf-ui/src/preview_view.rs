@@ -251,11 +251,24 @@ impl PreviewView {
         if !enabled || second_click {
             return;
         }
-        if same || classify(item).is_none() {
+        if same || item.secret_concealed || classify(item).is_none() {
             self.close();
         } else {
             self.show(item);
         }
+    }
+
+    /// Show a concealed secret in the preview panel after OS authentication succeeded.
+    /// Plaintext lives only inside the active preview and is dropped as soon as the panel closes.
+    pub(crate) fn show_revealed_secret(&self, item: &Item, plaintext: String) {
+        if !self.inner.borrow().enabled {
+            return;
+        }
+        let mut revealed = item.clone();
+        revealed.secret_concealed = false;
+        revealed.kind = cloudwind_shelf_core::Kind::Text;
+        revealed.payload = Payload::Text(plaintext);
+        self.show(&revealed);
     }
 
     /// Space: toggle the preview of the focused card.

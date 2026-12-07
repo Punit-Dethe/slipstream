@@ -84,6 +84,8 @@ impl SqliteStore {
                 category,
                 thumb: None,
                 custom_title: original.custom_title,
+                secret_kind: None,
+                secret_concealed: false,
             };
             if let Payload::File {
                 path,

@@ -2,7 +2,7 @@
 // larger, variable size of the Library grid, with room for more text.
 
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
+import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, LockIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibCard } from "types.slint";
 
 component HoverButton inherits Rectangle {
@@ -78,8 +78,54 @@ export component LibraryCard inherits Rectangle {
         PlayIcon { x: 11px; y: 10px; width: 16px; height: 16px; icon-color: #ffffff; }
     }
 
+    // Concealed secret: never render plaintext; show lock icon, secret kind, and masked bullets
+    if data.secret-concealed : VerticalLayout {
+        x: pad;
+        y: pad;
+        width: parent.width - pad * 2;
+        height: parent.height - pad * 2 - 24px;
+        spacing: 8px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 7px;
+            height: 22px;
+            alignment: start;
+            Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: #ffffff14;
+                LockIcon { x: 4px; y: 4px; width: 14px; height: 14px; icon-color: Theme.ink; }
+            }
+            Text {
+                text: data.secret-label != "" ? data.secret-label : "Secret";
+                color: Theme.ink;
+                font-family: Theme.font-sans;
+                font-size: 12.5px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        Text {
+            text: "••••••••••••";
+            color: Theme.ink-2;
+            font-family: Theme.font-mono;
+            font-size: 14px;
+            letter-spacing: 2px;
+            overflow: elide;
+        }
+        Text {
+            text: "Protected · Click to reveal";
+            color: Theme.ink-3;
+            font-family: Theme.font-sans;
+            font-size: 11px;
+            overflow: elide;
+        }
+    }
+
     // Text
-    if data.kind == "text" : VerticalLayout {
+    if data.kind == "text" && !data.secret-concealed : VerticalLayout {
         x: pad;
         y: pad;
         width: parent.width - pad * 2;
@@ -391,7 +437,7 @@ export component LibraryCard inherits Rectangle {
                 root.drag-fired = false;
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
-            } else if ev.kind == PointerEventKind.move && root.pointer-down {
+            } else if ev.kind == PointerEventKind.move && root.pointer-down && !data.secret-concealed {
                 if root.drag-fired || abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
                     root.drag-fired = true;
                     root.drag(data.id, root.absolute-position.x + self.mouse-x, root.absolute-position.y + self.mouse-y);
@@ -433,11 +479,11 @@ export component LibraryCard inherits Rectangle {
                 height: 26px;
                 spacing: 2px;
                 HoverButton {
-                    label: "Copy";
+                    label: data.secret-concealed ? "Reveal / Copy secret" : "Copy";
                     clicked => { root.copy(data.id); }
                     CopyIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #ffffff; }
                 }
-                if !data.is-quick-send: HoverButton {
+                if !data.is-quick-send && !data.secret-concealed: HoverButton {
                     label: data.favorite ? "Unstar" : "Star";
                     clicked => { root.favorite(data.id, !data.favorite); }
                     StarIcon { x: 6px; y: 6px; width: 14px; height: 14px; filled: data.favorite; icon-color: data.favorite ? Theme.star-gold : #ffffff; }

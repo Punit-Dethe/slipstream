@@ -555,14 +555,16 @@ export component ShelfWindow inherits Window {
     private property <length> canvas-top: root.edge == NotchEdge.bottom ? root.work-height - root.height
         : root.edge == NotchEdge.top ? 0px : (root.work-height - root.height) / 2;
     private property <length> menu-width: min(212px, max(1px, root.work-width - 12px));
-    private property <bool> menu-can-open: root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color;
-    private property <bool> menu-can-reveal: root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video;
-    private property <bool> menu-can-copy-plain: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link;
-    private property <bool> menu-can-transform: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color;
-    private property <length> main-menu-height: MenuMetrics.page-height(5
-        + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
-        + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
-        + (root.menu-card.can-save ? 1 : 0));
+    private property <bool> menu-can-open: !root.menu-card.secret-concealed && root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color;
+    private property <bool> menu-can-reveal: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video);
+    private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
+    private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
+    private property <length> main-menu-height: root.menu-card.secret-concealed
+        ? MenuMetrics.page-height(2)
+        : MenuMetrics.page-height(5
+            + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
+            + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
+            + (root.menu-card.can-save ? 1 : 0));
     private property <int> transform-page-actions: 1
         + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
     private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions);
@@ -866,6 +868,8 @@ export component ShelfWindow inherits Window {
     callback card-delete(id: string);
     callback card-save(id: string);
     callback card-save-finished(id: string, error: string);
+    callback card-secret-copy-finished(id: string, error: string);
+    callback card-secret-reveal-finished(id: string, text: string, error: string);
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
@@ -3188,6 +3192,15 @@ export component ShelfWindow inherits Window {
                         padding: MenuMetrics.padding;
                         spacing: MenuMetrics.spacing;
 
+                        if root.menu-card.secret-concealed : MenuRow {
+                            text: "Reveal / Copy secret";
+                            clicked => {
+                                root.close-card-menu();
+                                root.card-copy(root.menu-card.id);
+                            }
+                            LockIcon { y: 7px; width: 12px; height: 12px; icon-color: Theme.orange; }
+                        }
+
                         if root.menu-can-open : MenuRow {
                             text: "Open";
                             clicked => {
@@ -3224,7 +3237,7 @@ export component ShelfWindow inherits Window {
                             TransformIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        MenuRow {
+                        if !root.menu-card.secret-concealed : MenuRow {
                             text: "Send to device";
                             enabled: root.has-sendable-device;
                             detail: root.has-sendable-device ? root.selected-device-alias : "Offline";
@@ -3235,7 +3248,7 @@ export component ShelfWindow inherits Window {
                             SendIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
                         }
 
-                        if root.menu-card.can-save : MenuRow {
+                        if root.menu-card.can-save && !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
                             enabled: root.menu-card.save-state == "";
                             clicked => {
@@ -3245,7 +3258,7 @@ export component ShelfWindow inherits Window {
                             ExportIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
                         }
 
-                        MenuRow {
+                        if !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-card.kind == CardKind.text ? "Edit clip" : "Rename title";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -3255,7 +3268,7 @@ export component ShelfWindow inherits Window {
                             EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        MenuRow {
+                        if !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-card.stack-order > 0 ? "Remove from paste stack" : "Add to paste stack";
                             detail: "Alt+S";
                             clicked => {
@@ -3266,7 +3279,7 @@ export component ShelfWindow inherits Window {
                             StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
                         }
 
-                        MenuRow {
+                        if !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
                             submenu: true;
                             clicked => { root.category-menu-page = "categories"; }
@@ -3276,7 +3289,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            text: "Delete";
+                            text: root.menu-card.secret-concealed ? "Delete secret" : "Delete";
                             danger: true;
                             clicked => {
                                 root.close-card-menu();
