@@ -270,7 +270,7 @@ struct Disk {
                 try FileManager.default.copyItem(at: source, to: file)
             case .text(let raw):
                 let normalized = normalizedShare(raw)
-                guard !normalized.text.isEmpty else { continue }
+                guard !normalized.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
                 text = normalized.text
                 name = normalized.kind == "link" ? "Shared link.txt" : "Shared note.txt"
                 mime = "text/plain"

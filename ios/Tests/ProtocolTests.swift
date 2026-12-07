@@ -68,17 +68,33 @@ final class ProtocolTests: XCTestCase {
         {"id":"00000000000000000000000000000002","kind":"file","name":"photo.jpg","size":12345,"created":2,
          "batch_id":"00000000000000000000000000000003","batch_total":2,"batch_bytes":12350},
         {"id":"00000000000000000000000000000001","kind":"text","text":"hello","size":5,"created":1},
+        {"id":"CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC","kind":"link","text":"https://example.com/x","created":3},
         {"id":"wrong","kind":"file","size":5,"created":1}, {"kind":"future"}]}
         """
         let items = try JSONDecoder().decode(OutboxListing.self, from: Data(body.utf8)).validItems
-        XCTAssertEqual(items.map(\.kind), ["text", "file"])
-        let batch = try XCTUnwrap(items.last?.batch)
+        XCTAssertEqual(items.map(\.kind), ["text", "file", "link"])
+        XCTAssertEqual(items.last?.size, 0)
+        XCTAssertEqual(items.last?.id, String(repeating: "c", count: 32))
+        XCTAssertTrue(try JSONDecoder().decode(OutboxListing.self, from: Data(#"{"v":1}"#.utf8)).validItems.isEmpty)
+        let batch = try XCTUnwrap(items.first(where: { $0.kind == "file" })?.batch)
         XCTAssertEqual(batch.total_items, 2)
         XCTAssertEqual(batch.fields["batch_bytes"], "12350")
         var progress = BatchProgress()
         XCTAssertEqual(progress.before(items[1], legacy: batch).fraction, 0)
         progress.finish(items[0], legacy: batch)
         XCTAssertEqual(progress.before(items[1], legacy: batch).fraction, 5.0 / 12350.0)
+    }
+
+    func testAndroidShareNormalizationVectors() {
+        XCTAssertEqual(normalizedShare("\"Cool Title\" - https://example.com/post.").text, "https://example.com/post")
+        XCTAssertEqual(normalizedShare("<https://example.com/wrapped>").text, "https://example.com/wrapped")
+        XCTAssertEqual(normalizedShare("See (https://en.wikipedia.org/wiki/Rust_(programming_language)).").text,
+                       "https://en.wikipedia.org/wiki/Rust_(programming_language)")
+        XCTAssertEqual(normalizedShare("Compare https://a.com and https://b.com").kind, "text")
+        XCTAssertEqual(normalizedShare("fun greet() {\n  return 42;\n}").kind, "code")
+        XCTAssertEqual(normalizedShare("git clone https://example.com/repo.git").kind, "code")
+        XCTAssertEqual(normalizedShare("  #0A84FF  ").text, "#0A84FF")
+        XCTAssertEqual(normalizedShare("  Remember to buy milk  ").text, "  Remember to buy milk  ")
     }
 
     func testOutboxReceiptAndSizePolicy() throws {

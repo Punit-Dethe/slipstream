@@ -44,8 +44,14 @@ final class ShelfModel: ObservableObject {
     }
 
     func setActive(_ value: Bool) {
+        guard active != value else { return }
         active = value
         restart()
+        if !active {
+            lan?.session.invalidateAndCancel()
+            lan = nil
+            connected = false
+        }
     }
 
     func syncNow() { restart(manual: true) }

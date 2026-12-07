@@ -31,21 +31,68 @@ func safeName(_ raw: String?) -> String {
 func webURL(_ text: String?) -> URL? {
     guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines),
           text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+          text.rangeOfCharacter(from: .controlCharacters) == nil,
           let url = URL(string: text), let scheme = url.scheme?.lowercased(),
-          ["http", "https"].contains(scheme), let host = url.host, !host.isEmpty else { return nil }
+          ["http", "https"].contains(scheme), let host = url.host,
+          !host.hasPrefix("."), !host.hasSuffix("."), matches(host, #"[0-9a-zA-Z]"#) else { return nil }
     return url
+}
+
+private let sharedURLPattern = try? NSRegularExpression(
+    pattern: #"(?i)(?<![\p{L}\p{N}])https?://[^\s\p{Cc}<>"\x60{}|^\\]+"#
+)
+
+private func looksLikeCode(_ text: String) -> Bool {
+    let lines = text.components(separatedBy: .newlines)
+    if lines.count < 2 {
+        return (text.contains("{") && text.contains("}") && text.contains(";"))
+            || ["import ", "SELECT ", "curl ", "git "].contains { text.hasPrefix($0) }
+    }
+    let tokens = ["fun ", "function ", "def ", "const ", "class ", "struct ", "impl ", "return "]
+    if tokens.contains(where: { text.contains($0) }) { return true }
+    var score = 0
+    if lines.contains(where: { $0.hasPrefix("  ") || $0.hasPrefix("\t") }) { score += 1 }
+    if text.lazy.filter({ "{};".contains($0) }).prefix(3).count == 3 { score += 1 }
+    if ["=>", "->", "::"].contains(where: { text.contains($0) }) { score += 1 }
+    return score >= 2
+}
+
+private func sharedURL(_ text: String, looksLikeCode: Bool) -> String? {
+    if webURL(text) != nil { return text }
+    let results = sharedURLPattern?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
+    var candidate: (url: String, before: String, after: String)?
+    for result in results {
+        guard let span = Range(result.range, in: text) else { continue }
+        var url = text[span]
+        while let last = url.last {
+            let strip = ".,;:!?'\">}…”’»›".contains(last)
+                || (last == ")" && url.filter { $0 == ")" }.count > url.filter { $0 == "(" }.count)
+                || (last == "]" && url.filter { $0 == "]" }.count > url.filter { $0 == "[" }.count)
+            guard strip else { break }
+            url.removeLast()
+        }
+        guard webURL(String(url)) != nil else { continue }
+        if candidate != nil { return nil }
+        candidate = (String(url),
+            String(text[..<span.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines),
+            String(text[url.endIndex...]).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    guard let candidate else { return nil }
+    let wrappers = ["": "", "<": ">", "(": ")", "[": "]", "\"": "\"", "'": "'", "“": "”"]
+    if wrappers[candidate.before] == candidate.after { return candidate.url }
+    let surrounding = [candidate.before, candidate.after]
+    let lines = surrounding.flatMap { $0.split(whereSeparator: \.isNewline) }
+        .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    guard !looksLikeCode, lines.count <= 3, surrounding.reduce(0, { $0 + $1.utf16.count }) <= 300 else { return nil }
+    return candidate.url
 }
 
 func normalizedShare(_ raw: String) -> (kind: String, text: String) {
     let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    if webURL(text) != nil { return ("link", text) }
-    let lines = text.split(whereSeparator: \.isNewline)
-    let links = lines.compactMap { webURL(String($0)) }
-    if lines.count <= 3, links.count == 1, let url = links.first {
-        return ("link", url.absoluteString)
-    }
     if matches(text, #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"#) { return ("color", text) }
-    return ("text", text)
+    let code = looksLikeCode(text)
+    if let url = sharedURL(text, looksLikeCode: code) { return ("link", url) }
+    return (code ? "code" : "text", raw)
 }
 
 struct Pairing: Codable, Equatable {
@@ -149,7 +196,7 @@ struct OutboxItem: Codable, Identifiable {
     var batch_bytes: Int64?
 
     var valid: Bool {
-        matches(id, #"^[0-9a-f]{32}$"#) && size >= 0 &&
+        matches(id, #"^[0-9a-fA-F]{32}$"#) && size >= 0 &&
             (kind == "file" || (["text", "link"].contains(kind) && text != nil))
     }
 
@@ -161,8 +208,32 @@ struct OutboxItem: Codable, Identifiable {
 
     var isLarge: Bool { kind == "file" && size > 100 * 1024 * 1024 }
     var digest: String? {
-        guard let sha256, matches(sha256, #"^[0-9A-Fa-f]{64}$"#) else { return nil }
-        return sha256.lowercased()
+        guard var value = sha256?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        if value.hasPrefix("W/") { value.removeFirst(2) }
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+        return matches(clean, #"^[0-9A-Fa-f]{64}$"#) ? clean.lowercased() : nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, name, mime, text, sha256, batch_id, size, created, batch_total, batch_bytes
+    }
+}
+
+extension OutboxItem {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id).lowercased()
+        kind = try values.decode(String.self, forKey: .kind)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        mime = try values.decodeIfPresent(String.self, forKey: .mime)
+        text = try values.decodeIfPresent(String.self, forKey: .text)
+        sha256 = try values.decodeIfPresent(String.self, forKey: .sha256)
+        batch_id = try values.decodeIfPresent(String.self, forKey: .batch_id)
+        size = values.contains(.size) ? try values.decode(Int64.self, forKey: .size) : 0
+        created = values.contains(.created) ? try values.decode(Int64.self, forKey: .created) : 0
+        batch_total = try values.decodeIfPresent(Int.self, forKey: .batch_total)
+        batch_bytes = try values.decodeIfPresent(Int64.self, forKey: .batch_bytes)
     }
 }
 
@@ -172,6 +243,13 @@ struct Lossy<Value: Decodable>: Decodable {
 }
 
 struct OutboxListing: Decodable {
-    private var items: [Lossy<OutboxItem>]
+    private enum CodingKeys: String, CodingKey { case items }
+    private let items: [Lossy<OutboxItem>]
+
+    init(from decoder: Decoder) throws {
+        let root = try decoder.container(keyedBy: CodingKeys.self)
+        items = (try? root.decode([Lossy<OutboxItem>].self, forKey: .items)) ?? []
+    }
+
     var validItems: [OutboxItem] { items.compactMap(\.value).filter(\.valid).sorted { $0.created < $1.created } }
 }
