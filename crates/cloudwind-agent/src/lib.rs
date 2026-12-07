@@ -992,9 +992,22 @@ fn is_suspend_resume_jump(last_wall_s: u64, now_wall_s: u64) -> bool {
 
 /// Entry point for the windowless desktop launcher (`cloudwind-app`).
 pub fn run_desktop_app() -> Result<()> {
-    let config = match parse_desktop_app_args(std::env::args_os().skip(1))? {
+    run_app_action(
+        parse_desktop_app_args(std::env::args_os().skip(1))?,
+        try_acquire_single_instance,
+    )
+}
+
+fn run_app_action(
+    action: DesktopAppAction,
+    acquire: impl FnOnce() -> Option<SingleInstanceGuard>,
+) -> Result<()> {
+    let config = match action {
         DesktopAppAction::Uninstall => return install::uninstall(),
         DesktopAppAction::Run { config } => config,
+    };
+    let Some(_single_guard) = acquire() else {
+        return Ok(());
     };
     let custom_config = config.is_some();
     let path = config.map_or_else(default_config_path, Ok)?;
@@ -1013,7 +1026,7 @@ pub fn run_desktop_app() -> Result<()> {
             ui_port: None,
             no_ui: false,
             no_tray: false,
-            enforce_single_instance: !custom_config,
+            enforce_single_instance: false,
         },
     )
 }
@@ -1245,6 +1258,15 @@ mod tests {
     fn cli_run_rejects_removed_open_flag() {
         assert!(Cli::try_parse_from(["cloudwind", "run"]).is_ok());
         assert!(Cli::try_parse_from(["cloudwind", "run", "--open"]).is_err());
+    }
+
+    #[test]
+    fn second_desktop_launch_exits_before_loading_an_explicit_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing-config.json");
+        run_app_action(DesktopAppAction::Run { config: Some(missing.clone()) }, || None)
+            .unwrap();
+        assert!(!missing.exists());
     }
 
     #[test]
