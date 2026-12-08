@@ -10,6 +10,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -20,7 +21,7 @@ use cloudwind_shelf_core::{Item, ItemId, Payload};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 
 use crate::{
-    format::format_size,
+    format::{format_size, format_ttl_countdown},
     preview::{
         classify, description_lines, estimate_lines, format_duration, image_dimensions,
         link_facts, link_media_box, media_box, panel_size,
@@ -31,6 +32,42 @@ use crate::{
     video_view::{ScrubPhase, VideoView, FOLLOW_DEBOUNCE},
     PreviewColorRow, PreviewData, ShelfWindow,
 };
+
+/// How long an authenticated secret stays revealed in memory before auto-hiding.
+pub(crate) const SECRET_REVEAL_WINDOW: Duration = Duration::from_secs(60);
+
+/// In-memory plaintext buffer that overwrites its UTF-8 bytes with zeros on drop.
+struct ZeroizedText(String);
+
+impl ZeroizedText {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for ZeroizedText {
+    fn drop(&mut self) {
+        // SAFETY: zero bytes are valid UTF-8 and overwrite the heap buffer before freeing.
+        unsafe {
+            let bytes = self.0.as_bytes_mut();
+            for byte in bytes.iter_mut() {
+                std::ptr::write_volatile(byte, 0);
+            }
+            std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        }
+        self.0.clear();
+    }
+}
+
+struct RevealedSecretEntry {
+    text: ZeroizedText,
+    expires_at: Instant,
+}
+
+fn format_hide_countdown(remaining: Duration) -> String {
+    let secs = remaining.as_secs().max(1);
+    format!("Hides in {secs}s")
+}
 
 /// A finished load, converted to Slint's pixel buffer on the worker (which is `Send`).
 struct Loaded {
@@ -95,6 +132,12 @@ struct Inner {
     panel: PanelSize,
     reserve: f32,
     animating: bool,
+    /// Fixed Unix seconds for deterministic screenshots/tests (`None` = live wall clock).
+    fixed_now: Option<u64>,
+    /// In-memory-only revealed secrets keyed by item ID (zeroized on expiry, Hide, delete, or shelf close).
+    reveal_cache: HashMap<ItemId, RevealedSecretEntry>,
+    /// Redacted metadata of the currently previewed concealed secret (never holds plaintext).
+    target_secret_item: Option<Item>,
 }
 
 /// The preview controller attached to one shelf window.
@@ -102,6 +145,10 @@ pub(crate) struct PreviewView {
     window: slint::Weak<ShelfWindow>,
     inner: RefCell<Inner>,
     timer: Timer,
+    /// One-shot timer firing at the earliest active 60s secret reveal deadline (zero threads).
+    reveal_expiry_timer: Timer,
+    /// 1s UI-thread countdown ticker active ONLY while a revealed secret is visibly displayed.
+    reveal_tick_timer: Timer,
     compositor_backed: Cell<Option<bool>>,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
     /// Inline playback for video previews (src/video_view.rs).
@@ -136,12 +183,21 @@ impl PreviewView {
                 },
                 reserve: 0.0,
                 animating: false,
+                fixed_now: None,
+                reveal_cache: HashMap::new(),
+                target_secret_item: None,
             }),
             timer: Timer::default(),
+            reveal_expiry_timer: Timer::default(),
+            reveal_tick_timer: Timer::default(),
             compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
             this: this.clone(),
         })
+    }
+
+    pub(crate) fn set_fixed_now(&self, now: Option<u64>) {
+        self.inner.borrow_mut().fixed_now = now;
     }
 
     /// Run `hook` whenever the canvas the window needs changes (the host resizes the window).
@@ -251,24 +307,223 @@ impl PreviewView {
         if !enabled || second_click {
             return;
         }
-        if same || item.secret_concealed || classify(item).is_none() {
+        if same || classify(item).is_none() {
             self.close();
         } else {
             self.show(item);
         }
     }
 
-    /// Show a concealed secret in the preview panel after OS authentication succeeded.
-    /// Plaintext lives only inside the active preview and is dropped as soon as the panel closes.
-    pub(crate) fn show_revealed_secret(&self, item: &Item, plaintext: String) {
+    /// Store an authenticated secret in the 60-second in-memory reveal window and display it
+    /// immediately if the preview is open on `item`.
+    pub(crate) fn store_revealed_secret(&self, item: &Item, plaintext: String, now: Instant) {
         if !self.inner.borrow().enabled {
             return;
         }
-        let mut revealed = item.clone();
-        revealed.secret_concealed = false;
-        revealed.kind = cloudwind_shelf_core::Kind::Text;
-        revealed.payload = Payload::Text(plaintext);
-        self.show(&revealed);
+        let open_on_item = {
+            let mut inner = self.inner.borrow_mut();
+            inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
+            inner.reveal_cache.insert(
+                item.id.clone(),
+                RevealedSecretEntry {
+                    text: ZeroizedText(plaintext),
+                    expires_at: now + SECRET_REVEAL_WINDOW,
+                },
+            );
+            inner.motion.is_open()
+                && inner.target.as_ref().is_some_and(|t| t.id == item.id)
+        };
+        self.arm_reveal_expiry_timer(now);
+        if open_on_item {
+            self.show_at(item, None, now);
+        }
+    }
+
+    /// Mark whether OS auth is currently verifying a reveal request for `id`.
+    pub(crate) fn set_secret_verifying(&self, id: &ItemId, verifying: bool) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let mut inner = self.inner.borrow_mut();
+        if inner.shown.id.as_str() == id.as_str() && inner.shown.kind.as_str() == "secret" {
+            inner.shown.secret_verifying = verifying;
+            window.set_preview(inner.shown.clone());
+        }
+        if let Some(pending) = inner.pending.as_mut() {
+            if pending.id.as_str() == id.as_str() && pending.kind.as_str() == "secret" {
+                pending.secret_verifying = verifying;
+            }
+        }
+    }
+
+    /// Manually hide a revealed secret early (zeroizing it immediately) and return its open
+    /// preview to the locked state.
+    pub(crate) fn hide_revealed_secret(&self, id: &ItemId) {
+        let item_to_reshow = {
+            let mut inner = self.inner.borrow_mut();
+            inner.reveal_cache.remove(id);
+            let same = inner.motion.is_open()
+                && inner.target.as_ref().is_some_and(|t| t.id == *id);
+            if same {
+                inner.target_secret_item.clone()
+            } else {
+                None
+            }
+        };
+        self.arm_reveal_expiry_timer(Instant::now());
+        if let Some(item) = item_to_reshow {
+            self.show(&item);
+        } else {
+            self.sync_reveal_tick_timer();
+        }
+    }
+
+    /// Remove and zeroize a single secret from the reveal cache (e.g. when deleted).
+    pub(crate) fn forget_secret(&self, id: &ItemId) {
+        self.inner.borrow_mut().reveal_cache.remove(id);
+        self.arm_reveal_expiry_timer(Instant::now());
+        self.sync_reveal_tick_timer();
+    }
+
+    /// Whether `id` currently has an active (unexpired) 60-second reveal window.
+    pub(crate) fn is_secret_revealed_at(&self, id: &ItemId, now: Instant) -> bool {
+        self.inner
+            .borrow()
+            .reveal_cache
+            .get(id)
+            .is_some_and(|entry| entry.expires_at > now)
+    }
+
+    /// Update header metadata (renamed title, Kept badge/expiry) when an open secret is edited.
+    pub(crate) fn refresh_secret_metadata(&self, item: &Item) {
+        let open_on_item = {
+            let inner = self.inner.borrow();
+            inner.motion.is_open()
+                && inner.target.as_ref().is_some_and(|t| t.id == item.id)
+        };
+        if open_on_item {
+            self.show(item);
+        }
+    }
+
+    /// Advance secret reveal expiry and countdown text to `now` (called by timers and tests).
+    pub(crate) fn advance_secret_reveal_at(&self, now: Instant) {
+        let Some(window) = self.window.upgrade() else {
+            self.reveal_expiry_timer.stop();
+            self.reveal_tick_timer.stop();
+            return;
+        };
+        let expired_open_item = {
+            let mut inner = self.inner.borrow_mut();
+            let had_target_revealed = inner.target.as_ref().is_some_and(|t| {
+                inner.shown.kind.as_str() == "secret"
+                    && inner.shown.secret_revealed
+                    && inner.shown.id.as_str() == t.id.as_str()
+            });
+            inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
+            if had_target_revealed {
+                if let Some(target_id) = inner.target.as_ref().map(|t| t.id.clone()) {
+                    if let Some(entry) = inner.reveal_cache.get(&target_id) {
+                        let remaining = entry.expires_at.saturating_duration_since(now);
+                        inner.shown.secret_countdown = format_hide_countdown(remaining).into();
+                        window.set_preview(inner.shown.clone());
+                        None
+                    } else {
+                        inner.shown.body_text = Default::default();
+                        inner.shown.secret_revealed = false;
+                        inner.shown.secret_countdown = Default::default();
+                        window.set_preview(inner.shown.clone());
+                        inner.target_secret_item.clone()
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        self.arm_reveal_expiry_timer(now);
+        if let Some(item) = expired_open_item {
+            self.show_at(&item, None, now);
+        } else {
+            self.sync_reveal_tick_timer();
+        }
+    }
+
+    /// Clear and zeroize all in-memory revealed secrets (called when the shelf hides).
+    pub(crate) fn clear_revealed_secrets(&self) {
+        self.reveal_expiry_timer.stop();
+        self.reveal_tick_timer.stop();
+        let mut inner = self.inner.borrow_mut();
+        inner.reveal_cache.clear();
+        inner.target_secret_item = None;
+        if inner.shown.kind.as_str() == "secret" {
+            inner.shown.body_text = Default::default();
+            inner.shown.secret_revealed = false;
+            inner.shown.secret_countdown = Default::default();
+            if let Some(window) = self.window.upgrade() {
+                window.set_preview(inner.shown.clone());
+            }
+        }
+        if let Some(pending) = inner.pending.as_mut() {
+            if pending.kind.as_str() == "secret" {
+                pending.body_text = Default::default();
+                pending.secret_revealed = false;
+                pending.secret_countdown = Default::default();
+            }
+        }
+    }
+
+    /// Arm the single-shot expiry timer for the earliest remaining secret reveal deadline.
+    fn arm_reveal_expiry_timer(&self, now: Instant) {
+        let next_deadline = self
+            .inner
+            .borrow()
+            .reveal_cache
+            .values()
+            .map(|entry| entry.expires_at)
+            .min();
+        match next_deadline {
+            Some(deadline) => {
+                let wait = deadline.saturating_duration_since(now);
+                let this = self.this.clone();
+                self.reveal_expiry_timer
+                    .start(TimerMode::SingleShot, wait, move || {
+                        if let Some(view) = this.upgrade() {
+                            view.advance_secret_reveal_at(Instant::now());
+                        }
+                    });
+            }
+            None => self.reveal_expiry_timer.stop(),
+        }
+    }
+
+    /// Run the 1s countdown ticker ONLY while a revealed secret is visibly open in the preview.
+    fn sync_reveal_tick_timer(&self) {
+        let should_tick = {
+            let inner = self.inner.borrow();
+            !inner.shelf_hiding
+                && inner.motion.is_open()
+                && inner.target.as_ref().is_some_and(|t| {
+                    inner.reveal_cache.contains_key(&t.id)
+                })
+                && (inner.shown.secret_revealed
+                    || inner.pending.as_ref().is_some_and(|p| p.secret_revealed))
+        };
+        if !should_tick {
+            self.reveal_tick_timer.stop();
+            return;
+        }
+        if self.reveal_tick_timer.running() {
+            return;
+        }
+        let this = self.this.clone();
+        self.reveal_tick_timer
+            .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                if let Some(view) = this.upgrade() {
+                    view.advance_secret_reveal_at(Instant::now());
+                }
+            });
     }
 
     /// Space: toggle the preview of the focused card.
@@ -314,6 +569,10 @@ impl PreviewView {
 
     /// Show `item`; a video starts its player after `video_delay` (arrow-key follow).
     fn show_from(&self, item: &Item, video_delay: Option<Duration>) {
+        self.show_at(item, video_delay, Instant::now());
+    }
+
+    fn show_at(&self, item: &Item, video_delay: Option<Duration>, now: Instant) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -323,7 +582,27 @@ impl PreviewView {
         };
         let layout = read_layout(&window);
         let scale = window.window().scale_factor();
-        let (mut info, spec, footer, job) = build_request(item, kind, &layout, scale);
+        let (mut info, spec, footer, job) = {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.enabled || inner.shelf_hiding {
+                return;
+            }
+            if kind == PreviewKind::Secret {
+                inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
+            }
+            let now_secs = inner.fixed_now.unwrap_or_else(cloudwind_shelf_core::now_secs);
+            let revealed = if kind == PreviewKind::Secret {
+                inner.reveal_cache.get(&item.id).map(|entry| {
+                    (
+                        entry.text.as_str(),
+                        entry.expires_at.saturating_duration_since(now),
+                    )
+                })
+            } else {
+                None
+            };
+            build_request(item, kind, &layout, scale, revealed, now_secs)
+        };
         {
             let mut inner = self.inner.borrow_mut();
             if !inner.enabled || inner.shelf_hiding {
@@ -339,6 +618,7 @@ impl PreviewView {
                 spec,
                 footer,
             });
+            inner.target_secret_item = (kind == PreviewKind::Secret).then(|| item.clone());
             inner.motion.request(size.height);
             inner.animating = !inner.reduced_motion;
             inner.pending = Some(info);
@@ -371,6 +651,7 @@ impl PreviewView {
             _ => self.video.stop(),
         }
         self.after_change(&window);
+        self.sync_reveal_tick_timer();
     }
 
     /// Upgrade the current image once on demand, using the ordinary preview worker.
@@ -420,6 +701,7 @@ impl PreviewView {
             }
             // Playback stops at once; the poster slides away with the panel.
             self.video.stop();
+            self.reveal_tick_timer.stop();
             inner.motion.close();
             inner.animating = !inner.reduced_motion;
             inner.generation += 1;
@@ -433,8 +715,10 @@ impl PreviewView {
     }
 
     /// Hold the displayed frame and canvas until the shelf's fade completes.
+    /// Closing the shelf ends any active 60-second secret reveal window early and wipes plaintext.
     pub(crate) fn begin_shelf_hide(&self) -> bool {
         self.video.stop();
+        self.clear_revealed_secrets();
         let mut inner = self.inner.borrow_mut();
         inner.shelf_hiding = true;
         inner.animating = false;
@@ -446,6 +730,7 @@ impl PreviewView {
     }
 
     pub(crate) fn finish_shelf_hide(&self) {
+        self.clear_revealed_secrets();
         {
             let mut inner = self.inner.borrow_mut();
             inner.shelf_hiding = false;
@@ -698,6 +983,7 @@ impl PreviewView {
         }
         if step.closed {
             inner.target = None;
+            inner.target_secret_item = None;
             inner.zoom_load = None;
             inner.pending = None;
             inner.pending_ready = false;
@@ -868,6 +1154,8 @@ fn build_request(
     kind: PreviewKind,
     layout: &ShelfLayout,
     scale: f32,
+    revealed_secret: Option<(&str, Duration)>,
+    now_secs: u64,
 ) -> (PreviewData, BodySpec, bool, Option<LoadJob>) {
     let mut data = PreviewData {
         active: true,
@@ -1039,6 +1327,44 @@ fn build_request(
                     image_job((side, side), None)
                 });
                 (data, BodySpec::LinkCompact(desc_lines), false, job)
+            }
+        }
+        PreviewKind::Secret => {
+            let label = item
+                .secret_kind
+                .map(|k| k.label())
+                .unwrap_or("Secret");
+            let kept = item.expires_at.is_none();
+            data.type_label = label.into();
+            data.secret_kept = kept;
+            if let Some(custom) = item.custom_title.as_deref() {
+                data.title = custom.into();
+                data.dims_text = custom.into();
+            } else {
+                data.title = label.into();
+            }
+            data.size_text = if kept {
+                "Kept".into()
+            } else {
+                format_ttl_countdown(item, now_secs)
+                    .map(|t| match t.strip_prefix("expires in ") {
+                        Some(rest) => format!("Expires in {rest}"),
+                        None if t == "expired" => "Expired".to_owned(),
+                        None => t,
+                    })
+                    .unwrap_or_default()
+                    .into()
+            };
+            if let Some((plaintext, remaining)) = revealed_secret {
+                let (shown, _) = truncate_chars(plaintext, MAX_PREVIEW_CHARS);
+                data.secret_revealed = true;
+                data.body_text = shown.into();
+                data.secret_countdown = format_hide_countdown(remaining).into();
+                let lines = estimate_lines(shown, (content_w - 20.0).max(40.0));
+                (data, BodySpec::SecretRevealed(lines), false, None)
+            } else {
+                data.secret_revealed = false;
+                (data, BodySpec::SecretHidden, false, None)
             }
         }
     }

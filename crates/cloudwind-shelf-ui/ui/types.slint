@@ -67,9 +67,11 @@ export struct CardData {
     select-order: int,
     // 1-based position in the Paste Stack queue; 0 when not queued.
     stack-order: int,
-    // Concealed secret: never holds plaintext; renders lock icon + masked bullets + kind label.
+    // Concealed secret: never holds plaintext; renders title (custom or detected type) + lock.
     secret-concealed: bool,
     secret-label: string,
+    // `true` when the user opted out of auto-expiry ("Keep") for this secret.
+    secret-kept: bool,
 }
 
 export struct TabChipData {

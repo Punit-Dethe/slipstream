@@ -21,6 +21,7 @@ pub enum PreviewKind {
     Text,
     Color,
     Link,
+    Secret,
 }
 
 impl PreviewKind {
@@ -32,6 +33,7 @@ impl PreviewKind {
             Self::Text => "text",
             Self::Color => "color",
             Self::Link => "link",
+            Self::Secret => "secret",
         }
     }
 
@@ -44,6 +46,7 @@ impl PreviewKind {
             Self::Text => "Text",
             Self::Color => "Color",
             Self::Link => "Link",
+            Self::Secret => "Secret",
         }
     }
 
@@ -59,11 +62,11 @@ pub const MAX_SVG_BYTES: u64 = 2 * 1024 * 1024;
 /// Text shown in the panel is cut here; the rest stays one Copy away.
 pub const MAX_PREVIEW_CHARS: usize = 20_000;
 
-/// The preview for `item`, or `None` when it has none (files other than images and videos,
-/// or concealed secrets which require explicit OS authentication before revealing).
+/// The preview for `item`, or `None` when it has none (files other than images and videos).
+/// Concealed secrets preview in a locked state with an explicit Reveal button.
 pub fn classify(item: &Item) -> Option<PreviewKind> {
     if item.secret_concealed {
-        return None;
+        return Some(PreviewKind::Secret);
     }
     match (&item.kind, &item.payload) {
         (Kind::Color, Payload::Hex(_)) => Some(PreviewKind::Color),
@@ -331,6 +334,8 @@ pub const SVG_BODY_H: f32 = SVG_RENDER_H + 10.0 + 16.0 + SVG_MARKUP_H;
 pub const TEXT_LINE_H: f32 = 18.0;
 pub const TEXT_MIN_H: f32 = 3.0 * TEXT_LINE_H;
 pub const TEXT_MAX_H: f32 = 16.0 * TEXT_LINE_H;
+pub const SECRET_HIDDEN_BODY_H: f32 = 152.0;
+pub const SECRET_REVEALED_BAR_H: f32 = 30.0;
 /// Side panels (left / right mounts) are this wide at most.
 pub const SIDE_PANEL_MAX_W: f32 = 440.0;
 pub const SIDE_PANEL_MIN_W: f32 = 240.0;
@@ -430,6 +435,10 @@ pub enum BodySpec {
     /// A link without a big image: logo (favicon or globe) beside the title and host, then the
     /// description lines (0–2) and URL.
     LinkCompact(u8),
+    /// A concealed secret in its locked state (lock badge, title, Reveal button).
+    SecretHidden,
+    /// A revealed secret showing monospace text (estimated wrapped line count) + countdown row.
+    SecretRevealed(u32),
 }
 
 /// Link text block: title, description lines and URL.
@@ -489,6 +498,12 @@ pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSi
             natural.clamp(MIN_MEDIA_H.min(max_media), max_media) + text
         }
         BodySpec::LinkCompact(desc) => link_compact_h(desc).min(max_body),
+        BodySpec::SecretHidden => SECRET_HIDDEN_BODY_H.min(max_body),
+        BodySpec::SecretRevealed(lines) => ((lines.max(2) as f32 * TEXT_LINE_H)
+            + 24.0
+            + SECRET_REVEALED_BAR_H)
+            .clamp(112.0, TEXT_MAX_H)
+            .min(max_body),
     };
     PanelSize {
         width,
@@ -902,7 +917,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
                     result.pixels = Some(rasterize_svg(&bytes, job.box_w, job.box_h)?);
                 }
             }
-            PreviewKind::Text | PreviewKind::Color => {}
+            PreviewKind::Text | PreviewKind::Color | PreviewKind::Secret => {}
         }
         Ok(())
     })();

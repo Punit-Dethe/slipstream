@@ -610,6 +610,31 @@ pub trait ShelfApi: Send + Sync {
     fn reveal_secret(&self, _id: &ItemId) -> Result<String> {
         Err(crate::ShelfError::Unsupported("secret reveal".into()))
     }
+    /// Toggle whether a concealed secret is kept permanently (`keep = true` clears `expires_at`
+    /// so it stays until deleted; `keep = false` restores auto-expiry using the configured secret
+    /// TTL or the default 1 hour).
+    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| crate::ShelfError::ItemNotFound(id.0.clone()))?;
+        if !item.secret_concealed {
+            return Err(crate::ShelfError::InvalidInput(
+                "Only secret items can toggle Keep".into(),
+            ));
+        }
+        let expires_at = if keep {
+            None
+        } else {
+            let secs = self
+                .settings()
+                .secret_auto_expire_secs
+                .or(crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
+                .unwrap_or(3600);
+            Some(crate::now_secs().saturating_add(secs))
+        };
+        self.store().set_expires_at(id, expires_at)
+    }
     /// Several items as one clipboard write, in the given order: text joined by line breaks,
     /// files as one file list, both formats for a mixed selection
     /// ([`crate::combine_for_clipboard`]). One id is the same as [`Self::copy_to_clipboard`].

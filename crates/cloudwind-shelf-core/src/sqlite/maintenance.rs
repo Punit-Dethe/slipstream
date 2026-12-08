@@ -82,6 +82,7 @@ impl SqliteStore {
                 .prepare(
                     "SELECT id, file_path, thumb, link_image, payload_bytes FROM items
                  WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                   AND secret_concealed = 0
                  ORDER BY created_at, id LIMIT ?1",
                 )
                 .db()?;
@@ -122,7 +123,8 @@ impl SqliteStore {
         let min_created: Option<i64> = conn
             .query_row(
                 "SELECT MIN(created_at) FROM items
-                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL AND created_at >= 0",
+                 WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                   AND secret_concealed = 0 AND created_at >= 0",
                 [],
                 |row| row.get(0),
             )

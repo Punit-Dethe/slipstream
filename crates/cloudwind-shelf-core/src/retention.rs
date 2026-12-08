@@ -61,9 +61,10 @@ impl RetentionPolicy {
     }
 }
 
-/// Favorites and categorized items are exempt from every expiry rule.
+/// Favorites, categorized items, and explicitly kept concealed secrets (`expires_at == None`)
+/// are exempt from clipboard count/age/byte eviction.
 pub fn is_exempt(item: &Item) -> bool {
-    item.favorite || item.category.is_some()
+    item.favorite || item.category.is_some() || (item.secret_concealed && item.expires_at.is_none())
 }
 
 /// `expires_at` for a Quick Send item created at `created_at`.
@@ -73,14 +74,18 @@ pub fn quick_send_expires_at(created_at: u64, policy: &RetentionPolicy) -> u64 {
 
 /// Ids of the items that should be removed at `now` under `policy`. Order: TTL expiries first in
 /// input order, then clipboard evictions oldest-first. Never contains duplicates.
-/// Concealed secrets with `expires_at <= now` always expire even if favorited or categorized.
+/// Concealed secrets are governed solely by `expires_at` (`None` = kept until deleted,
+/// `Some(t)` = expires at `t` even if favorited or categorized, and exempt from clipboard
+/// history age/count eviction while `t > now`).
 pub fn items_to_expire(items: &[Item], now: u64, policy: &RetentionPolicy) -> Vec<ItemId> {
     let policy = &policy.normalized();
     let mut out: Vec<ItemId> = Vec::new();
     let mut clip: Vec<&Item> = Vec::new();
     for it in items {
-        if it.secret_concealed && it.expires_at.is_some_and(|t| t <= now) {
-            out.push(it.id.clone());
+        if it.secret_concealed {
+            if it.expires_at.is_some_and(|t| t <= now) {
+                out.push(it.id.clone());
+            }
             continue;
         }
         if is_exempt(it) {
@@ -108,7 +113,10 @@ pub fn clipboard_survivors<'a>(
     let mut clip: Vec<&Item> = items
         .iter()
         .filter(|it| {
-            it.lane == Lane::Clipboard && !is_exempt(it) && it.expires_at.is_none_or(|t| t > now)
+            !it.secret_concealed
+                && it.lane == Lane::Clipboard
+                && !is_exempt(it)
+                && it.expires_at.is_none_or(|t| t > now)
         })
         .collect();
     sort_newest_first(&mut clip);

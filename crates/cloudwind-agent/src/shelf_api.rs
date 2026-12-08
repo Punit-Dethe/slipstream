@@ -645,6 +645,31 @@ impl ShelfApi for AgentShelfApi {
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
     }
 
+    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
+        let _settings = self.runtime.lock_settings();
+        let item = self
+            .bridge
+            .store()
+            .try_get_item(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if !item.secret_concealed {
+            return Err(ShelfError::InvalidInput(
+                "Only secret items can toggle Keep".into(),
+            ));
+        }
+        let expires_at = if keep {
+            None
+        } else {
+            let secs = self
+                .runtime
+                .with_shelf_settings(|s| s.secret_auto_expire_secs)
+                .or(cloudwind_shelf_core::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
+                .unwrap_or(3600);
+            Some(cloudwind_shelf_core::now_secs().saturating_add(secs))
+        };
+        self.bridge.store().set_expires_at(id, expires_at)
+    }
+
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {
         if let [id] = ids {
             return self.copy_to_clipboard(id);

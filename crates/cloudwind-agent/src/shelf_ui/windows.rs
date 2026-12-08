@@ -777,6 +777,8 @@ struct DesktopWindow {
     previous_app: RefCell<Option<ForegroundWindow>>,
     /// Number of Shift+Enter keep-open pastes currently in flight (suppresses blur-to-hide).
     paste_in_flight: Cell<u32>,
+    /// Short post-OS-auth grace window so Windows foreground restoration never triggers blur-to-hide.
+    auth_grace_until: Cell<Option<Instant>>,
 }
 
 impl DesktopWindow {
@@ -826,6 +828,7 @@ impl DesktopWindow {
             placed_metrics: Cell::new(None),
             previous_app: RefCell::new(None),
             paste_in_flight: Cell::new(0),
+            auth_grace_until: Cell::new(None),
         });
 
         // A Quick Send dropped in drag mode shows its result in the drag view; once the status
@@ -928,6 +931,31 @@ impl DesktopWindow {
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
+        ui.on_secret_auth_started(|| {
+            with_window(|window| {
+                // Promote hover-opened shelf to engaged so moving the mouse to Windows Hello
+                // or clicking inside the OS security dialog never dismisses the shelf.
+                HOVER_STATE.set_open(true, false);
+                HOVER_STATE.set_engaged(true);
+                window.outside_press.set(false);
+                window.arrival_idle.set(None);
+                window.auth_grace_until.set(None);
+            });
+        });
+        ui.on_secret_auth_finished(|keep_open| {
+            with_window(|window| {
+                window.outside_press.set(false);
+                window.input.set(Input::read());
+                if keep_open && window.visibility.is_open() {
+                    window
+                        .auth_grace_until
+                        .set(Some(Instant::now() + Duration::from_millis(300)));
+                    window.reclaim_focus_after_paste();
+                } else {
+                    window.auth_grace_until.set(None);
+                }
+            });
+        });
         ui.on_stack_arm(|| {
             let info = with_window(|window| {
                 let target = window
@@ -1012,6 +1040,7 @@ impl DesktopWindow {
         let (monitor_choice, opened_by_hover) = match reason {
             Reveal::Hover(point) => {
                 self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
                 (MonitorChoice::ContainingPoint(point), true)
             }
             Reveal::Arrival(id) => {
@@ -1027,6 +1056,7 @@ impl DesktopWindow {
             Reveal::Notch(item) => {
                 // Clicked on purpose: no idle auto-hide, unlike an arrival reveal.
                 self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
                 if let Some(id) = item {
                     self.animate_arrival(id);
                 }
@@ -1034,10 +1064,12 @@ impl DesktopWindow {
             }
             Reveal::Browse | Reveal::Hotkey | Reveal::Drag | Reveal::SendFailure => {
                 self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
                 (MonitorChoice::UnderCursor, false)
             }
             Reveal::Collection(ref target) => {
                 self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
                 self.select_collection(target.as_ref());
                 (MonitorChoice::UnderCursor, false)
             }
@@ -1320,6 +1352,7 @@ impl DesktopWindow {
         self.input_timer.stop();
         self.search_hotkey.borrow_mut().take();
         self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
         self.paste_in_flight.set(0);
         self.clear_drop_hover();
         self.drag_over_open.set(false);
@@ -1366,6 +1399,7 @@ impl DesktopWindow {
             return;
         }
         self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
         self.ui().set_keyboard_active(true);
         HOVER_STATE.set_engaged(self.is_engaged());
     }
@@ -1382,6 +1416,7 @@ impl DesktopWindow {
             let _ = activate_foreground(self.hwnd(), current, true);
         }
         self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
         self.ui().set_keyboard_active(true);
         self.ui().invoke_focus_cards();
         HOVER_STATE.set_engaged(self.is_engaged());
@@ -1396,6 +1431,8 @@ impl DesktopWindow {
             || ui.get_category_menu_open()
             || ui.get_pill_menu_open()
             || ui.get_adding_category()
+            || ui.get_editor_open()
+            || ui.get_secret_auth_in_flight()
             || ui.get_show_about()
             || ui.get_mode() == UiShelfMode::Drag
             || ui.get_reorder_source() >= 0
@@ -1456,6 +1493,19 @@ impl DesktopWindow {
         if self.controller.is_dragging() {
             return;
         }
+        // Suppress all focus-loss, outside-click, Escape, and arrival-idle dismissals while an
+        // OS authentication dialog (Windows Hello / Windows Security) is active.
+        if self.ui().get_secret_auth_in_flight() {
+            self.outside_press.set(false);
+            return;
+        }
+        let in_auth_grace = self
+            .auth_grace_until
+            .get()
+            .is_some_and(|until| Instant::now() < until);
+        if !in_auth_grace && self.auth_grace_until.get().is_some() {
+            self.auth_grace_until.set(None);
+        }
         // Without focus the shelf only sees Esc through the async key state. With focus, the
         // Slint key handler closes menus/prompts first and then requests close itself.
         let drag = self.ui().get_mode() == UiShelfMode::Drag;
@@ -1476,6 +1526,7 @@ impl DesktopWindow {
         }
         if !drag
             && self.paste_in_flight.get() == 0
+            && !in_auth_grace
             && input.mouse == 0
             && self.ui().get_keyboard_active()
             && foreground() != self.hwnd()
@@ -1552,6 +1603,7 @@ impl DesktopWindow {
         if self.ui().get_mode() == UiShelfMode::Normal {
             self.drag_over_open.set(true);
             self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
             self.ui().set_show_about(false);
             self.ui().set_category_menu_open(false);
             self.ui().set_pill_menu_open(false);

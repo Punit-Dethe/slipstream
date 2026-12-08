@@ -28,6 +28,7 @@ import {
     TrashIcon,
     FolderIcon,
     OpenIcon,
+    SaveIcon,
     ExportIcon,
     ChevronRightIcon,
     ChevronLeftIcon,
@@ -560,7 +561,7 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(2)
+        ? MenuMetrics.page-height(4)
         : MenuMetrics.page-height(5
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
@@ -617,7 +618,13 @@ export component ShelfWindow inherits Window {
     callback preview-open();
     callback preview-close();
     callback preview-sharpen();
+    callback preview-reveal-secret();
+    callback preview-hide-secret();
     callback key-preview-toggle();
+    // True while an OS secret authentication prompt (Windows Hello / Touch ID / polkit) is up.
+    in-out property <bool> secret-auth-in-flight: false;
+    callback secret-auth-started();
+    callback secret-auth-finished(keep-open: bool);
     // Inline video playback in the preview (src/video_view.rs).
     in property <PreviewVideo> preview-video;
     in property <image> preview-video-frame;
@@ -870,6 +877,7 @@ export component ShelfWindow inherits Window {
     callback card-save-finished(id: string, error: string);
     callback card-secret-copy-finished(id: string, error: string);
     callback card-secret-reveal-finished(id: string, text: string, error: string);
+    callback card-secret-keep(id: string, keep: bool);
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
@@ -3131,6 +3139,8 @@ export component ShelfWindow inherits Window {
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
                 sharpen-image => { root.preview-sharpen(); }
+                reveal-secret-clicked => { root.preview-reveal-secret(); }
+                hide-secret-clicked => { root.preview-hide-secret(); }
                 video: root.preview-video;
                 video-frame: root.preview-video-frame;
                 video-progress: root.preview-video-progress;
@@ -3193,12 +3203,36 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         if root.menu-card.secret-concealed : MenuRow {
-                            text: "Reveal / Copy secret";
+                            text: "Copy secret";
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-copy(root.menu-card.id);
+                                root.card-copy(id);
                             }
-                            LockIcon { y: 7px; width: 12px; height: 12px; icon-color: Theme.orange; }
+                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-card.secret-concealed : MenuRow {
+                            text: "Rename title";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.open-edit-clip(id);
+                            }
+                            EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-card.secret-concealed : MenuRow {
+                            text: "Keep";
+                            detail: root.menu-card.secret-kept ? "" : "Don't expire";
+                            checked: root.menu-card.secret-kept;
+                            clicked => {
+                                let id = root.menu-card.id;
+                                let next = !root.menu-card.secret-kept;
+                                root.close-card-menu();
+                                root.card-secret-keep(id, next);
+                            }
+                            SaveIcon { y: 6.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
                         }
 
                         if root.menu-can-open : MenuRow {

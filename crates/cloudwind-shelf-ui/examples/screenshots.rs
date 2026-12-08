@@ -20,7 +20,7 @@ use cloudwind_shelf_core::{
     Lane, LinkMeta, NewItem, Origin, SendProgress, SendState, ShelfApi, ShelfEdge, SourceApp,
 };
 use cloudwind_shelf_core::{
-    CardSize, CategoryId, ItemId, ItemStore, ShelfSize, ShelfTextSize, ShelfTextWeight,
+    CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize, ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
     configure_status_notch, configure_status_notch_theme, CardMetrics, ShelfController,
@@ -250,6 +250,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(scale) = std::env::args().nth(1) {
         if scale == "notch-right" {
             return status_notch_shots(&out_dir, true);
+        }
+        if scale == "secrets" {
+            return secret_shots(&out_dir);
         }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
@@ -2521,6 +2524,149 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     notch.set_shown(true);
     render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
 
+    secret_shots(&out_dir)?;
+
     let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// Secret card showcase (dark and light) plus preview panel hidden and revealed states.
+/// Uses obviously fake placeholder values only (`sk-test-XXXX...`).
+fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
+    let store = Arc::new(FakeStore::new());
+    let make_secret = |val: &str,
+                       kind: SecretKind,
+                       age_secs: u64,
+                       expires_in: Option<u64>,
+                       custom_title: Option<&str>,
+                       app_name: &str| {
+        let mut item = NewItem::from_text(
+            Lane::Clipboard,
+            val,
+            Origin::pc(Some(SourceApp {
+                name: app_name.to_owned(),
+                key: None,
+                icon_png: None,
+            })),
+            FIXED_NOW - age_secs,
+        );
+        item.secret_kind = Some(kind);
+        item.secret_concealed = true;
+        item.expires_at = expires_in.map(|secs| FIXED_NOW + secs);
+        item.custom_title = custom_title.map(str::to_owned);
+        item
+    };
+
+    // Newest first: renamed kept API key, default API key, Password, kept Auth token, normal text.
+    store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Release checklist: verify DPAPI sealing and reveal window before tagging.",
+        Origin::pc(Some(SourceApp {
+            name: "VS Code".to_owned(),
+            key: None,
+            icon_png: None,
+        })),
+        FIXED_NOW - 900,
+    ))?;
+    store.insert(make_secret(
+        "ghp_test_XXXX0000FAKE0000TOKEN0000000000",
+        SecretKind::AuthToken,
+        420,
+        None,
+        Some("Staging deploy token"),
+        "Terminal",
+    ))?;
+    store.insert(make_secret(
+        "FakeTestPw!XXXX-0000",
+        SecretKind::Password,
+        240,
+        Some(3360),
+        None,
+        "Browser",
+    ))?;
+    store.insert(make_secret(
+        "sk-test-XXXX-1111-FAKE-DEFAULT-KEY",
+        SecretKind::ApiKey,
+        120,
+        Some(3480),
+        None,
+        "Browser",
+    ))?;
+    let fake_revealed_value = "sk-test-XXXX-0000-FAKE-GOOGLE-API-KEY-9999";
+    let google_key = store.insert(make_secret(
+        fake_revealed_value,
+        SecretKind::ApiKey,
+        30,
+        None,
+        Some("Google API key"),
+        "Chrome",
+    ))?;
+
+    let ctrl = showcase(store, CardSize::Default)?;
+    ctrl.set_shelf_size(ShelfSize::Medium);
+    ctrl.set_shelf_style(false, 0.0);
+
+    // 83: Secret cards in Dark theme (resting)
+    ctrl.set_theme(ThemeMode::Dark);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("83_secrets_cards_dark.png"), false, ShelfEdge::Top)?;
+
+    // 84: Secret cards in Light theme (resting)
+    ctrl.set_theme(ThemeMode::Light);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("84_secrets_cards_light.png"), true, ShelfEdge::Top)?;
+
+    // 85: Secret preview hidden (Dark theme)
+    ctrl.set_theme(ThemeMode::Dark);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    ctrl.click_card(0);
+    let ui = ctrl.window();
+    ui.window().set_size(LogicalSize::new(
+        ui.get_shelf_canvas_width(),
+        ui.get_shelf_canvas_height(),
+    ));
+    render_edge_to_png(
+        &out_dir.join("85_secrets_preview_hidden_dark.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
+
+    // 86: Secret preview revealed with 45s countdown (Dark theme)
+    let now = std::time::Instant::now();
+    ctrl.reveal_secret_for_test(&google_key.id, fake_revealed_value.to_owned(), now);
+    ctrl.advance_secret_reveal_at(now + std::time::Duration::from_secs(15));
+    let ui = ctrl.window();
+    ui.window().set_size(LogicalSize::new(
+        ui.get_shelf_canvas_width(),
+        ui.get_shelf_canvas_height(),
+    ));
+    render_edge_to_png(
+        &out_dir.join("86_secrets_preview_revealed_dark.png"),
+        false,
+        ShelfEdge::Top,
+    )?;
+
+    // 87: Secret preview revealed (Light theme)
+    ctrl.set_theme(ThemeMode::Light);
+    render_edge_to_png(
+        &out_dir.join("87_secrets_preview_revealed_light.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
+
+    // 88: Secret preview hidden (Light theme)
+    ctrl.window().invoke_preview_hide_secret();
+    let ui = ctrl.window();
+    ui.window().set_size(LogicalSize::new(
+        ui.get_shelf_canvas_width(),
+        ui.get_shelf_canvas_height(),
+    ));
+    render_edge_to_png(
+        &out_dir.join("88_secrets_preview_hidden_light.png"),
+        true,
+        ShelfEdge::Top,
+    )?;
+
+    ctrl.close_preview();
     Ok(())
 }

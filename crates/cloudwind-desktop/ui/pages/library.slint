@@ -3,7 +3,7 @@
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import {
     SearchIcon, PlusIcon, CloseIcon, CopyIcon, OpenIcon, FolderIcon, SendIcon, StarIcon,
-    ExportIcon, TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon, EditIcon,
+    SaveIcon, ExportIcon, TrashIcon, ChevronRightIcon, ChevronLeftIcon, CheckIcon, EditIcon,
 } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibraryState, LibCard, LibTab, LibOption } from "../library/types.slint";
 import { LibraryCard } from "../library/card.slint";
@@ -717,10 +717,26 @@ export component LibraryPage inherits Rectangle {
                 padding: 5px;
                 if root.menu-mode == "card" && root.menu-card.secret-concealed : VerticalLayout {
                     MenuRow {
-                        text: "Reveal / Copy secret";
+                        text: "Copy secret";
                         detail: "Enter";
                         clicked => { root.act("copy", ""); }
                         CopyIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    MenuRow {
+                        text: "Rename title";
+                        clicked => {
+                            let id = root.menu-item-id;
+                            root.close-menu();
+                            LibraryState.open-edit-clip(id);
+                        }
+                        EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    MenuRow {
+                        text: "Keep";
+                        detail: root.menu-card.secret-kept ? "" : "Don't expire";
+                        checked: root.menu-card.secret-kept;
+                        clicked => { root.act(root.menu-card.secret-kept ? "unkeep-secret" : "keep-secret", ""); }
+                        SaveIcon { y: 7.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
                     }
                     MenuSeparator { }
                     MenuRow {

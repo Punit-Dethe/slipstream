@@ -145,8 +145,8 @@ export component DetailPanel inherits Rectangle {
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if !d.secret-concealed: IconButton {
-                    label: root.text-like ? "Edit clip" : "Rename title";
+                IconButton {
+                    label: root.text-like && !d.secret-concealed ? "Edit clip" : "Rename title";
                     clicked => { LibraryState.open-edit-clip(d.id); }
                     EditIcon { x: 8px; y: 8px; width: 14px; height: 14px; icon-color: Theme.ink-2; }
                 }
@@ -202,22 +202,14 @@ export component DetailPanel inherits Rectangle {
                         }
                     }
                     Text {
-                        text: d.secret-label != "" ? d.secret-label : "Secret";
+                        text: d.custom-title != "" ? d.custom-title : (d.secret-label != "" ? d.secret-label : "Secret");
                         color: Theme.ink;
                         font-size: 14px;
                         font-weight: 600;
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "••••••••••••";
-                        color: Theme.ink-2;
-                        font-family: Theme.font-mono;
-                        font-size: 16px;
-                        letter-spacing: 2px;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "Encrypted at rest · Never synced";
+                        text: d.secret-kept ? "Protected · Kept" : "Encrypted at rest · Verify to reveal";
                         color: Theme.ink-3;
                         font-size: 11.5px;
                         horizontal-alignment: center;

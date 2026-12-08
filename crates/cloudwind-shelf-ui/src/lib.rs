@@ -1683,6 +1683,7 @@ impl ControllerState {
         }
         let mut failed = None;
         for item in &pending {
+            self.preview.forget_secret(&item.id);
             self.paste_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1777,6 +1778,8 @@ impl ControllerState {
             return;
         }
         self.secret_in_flight = true;
+        window.set_secret_auth_in_flight(true);
+        window.invoke_secret_auth_started();
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
@@ -1801,6 +1804,9 @@ impl ControllerState {
             return;
         }
         self.secret_in_flight = true;
+        window.set_secret_auth_in_flight(true);
+        window.invoke_secret_auth_started();
+        self.preview.set_secret_verifying(&id, true);
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
@@ -2305,7 +2311,9 @@ impl ShelfController {
     /// Attach a controller with a deterministic timestamp (for tests and reproducible screenshots)
     /// without spawning a background subscriber thread.
     pub fn attach_deterministic(window: ShelfWindow, api: Arc<dyn ShelfApi>, now: u64) -> Self {
-        Self::attach_inner(window, api, Box::new(move || now), false)
+        let ctrl = Self::attach_inner(window, api, Box::new(move || now), false);
+        ctrl.preview().set_fixed_now(Some(now));
+        ctrl
     }
 
     fn attach_inner(
@@ -3189,17 +3197,8 @@ impl ShelfController {
                                 let item = s.item_at_loaded(idx);
                                 let preview = Rc::clone(&s.preview);
                                 if let Some(item) = item {
-                                    if item.secret_concealed {
-                                        let already_open = preview.is_open()
-                                            && preview.target_id().as_ref() == Some(&item.id);
-                                        if already_open {
-                                            drop(s);
-                                            preview.close();
-                                        } else if preview.enabled() {
-                                            s.spawn_secret_reveal(&w, item.id);
-                                        } else {
-                                            s.spawn_secret_copy(&w, item.id, false);
-                                        }
+                                    if item.secret_concealed && !preview.enabled() {
+                                        s.spawn_secret_copy(&w, item.id, false);
                                     } else {
                                         drop(s);
                                         preview.click(&item);
@@ -3314,13 +3313,14 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_secret_copy_finished(move |_id, error| {
                 let Some(w) = weak.upgrade() else { return };
-                let state = st.borrow();
-                drop(state);
                 st.borrow_mut().secret_in_flight = false;
+                w.set_secret_auth_in_flight(false);
                 if error.is_empty() {
+                    w.invoke_secret_auth_finished(false);
                     w.invoke_item_picked();
                 } else {
                     w.set_pick_from_keyboard(false);
+                    w.invoke_secret_auth_finished(true);
                     st.borrow().show_error(&w, error.to_string());
                 }
             });
@@ -3330,20 +3330,56 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_secret_reveal_finished(move |id, text, error| {
                 let Some(w) = weak.upgrade() else { return };
+                let item_id = ItemId(id.to_string());
                 let (item, preview) = {
                     let mut state = st.borrow_mut();
                     state.secret_in_flight = false;
+                    w.set_secret_auth_in_flight(false);
+                    w.invoke_secret_auth_finished(true);
+                    let preview = Rc::clone(&state.preview);
+                    preview.set_secret_verifying(&item_id, false);
                     if !error.is_empty() {
                         state.show_error(&w, error.to_string());
                         return;
                     }
                     let item = state
-                        .item_by_id(&ItemId(id.to_string()))
-                        .or_else(|| state.api.store().get(&ItemId(id.to_string())));
-                    (item, Rc::clone(&state.preview))
+                        .item_by_id(&item_id)
+                        .or_else(|| state.api.store().get(&item_id));
+                    (item, preview)
                 };
                 if let Some(item) = item {
-                    preview.show_revealed_secret(&item, text.to_string());
+                    preview.store_revealed_secret(&item, text.to_string(), Instant::now());
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_secret_keep(move |id, keep| {
+                let Some(w) = weak.upgrade() else { return };
+                let item_id = ItemId(id.to_string());
+                let updated = {
+                    let mut s = st.borrow_mut();
+                    match s.api.set_secret_kept(&item_id, keep) {
+                        Ok(()) => {
+                            s.reload_all(&w);
+                            let msg = if keep {
+                                "Kept — won't auto-expire"
+                            } else {
+                                "Auto-expiry restored"
+                            };
+                            s.toast(&w, ToastKind::Success, msg);
+                            let item = s.api.store().get(&item_id);
+                            Some((item, Rc::clone(&s.preview)))
+                        }
+                        Err(err) => {
+                            s.show_error(&w, err.to_string());
+                            None
+                        }
+                    }
+                };
+                if let Some((Some(item), preview)) = updated {
+                    preview.refresh_secret_metadata(&item);
                 }
             });
         }
@@ -3703,7 +3739,6 @@ impl ShelfController {
         // actions (Copy = the card's copy and paste-back path, Open = card-open).
         {
             let st = Rc::clone(state);
-            let weak = window.as_weak();
             window.on_key_preview_toggle(move || {
                 let (item, preview) = {
                     let s = st.borrow();
@@ -3713,12 +3748,6 @@ impl ShelfController {
                 // On an open video preview, Space plays and pauses (Esc closes).
                 if preview.video_active() {
                     preview.video_toggle();
-                } else if preview.is_open() {
-                    preview.close();
-                } else if let Some(it) = item.as_ref().filter(|it| it.secret_concealed) {
-                    if let Some(w) = weak.upgrade() {
-                        st.borrow_mut().spawn_secret_reveal(&w, it.id.clone());
-                    }
                 } else {
                     preview.toggle(item.as_ref());
                 }
@@ -3752,6 +3781,35 @@ impl ShelfController {
             window.on_preview_close(move || {
                 let preview = Rc::clone(&st.borrow().preview);
                 preview.close();
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_preview_reveal_secret(move || {
+                let Some(w) = weak.upgrade() else { return };
+                let target_id = {
+                    let s = st.borrow();
+                    s.preview.target_id()
+                };
+                if let Some(id) = target_id {
+                    let already = st.borrow().preview.is_secret_revealed_at(&id, Instant::now());
+                    if !already {
+                        st.borrow_mut().spawn_secret_reveal(&w, id);
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            window.on_preview_hide_secret(move || {
+                let (target_id, preview) = {
+                    let s = st.borrow();
+                    (s.preview.target_id(), Rc::clone(&s.preview))
+                };
+                if let Some(id) = target_id {
+                    preview.hide_revealed_secret(&id);
+                }
             });
         }
         {
@@ -3952,9 +4010,13 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let item = st.borrow().api.store().get(&ItemId(id.to_string()));
                     let Some(item) = item else { return };
-                    let (mode, body) = match &item.payload {
-                        Payload::Text(text) => ("edit", text.clone()),
-                        _ => ("rename", String::new()),
+                    let (mode, body) = if item.secret_concealed {
+                        ("rename", String::new())
+                    } else {
+                        match &item.payload {
+                            Payload::Text(text) => ("edit", text.clone()),
+                            _ => ("rename", String::new()),
+                        }
                     };
                     w.set_show_about(false);
                     w.set_category_menu_open(false);
@@ -4012,7 +4074,7 @@ impl ShelfController {
                             _ => return,
                         };
                         match res {
-                            Ok(_) => {
+                            Ok(updated) => {
                                 s.reload_all(&w);
                                 let msg = match mode.as_str() {
                                     "new" => "Clip saved",
@@ -4020,6 +4082,11 @@ impl ShelfController {
                                     _ => "Title updated",
                                 };
                                 s.toast(&w, ToastKind::Success, msg);
+                                if updated.secret_concealed {
+                                    let preview = Rc::clone(&s.preview);
+                                    drop(s);
+                                    preview.refresh_secret_metadata(&updated);
+                                }
                                 Ok(())
                             }
                             Err(err) => {
@@ -4406,6 +4473,31 @@ impl ShelfController {
     /// it is still animating.
     pub fn step_preview(&self, dt: Duration) -> bool {
         self.preview().step(dt)
+    }
+
+    /// Test/screenshot hook: populate the 60-second in-memory secret reveal cache directly
+    /// (without invoking OS auth) at timestamp `now`.
+    #[doc(hidden)]
+    pub fn reveal_secret_for_test(&self, id: &ItemId, plaintext: String, now: Instant) {
+        let item = {
+            let s = self.state.borrow();
+            s.item_by_id(id).or_else(|| s.api.store().get(id))
+        };
+        if let Some(item) = item {
+            self.preview().store_revealed_secret(&item, plaintext, now);
+        }
+    }
+
+    /// Test/screenshot hook: advance secret reveal countdown/expiry deterministically to `now`.
+    #[doc(hidden)]
+    pub fn advance_secret_reveal_at(&self, now: Instant) {
+        self.preview().advance_secret_reveal_at(now);
+    }
+
+    /// Test hook: whether `id` currently has an active in-memory reveal entry at `now`.
+    #[doc(hidden)]
+    pub fn is_secret_revealed_at(&self, id: &ItemId, now: Instant) -> bool {
+        self.preview().is_secret_revealed_at(id, now)
     }
 
     /// Open or close type-filter mode (same path as clicking the Grid pill / clear "×" / Esc).
