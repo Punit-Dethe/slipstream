@@ -31,7 +31,8 @@ use windows::Win32::{
 use crate::{PasteWatchEvent, PlatformError, Result};
 
 struct ActiveWatch {
-    target_hwnd: usize,
+    /// `None` watches every window (collect mode).
+    target_hwnd: Option<usize>,
     on_event: Arc<dyn Fn(PasteWatchEvent) + Send + Sync>,
 }
 
@@ -71,9 +72,14 @@ pub(crate) fn watch_paste_advance(
     target_id: String,
     on_event: Arc<dyn Fn(PasteWatchEvent) + Send + Sync>,
 ) -> Result<PasteWatchGuardInner> {
-    let target_hwnd = parse_target_hwnd(&target_id).ok_or_else(|| {
-        PlatformError::InvalidArgument(format!("invalid Windows target id: {target_id}"))
-    })?;
+    let any_app = target_id == crate::PASTE_WATCH_ANY_APP;
+    let target_hwnd = if any_app {
+        None
+    } else {
+        Some(parse_target_hwnd(&target_id).ok_or_else(|| {
+            PlatformError::InvalidArgument(format!("invalid Windows target id: {target_id}"))
+        })?)
+    };
     {
         let mut slot = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
         *slot = Some(ActiveWatch {
@@ -109,16 +115,21 @@ pub(crate) fn watch_paste_advance(
                     return;
                 }
             };
-            let fg_hook = unsafe {
-                SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    Some(HMODULE::default()),
-                    Some(win_event_proc),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                )
+            // Collect mode follows the user across apps: no foreground hook at all.
+            let fg_hook = if any_app {
+                HWINEVENTHOOK::default()
+            } else {
+                unsafe {
+                    SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        Some(HMODULE::default()),
+                        Some(win_event_proc),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                }
             };
 
             let _ = ready_tx.send(Ok(tid));
@@ -179,23 +190,33 @@ unsafe extern "system" fn ll_keyboard_proc(
         if !injected {
             let msg = wparam.0 as u32;
             let vk = info.vkCode as u16;
+            // `None`: no watch; `Some(None)`: every app (collect mode). Read only for the two
+            // keys that matter, never per keystroke.
+            let target = || {
+                ACTIVE
+                    .lock()
+                    .ok()
+                    .and_then(|slot| slot.as_ref().map(|a| a.target_hwnd))
+            };
             if msg == WM_KEYDOWN && vk == VK_ESCAPE.0 {
-                emit(PasteWatchEvent::Cancelled);
+                // Esc is ordinary typing in collect mode; only a targeted stack cancels.
+                if matches!(target(), Some(Some(_))) {
+                    emit(PasteWatchEvent::Cancelled);
+                }
             } else if (msg == WM_KEYUP || msg == WM_SYSKEYUP) && vk == VK_V.0 {
                 let ctrl_down = unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
                 let alt_down = unsafe { GetAsyncKeyState(VK_MENU.0 as i32) } < 0;
                 if ctrl_down && !alt_down {
                     let fg = unsafe { GetForegroundWindow() }.0 as usize;
-                    let target = ACTIVE
-                        .lock()
-                        .ok()
-                        .and_then(|slot| slot.as_ref().map(|a| a.target_hwnd));
-                    if let Some(target_hwnd) = target {
-                        if fg == target_hwnd {
+                    match target() {
+                        Some(None) => emit(PasteWatchEvent::PasteTriggered),
+                        Some(Some(target_hwnd)) if fg == target_hwnd => {
                             emit(PasteWatchEvent::PasteTriggered);
-                        } else {
+                        }
+                        Some(Some(_)) => {
                             emit(PasteWatchEvent::ForegroundChanged(format!("hwnd:{fg}")));
                         }
+                        None => {}
                     }
                 }
             }
@@ -223,7 +244,7 @@ unsafe extern "system" fn win_event_proc(
     let target = ACTIVE
         .lock()
         .ok()
-        .and_then(|slot| slot.as_ref().map(|a| a.target_hwnd));
+        .and_then(|slot| slot.as_ref().and_then(|a| a.target_hwnd));
     if let Some(target_hwnd) = target {
         if fg != target_hwnd {
             emit(PasteWatchEvent::ForegroundChanged(format!("hwnd:{fg}")));

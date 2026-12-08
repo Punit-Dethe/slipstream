@@ -101,6 +101,7 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
                 Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
                 Command::Hide => host.hide(),
+                Command::PasteStack => host.paste_stack_shortcut(),
             };
             host.report(result);
         });
@@ -130,6 +131,7 @@ pub(crate) struct DesktopShelf {
 
 impl DesktopShelf {
     pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
+        let api_for_stack: Arc<dyn cloudwind_shelf_core::ShelfApi> = api.clone();
         let host = Rc::new(Host {
             runtime: runtime.clone(),
             api,
@@ -159,6 +161,7 @@ impl DesktopShelf {
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
         super::notch_presenter::install(runtime.clone(), notch_hooks());
+        super::paste_stack_host::install(stack_hooks(api_for_stack));
         Timer::single_shot(Duration::ZERO, || {
             with_host(Host::refresh_inputs);
         });
@@ -181,7 +184,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
-        super::paste_stack_host::disarm_silent();
+        super::paste_stack_host::uninstall();
         super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide());
@@ -233,6 +236,7 @@ impl Host {
             )
         });
         if !enabled {
+            super::paste_stack_host::stop();
             self.report(self.hide());
         } else if let Some(controller) = self.controller.borrow().clone() {
             let settings = self.runtime.shelf_settings();
@@ -450,6 +454,8 @@ impl Host {
         ui.set_native_host(true);
         ui.set_os_pick_modifier_tracked(true);
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
+        // The session's one Paste Stack: it outlives this controller (dropped on every hide).
+        controller.set_paste_stack(super::paste_stack_host::shared_stack());
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();
@@ -543,12 +549,12 @@ impl Host {
                 host.report(host.focus_search());
             });
         });
+        // The pill's Pause ends collect mode (keeping the queue); its x empties the stack.
         ui.on_stack_disarm(|| {
-            let controller = with_host(|host| host.controller.borrow().clone()).flatten();
-            if let Some(controller) = controller {
-                super::paste_stack_host::pause(&controller.paste_stack());
-                controller.sync_paste_stack();
-            }
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::stop);
+        });
+        ui.on_stack_clear(|| {
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear);
         });
         ui.on_secret_auth_started(|| {
             with_host(|host| {
@@ -571,31 +577,13 @@ impl Host {
                 }
             });
         });
+        // Alt+S, "Create stack", the pill's Arm and the Paste Stack shortcut over an open shelf:
+        // hide (which reactivates the previous app) and start collect mode there.
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {
-                    let Some(controller) = host.controller.borrow().clone() else {
-                        return;
-                    };
-                    let stack = controller.paste_stack();
-                    let target_id = host
-                        .previous_app
-                        .borrow()
-                        .as_ref()
-                        .map(|app| format!("pid:{}", app.pid));
-                    let api: Arc<dyn cloudwind_shelf_core::ShelfApi> = host.api.clone();
                     host.report(host.hide());
-                    let show_notice = Arc::new(|notice: cloudwind_shelf_ui::StatusNotice| {
-                        super::notch_presenter::show_notice(notice);
-                    });
-                    let on_sync = Box::new(|| {
-                        with_host(|host| {
-                            if let Some(controller) = host.controller.borrow().as_ref() {
-                                controller.sync_paste_stack();
-                            }
-                        });
-                    });
-                    let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+                    super::paste_stack_host::start();
                 });
             });
         });
@@ -661,7 +649,7 @@ impl Host {
         if self.visibility.is_open() {
             return Ok(());
         }
-        super::paste_stack_host::disarm_silent();
+        // Collect mode keeps running while the shelf is open; its panel makes way.
         super::notch_presenter::dismiss();
         let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
         let screen = macos::screen(mtm, point).context("no display")?;
@@ -1026,7 +1014,33 @@ impl Host {
         if let Some(app) = self.previous_app.borrow_mut().take() {
             macos::restore_previous_app(app.id as i32);
         }
+        // Collect mode: the stack panel comes back down.
+        Timer::single_shot(Duration::ZERO, super::paste_stack_host::shelf_closed);
         result
+    }
+
+    /// The Paste Stack shortcut: stack an open shelf's selection (like Alt+S), otherwise start
+    /// or stop collect mode.
+    fn paste_stack_shortcut(&self) -> Result<()> {
+        use super::paste_stack_host::{self as stack, ShortcutAction};
+        let controller = self
+            .controller
+            .borrow()
+            .clone()
+            .filter(|_| self.visibility.is_open());
+        let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
+            controller
+                .as_ref()
+                .map_or(0, |controller| controller.stack_explicit_selection())
+        });
+        match (action, controller) {
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, Some(controller)) => {
+                controller.window().invoke_stack_arm();
+            }
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, None) => stack::start(),
+            (ShortcutAction::Stop, _) => stack::stop(),
+        }
+        Ok(())
     }
 }
 
@@ -1104,6 +1118,22 @@ impl NativeDropTarget {
             controller.drop_target_at(point.x as f32 / scale, point.y as f32 / scale)
         })
         .unwrap_or_default()
+    }
+}
+
+/// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch.
+fn stack_hooks(api: Arc<dyn cloudwind_shelf_core::ShelfApi>) -> super::paste_stack_host::Hooks {
+    super::paste_stack_host::Hooks {
+        api,
+        sync_shelf: Box::new(|| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.sync_paste_stack();
+                }
+            });
+        }),
+        panel: Box::new(super::notch_presenter::stack_panel),
+        shelf_open: Box::new(|| with_host(|host| host.visibility.is_open()).unwrap_or(false)),
     }
 }
 

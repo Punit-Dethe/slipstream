@@ -913,3 +913,53 @@ fn last_shortcut_captured_item_tracks_shortcuts_and_ignores_passive_copies() {
     }
     assert_eq!(services.last_shortcut_captured_item(), Some(first_id));
 }
+
+#[test]
+fn stack_collect_mode_appends_copies_even_with_capture_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let services =
+        ShelfServices::start_with(rt.clone(), store.clone(), options(Default::default()));
+    let got: Arc<Mutex<Vec<ItemId>>> = Arc::default();
+    let sink = Arc::clone(&got);
+    services
+        .shared
+        .set_stack_collector(Some(Arc::new(move |_, ids| {
+            sink.lock().unwrap().extend(ids);
+        })));
+
+    // Clipboard capture is off by default: collect mode is an explicit request to save.
+    let Some(CaptureOutcome::Stored(first)) = services.capture(&text_input("first copy")) else {
+        panic!("collect mode should store the copy");
+    };
+    let Some(CaptureOutcome::Stored(second)) = services.capture(&text_input("second copy")) else {
+        panic!("collect mode should store the copy");
+    };
+    assert_eq!(
+        *got.lock().unwrap(),
+        vec![first[0].item.id.clone(), second[0].item.id.clone()]
+    );
+
+    // Excluded content and the pause still apply: nothing reaches the stack.
+    let excluded = CaptureInput {
+        excluded: true,
+        ..text_input("private")
+    };
+    assert!(matches!(services.capture(&excluded), Some(CaptureOutcome::Skipped(_))));
+    assert!(services.toggle_capture_pause());
+    assert!(matches!(
+        services.capture(&text_input("while paused")),
+        Some(CaptureOutcome::Skipped(SkipReason::Paused))
+    ));
+    assert!(!services.toggle_capture_pause());
+    assert_eq!(got.lock().unwrap().len(), 2);
+
+    // Ending collect mode restores the user's capture setting (off).
+    services.shared.set_stack_collector(None);
+    assert_eq!(
+        services.capture(&text_input("after")),
+        Some(CaptureOutcome::Skipped(SkipReason::Disabled))
+    );
+    assert_eq!(got.lock().unwrap().len(), 2);
+}

@@ -115,6 +115,8 @@ struct ShelfPayload {
     screenshot_hotkey: String,
     #[serde(default)]
     paste_last_capture_hotkey: String,
+    #[serde(default)]
+    paste_stack_hotkey: String,
     #[serde(default = "default_true")]
     restore_clipboard_after_capture: bool,
     #[serde(default)]
@@ -990,6 +992,7 @@ fn shortcut_patch(
         "capture" => "capture_hotkey",
         "screenshot" => "screenshot_hotkey",
         "paste_last" => "paste_last_capture_hotkey",
+        "paste_stack" => "paste_stack_hotkey",
         _ => {
             let (kind, id) = target.split_once(':')?;
             let mut keys = keys.clone();
@@ -1036,6 +1039,7 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
     s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
     s.set_paste_last_label(shortcut_label(&shelf.paste_last_capture_hotkey).into());
+    s.set_paste_stack_label(shortcut_label(&shelf.paste_stack_hotkey).into());
     s.set_restore_clipboard_after_capture(shelf.restore_clipboard_after_capture);
     if let Some(focus) = focus {
         s.set_focus_collection(focus.into());
@@ -1232,6 +1236,10 @@ mod shortcut_tests {
         assert_eq!(
             shortcut_patch(&keys, "paste_last", ""),
             Some(serde_json::json!({ "shelf": { "paste_last_capture_hotkey": "" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_stack", " Alt+Shift+P "),
+            Some(serde_json::json!({ "shelf": { "paste_stack_hotkey": "Alt+Shift+P" } }))
         );
         // The open-shelf shortcut cannot be turned off.
         assert_eq!(shortcut_patch(&keys, "open", ""), None);

@@ -44,7 +44,7 @@ pub use api::{
     SendHandle, SendProgress, SendState, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSettings,
     ShelfSize, ShelfStyle, ShelfTextSize, ShelfTextWeight, ShortcutAction, ShortcutKind,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
-    DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
+    DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, DEFAULT_PASTE_STACK_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
     MIN_HOVER_OPEN_DELAY_MS, PORTAL_CAPTURE_SLOTS,
 };
 pub use capture::{
@@ -74,7 +74,7 @@ pub use retention::{
 pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
-pub use paste_stack::PasteStack;
+pub use paste_stack::{CollectPaste, PasteStack, ANY_APP_TARGET};
 pub use secrets::{
     detect_secret, SecretKind, SecretSealer, TestSealer, DEFAULT_SECRET_AUTO_EXPIRE_SECS,
 };

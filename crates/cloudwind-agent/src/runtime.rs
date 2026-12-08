@@ -160,6 +160,7 @@ impl SettingsPatch {
                 || patch.capture_hotkey.is_some()
                 || patch.screenshot_hotkey.is_some()
                 || patch.paste_last_capture_hotkey.is_some()
+                || patch.paste_stack_hotkey.is_some()
                 || patch.collection_shortcuts.is_some()
                 || patch.portal_capture_slots.is_some()
         })
@@ -192,6 +193,7 @@ pub struct ShelfSettingsPatch {
     capture_hotkey: Option<String>,
     screenshot_hotkey: Option<String>,
     paste_last_capture_hotkey: Option<String>,
+    paste_stack_hotkey: Option<String>,
     restore_clipboard_after_capture: Option<bool>,
     /// Replaces the per-collection shortcut map.
     collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
@@ -240,6 +242,7 @@ impl ShelfSettingsPatch {
             (self.capture_hotkey, &mut s.capture_hotkey),
             (self.screenshot_hotkey, &mut s.screenshot_hotkey),
             (self.paste_last_capture_hotkey, &mut s.paste_last_capture_hotkey),
+            (self.paste_stack_hotkey, &mut s.paste_stack_hotkey),
         ] {
             if let Some(spec) = field {
                 *slot = checked_shortcut(&spec)?;

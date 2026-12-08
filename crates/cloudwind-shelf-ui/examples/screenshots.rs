@@ -23,8 +23,9 @@ use cloudwind_shelf_core::{
     CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize, ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_theme, CardMetrics, ShelfController,
-    ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion, StatusNotice, ThemeMode,
+    configure_stack_panel, configure_status_notch, configure_status_notch_theme, stack_panel_view,
+    CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion,
+    StatusNotice, ThemeMode,
 };
 use slint::{
     platform::{
@@ -256,6 +257,9 @@ fn main() -> anyhow::Result<()> {
         }
         if scale == "preview-edit" {
             return preview_edit_shots(&out_dir);
+        }
+        if scale == "stack" || scale == "stack-panel" {
+            return stack_shots(&out_dir, scale == "stack");
         }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
@@ -550,19 +554,9 @@ fn main() -> anyhow::Result<()> {
         }
         render_window_to_png(&out_dir.join("15g_multi_select_copy_pill.png"), false)?;
 
-        // 15j. Paste Stack pill: [icon N Stack] [×], idle and armed, dark and light. The
-        // right-click "Add 3 to paste stack" queues the selection; Arm stages item #1.
+        // 15j. The selected cards are queued in shelf order.
         w.invoke_stack_toggle_card(id_at(1));
-        for theme in [ThemeMode::Dark, ThemeMode::Light] {
-            ctrl.set_theme(theme);
-            let suffix = if theme == ThemeMode::Dark { "dark" } else { "light" };
-            w.set_toast_shown(false);
-            render_window_to_png(&out_dir.join(format!("15j_stack_pill_{suffix}.png")), false)?;
-            w.invoke_stack_arm();
-            w.set_toast_shown(false);
-            render_window_to_png(&out_dir.join(format!("15j_stack_pill_armed_{suffix}.png")), false)?;
-            w.invoke_stack_disarm();
-        }
+        stack_pill_shots(&ctrl, &out_dir)?;
         ctrl.set_theme(ThemeMode::Dark);
         w.invoke_stack_clear();
         w.set_toast_shown(false);
@@ -2555,6 +2549,76 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
 
 /// Secret card showcase (dark and light) plus preview panel hidden and revealed states.
 /// Uses obviously fake placeholder values only (`sk-test-XXXX...`).
+fn stack_pill_shots(ctrl: &ShelfController, out_dir: &Path) -> anyhow::Result<()> {
+    let w = ctrl.window();
+    for (theme, suffix, light) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl.set_theme(theme);
+        w.set_toast_shown(false);
+        render_window_to_png(&out_dir.join(format!("15j_stack_pill_{suffix}.png")), light)?;
+        w.invoke_stack_arm();
+        w.set_toast_shown(false);
+        render_window_to_png(&out_dir.join(format!("15j_stack_pill_armed_{suffix}.png")), light)?;
+        w.invoke_stack_disarm();
+    }
+    Ok(())
+}
+
+fn stack_shots(out_dir: &Path, include_pill: bool) -> anyhow::Result<()> {
+    let store = Arc::new(FakeStore::new());
+    let mut ids = Vec::new();
+    for (index, text) in ["Release checklist", "Design review notes", "https://example.org/roadmap"]
+        .into_iter()
+        .enumerate()
+    {
+        ids.push(store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            text,
+            Origin::pc(None),
+            FIXED_NOW - 60 + index as u64,
+        ))?.id);
+    }
+    let mut secret = NewItem::from_text(
+        Lane::Clipboard, "synthetic secret fixture", Origin::pc(None), FIXED_NOW,
+    );
+    secret.secret_kind = Some(SecretKind::Password);
+    secret.secret_concealed = true;
+    let secret = store.insert(secret)?.id;
+
+    if include_pill {
+        let ctrl = showcase(store.clone(), CardSize::Default)?;
+        for id in &ids {
+            ctrl.window().invoke_stack_toggle_card(id.0.as_str().into());
+        }
+        stack_pill_shots(&ctrl, out_dir)?;
+    }
+
+    let notch = StatusNotch::new()?;
+    let ordinary_height = notch.get_canvas_height();
+    let with_secret = [ids[0].clone(), secret, ids[2].clone()];
+    for (theme, suffix, light) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        configure_status_notch_theme(&notch, theme);
+        for (state, items) in [
+            ("empty", &[][..]),
+            ("three_items", ids.as_slice()),
+            ("concealed_secret", &with_secret[..]),
+        ] {
+            configure_stack_panel(&notch, &stack_panel_view(&*store, items, true), true);
+            notch.window().set_size(LogicalSize::new(
+                notch.get_canvas_width(),
+                notch.get_canvas_height(),
+            ));
+            notch.show()?;
+            notch.set_shown(true);
+            render_window_to_png(&out_dir.join(format!("97_stack_panel_{state}_{suffix}.png")), light)?;
+        }
+    }
+    println!(
+        "Stack canvas: {}×{} logical pixels (ordinary notch: {}×{})",
+        notch.get_canvas_width(), notch.get_canvas_height(), notch.get_canvas_width(), ordinary_height,
+    );
+    Ok(())
+}
+
 fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
     let store = Arc::new(FakeStore::new());
     let make_secret = |val: &str,

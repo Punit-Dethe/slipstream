@@ -22,11 +22,11 @@ use cloudwind_shelf_core::{
     ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_theme,
+    configure_stack_panel, configure_status_notch, configure_status_notch_theme,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
     NotchAction, NotchEvent, NotchMotion, PickKeySample, ShelfController, ShelfMode, ShelfWindow,
-    StatusNotch, StatusNotchMotion, StatusNotchScheduler, StatusNotice, UiShelfMode,
+    StackPanelView, StatusNotch, StatusNotchMotion, StatusNotchScheduler, StatusNotice, UiShelfMode,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -118,6 +118,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Toggle if host.is_shown() || host.pending.borrow().is_some() => host.hide(),
         Command::Toggle => host.reveal(Reveal::Browse),
         Command::Drag => host.reveal(Reveal::Drag),
+        Command::PasteStack => host.paste_stack_shortcut(),
     });
 }
 
@@ -140,6 +141,7 @@ pub(crate) struct DesktopShelf {
 
 impl DesktopShelf {
     pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
+        let api_for_stack = api.clone();
         HOST.with_borrow_mut(|host| {
             *host = Some(Rc::new(Host {
                 runtime: runtime.clone(),
@@ -151,8 +153,23 @@ impl DesktopShelf {
                 notch: RefCell::new(None),
                 notch_scheduler: RefCell::new(StatusNotchScheduler::new()),
                 notch_generation: Cell::new(0),
+                stack_pinned: Cell::new(false),
                 capture_targets: RefCell::new(CaptureTargets::default()),
             }));
+        });
+        let stack_api: Arc<dyn ShelfApi> = api_for_stack;
+        super::paste_stack_host::install(super::paste_stack_host::Hooks {
+            api: stack_api,
+            sync_shelf: Box::new(|| {
+                with_window(|window| window.controller.sync_paste_stack());
+            }),
+            panel: Box::new(|view| {
+                with_host(|host| host.stack_panel(view));
+            }),
+            shelf_open: Box::new(|| {
+                with_host(|host| host.is_shown() || host.pending.borrow().is_some())
+                    .unwrap_or(false)
+            }),
         });
         perf_probe::install(runtime.clone());
         let ui: Arc<dyn ShelfUiHandle> = Arc::new(SlintShelfUi);
@@ -183,7 +200,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
-        super::paste_stack_host::disarm_silent();
+        super::paste_stack_host::uninstall();
         HOVER_STATE.set_open(false, false);
         HOVER_STATE.set_hwnd(None);
         let host = HOST.with_borrow_mut(Option::take);
@@ -243,12 +260,17 @@ struct Host {
     notch_scheduler: RefCell<StatusNotchScheduler>,
     /// Bumped on every notch show or dismissal; stale hold/retract timers see a newer value.
     notch_generation: Cell<u64>,
+    /// The notch window is Paste Stack collect mode's pinned panel: notices wait until it goes.
+    stack_pinned: Cell<bool>,
     /// Which collection a "Saved to <name>" notch opens when clicked.
     capture_targets: RefCell<CaptureTargets>,
 }
 
 impl Host {
     fn refresh_inputs(&self) {
+        if !self.runtime.with_shelf_settings(|s| s.enabled) {
+            super::paste_stack_host::stop();
+        }
         // Settings changed (or the window came or went). The hover watcher needs the edge
         // while the shelf is hidden; a shelf still showing at its old edge closes, and the next
         // open mounts it at the new one.
@@ -509,7 +531,8 @@ impl Host {
 
     fn handle_notch_event(&self, event: NotchEvent) {
         let enabled = self.runtime.with_shelf_settings(|s| s.enabled);
-        if !enabled || arrival_suppressed() {
+        // The pinned stack panel owns the notch window while collect mode is on.
+        if !enabled || arrival_suppressed() || self.stack_pinned.get() {
             return;
         }
         let reduced = !client_area_animations();
@@ -528,12 +551,9 @@ impl Host {
                     old.motion.stop();
                     let _ = old.ui.hide();
                 }
-                match StatusNotchWindow::create(
-                    &self.runtime,
-                    presentation.notice,
-                    &presentation.device,
-                    reduced,
-                ) {
+                match StatusNotchWindow::create(&self.runtime, reduced, |ui| {
+                    configure_status_notch(ui, presentation.notice, &presentation.device, reduced)
+                }) {
                     Ok(notch) => {
                         notch.item.replace(presentation.item);
                         notch.failed.set(matches!(
@@ -634,6 +654,7 @@ impl Host {
 
     fn on_notch_close_finished(&self) {
         self.notch_generation.set(self.notch_generation.get() + 1);
+        self.stack_pinned.set(false);
         if let Some(notch) = self.notch.borrow_mut().take() {
             notch.motion.stop();
             let _ = notch.ui.hide();
@@ -654,11 +675,79 @@ impl Host {
     /// Destroy the notch window now (no animation): its HWND, layered DIB and Slint tree.
     fn dismiss_notch(&self) {
         self.notch_generation.set(self.notch_generation.get() + 1);
+        self.stack_pinned.set(false);
         self.notch_scheduler.borrow_mut().dismiss_all();
         let notch = self.notch.borrow_mut().take();
         if let Some(notch) = notch {
             notch.motion.stop();
             let _ = notch.ui.hide();
+        }
+    }
+
+    /// Paste Stack collect mode's pinned panel: the status notch in stack mode, never
+    /// activated. `None` retracts it. Kept down while the shelf is open; the shelf's close
+    /// brings it back (`paste_stack_host::shelf_closed`).
+    fn stack_panel(&self, view: Option<StackPanelView>) {
+        let reduced = !client_area_animations();
+        let Some(view) = view else {
+            if self.stack_pinned.replace(false) {
+                self.notch_generation.set(self.notch_generation.get() + 1);
+                let notch = self.notch.borrow().clone();
+                match notch {
+                    Some(notch) => notch.motion.close(),
+                    None => self.on_notch_close_finished(),
+                }
+            }
+            return;
+        };
+        let enabled = self.runtime.with_shelf_settings(|s| s.enabled);
+        if !enabled || self.is_shown() || self.pending.borrow().is_some() {
+            return;
+        }
+        if self.stack_pinned.get() {
+            if let Some(notch) = self.notch.borrow().as_ref() {
+                if notch.ui.get_stack_mode() && notch.ui.get_shown() {
+                    configure_stack_panel(&notch.ui, &view, reduced);
+                    return;
+                }
+            }
+        }
+        // A status notice showing now makes way: the panel takes the notch window.
+        self.dismiss_notch();
+        match StatusNotchWindow::create(&self.runtime, reduced, |ui| {
+            configure_stack_panel(ui, &view, reduced)
+        }) {
+            Ok(notch) => {
+                self.notch.replace(Some(notch));
+                self.stack_pinned.set(true);
+            }
+            Err(error) => self
+                .runtime
+                .record_error(format!("Paste stack panel unavailable: {error:#}")),
+        }
+    }
+
+    /// The Paste Stack shortcut: stack an open shelf's selection (like Alt+S), otherwise start
+    /// or stop collect mode.
+    fn paste_stack_shortcut(&self) {
+        use super::paste_stack_host::{self as stack, ShortcutAction};
+        let window = self
+            .window
+            .borrow()
+            .clone()
+            .filter(|window| window.visibility.is_open());
+        let action = stack::shortcut_action(window.is_some(), stack::is_collecting(), || {
+            window
+                .as_ref()
+                .map_or(0, |window| window.controller.stack_explicit_selection())
+        });
+        match (action, window) {
+            // Hide, refocus the app the shelf opened over, then collect (`on_stack_arm`).
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, Some(window)) => {
+                window.ui().invoke_stack_arm();
+            }
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, None) => stack::start(),
+            (ShortcutAction::Stop, _) => stack::stop(),
         }
     }
 
@@ -694,17 +783,18 @@ impl Host {
 }
 
 impl StatusNotchWindow {
+    /// A new notch window; `configure` fills it (a status notice, or the stack panel) before it
+    /// is sized, since stack mode has a taller canvas.
     fn create(
         runtime: &Arc<Runtime>,
-        notice: StatusNotice,
-        device: &str,
         reduced: bool,
+        configure: impl FnOnce(&StatusNotch),
     ) -> Result<Rc<Self>> {
         let work = runtime.begin_background_work();
         let ui = StatusNotch::new()?;
         let appearance = runtime.with_shelf_settings(|s| s.appearance);
         let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
-        configure_status_notch(&ui, notice, device, reduced);
+        configure(&ui);
         configure_status_notch_theme(&ui, theme);
         let (width, height) = (ui.get_canvas_width(), ui.get_canvas_height());
         ui.window().set_size(slint::LogicalSize::new(width, height));
@@ -735,6 +825,8 @@ impl StatusNotchWindow {
         });
         // Queued: the click handler must not destroy the window it is running in.
         ui.on_clicked(|| queue(Host::notch_clicked));
+        // The stack panel's x: empty the stack and end collect mode.
+        ui.on_stack_clear(|| queue(|_| super::paste_stack_host::clear()));
         // Begin the compositor-clocked reveal before showing so frame 0 starts cleanly invisible.
         motion.open(reduced);
         // Shown without activation (WS_EX_NOACTIVATE, SWP_NOACTIVATE): focus stays put.
@@ -834,6 +926,10 @@ impl DesktopWindow {
             paste_in_flight: Cell::new(0),
             auth_grace_until: Cell::new(None),
         });
+        // One Paste Stack for the session: collect mode can start before this window exists.
+        window
+            .controller
+            .set_paste_stack(super::paste_stack_host::shared_stack());
 
         // A Quick Send dropped in drag mode shows its result in the drag view; once the status
         // clears (success after a moment, or a dismissed error) go back to the normal shelf.
@@ -935,13 +1031,10 @@ impl DesktopWindow {
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
-        ui.on_stack_disarm(|| {
-            let stack = with_window(|window| window.controller.paste_stack());
-            if let Some(stack) = stack {
-                super::paste_stack_host::pause(&stack);
-                with_window(|w| w.controller.sync_paste_stack());
-            }
-        });
+        // The pill's Pause: end collect mode, keeping the queue.
+        ui.on_stack_disarm(|| queue(|_| super::paste_stack_host::stop()));
+        // The pill's x: empty the stack and end collect mode.
+        ui.on_stack_clear(|| queue(|_| super::paste_stack_host::clear()));
         ui.on_secret_auth_started(|| {
             with_window(|window| {
                 // Promote hover-opened shelf to engaged so moving the mouse to Windows Hello
@@ -967,31 +1060,17 @@ impl DesktopWindow {
                 }
             });
         });
+        // Alt+S, "Create stack", the pill's Arm and the Paste Stack shortcut over an open shelf:
+        // hide, give focus back to the app the shelf opened over, and start collect mode there.
         ui.on_stack_arm(|| {
-            let info = with_window(|window| {
-                let target = window
-                    .previous_app
-                    .borrow()
-                    .as_ref()
-                    .map(|app| (format!("hwnd:{}", app.id as usize), app.id));
-                (window.controller.paste_stack(), target)
-            });
-            let Some((stack, target)) = info else { return };
-            let target_id = target.as_ref().map(|(id, _)| id.clone());
-            let prev_hwnd = target.map(|(_, hwnd)| hwnd);
+            let previous = with_window(|window| window.previous_app.borrow().as_ref().map(|app| app.id))
+                .flatten();
             queue(move |host| {
-                let api: Arc<dyn ShelfApi> = host.api.clone();
                 host.hide();
-                if let Some(hwnd) = prev_hwnd {
+                if let Some(hwnd) = previous {
                     cloudwind_platform::selection::activate_window(hwnd);
                 }
-                let show_notice = Arc::new(|notice: StatusNotice| {
-                    queue(move |host| host.show_notch(notice, "", None));
-                });
-                let on_sync = Box::new(|| {
-                    with_window(|w| w.controller.sync_paste_stack());
-                });
-                let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+                super::paste_stack_host::start();
             });
         });
         ui.window().on_close_requested(|| {
@@ -1086,8 +1165,8 @@ impl DesktopWindow {
             }
         };
         if !was_shown {
-            // Disarm any active Paste Stack OS hook as soon as the shelf opens.
-            super::paste_stack_host::disarm_silent();
+            // Collect mode keeps running while the shelf is open (its pill shows the live
+            // count); a paste inside the shelf is not a stack paste (paste_stack_host).
             // Remember the app the shelf opens over, for keyboard paste-back.
             let own = self.hwnd() as isize;
             self.previous_app.replace(
@@ -1401,6 +1480,8 @@ impl DesktopWindow {
             with_host(Host::refresh_inputs);
         });
         with_host(|host| host.runtime.set_shelf_open(false));
+        // Collect mode: the stack panel comes back down.
+        queue(|_| super::paste_stack_host::shelf_closed());
     }
 
     fn activate(&self) {

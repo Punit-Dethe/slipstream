@@ -104,6 +104,9 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn batch_update(&self, _update: BatchTransferUpdate) {}
     /// Show the result of a capture / screenshot shortcut (status notch).
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
+    /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
+    /// start or stop collect mode.
+    fn toggle_paste_stack(&self) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]

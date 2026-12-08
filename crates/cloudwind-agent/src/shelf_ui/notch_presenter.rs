@@ -2,6 +2,9 @@
 //! capture / screenshot shortcut reports back while the shelf is closed, and destroyed once it
 //! retracts (no window, renderer or timer survives at idle). The Windows host has its own
 //! layered-window notch with the same scheduler.
+//!
+//! While Paste Stack collect mode is on, the same window is pinned down in stack mode as the
+//! stack panel ([`stack_panel`]); status notices wait until it retracts.
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,10 +16,10 @@ use std::{
 use anyhow::Result;
 use cloudwind_shelf_core::CategoryId;
 use cloudwind_shelf_ui::{
-    configure_status_notch, configure_status_notch_theme,
+    configure_stack_panel, configure_status_notch, configure_status_notch_theme,
     slint::{self, ComponentHandle, Timer},
-    NotchAction, NotchEvent, StatusNotch, StatusNotchMotion, StatusNotchScheduler, StatusNotice,
-    ThemeMode,
+    NotchAction, NotchEvent, StackPanelView, StatusNotch, StatusNotchMotion, StatusNotchScheduler,
+    StatusNotice, ThemeMode,
 };
 
 use super::{capture_notice, CaptureTargets};
@@ -51,6 +54,8 @@ struct Presenter {
     window: RefCell<Option<NotchWindow>>,
     generation: Cell<u64>,
     targets: RefCell<CaptureTargets>,
+    /// The window is collect mode's pinned stack panel.
+    stack_pinned: Cell<bool>,
 }
 
 thread_local! {
@@ -73,6 +78,7 @@ pub(super) fn install(runtime: Arc<Runtime>, hooks: Hooks) {
             window: RefCell::new(None),
             generation: Cell::new(0),
             targets: RefCell::new(CaptureTargets::default()),
+            stack_pinned: Cell::new(false),
         }))
     });
 }
@@ -105,14 +111,45 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
-/// Show a standalone status notice (e.g. Paste Stack armed / progress / done).
-pub(super) fn show_notice(notice: StatusNotice) {
+/// Paste Stack collect mode's pinned panel: show or update it (`Some`), or retract it
+/// (`None`). Kept down while the shelf is open; the shelf's close brings it back.
+pub(super) fn stack_panel(view: Option<StackPanelView>) {
     with_presenter(|presenter| {
-        presenter.push(NotchEvent::Single {
-            notice,
-            device: String::new(),
-            item: None,
-        });
+        let Some(view) = view else {
+            if presenter.stack_pinned.replace(false) {
+                presenter.generation.set(presenter.generation.get() + 1);
+                let motion = presenter.window.borrow().as_ref().map(|w| w.motion.clone());
+                match motion {
+                    Some(motion) => motion.close(),
+                    None => close_finished(),
+                }
+            }
+            return;
+        };
+        if !presenter.enabled() || (presenter.hooks.shelf_open)() {
+            return;
+        }
+        if presenter.stack_pinned.get() {
+            if let Some(window) = presenter.window.borrow().as_ref() {
+                if window.ui.get_stack_mode() && window.ui.get_shown() {
+                    configure_stack_panel(&window.ui, &view, false);
+                    return;
+                }
+            }
+        }
+        // A status notice showing now makes way: the panel takes the notch window.
+        presenter.generation.set(presenter.generation.get() + 1);
+        presenter.scheduler.borrow_mut().dismiss_all();
+        presenter.destroy();
+        match presenter.create(|ui| configure_stack_panel(ui, &view, false)) {
+            Ok(window) => {
+                *presenter.window.borrow_mut() = Some(window);
+                presenter.stack_pinned.set(true);
+            }
+            Err(error) => presenter
+                .runtime
+                .record_error(format!("Paste stack panel unavailable: {error:#}")),
+        }
     });
 }
 
@@ -131,7 +168,8 @@ impl Presenter {
     }
 
     fn push(&self, event: NotchEvent) {
-        if !self.enabled() {
+        // The pinned stack panel owns the notch window while collect mode is on.
+        if !self.enabled() || self.stack_pinned.get() {
             return;
         }
         let action = self
@@ -142,6 +180,7 @@ impl Presenter {
     }
 
     fn destroy(&self) {
+        self.stack_pinned.set(false);
         if let Some(window) = self.window.borrow_mut().take() {
             window.motion.stop();
             let _ = window.ui.hide();
@@ -152,7 +191,9 @@ impl Presenter {
         match action {
             NotchAction::Open { presentation, hold } => {
                 self.destroy();
-                match self.create(presentation.notice, &presentation.device) {
+                match self.create(|ui| {
+                    configure_status_notch(ui, presentation.notice, &presentation.device, false)
+                }) {
                     Ok(window) => {
                         *self.window.borrow_mut() = Some(window);
                         self.hold(hold);
@@ -205,10 +246,12 @@ impl Presenter {
         }
     }
 
-    fn create(&self, notice: StatusNotice, device: &str) -> Result<NotchWindow> {
+    /// A new notch window; `configure` fills it (a status notice, or the stack panel) before it
+    /// is sized, since stack mode has a taller canvas.
+    fn create(&self, configure: impl FnOnce(&StatusNotch)) -> Result<NotchWindow> {
         let work = self.runtime.begin_background_work();
         let ui = StatusNotch::new()?;
-        configure_status_notch(&ui, notice, device, false);
+        configure(&ui);
         configure_status_notch_theme(&ui, (self.hooks.theme)());
         ui.window().set_size(slint::LogicalSize::new(
             ui.get_canvas_width(),
@@ -220,6 +263,8 @@ impl Presenter {
             Timer::single_shot(Duration::ZERO, close_finished);
         });
         ui.on_clicked(|| Timer::single_shot(Duration::ZERO, clicked));
+        // The stack panel's x: empty the stack and end collect mode.
+        ui.on_stack_clear(|| Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear));
         motion.open(false);
         ui.show()?;
         (self.hooks.after_show)(&ui);

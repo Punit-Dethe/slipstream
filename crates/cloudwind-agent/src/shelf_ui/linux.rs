@@ -126,6 +126,7 @@ pub(super) fn dispatch(command: Command) {
                     }
                 }),
                 Command::Hide => host.hide(),
+                Command::PasteStack => host.paste_stack_shortcut(),
             };
             host.report(result);
         });
@@ -161,6 +162,7 @@ pub(crate) struct DesktopShelf {
 
 impl DesktopShelf {
     pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
+        let api_for_stack: Arc<dyn cloudwind_shelf_core::ShelfApi> = api.clone();
         let host = Rc::new(Host {
             runtime: runtime.clone(),
             api,
@@ -184,11 +186,11 @@ impl DesktopShelf {
             portal_prefers_light: Cell::new(None),
             previous_app: RefCell::new(None),
             paste_in_flight: Cell::new(0),
-            previous_target: RefCell::new(None),
         });
         HOST.with_borrow_mut(|slot| *slot = Some(host));
         let _ = runtime.shelf_ui.set(Arc::new(SlintShelfUi));
         super::notch_presenter::install(runtime.clone(), notch_hooks());
+        super::paste_stack_host::install(stack_hooks(api_for_stack));
         let init_guard = runtime.begin_background_work();
         Timer::single_shot(Duration::ZERO, move || {
             let _guard = init_guard;
@@ -211,7 +213,7 @@ impl DesktopShelf {
 
 impl Drop for DesktopShelf {
     fn drop(&mut self) {
-        super::paste_stack_host::disarm_silent();
+        super::paste_stack_host::uninstall();
         super::notch_presenter::uninstall();
         if let Some(host) = HOST.with_borrow_mut(Option::take) {
             host.report(host.hide());
@@ -255,7 +257,6 @@ struct Host {
     /// Always `None` on Wayland (copy-only).
     previous_app: RefCell<Option<ForegroundWindow>>,
     paste_in_flight: Cell<u32>,
-    previous_target: RefCell<Option<String>>,
 }
 
 impl Host {
@@ -311,6 +312,7 @@ impl Host {
             hover: settings.hover_open_enabled,
         });
         if !config.enabled {
+            super::paste_stack_host::stop();
             self.report(self.hide());
         } else if let Some(controller) = self.controller.borrow().clone() {
             let settings = self.runtime.shelf_settings();
@@ -555,6 +557,8 @@ impl Host {
         ui.set_native_host(true);
         ui.set_os_pick_modifier_tracked(!linux::is_wayland());
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
+        // The session's one Paste Stack: it outlives this controller (dropped on every hide).
+        controller.set_paste_stack(super::paste_stack_host::shared_stack());
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();
@@ -639,13 +643,12 @@ impl Host {
             });
         });
         ui.on_request_text_focus(|| with_host(|host| host.report(host.focus(false))));
+        // The pill's Pause ends collect mode (keeping the queue); its x empties the stack.
         ui.on_stack_disarm(|| {
-            let mut controller = None;
-            with_host(|host| controller = host.controller.borrow().clone());
-            if let Some(controller) = controller {
-                super::paste_stack_host::pause(&controller.paste_stack());
-                controller.sync_paste_stack();
-            }
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::stop);
+        });
+        ui.on_stack_clear(|| {
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear);
         });
         ui.on_secret_auth_started(|| {
             with_host(|host| {
@@ -668,27 +671,13 @@ impl Host {
                 }
             });
         });
+        // Alt+S, "Create stack", the pill's Arm and the Paste Stack shortcut over an open shelf:
+        // hide (focus returns to the app underneath) and start collect mode there.
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {
-                    let Some(controller) = host.controller.borrow().clone() else {
-                        return;
-                    };
-                    let stack = controller.paste_stack();
-                    let target_id = host.previous_target.borrow().clone();
-                    let api: Arc<dyn cloudwind_shelf_core::ShelfApi> = host.api.clone();
-                    SlintShelfUi.hide();
-                    let show_notice = Arc::new(|notice: cloudwind_shelf_ui::StatusNotice| {
-                        super::notch_presenter::show_notice(notice);
-                    });
-                    let on_sync = Box::new(|| {
-                        with_host(|host| {
-                            if let Some(controller) = host.controller.borrow().as_ref() {
-                                controller.sync_paste_stack();
-                            }
-                        });
-                    });
-                    let _ = super::paste_stack_host::arm(stack, api, target_id, show_notice, on_sync);
+                    host.report(host.hide());
+                    super::paste_stack_host::start();
                 });
             });
         });
@@ -796,7 +785,7 @@ impl Host {
         if !settings.enabled || self.visibility.is_open() {
             return Ok(());
         }
-        super::paste_stack_host::disarm_silent();
+        // Collect mode keeps running while the shelf is open; its panel makes way.
         super::notch_presenter::dismiss();
         // Remember the active X11 window before mapping the shelf, for keyboard auto-paste.
         // Wayland returns None (no active window query or synthetic key injection).
@@ -806,7 +795,6 @@ impl Host {
                 .flatten()
                 .filter(|app| app.pid != std::process::id()),
         );
-        *self.previous_target.borrow_mut() = cloudwind_platform::current_foreground_target_id();
         let sample = if linux::is_wayland() {
             None
         } else {
@@ -1166,7 +1154,33 @@ impl Host {
         // pages freed asynchronously by the exiting card-thumbnail worker and display teardown are
         // returned without any periodic timer.
         self.runtime.note_background_activity();
+        // Collect mode: the stack panel comes back down.
+        Timer::single_shot(Duration::ZERO, super::paste_stack_host::shelf_closed);
         result
+    }
+
+    /// The Paste Stack shortcut: stack an open shelf's selection (like Alt+S), otherwise start
+    /// or stop collect mode.
+    fn paste_stack_shortcut(&self) -> Result<()> {
+        use super::paste_stack_host::{self as stack, ShortcutAction};
+        let controller = self
+            .controller
+            .borrow()
+            .clone()
+            .filter(|_| self.visibility.is_open());
+        let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
+            controller
+                .as_ref()
+                .map_or(0, |controller| controller.stack_explicit_selection())
+        });
+        match (action, controller) {
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, Some(controller)) => {
+                controller.window().invoke_stack_arm();
+            }
+            (ShortcutAction::ArmSelection | ShortcutAction::Start, None) => stack::start(),
+            (ShortcutAction::Stop, _) => stack::stop(),
+        }
+        Ok(())
     }
 }
 
@@ -1217,6 +1231,11 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         description: "Paste last shortcut capture".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::PasteLastCapture)),
     });
+    bindings.push(PortalBinding {
+        id: "paste-stack".into(),
+        description: "Start or stop the paste stack".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PasteStack)),
+    });
     for slot in 0..cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS {
         let name = config
             .slots
@@ -1240,6 +1259,7 @@ fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
         "capture" => ShortcutAction::Capture(None),
         "screenshot" => ShortcutAction::Screenshot(None),
         "paste-last" => ShortcutAction::PasteLastCapture,
+        "paste-stack" => ShortcutAction::PasteStack,
         slot => {
             let index: usize = slot.strip_prefix("capture-")?.parse().ok()?;
             let target = runtime.with_shelf_settings(|s| {
@@ -1263,6 +1283,31 @@ fn notch_window_id(ui: &cloudwind_shelf_ui::StatusNotch) -> Option<u32> {
 }
 
 /// X11: the status notch hangs from the top centre of the monitor under the pointer.
+/// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch
+/// (X11; Wayland has no positioned overlay, so the shelf pill is the only view there).
+fn stack_hooks(api: Arc<dyn cloudwind_shelf_core::ShelfApi>) -> super::paste_stack_host::Hooks {
+    super::paste_stack_host::Hooks {
+        api,
+        sync_shelf: Box::new(|| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.sync_paste_stack();
+                }
+            });
+        }),
+        panel: Box::new(|view| {
+            if !linux::is_wayland() {
+                super::notch_presenter::stack_panel(view);
+            }
+        }),
+        shelf_open: Box::new(|| {
+            let mut open = false;
+            with_host(|host| open = host.visibility.is_open());
+            open
+        }),
+    }
+}
+
 fn notch_hooks() -> super::notch_presenter::Hooks {
     use cloudwind_shelf_ui::StatusNotch;
     fn place(ui: &StatusNotch) -> Result<()> {

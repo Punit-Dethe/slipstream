@@ -52,6 +52,8 @@ enum Command {
     Hide,
     Toggle,
     Drag,
+    /// The Paste Stack shortcut (see [`ShelfUiHandle::toggle_paste_stack`]).
+    PasteStack,
 }
 
 pub(crate) struct SlintShelfUi;
@@ -82,6 +84,10 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn capture_feedback(&self, feedback: crate::shelf_runtime::CaptureFeedback) {
         native::dispatch_feedback(feedback);
+    }
+
+    fn toggle_paste_stack(&self) {
+        native::dispatch(Command::PasteStack);
     }
 
     fn hover_window_state(&self) -> HoverWindowState {
