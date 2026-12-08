@@ -162,7 +162,7 @@ pub(crate) struct DesktopShelf {
 
 impl DesktopShelf {
     pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
-        let api_for_stack: Arc<dyn cloudwind_shelf_core::ShelfApi> = api.clone();
+        let api_for_stack = Arc::clone(&api);
         let host = Rc::new(Host {
             runtime: runtime.clone(),
             api,
@@ -1285,7 +1285,7 @@ fn notch_window_id(ui: &cloudwind_shelf_ui::StatusNotch) -> Option<u32> {
 /// X11: the status notch hangs from the top centre of the monitor under the pointer.
 /// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch
 /// (X11; Wayland has no positioned overlay, so the shelf pill is the only view there).
-fn stack_hooks(api: Arc<dyn cloudwind_shelf_core::ShelfApi>) -> super::paste_stack_host::Hooks {
+fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
     super::paste_stack_host::Hooks {
         api,
         sync_shelf: Box::new(|| {

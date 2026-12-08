@@ -157,9 +157,8 @@ impl DesktopShelf {
                 capture_targets: RefCell::new(CaptureTargets::default()),
             }));
         });
-        let stack_api: Arc<dyn ShelfApi> = api_for_stack;
         super::paste_stack_host::install(super::paste_stack_host::Hooks {
-            api: stack_api,
+            api: api_for_stack,
             sync_shelf: Box::new(|| {
                 with_window(|window| window.controller.sync_paste_stack());
             }),

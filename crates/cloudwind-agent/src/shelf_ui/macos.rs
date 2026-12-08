@@ -131,7 +131,7 @@ pub(crate) struct DesktopShelf {
 
 impl DesktopShelf {
     pub(crate) fn install(runtime: Arc<Runtime>, api: Arc<AgentShelfApi>) -> Self {
-        let api_for_stack: Arc<dyn cloudwind_shelf_core::ShelfApi> = api.clone();
+        let api_for_stack = Arc::clone(&api);
         let host = Rc::new(Host {
             runtime: runtime.clone(),
             api,
@@ -1122,7 +1122,7 @@ impl NativeDropTarget {
 }
 
 /// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch.
-fn stack_hooks(api: Arc<dyn cloudwind_shelf_core::ShelfApi>) -> super::paste_stack_host::Hooks {
+fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
     super::paste_stack_host::Hooks {
         api,
         sync_shelf: Box::new(|| {

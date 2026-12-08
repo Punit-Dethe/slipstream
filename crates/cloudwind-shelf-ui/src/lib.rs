@@ -1370,26 +1370,15 @@ impl ControllerState {
         card
     }
 
-    /// Append `ids` to the paste stack in order, skipping cards already queued and concealed
-    /// secrets. Returns how many were added.
-    fn enqueue_for_stack(&self, window: &ShelfWindow, ids: &[ItemId]) -> usize {
-        let mut skipped_secret = false;
+    /// Append cards in order, skipping cards already queued. Secrets are authenticated when staged.
+    fn enqueue_for_stack(&self, ids: &[ItemId]) -> usize {
         let mut added = 0;
-        {
-            let mut stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
-            for id in ids {
-                if self.item_by_id(id).is_some_and(|it| it.secret_concealed) {
-                    skipped_secret = true;
-                    continue;
-                }
-                if stack.position_of(id).is_none() {
-                    stack.enqueue(id.clone());
-                    added += 1;
-                }
+        let mut stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+        for id in ids {
+            if stack.position_of(id).is_none() {
+                stack.enqueue(id.clone());
+                added += 1;
             }
-        }
-        if skipped_secret {
-            self.toast(window, ToastKind::Info, "Concealed secrets cannot be queued");
         }
         added
     }
@@ -3035,7 +3024,7 @@ impl ShelfController {
     pub fn stack_explicit_selection(&self) -> usize {
         let mut s = self.state.borrow_mut();
         let ids = s.explicit_selected_in_order();
-        let added = s.enqueue_for_stack(&self.window, &ids);
+        let added = s.enqueue_for_stack(&ids);
         s.sync_paste_stack_ui(&self.window);
         added
     }
@@ -4500,7 +4489,7 @@ impl ShelfController {
                     if ids.len() > 1 {
                         // Right-click on a multi-selection: queue all of it (in on-screen order).
                         let s = st.borrow();
-                        let added = s.enqueue_for_stack(&w, &ids);
+                        let added = s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         if added > 0 {
                             s.toast(&w, ToastKind::Info, format!("Added {added} to paste stack"));
@@ -4508,10 +4497,6 @@ impl ShelfController {
                         return;
                     }
                     let s = st.borrow();
-                    if s.item_by_id(&item_id).is_some_and(|it| it.secret_concealed) {
-                        s.toast(&w, ToastKind::Info, "Concealed secrets cannot be queued");
-                        return;
-                    }
                     let added = {
                         let mut stack = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
                         stack.toggle(item_id)
@@ -4534,7 +4519,7 @@ impl ShelfController {
                     let ready = {
                         let mut s = st.borrow_mut();
                         let ids = s.ordered_selected_ids();
-                        s.enqueue_for_stack(&w, &ids);
+                        s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
                         len > 0
@@ -4557,7 +4542,7 @@ impl ShelfController {
                     let ready = {
                         let mut s = st.borrow_mut();
                         let ids = s.menu_ids_for(&ItemId(id.to_string()));
-                        s.enqueue_for_stack(&w, &ids);
+                        s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
                         len > 0

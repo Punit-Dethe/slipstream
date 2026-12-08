@@ -30,12 +30,14 @@ use cloudwind_shelf_ui::{
     stack_panel_view, StackPanelView,
 };
 
+use crate::shelf_api::AgentShelfApi;
+
 /// Lets the target app finish reading the clipboard before the next item replaces it.
 const PASTE_ADVANCE_DELAY: Duration = Duration::from_millis(120);
 
 /// What the native host provides (installed once with the desktop shelf, UI thread).
 pub(super) struct Hooks {
-    pub(super) api: Arc<dyn ShelfApi>,
+    pub(super) api: Arc<AgentShelfApi>,
     /// Refresh the shelf's stack pill and card badges (when the shelf window exists).
     pub(super) sync_shelf: Box<dyn Fn()>,
     /// Show or update (`Some`) or close (`None`) the pinned stack panel. Hosts keep it down
