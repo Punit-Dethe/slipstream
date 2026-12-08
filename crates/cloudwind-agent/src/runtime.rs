@@ -1181,6 +1181,79 @@ pub fn trim_memory() {
     crate::os_memory::trim_working_set();
 }
 
+/// Normalize a Windows filesystem path for Shell APIs (`ShellExecuteW`,
+/// `SHOpenFolderAndSelectItems`, `explorer.exe /select`): strip `\\?\` / `\\?\UNC\` verbatim
+/// prefixes, convert `/` to `\`, collapse duplicate internal separators while keeping a UNC
+/// `\\` prefix, and drop a trailing `\` unless it is a drive root like `C:\`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn normalize_windows_path_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (unc, body) = if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
+    {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        (false, rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\").or_else(|| trimmed.strip_prefix("//")) {
+        (true, rest)
+    } else {
+        (false, trimmed)
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    if unc {
+        out.push_str(r"\\");
+    }
+    let mut prev_sep = unc;
+    for ch in body.chars() {
+        let ch = if ch == '/' { '\\' } else { ch };
+        if ch == '\\' {
+            if prev_sep {
+                continue;
+            }
+            prev_sep = true;
+        } else {
+            prev_sep = false;
+        }
+        out.push(ch);
+    }
+    while out.ends_with('\\') {
+        let is_drive_root =
+            out.len() == 3 && out.as_bytes()[0].is_ascii_alphabetic() && out.as_bytes()[1] == b':';
+        if is_drive_root || out == r"\\" {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+/// Resolve and normalize a path for Windows Explorer / `SHOpenFolderAndSelectItems`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn normalize_windows_reveal_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_relative() {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        }
+    });
+    normalize_windows_path_str(&resolved.to_string_lossy())
+}
+
+/// Format the raw argument string passed to `explorer.exe` when falling back from
+/// `SHOpenFolderAndSelectItems`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_explorer_select_arg(normalized: &str) -> String {
+    let escaped = normalized.replace('"', "");
+    format!("/select,\"{escaped}\"")
+}
+
 /// Open a URL, folder, or file in the OS default handler without invoking a shell (`cmd.exe`),
 /// so filenames containing `&`, `%`, `^`, or spaces are never interpreted as shell metacharacters.
 pub fn open_target(target: &str) {
@@ -1191,8 +1264,15 @@ pub fn open_target(target: &str) {
             Shell::ShellExecuteW,
             WindowsAndMessaging::SW_SHOWNORMAL,
         };
+        let normalized;
+        let effective = if !target.contains("://") {
+            normalized = normalize_windows_path_str(target);
+            normalized.as_str()
+        } else {
+            target
+        };
         let op: Vec<u16> = "open".encode_utf16().chain(once(0)).collect();
-        let file: Vec<u16> = target.encode_utf16().chain(once(0)).collect();
+        let file: Vec<u16> = effective.encode_utf16().chain(once(0)).collect();
         unsafe {
             ShellExecuteW(
                 std::ptr::null_mut(),
@@ -1269,16 +1349,25 @@ fn dbus_show_item(path: &Path) -> bool {
 pub fn reveal_in_folder(path: &Path) {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // Quote the target path via `raw_arg` so paths containing spaces or commas select accurately.
-        let escaped = path.display().to_string().replace('"', "");
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{escaped}\""))
-            .spawn();
+        let normalized = normalize_windows_reveal_path(path);
+        if normalized.is_empty() {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("reveal-folder".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                if !windows_shell_select_item(&normalized) {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("explorer.exe")
+                        .raw_arg(windows_explorer_select_arg(&normalized))
+                        .spawn();
+                }
+            });
     }
     #[cfg(target_os = "macos")]
     {
-        let owned = path.to_path_buf();
+        let owned = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let _ = std::thread::Builder::new()
             .name("reveal-folder".into())
             .stack_size(128 * 1024)
@@ -1288,7 +1377,7 @@ pub fn reveal_in_folder(path: &Path) {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let owned = path.to_path_buf();
+        let owned = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         let _ = std::thread::Builder::new()
             .name("reveal-folder".into())
             .stack_size(256 * 1024)
@@ -1301,6 +1390,31 @@ pub fn reveal_in_folder(path: &Path) {
                     spawn_and_reap("xdg-open", &[parent.as_os_str()]);
                 }
             });
+    }
+}
+
+#[cfg(windows)]
+fn windows_shell_select_item(normalized: &str) -> bool {
+    use std::iter::once;
+    use windows_sys::Win32::{
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+    };
+    let wide: Vec<u16> = normalized.encode_utf16().chain(once(0)).collect();
+    unsafe {
+        let co_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let pidl = ILCreateFromPathW(wide.as_ptr());
+        let ok = if !pidl.is_null() {
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+            ILFree(pidl);
+            hr >= 0
+        } else {
+            false
+        };
+        if co_hr >= 0 {
+            CoUninitialize();
+        }
+        ok
     }
 }
 
@@ -1391,6 +1505,45 @@ mod tests {
         let after_settle = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
         assert_eq!(rt.poll_idle_release(after_settle), None);
         assert_eq!(rt.poll_idle_release(after_settle), None);
+    }
+
+    #[test]
+    fn windows_reveal_path_normalization_strips_verbatim_and_fixes_slashes() {
+        assert_eq!(
+            normalize_windows_path_str(
+                r"C:\Users\alice\.config/cloudwind\state\shelf\blob-1\clip.png"
+            ),
+            r"C:\Users\alice\.config\cloudwind\state\shelf\blob-1\clip.png"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\C:\Users\alice\My Videos\demo, clip (1).mp4"),
+            r"C:\Users\alice\My Videos\demo, clip (1).mp4"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\UNC\fileserver\share\dir/photo.jpg"),
+            r"\\fileserver\share\dir\photo.jpg"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\fileserver\share//nested//日本語 — café.png"),
+            r"\\fileserver\share\nested\日本語 — café.png"
+        );
+        assert_eq!(normalize_windows_path_str(r"C:\"), r"C:\");
+        assert_eq!(normalize_windows_path_str(r"C:\Users\alice\"), r"C:\Users\alice");
+        assert_eq!(
+            windows_explorer_select_arg(r"C:\Users\alice\My Videos\demo, clip (1).mp4"),
+            r#"/select,"C:\Users\alice\My Videos\demo, clip (1).mp4""#
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("My Folder").join("café, shot (1).png");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"png").unwrap();
+        // Simulate a mixed-slash path like the old default_config_path() produced on Windows.
+        let mixed = PathBuf::from(format!("{}/My Folder\\café, shot (1).png", dir.path().display()));
+        let normalized = normalize_windows_reveal_path(&mixed);
+        assert!(!normalized.starts_with(r"\\?\"), "must strip verbatim prefix: {normalized}");
+        assert!(!normalized.contains('/'), "must contain no forward slashes: {normalized}");
+        assert!(normalized.ends_with(r"\My Folder\café, shot (1).png"), "got {normalized}");
     }
 }
 

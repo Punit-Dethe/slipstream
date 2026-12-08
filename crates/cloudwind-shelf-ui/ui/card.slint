@@ -319,13 +319,14 @@ export component ShelfCard inherits Rectangle {
                 if data.link-artwork == LinkArtwork.globe : GlobeIcon {
                     width: 100%;
                     height: 100%;
+                    icon-color: Theme.link-ink;
                 }
             }
 
             Text {
                 horizontal-stretch: 1;
                 text: data.has-rich ? data.title + " · Rich" : data.title;
-                color: Theme.card-meta;
+                color: Theme.link-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.label-size;
                 font-weight: CardMetrics.weight(600);

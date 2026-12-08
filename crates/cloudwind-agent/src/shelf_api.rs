@@ -40,13 +40,15 @@ type Authenticator = Box<dyn Fn(&str) -> std::result::Result<bool, String> + Sen
 type PlatformResult = std::result::Result<(), cloudwind_platform::PlatformError>;
 type SecretClipboardWrite = Box<dyn FnOnce() -> Result<()> + Send>;
 
-/// Clock and clipboard writes used by the secret paths (tests swap in fakes, so they never
-/// touch the real clipboard or wait 60 s).
+/// Clock, clipboard writes, and OS open/reveal hooks (tests swap in fakes so they never touch
+/// the real clipboard, launch real apps/Explorer, or wait 60 s).
 struct SecretIo {
     clock: fn() -> Instant,
     secret_text: fn(&str) -> PlatformResult,
     files: fn(&[PathBuf]) -> PlatformResult,
     mixed: fn(Option<&str>, &[PathBuf]) -> PlatformResult,
+    open: fn(&str),
+    reveal: fn(&Path),
 }
 
 impl Default for SecretIo {
@@ -56,6 +58,8 @@ impl Default for SecretIo {
             secret_text: cloudwind_platform::set_clipboard_secret_text,
             files: |paths| cloudwind_platform::set_clipboard_secret_mixed(None, paths),
             mixed: cloudwind_platform::set_clipboard_secret_mixed,
+            open: open_target,
+            reveal: reveal_in_folder,
         }
     }
 }
@@ -196,7 +200,7 @@ impl AgentShelfApi {
             Some(SecretKind::ProtectedFile) => {
                 self.authorize_secrets(&[item])?;
                 let path = self.unsealed_copy(&item.id)?;
-                open_target(&path.to_string_lossy());
+                (self.io.open)(&path.to_string_lossy());
                 Ok(())
             }
             Some(SecretKind::ProtectedLink) | Some(SecretKind::SignInLink) => {
@@ -206,7 +210,7 @@ impl AgentShelfApi {
                     .unseal_secret(&item.id)?
                     .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
                 if detect_kind(&url) == Kind::Link {
-                    open_target(url.trim());
+                    (self.io.open)(url.trim());
                 }
                 url.zeroize();
                 Ok(())
@@ -321,9 +325,10 @@ impl AgentShelfApi {
 
     pub(crate) fn file_path(&self, id: &ItemId, path: PathBuf) -> Option<PathBuf> {
         let item = self.store().get(id)?;
-        if item
-            .effective_expires_at()
-            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        if item.secret_concealed
+            || item
+                .effective_expires_at()
+                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
         {
             return None;
         }
@@ -727,6 +732,12 @@ impl ShelfApi for AgentShelfApi {
 
     fn open(&self, id: &ItemId) {
         if let Some(item) = self.store().get(id) {
+            if item
+                .effective_expires_at()
+                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+            {
+                return;
+            }
             if item.secret_concealed {
                 let _ = self.open_concealed(&item);
                 return;
@@ -734,19 +745,29 @@ impl ShelfApi for AgentShelfApi {
             match item.payload {
                 Payload::File { path, .. } => {
                     if let Some(path) = self.file_path(id, path) {
-                        open_target(&path.to_string_lossy());
+                        (self.io.open)(&path.to_string_lossy());
                     }
                 }
-                Payload::Url(url) if detect_kind(&url) == Kind::Link => open_target(url.trim()),
+                Payload::Url(url) if detect_kind(&url) == Kind::Link => (self.io.open)(url.trim()),
                 _ => {}
             }
         }
     }
 
     fn reveal(&self, id: &ItemId) {
-        if let Some(Payload::File { path, .. }) = self.store().get(id).map(|item| item.payload) {
+        let Some(item) = self.store().get(id) else {
+            return;
+        };
+        if item.secret_concealed
+            || item
+                .effective_expires_at()
+                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return;
+        }
+        if let Payload::File { path, .. } = item.payload {
             if let Some(path) = self.file_path(id, path) {
-                reveal_in_folder(&path);
+                (self.io.reveal)(&path);
             }
         }
     }
@@ -1303,6 +1324,8 @@ mod tests {
         thread_local! {
             static OFFSET: Cell<Duration> = const { Cell::new(Duration::ZERO) };
             static CLIPBOARD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+            static REVEALED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
         }
 
         fn clock() -> Instant {
@@ -1322,6 +1345,22 @@ mod tests {
                     .push(format!("mixed:{}:{}", text.unwrap_or_default(), paths.len()))
             });
             Ok(())
+        }
+        fn fake_open(target: &str) {
+            OPENED.with(|o| o.borrow_mut().push(target.to_owned()));
+        }
+        fn fake_reveal(path: &Path) {
+            REVEALED.with(|r| r.borrow_mut().push(path.to_path_buf()));
+        }
+        fn fake_io() -> SecretIo {
+            SecretIo {
+                clock,
+                secret_text: fake_text,
+                files: fake_files,
+                mixed: fake_mixed,
+                open: fake_open,
+                reveal: fake_reveal,
+            }
         }
         fn last_clip() -> String {
             CLIPBOARD.with(|c| c.borrow().last().cloned().unwrap_or_default())
@@ -1355,7 +1394,7 @@ mod tests {
                         Ok(allow.load(Ordering::SeqCst))
                     })
                 },
-                SecretIo { clock, secret_text: fake_text, files: fake_files, mixed: fake_mixed },
+                fake_io(),
             );
             let count = || prompts.load(Ordering::SeqCst);
             let now = now_secs();
@@ -1474,12 +1513,7 @@ mod tests {
                         Ok(true)
                     })
                 },
-                SecretIo {
-                    clock,
-                    secret_text: fake_text,
-                    files: fake_files,
-                    mixed: fake_mixed,
-                },
+                fake_io(),
             );
             let count = || prompts.load(Ordering::SeqCst);
 
@@ -1618,6 +1652,225 @@ mod tests {
             assert!(api.send_unlocked_to_device(&dev_id, &[key.clone()]).is_err());
 
             assert_eq!(cleanup_unsealed_dir(&unsealed, None), 0);
+        }
+
+        #[test]
+        fn move_secrets_and_protected_files_to_collection_without_auth_and_record_open_reveal() {
+            OFFSET.with(|o| o.set(Duration::ZERO));
+            CLIPBOARD.with(|c| c.borrow_mut().clear());
+            OPENED.with(|o| o.borrow_mut().clear());
+            REVEALED.with(|r| r.borrow_mut().clear());
+
+            let dir = tempfile::tempdir().unwrap();
+            let recv = dir.path().join("received");
+            let runtime = Arc::new(Runtime::new(
+                None,
+                recv.clone(),
+                3600,
+                0,
+                0,
+                String::new(),
+                None,
+                String::new(),
+            ));
+            let store = Arc::new(
+                SqliteStore::open_in_state_dir(dir.path())
+                    .unwrap()
+                    .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default())),
+            );
+            store
+                .upsert_category(cloudwind_shelf_core::Category {
+                    id: CategoryId("vault".into()),
+                    name: "Vault".into(),
+                    position: 0,
+                    color: None,
+                })
+                .unwrap();
+            let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+            let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+            drops.set_observer(bridge.clone());
+
+            let prompts = Arc::new(AtomicUsize::new(0));
+            let allow = Arc::new(AtomicBool::new(false));
+            let api = AgentShelfApi::new(runtime, drops.clone(), bridge.clone()).with_fakes(
+                {
+                    let (prompts, allow) = (prompts.clone(), allow.clone());
+                    Box::new(move |_reason| {
+                        prompts.fetch_add(1, Ordering::SeqCst);
+                        Ok(allow.load(Ordering::SeqCst))
+                    })
+                },
+                fake_io(),
+            );
+            let count = || prompts.load(Ordering::SeqCst);
+            let now = now_secs();
+
+            // Concealed API key + protected file both move into a collection with 0 auth prompts
+            // and remain sealed & unreadable in the collection view.
+            let mut api_key = NewItem::from_text(
+                Lane::Clipboard,
+                "sk-test-XXXX-move-without-auth",
+                Origin::pc(None),
+                now,
+            );
+            api_key.secret_kind = Some(SecretKind::ApiKey);
+            api_key.secret_concealed = true;
+            let key_id = store.insert(api_key).unwrap().id;
+
+            let doc_owned = store
+                .write_owned_file("secret-contract.pdf", b"%PDF secret-contract", false)
+                .unwrap();
+            let protected_file_id = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &doc_owned,
+                    20,
+                    "application/pdf",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            api.protect_item(&protected_file_id).unwrap();
+
+            api.set_category(&key_id, Some(CategoryId("vault".into()))).unwrap();
+            api.set_category(&protected_file_id, Some(CategoryId("vault".into()))).unwrap();
+            assert_eq!(count(), 0, "moving secrets and protected files must never invoke auth");
+
+            let vault_items = store.list(
+                &cloudwind_shelf_core::Query::Category(CategoryId("vault".into())),
+                10,
+                0,
+            );
+            assert_eq!(vault_items.len(), 2);
+            for item in &vault_items {
+                assert!(item.secret_concealed);
+                assert!(!api.secret_unlocked(&item.id));
+                assert_ne!(
+                    item.payload.as_text(),
+                    Some("sk-test-XXXX-move-without-auth"),
+                    "secret plaintext must never be loaded into collection listing"
+                );
+            }
+            assert!(api.item_file_path(&protected_file_id).is_none());
+            // Reveal on a protected file MUST NEVER expose any path or invoke OS reveal.
+            api.reveal(&protected_file_id);
+            assert!(REVEALED.with(|r| r.borrow().is_empty()));
+            assert_eq!(count(), 0);
+            // Open on a protected file is still auth-gated (currently allow=false).
+            assert!(api.open_protected(&protected_file_id).is_err());
+            assert_eq!(count(), 1);
+            assert!(OPENED.with(|o| o.borrow().is_empty()));
+
+            // Non-secret items: link, owned image, referenced video, audio, and Quick Send file.
+            let link_id = store
+                .insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    "https://example.org/docs/guide",
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            let owned_img = store
+                .write_owned_file("clip-1.png", b"\x89PNG\r\n\x1a\n", false)
+                .unwrap();
+            let img_id = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &owned_img,
+                    8,
+                    "image/png",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            let ref_video = dir.path().join("My Videos").join("demo, take (1).mp4");
+            std::fs::create_dir_all(ref_video.parent().unwrap()).unwrap();
+            std::fs::write(&ref_video, b"fake mp4").unwrap();
+            let video_id = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &ref_video,
+                    8,
+                    "video/mp4",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            let audio_file = store
+                .write_owned_file("voice note.mp3", b"ID3", false)
+                .unwrap();
+            let audio_id = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &audio_file,
+                    3,
+                    "audio/mpeg",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            let qs_src = dir.path().join("from-phone.jpg");
+            std::fs::write(&qs_src, b"jpg").unwrap();
+            let qs_drop = drops
+                .place(&recv, &qs_src, "from-phone.jpg", DropMode::Quick, "direct", None, "")
+                .unwrap();
+            let qs_id = bridge.item_for_drop(&qs_drop.id).unwrap().id;
+            let missing_id = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    dir.path().join("gone.mp4"),
+                    4,
+                    "video/mp4",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+
+            for id in [&link_id, &img_id, &video_id, &audio_id, &qs_id, &missing_id] {
+                api.open(id);
+                api.reveal(id);
+            }
+
+            let opened = OPENED.with(|o| o.borrow().clone());
+            assert_eq!(
+                opened,
+                vec![
+                    "https://example.org/docs/guide".to_string(),
+                    owned_img.to_string_lossy().into_owned(),
+                    ref_video.to_string_lossy().into_owned(),
+                    audio_file.to_string_lossy().into_owned(),
+                    qs_drop.path.to_string_lossy().into_owned(),
+                ]
+            );
+
+            let revealed = REVEALED.with(|r| r.borrow().clone());
+            assert_eq!(
+                revealed,
+                vec![
+                    owned_img.clone(),
+                    ref_video.clone(),
+                    audio_file.clone(),
+                    qs_drop.path.clone(),
+                ]
+            );
+            for path in &revealed {
+                let norm = crate::runtime::normalize_windows_reveal_path(path);
+                let arg = crate::runtime::windows_explorer_select_arg(&norm);
+                assert!(!norm.starts_with(r"\\?\"));
+                assert!(!norm.contains('/'));
+                assert!(arg.starts_with("/select,\"") && arg.ends_with('"'));
+            }
         }
     }
 }

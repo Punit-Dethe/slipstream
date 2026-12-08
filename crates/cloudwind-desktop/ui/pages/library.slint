@@ -217,6 +217,7 @@ export component LibraryPage inherits Rectangle {
 
     private property <string> drag-id;
     private property <bool> drag-quick;
+    private property <bool> drag-secret;
     private property <bool> drag-can-promote;
     private property <string> external-drag-id;
     private property <length> drag-x;
@@ -434,7 +435,7 @@ export component LibraryPage inherits Rectangle {
                         for tab in LibraryState.tabs : HorizontalLayout {
                             if root.renaming-id != tab.id : pill := TabPill {
                                 tab: tab;
-                                property <bool> accepts-drop: tab.is-category || (tab.id == "all" && root.drag-can-promote) || (tab.id == "favorites" && !root.drag-quick);
+                                property <bool> accepts-drop: tab.is-category || (tab.id == "all" && root.drag-can-promote) || (tab.id == "favorites" && !root.drag-quick && !root.drag-secret);
                                 function contains(x: length, y: length) -> bool {
                                     return root.in-tab-strip(x, y)
                                         && x >= self.absolute-position.x && x < self.absolute-position.x + self.width;
@@ -571,13 +572,16 @@ export component LibraryPage inherits Rectangle {
                             save(id) => { LibraryState.action("save", id, ""); }
                             favorite(id, on) => { LibraryState.action(on ? "favorite" : "unfavorite", id, ""); }
                             drag(id, x, y) => {
-                                if !card.secret-concealed && root.external-drag-id == "" {
+                                if root.external-drag-id == "" {
                                     if x < 0px || y < 0px || x >= root.window-width || y >= root.window-height {
-                                        root.drag-id = "";
-                                        root.external-drag-id = id;
-                                        LibraryState.card-drag(id);
+                                        if !card.secret-concealed {
+                                            root.drag-id = "";
+                                            root.external-drag-id = id;
+                                            LibraryState.card-drag(id);
+                                        }
                                     } else {
                                         root.drag-quick = card.is-quick-send;
+                                        root.drag-secret = card.secret-concealed;
                                         root.drag-can-promote = card.is-quick-send && card.ttl != "";
                                         root.drag-id = id;
                                         root.drag-x = x;
@@ -737,6 +741,12 @@ export component LibraryPage inherits Rectangle {
                         checked: root.menu-card.secret-kept;
                         clicked => { root.act(root.menu-card.secret-kept ? "unkeep-secret" : "keep-secret", ""); }
                         SaveIcon { y: 7.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
+                    }
+                    MenuRow {
+                        text: "Move to category";
+                        submenu: true;
+                        clicked => { root.menu-mode = "move"; }
+                        FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     MenuRow {
                         text: "Unprotect";

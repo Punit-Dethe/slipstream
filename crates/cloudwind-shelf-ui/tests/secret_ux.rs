@@ -834,25 +834,14 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
     assert_eq!(store.get(&secret.id).unwrap().category, None);
 
-    // 3. Valid category drop on a locked secret prompts at drop time:
-    //    - Cancelled auth leaves item unchanged and sealed.
+    // 3. Moving a locked secret or protected file into a collection NEVER prompts for auth and
+    //    leaves the item sealed and unreadable in the collection view:
+    //    - Drag onto a collection tab (with auth denied to prove the auth hook is never invoked).
     allow_auth.store(false, Ordering::SeqCst);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "work");
-    pump_until_auth_done(w);
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        store.get(&secret.id).unwrap().category,
-        None,
-        "cancelled auth must leave secret category unchanged"
-    );
+    assert!(!w.get_secret_auth_in_flight());
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0, "category drag must never prompt");
     assert!(!api.secret_unlocked(&secret.id));
-
-    //    - Approved auth moves the sealed item by ID (never unsealing) and grants the 60 s session.
-    allow_auth.store(true, Ordering::SeqCst);
-    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "work");
-    pump_until_auth_done(w);
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
-    assert!(api.secret_unlocked(&secret.id));
     let moved = store.get(&secret.id).unwrap();
     assert_eq!(moved.category, Some(CategoryId("work".into())));
     assert!(moved.secret_concealed, "category move must keep secret sealed");
@@ -862,38 +851,55 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
         "category move must never unseal the secret"
     );
 
-    //    - Dropping on another category within the 60 s grant moves immediately with 0 prompts.
-    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "personal");
+    //    - Dragging a locked protected file onto a collection tab also works without auth.
+    ctrl.drop_cards_on_target(std::slice::from_ref(&protected_file.id), "work");
     assert!(!w.get_secret_auth_in_flight());
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2, "60 s grant avoids re-prompt");
-    assert_eq!(
-        store.get(&secret.id).unwrap().category,
-        Some(CategoryId("personal".into()))
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
+    assert!(!api.secret_unlocked(&protected_file.id));
+    let moved_file = store.get(&protected_file.id).unwrap();
+    assert_eq!(moved_file.category, Some(CategoryId("work".into())));
+    assert!(moved_file.secret_concealed);
+
+    //    - Viewing the collection shows both secrets still concealed with no plaintext loaded.
+    ctrl.select_tab("work");
+    let work_cards = w.get_visible_cards();
+    assert_eq!(work_cards.row_count(), 2);
+    for i in 0..work_cards.row_count() {
+        let card = work_cards.row_data(i).unwrap();
+        assert!(card.secret_concealed, "secret must remain concealed in collection view");
+        assert!(card.body_text.is_empty(), "plaintext must never load into collection view");
+    }
+    assert!(
+        !api.calls().iter().any(|c| matches!(c, FakeCall::RevealSecret(_))),
+        "viewing collection must never unseal secrets"
     );
 
-    // 4. Deliberate Quick Send drop:
-    //    - Non-drop `send_to_device` continues to refuse even unlocked secrets.
+    //    - Right-click Move to category and multi-select move work without auth too.
+    ctrl.select_tab("history");
+    w.invoke_card_move_to_category(secret.id.0.as_str().into(), "personal".into());
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(store.get(&secret.id).unwrap().category, Some(CategoryId("personal".into())));
+    assert!(!api.secret_unlocked(&secret.id));
+
+    ctrl.drop_cards_on_target(
+        &[secret.id.clone(), protected_file.id.clone(), normal.id.clone()],
+        "work",
+    );
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(store.get(&secret.id).unwrap().category, Some(CategoryId("work".into())));
+    assert_eq!(store.get(&protected_file.id).unwrap().category, Some(CategoryId("work".into())));
+    assert_eq!(store.get(&normal.id).unwrap().category, Some(CategoryId("work".into())));
+    assert!(!api.secret_unlocked(&secret.id));
+    assert!(!api.secret_unlocked(&protected_file.id));
+
+    // 4. Deliberate Quick Send drop still requires OS auth:
+    //    - Non-drop `send_to_device` continues to refuse secrets.
     assert!(
         api.send_to_device(&dev_a, std::slice::from_ref(&secret.id))
             .is_err(),
-        "non-drop send_to_device must still reject unlocked secrets"
+        "non-drop send_to_device must still reject secrets"
     );
-    //    - Within the 60 s grant, Quick Send drop dispatches immediately with 0 new prompts.
-    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
-    assert!(!w.get_secret_auth_in_flight());
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
-    assert!(
-        api.calls()
-            .iter()
-            .any(|c| matches!(c, FakeCall::Send(d, ids) if d == &dev_a && ids == &[secret.id.clone()])),
-        "unlocked secret Quick Send drop must dispatch immediately: {:?}",
-        api.calls()
-    );
-
-    // 5. Revoking/expiring the grant requires drop-time auth again for Quick Send:
-    //    - Cancelled auth sends nothing.
-    api.lock_secret_for_test(&secret.id);
-    assert!(!api.secret_unlocked(&secret.id));
+    //    - Cancelled auth on Quick Send drop sends nothing.
     let sends_before = api
         .calls()
         .iter()
@@ -902,7 +908,7 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     allow_auth.store(false, Ordering::SeqCst);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
     pump_until_auth_done(w);
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 3);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 1);
     assert_eq!(
         api.calls()
             .iter()
@@ -913,18 +919,57 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     );
 
     //    - Approved auth dispatches to the SNAPSHOTTED device even if selected_device changes while
-    //      the auth dialog is open!
+    //      the auth dialog is open, and grants the 60 s session.
     allow_auth.store(true, Ordering::SeqCst);
     w.invoke_select_device(dev_a.0.as_str().into());
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
     assert!(w.get_secret_auth_in_flight());
     w.invoke_select_device(dev_b.0.as_str().into());
     pump_until_auth_done(w);
-    assert_eq!(auth_prompts.load(Ordering::SeqCst), 4);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
+    assert!(api.secret_unlocked(&secret.id));
     assert_eq!(
         api.calls().last(),
         Some(&FakeCall::Send(dev_a.clone(), vec![secret.id.clone()])),
         "Quick Send drop must send to the snapshotted target device chosen at drop time"
+    );
+
+    //    - Non-drop `send_to_device` STILL refuses even unlocked secrets.
+    assert!(
+        api.send_to_device(&dev_a, std::slice::from_ref(&secret.id))
+            .is_err(),
+        "non-drop send_to_device must still reject unlocked secrets"
+    );
+
+    //    - Within the 60 s grant, another Quick Send drop dispatches immediately with 0 new prompts.
+    w.invoke_select_device(dev_a.0.as_str().into());
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    assert!(!w.get_secret_auth_in_flight());
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::Send(dev_a.clone(), vec![secret.id.clone()]))
+    );
+
+    // 5. Revoking/expiring the grant requires drop-time auth again for Quick Send.
+    api.lock_secret_for_test(&secret.id);
+    assert!(!api.secret_unlocked(&secret.id));
+    allow_auth.store(false, Ordering::SeqCst);
+    let sends_before = api
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Send(_, _)))
+        .count();
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    pump_until_auth_done(w);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        api.calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Send(_, _)))
+            .count(),
+        sends_before,
+        "expired/locked secret Quick Send drop must re-prompt and refuse on cancel"
     );
 
     // 6. Multi-drag mixing a locked secret and an ordinary item stays opaque (no plaintext leak).

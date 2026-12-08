@@ -592,6 +592,7 @@ impl Host {
                         let keep = ui.get_pick_keep_open();
                         ui.set_pick_from_keyboard(false);
                         ui.set_pick_keep_open(false);
+                        ui.set_pick_external_launch(false);
                         (kb, keep)
                     })
                     .unwrap_or((false, false));

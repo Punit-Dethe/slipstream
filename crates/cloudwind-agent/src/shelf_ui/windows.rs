@@ -1034,6 +1034,7 @@ impl DesktopWindow {
                 let keep_open = window.ui().get_pick_keep_open();
                 window.ui().set_pick_from_keyboard(false);
                 window.ui().set_pick_keep_open(false);
+                window.ui().set_pick_external_launch(false);
                 let app = keyboard
                     .then(|| window.previous_app.borrow().clone())
                     .flatten();
