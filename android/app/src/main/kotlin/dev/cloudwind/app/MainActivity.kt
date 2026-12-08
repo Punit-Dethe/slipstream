@@ -99,22 +99,26 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
     private val vm: MainViewModel by viewModels()
 
-    private fun requestReceiveNotifications() {
-        val permission = android.Manifest.permission.POST_NOTIFICATIONS
-        if (android.os.Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(permission), RECEIVE_NOTIFICATION_PERMISSION)
-        }
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { _ ->
+        vm.refresh()
+        SlipstreamPush.onNotificationsMayHaveChanged(this)
     }
 
-    private companion object {
-        const val RECEIVE_NOTIFICATION_PERMISSION = 42
+    private fun requestReceiveNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val settings = Settings(this)
+        if (settings.notificationsPrompted) return
+        settings.notificationsPrompted = true
+        notificationPermissionLauncher.launch(permission)
     }
 
     override fun onResume() {
         super.onResume()
-        InstantReceiveService.startIfEnabled(this)
+        SlipstreamPush.onNotificationsMayHaveChanged(this)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -140,7 +144,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             CloudwindTheme(dark = true, dynamic = false) {
                 Surface(Modifier.fillMaxSize(), color = CwTheme.colors.bgApp) {
-                    Root(vm, onReceiveNotifications = ::requestReceiveNotifications)
+                    Root(vm, onRequestNotificationsIfNeeded = ::requestReceiveNotificationsIfNeeded)
                 }
             }
         }
@@ -163,9 +167,12 @@ fun formatBytes(b: Long): String = when {
 }
 
 @Composable
-fun Root(vm: MainViewModel, onReceiveNotifications: () -> Unit = {}) {
+fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     val ui by vm.state.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(ui.paired) {
+        if (ui.paired) onRequestNotificationsIfNeeded()
+    }
     // Refresh once on resume, then react immediately to in-process data change notifications
     // instead of polling SQLite and thumbnail files every 4 seconds while idle.
     LaunchedEffect(lifecycle) {
@@ -198,7 +205,7 @@ fun Root(vm: MainViewModel, onReceiveNotifications: () -> Unit = {}) {
     }
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
-        ui.paired -> ClipboardFirstHost(vm, ui, onReceiveNotifications)
+        ui.paired -> ClipboardFirstHost(vm, ui)
         else -> Pairing(vm, ui)
     }
 }
@@ -277,7 +284,7 @@ fun PairingScreen(
                         color = col.amber,
                     )
                     Text(
-                        text = "This phone was removed on $revokedFrom. Background sync has stopped and your local clips, downloads, and settings were kept. Scan a new QR code on your PC to pair again.",
+                        text = "This phone was removed on $revokedFrom. Syncing with $revokedFrom has stopped and your local clips, downloads, and settings were kept. Scan a new QR code on your PC to pair again.",
                         fontSize = 13.5.sp,
                         lineHeight = 19.sp,
                         color = col.ink2,
@@ -377,7 +384,6 @@ private fun fileUriFor(ctx: Context, file: java.io.File): Uri =
 fun ClipboardFirstHost(
     vm: MainViewModel,
     ui: UiState,
-    onReceiveNotifications: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -485,7 +491,6 @@ fun ClipboardFirstHost(
                 },
                 onOpenHomePc = { homePcSheetOpen = true },
                 onOpenNotifications = homeActions.notificationSettings,
-                onReceiveNotifications = onReceiveNotifications,
             )
 
         }

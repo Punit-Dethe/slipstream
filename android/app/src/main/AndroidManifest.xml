@@ -8,10 +8,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-
     <!-- Lets "View" check whether any app can open a file that arrived from the PC (else: the Downloads screen). -->
     <queries>
         <intent>
@@ -99,11 +95,6 @@
             android:name=".FromPcActionReceiver"
             android:exported="false" />
 
-        <service
-            android:name=".InstantReceiveService"
-            android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
-
         <!-- Slipstream push wake (docs/PUSH_WAKE_SETUP.md): FCM wake signal -> short LAN receive. -->
         <service
             android:name=".SlipstreamMessagingService"
@@ -116,7 +107,7 @@
         <service
             android:name=".SlipstreamWakeService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="dataSync" />
 
         <!-- No FCM token until the app asks for one (paired, and the build includes push wake). -->
         <meta-data
@@ -126,16 +117,7 @@
             android:name="firebase_analytics_collection_deactivated"
             android:value="true" />
 
-        <receiver
-            android:name=".InstantReceiveRestart"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- WorkManager runs long uploads as a data-sync foreground service. -->
+        <!-- WorkManager runs active uploads/downloads as a data-sync foreground service. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="dataSync"

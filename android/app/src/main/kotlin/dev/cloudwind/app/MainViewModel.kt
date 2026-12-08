@@ -21,7 +21,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -42,6 +41,8 @@ data class UiState(
     val pendingFromPc: List<PendingOutboxDownload> = emptyList(),
     /** Heads-up notifications for them can be shown (permission granted and channel on). */
     val notificationsOn: Boolean = true,
+    /** Whether FCM push wake is active, paused (notifications off), or unavailable on this phone/build. */
+    val pushWakeStatus: PushWakeStatus = PushWakeStatus.AVAILABLE,
     // ---- Clipboard-first shelf mirror ----
     val shelfCategories: List<ShelfCategory> = emptyList(),
     val shelfItems: List<ShelfItem> = emptyList(),
@@ -127,16 +128,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val pending = if (outboxChanged || observedOutboxVersion == -1L) outboxStore.pendingDownloads() else null
         observedOutboxVersion = curOutboxVersion
         val notifOn = FromPcNotifications.enabled(app)
+        val pushStatus = SlipstreamPush.status(app)
         _state.update {
             it.copy(
                 fromPc = list ?: it.fromPc,
                 pendingFromPc = pending ?: it.pendingFromPc,
                 notificationsOn = notifOn,
+                pushWakeStatus = pushStatus,
             )
         }
     }
 
-    /** Triggered by [DataChangeBus.outboxVersion] when a background worker or Instant Receive saves an item. */
+    /** Triggered by [DataChangeBus.outboxVersion] when a wake service or worker saves an item. */
     fun refreshFromPcNow() {
         viewModelScope.launch(Dispatchers.IO) { refreshFromPc() }
     }
@@ -217,10 +220,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val job = currentCoroutineContext()[Job]
             var idleMs = 0L
             while (currentCoroutineContext().isActive) {
-                if (InstantReceiveService.listening.value) {
-                    InstantReceiveService.listening.first { !it }
-                    continue
-                }
                 val started = android.os.SystemClock.elapsedRealtime()
                 val r = withContext(Dispatchers.IO + NonCancellable) {
                     receiver.check(Outbox.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
@@ -239,15 +238,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // 2. Shelf shared-categories long-poll (two-way mirror); paused when Instant Receive already watches shelf events.
+        // 2. Shelf shared-categories long-poll (two-way mirror)
         launch {
             val job = currentCoroutineContext()[Job]
             var idleMs = 0L
             while (currentCoroutineContext().isActive) {
-                if (InstantReceiveService.listeningShelf.value) {
-                    InstantReceiveService.listeningShelf.first { !it }
-                    continue
-                }
                 val started = android.os.SystemClock.elapsedRealtime()
                 val r = withContext(Dispatchers.IO + NonCancellable) {
                     shelfSync.syncOnce(ShelfSync.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
@@ -334,12 +329,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (outcome == ShelfSyncManager.Outcome.Revoked) {
                         outcome
                     } else {
-                        // Also piggyback a non-blocking outbox check unless Instant Receive already owns it.
-                        if (!InstantReceiveService.listening.value) {
-                            val outboxOutcome = OutboxReceiver(app).check(waitSecs = 0)
-                            if (outboxOutcome is OutboxReceiver.Outcome.Checked && outboxOutcome.received > 0) {
-                                refreshFromPc()
-                            }
+                        // Also piggyback a non-blocking outbox check.
+                        val outboxOutcome = OutboxReceiver(app).check(waitSecs = 0)
+                        if (outboxOutcome is OutboxReceiver.Outcome.Checked && outboxOutcome.received > 0) {
+                            refreshFromPc()
                         }
                         refreshShelf()
                         outcome
@@ -608,7 +601,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 settings.revokedPcName = null
                 if (preserveDeviceName != null) settings.deviceName = preserveDeviceName
             }
-            OutboxScheduler.schedule(getApplication())
+            SlipstreamPush.ensureRegistered(app)
             _state.update { it.copy(busy = false) }
             refresh()
         }
@@ -617,7 +610,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unpair() {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            InstantReceiveService.disable(app)
+            SlipstreamWakeService.stop(app)
+            SlipstreamPush.onUnpaired(app)
             OutboxScheduler.cancel(app)
             SendScheduler.cancel(app)
             SendQueue.clearAll(app)

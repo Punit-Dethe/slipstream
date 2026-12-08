@@ -181,7 +181,7 @@ object FromPcNotifications {
             val body = when {
                 noSpace -> "Your phone is low on space (at least 128 MB free required). Free some up and it will try again."
                 integrityError -> "The downloaded file didn't match the PC's checksum or size and was deleted. Try sending it again."
-                else -> "It will keep trying while you're on home Wi-Fi."
+                else -> "Open Slipstream on home Wi-Fi to try again."
             }
             val n = NotificationCompat.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat)

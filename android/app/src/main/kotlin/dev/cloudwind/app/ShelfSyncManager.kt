@@ -117,8 +117,7 @@ class ShelfSyncManager(context: Context) {
 
     /**
      * One sync cycle: replay pending edits (if any), then pull `/lan/v1/shelf/changes` (following `more:true`).
-     * Safe to call from the foreground long-poll loop (`waitSecs = 25`), `InstantReceiveService`
-     * (`waitSecs = 0, connection = lan` reusing its single Wi-Fi socket), and `OutboxWorker` (`waitSecs = 0`).
+     * Safe to call from the foreground long-poll loop (`waitSecs = 25`) and on-demand `OutboxWorker` (`waitSecs = 0`).
      */
     fun syncOnce(
         waitSecs: Int,

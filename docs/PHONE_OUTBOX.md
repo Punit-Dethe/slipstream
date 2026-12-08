@@ -3,29 +3,19 @@
 PC-to-phone Quick Send uses the existing LAN server in the PC's Shelf build. The Android app initiates the requests on
 home Wi-Fi, using its paired TLS certificate pin and `Authorization: Bearer <per-device LAN token>` (or legacy
 library-key token before re-pairing), as for `/lan/v1/hello`. Requests without valid authorization receive `401`
-(`{"error":"device_revoked"}` after unpair). The app checks the queue while open and during its periodic background work. With push wake configured
-(docs/PUSH_WAKE_SETUP.md), the PC wakes a closed app to check right away. The optional Instant receive
-mode also checks it when the PC signals an enqueue. Payloads, listings, and acknowledgements all transfer over LAN. Pending deliveries stay in the PC queue.
+(`{"error":"device_revoked"}` after unpair). The app checks the queue while open. With push wake configured
+(docs/PUSH_WAKE_SETUP.md), the PC wakes a closed app via a high-priority FCM signal to receive right away, then the
+short-lived `dataSync` foreground service stops immediately once the queue is empty. Payloads, listings, and
+acknowledgements all transfer over LAN. Pending deliveries stay in the PC queue.
 
-## Instant receive
+## Background behavior
 
-In Android Settings, turn on **Instant receive** to receive on Wi-Fi while the app is in the background. The switch
-defaults to off. Both modes keep the 15-minute WorkManager check (actual timing depends on Android). Opening the app
-also checks for queued items. Older PC agents continue to work with the app-open and scheduled checks.
+Slipstream does not run a persistent foreground service, boot receiver, or periodic background poller while idle.
+Receiving while the app is closed uses FCM push wake only (see [PUSH_WAKE_SETUP.md](PUSH_WAKE_SETUP.md)). When FCM is
+unavailable (no Google Play services, or a build without Firebase config), items stay queued on the PC and arrive when
+the user opens Slipstream on home Wi-Fi.
 
-Android runs a `connectedDevice` foreground service with a separate silent notification. Tap the notification to open
-Cloudwind or use **Turn off** to stop the service. Android controls icon visibility. On Android 13 and later, the
-switch requests notification permission for incoming items. If denied, the service can still run and received items
-appear in the app. Unpairing on either device disables the service once the phone learns of the revocation.
-
-The service closes its socket when Wi-Fi is lost or changes and reconnects using the remembered and QR-advertised
-PC addresses. It binds the socket to Wi-Fi, including Wi-Fi without internet. It starts again after reboot or an app
-update where Android allows it, and retries when the app opens. Deep Doze and OEM battery settings can suspend Wi-Fi
-or Cloudwind. The Android battery settings can exempt Cloudwind from battery optimization. No continuous wake or
-multicast lock is held. [Android foreground-service start rules](https://developer.android.com/develop/background-work/services/fgs/restrictions-bg-start)
-? [Doze and App Standby](https://developer.android.com/training/monitoring-device-state/doze-standby)
-
-### Event subscription
+### Legacy event subscription (PC compatibility)
 
 `GET /lan/v1/outbox/events` uses the same pinned TLS and bearer authorization as the other outbox routes. It returns
 a snapshot such as `{"v":1,"generation":"123"}`. Treat the generation as an opaque decimal string. Start each new

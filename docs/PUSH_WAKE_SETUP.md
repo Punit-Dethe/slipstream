@@ -1,12 +1,13 @@
 # Push wake setup (Slipstream)
 
-Last updated: 2026-12-07. This replaces the 2026-12-04 "no FCM / cloud wake-ups" decision in [DIRECTION.md](DIRECTION.md) (owner-approved).
+Last updated: 2026-12-08. This replaces the 2026-12-04 "no FCM / cloud wake-ups" decision in [DIRECTION.md](DIRECTION.md) (owner-approved) and removes the retired always-on Instant receive foreground service and 15-minute idle polling.
 
-Push wake lets the PC wake the Android app when it is closed, without a resident service. The PC tries the phone directly first. Only when the phone is not connected does it ask a tiny relay to send a **wake signal** through Firebase Cloud Messaging (FCM). The phone wakes for a moment, connects over the LAN, receives everything pending and goes idle again.
+Push wake lets the PC wake the Android app when it is closed, with **nothing running in the background while idle**. The PC tries the phone directly first. Only when the phone is not connected does it ask a tiny relay to send a **wake signal** through Firebase Cloud Messaging (FCM). The phone wakes for the transfer, connects over the LAN, receives everything pending with a progress notification, and stops immediately.
 
 - **Only a wake signal goes through the cloud:** `{"t":"wake","p":"<pairing id>"}`. No file content, file names, text or device names.
 - **No accounts or logins.** It uses the free tiers of Firebase and Cloudflare.
-- **Optional.** Without a relay URL on the PC, or on a phone without a token (no Google Play services, older app), everything works exactly as before. Instant receive and the 15-minute check stay as fallbacks.
+- **Zero idle background footprint.** No always-on foreground service, no ongoing idle notification, no boot auto-start, and no periodic background polling.
+- **Graceful fallback when FCM is unavailable.** Without a relay URL, without `google-services.json`, or on a phone without Google Play services, Slipstream stays completely idle in the background and receives pending transfers whenever the user opens the app (and tells the user in Settings).
 
 You do the four steps below once. Everything else is already in the repo.
 
@@ -112,39 +113,41 @@ sequenceDiagram
 
     Note over P,C: Wake (only when the phone isn't connected)
     C->>C: items ready in the phone's outbox
-    C->>C: 3 s grace: did the open app / Instant receive fetch them?
+    C->>C: 3 s grace: did the open app fetch them?
     C->>R: POST /v1/wake {token, ticket, pc:<device id>}
     R->>R: verify HMAC, per-token rate limit
     R->>G: high-priority data {t:"wake", p:<device id>}, TTL 60 s
     G->>P: wake
-    P->>P: foreground service "Receiving from <PC>…"
+    P->>P: short-lived dataSync FGS with transfer progress
     P->>C: LAN (pinned TLS): GET /outbox, download, ack
     C->>C: phone reached /outbox: wake episode ends
-    P->>P: one notification per batch, then stop
+    P->>P: post result notification, remove progress, stop service
 ```
 
 Text version:
 
 ```
-register:  phone --token--> relay --dry run--> FCM ;  relay --ticket--> phone ;  phone --LAN pair / PUT push--> PC
+register:  phone --token--> relay --dry run--> FCM ;  relay --ticket--> phone ;  phone --LAN pair / PUT push (WorkManager)--> PC
 wake:      PC (items ready, phone silent 3 s) --token+ticket+pairing id--> relay --verify, rate limit--> FCM --{t:wake}--> phone
-deliver:   phone --LAN, pinned TLS--> PC : list, download, ack  (nothing via the cloud)
-fallback:  Instant receive (if on) and the 15-minute check, exactly as before
+deliver:   phone --LAN, pinned TLS (dataSync FGS)--> PC : list, download, ack, stop  (nothing via the cloud)
+no-fcm:    phone stays idle in background; transfers arrive when the app is opened
 ```
 
-### Phone side (Android)
+### Android architecture (idle-zero, transfer-only foreground work)
 
-- **Token and ticket.** A background job gets the FCM token and asks the relay for a ticket. It needs internet and retries with backoff. When FCM rotates the token, the app fetches a new ticket and sends both to the PC on its next LAN contact.
-- **Withdrawal.** While notifications are off, the app withdraws its registration from the PC (`DELETE /lan/v1/push`). A phone that can't show what arrives isn't woken for it, and FCM doesn't demote the app for invisible wakes.
-- **Receiving a wake.** On a high-priority wake the app starts a short `connectedDevice` foreground service. Android 12–15 allow this from a high-priority FCM message. The notification is silent and low-importance ("Receiving from <PC>…"), and Android may not show it at all for a pass under 10 seconds. The service drains the outbox with the normal receiver, which shows one progress notification per batch, then stops.
-- **The service always stops:**
-  - when the queue is handled;
-  - after 30 seconds without finding the PC;
-  - after 10 minutes of receiving (a large file resumes in the next regular check);
-  - at a hard safety stop of 10.5 minutes.
-- **Deprioritized wakes.** If FCM delivers the wake at normal priority (deprioritized), or Android refuses the foreground start, the app schedules the regular outbox check instead. That check is expedited when quota allows.
-- **Android 13+ notification permission.** If the permission is denied, the registration is withdrawn (see above). If it is granted later, the registration is sent again on the next contact.
-- **No new setting.** Push wake turns on by itself when the build includes it. Instant receive is unchanged and still available.
+- **Idle state:** Nothing runs in the background. There is no persistent foreground service, no `BOOT_COMPLETED` receiver, no periodic 15-minute worker, and no ongoing notification.
+- **FCM wake → short-lived `dataSync` foreground service:**
+  - `SlipstreamMessagingService.onMessageReceived` validates pairing and device ID, then hands off immediately to `SlipstreamWakeService.start`.
+  - On high-priority FCM wakes (an Android 12+ background-start exemption), `SlipstreamWakeService` runs as a `dataSync` foreground service (`FOREGROUND_SERVICE_DATA_SYNC`) and shows live transfer progress on the `transfer_progress` channel (`FOREGROUND_SERVICE_DEFERRED` for instant/empty wakes, determinate progress bar while downloading).
+  - As soon as the queue is empty, the progress notification is removed and the service stops (`STOP_FOREGROUND_REMOVE` + `stopSelf()`). After receiving items, one 2-second grace poll avoids flapping on rapid back-to-back sends; empty queues stop immediately.
+  - **Android 15 `dataSync` limits:** Every foreground run is tracked against the rolling 24-hour `FgBudget` ledger (5 h 30 m cap). If the daily budget is exhausted, FCM deprioritizes the wake to normal priority, or Android refuses foreground start, Slipstream falls back to an expedited one-shot `OutboxWorker` (`setExpedited` with `RUN_AS_NON_EXPEDITED_WORK_REQUEST`). `SlipstreamWakeService.onTimeout(startId, fgsType)` stops immediately and hands remaining work to `OutboxWorker`.
+  - **Hard safety bounds:** 30 s PC-connect window while Wi-Fi wakes from Doze, 10 min per-pass cap, and 10.5 min hard stop.
+- **User-initiated phone → PC sends:** Share sheet (`Quick Send to PC`, `Add to category`) and in-app Quick Send run as one-shot expedited WorkManager jobs (`SendWorker` / `OutboxWorker`) constrained to local Wi-Fi/Ethernet, promoting to `dataSync` foreground with live progress during active transfers and stopping as soon as the queue drains.
+- **FCM token lifecycle:**
+  - `SlipstreamPushRegisterWorker` (internet-constrained) obtains the FCM token and signed relay ticket on pairing, app start, and `onNewToken`.
+  - `SlipstreamPushSyncWorker` (local Wi-Fi/Ethernet-constrained, exponential backoff) delivers new, rotated, or withdrawn registrations to `PUT`/`DELETE /lan/v1/push` — retrying later via WorkManager when the PC is offline, never via a service.
+  - While notifications are off, the registration is withdrawn from the PC so the phone isn't woken for invisible transfers. Android 13+ requests `POST_NOTIFICATIONS` once after pairing.
+- **When FCM is unavailable:** If the build has no `google-services.json`/relay URL or the phone lacks Google Play services, push wake stays off with no background fallback. Settings and the "From your PC" view inform the user to open Slipstream on home Wi-Fi to receive transfers.
 
 ### PC side
 
@@ -171,7 +174,7 @@ Wakes are coalesced: one wake covers every batch queued while it runs. Unanswere
 | Workers rate limiting | Included on the free plan | Two bindings. |
 | FCM | Free, no per-message cost; default 600,000 messages per minute per project | 1 message per wake. |
 
-Realistic load: a wake happens only when the PC sends something while the phone's app is closed, and Instant receive is off. A heavy user might send 20–50 batches a day like that, so 20–50 requests. At 100k requests a day, the free plan covers roughly **2,000–5,000 such users a day**. That is far above a personal or small-team install. If you ever reach the limit, the excess wakes fail and phones fall back to the 15-minute check. Nothing breaks.
+Realistic load: a wake happens only when the PC sends something while the phone's app is closed. A heavy user might send 20–50 batches a day like that, so 20–50 requests. At 100k requests a day, the free plan covers roughly **2,000–5,000 such users a day**. That is far above a personal or small-team install. If you ever reach the limit, the excess wakes fail and items wait in the PC outbox until the app is opened. Nothing breaks.
 
 ## Verify end to end
 
@@ -185,20 +188,20 @@ Realistic load: a wake happens only when the PC sends something while the phone'
    - After a minute, open `paired_devices.json` next to `config.json` (Windows: `%USERPROFILE%\.config\cloudwind\state\`). The phone's record should have a `slipstream_push` entry.
    - In `wrangler tail` you should see one `POST /v1/register`.
 3. **Wake from idle:**
-   - Turn **Instant receive off**, swipe the app away and turn the screen off.
-   - From the PC shelf, send a text to the phone.
-   - Within about 3–6 seconds, `wrangler tail` shows `POST /v1/wake 200` and the phone shows the "From your PC" notification.
+   - Swipe the app away and turn the screen off.
+   - From the PC shelf, send a text or file to the phone.
+   - Within about 3–6 seconds, `wrangler tail` shows `POST /v1/wake 200`, the phone shows transfer progress (for files) followed by the "From your PC" notification, and no running service or ongoing notification remains afterwards.
 4. **Deep Doze** (USB debugging):
    ```powershell
    adb shell dumpsys deviceidle force-idle
    # send from the PC again; it should still arrive
    adb shell dumpsys deviceidle unforce
    ```
-5. **Batch:** send 10 files at once. There should be one wake in `wrangler tail` and one progress notification on the phone.
-6. **No cloud when connected:** open the app (or turn Instant receive on) and send. There should be no `/v1/wake` in `wrangler tail`.
+5. **Batch:** send 10 files at once. There should be one wake in `wrangler tail`, one in-place progress notification, and one completion notification when done.
+6. **No cloud when connected:** open the app and send. There should be no `/v1/wake` in `wrangler tail`.
 7. **Fallbacks:**
-   - Set `"slipstream_wake_relay_url": ""` on the PC and restart. Sends arrive via Instant receive or the 15-minute check as before.
-   - A debug APK built without the env vars behaves exactly like 0.1.2.
+   - Set `"slipstream_wake_relay_url": ""` on the PC and restart. Sends stay queued on the PC and arrive when Slipstream is opened on the phone.
+   - A debug APK built without the env vars runs with push wake off and shows the status in Settings.
 8. **Phone logs:** `adb logcat -s SlipstreamWake SlipstreamPush CloudwindOutbox`.
 
 ## Files

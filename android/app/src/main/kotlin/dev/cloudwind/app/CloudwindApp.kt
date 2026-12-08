@@ -9,6 +9,5 @@ class CloudwindApp : Application() {
         Device.initNetworkMonitor(this)
         Notifications.ensureChannel(this)
         SlipstreamPush.init(this)
-        if (SecureStore(this).loadPairing() != null) OutboxScheduler.schedule(this)
     }
 }

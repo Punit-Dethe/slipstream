@@ -514,6 +514,8 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         nowSecs: Long = System.currentTimeMillis() / 1000,
         pcName: String? = null,
         onExpired: (List<SendJob>) -> Unit = {},
+        onTransferStart: () -> Unit = {},
+        onTransferProgress: ((TransferProgress) -> Boolean)? = null,
         onBatchNotification: (BatchNotificationModel) -> Unit = {},
         shouldStop: () -> Boolean,
     ): Outcome {
@@ -536,6 +538,24 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         }
         if (ready.isEmpty() || shouldStop()) return Outcome(0, true, expired.size)
 
+        onTransferStart()
+        val emitBatch: (BatchNotificationModel) -> Unit = { model ->
+            if (!model.isComplete && onTransferProgress?.invoke(
+                    TransferProgress(
+                        title = model.title,
+                        text = model.text,
+                        progress = model.progress,
+                        progressMax = model.progressMax,
+                        indeterminate = model.progressMax <= 0,
+                    ),
+                ) == true
+            ) {
+                // Rendered on the active foreground notification; avoid a duplicate ongoing notification.
+            } else {
+                onBatchNotification(model)
+            }
+        }
+
         val totalItems = ready.size
         val totalBytes = ready.sumOf { it.size.coerceAtLeast(0L) }
         val batchId = if (totalItems > 1) UUID.randomUUID().toString().replace("-", "").take(16) else null
@@ -549,7 +569,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                 initialTotalBytes = totalBytes,
             )
         }
-        tracker?.let { onBatchNotification(it.onStart(System.currentTimeMillis())) }
+        tracker?.let { emitBatch(it.onStart(System.currentTimeMillis())) }
 
         try {
             val inlineQuick = mutableListOf<Ready>()
@@ -572,7 +592,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                     InlineOutcome.DELIVERED -> {
                         queue.remove(r.job.id)
                         inlineDelivered++
-                        tracker?.let { onBatchNotification(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
+                        tracker?.let { emitBatch(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
                     }
                     InlineOutcome.FALLBACK_TO_FILE -> fileJobs += r
                 }
@@ -581,7 +601,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
             if (fileJobs.isEmpty() || shouldStop()) {
                 val hasMore = queue.list().isNotEmpty()
                 if (tracker != null && !tracker.isFinished()) {
-                    onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+                    emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
                 }
                 return Outcome(inlineDelivered, hasMore, expired.size)
             }
@@ -616,7 +636,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                         if (r.job.id in haveIds) {
                             queue.remove(r.job.id)
                             alreadyDelivered++
-                            tracker?.let { onBatchNotification(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
+                            tracker?.let { emitBatch(it.onItemDone(r.job.id, r.size, System.currentTimeMillis())) }
                         }
                     }
                 }
@@ -627,13 +647,13 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                 offsets = emptyMap()
             }
             val uploaded = if (toSend.isNotEmpty()) {
-                sendDirectAll(lan, toSend, offsets, batchInfo, tracker, onBatchNotification, shouldStop)
+                sendDirectAll(lan, toSend, offsets, batchInfo, tracker, emitBatch, onTransferProgress, shouldStop)
             } else {
                 0
             }
             val hasMore = queue.list().isNotEmpty()
             if (tracker != null && !tracker.isFinished()) {
-                onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+                emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
             }
             return Outcome(
                 sent = inlineDelivered + alreadyDelivered + uploaded,
@@ -642,7 +662,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
             )
         } catch (e: Exception) {
             if (tracker != null && !tracker.isFinished()) {
-                onBatchNotification(tracker.finish(interruptedRemainingAsFailed = true))
+                emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
             }
             throw e
         }
@@ -713,6 +733,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         batchInfo: LanBatchInfo?,
         tracker: BatchTransferTracker?,
         onBatchNotification: (BatchNotificationModel) -> Unit,
+        onTransferProgress: ((TransferProgress) -> Boolean)?,
         shouldStop: () -> Boolean,
     ): Int {
         val next = AtomicInteger(0)
@@ -729,8 +750,25 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                 if (shouldStop()) { interrupted.set(true); return@Runnable }
                 try {
                     val offset = offsets[r.job.id]?.coerceIn(0L, r.size) ?: 0L
+                    var lastSingleProgressMs = 0L
+                    val singleTitle = if (tracker == null) "Sending ${SendNaming.shortDisplayName(r.job.name, 28)}" else null
+                    if (singleTitle != null) {
+                        onTransferProgress?.invoke(
+                            TransferProgress.fileBytes(singleTitle, offset, r.size, "Sending over Wi-Fi"),
+                        )
+                    }
                     val onBytes: (Long) -> Unit = { sentSoFar ->
-                        tracker?.onItemBytes(r.job.id, sentSoFar, System.currentTimeMillis())?.let(onBatchNotification)
+                        val now = System.currentTimeMillis()
+                        if (tracker != null) {
+                            tracker.onItemBytes(r.job.id, sentSoFar, now)?.let(onBatchNotification)
+                        } else if (singleTitle != null && onTransferProgress != null &&
+                            now - lastSingleProgressMs >= BatchTransferTracker.DEFAULT_BYTE_THROTTLE_MS
+                        ) {
+                            lastSingleProgressMs = now
+                            onTransferProgress(
+                                TransferProgress.fileBytes(singleTitle, sentSoFar, r.size, "Sending over Wi-Fi"),
+                            )
+                        }
                     }
                     if (sendDirect(lan, r.file, r.job, r.sha, r.size, offset, batchInfo, onBytes, stop)) {
                         queue.remove(r.job.id)
@@ -854,14 +892,23 @@ object SendScheduler {
 }
 
 class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun getForegroundInfo() =
-        Notifications.foreground(applicationContext, "Sending to your PC", 0, 0, id = Notifications.SEND_FG_ID)
+    override suspend fun getForegroundInfo(): androidx.work.ForegroundInfo {
+        val pc = Settings(applicationContext).pcName ?: "your PC"
+        return Notifications.foregroundProgress(
+            applicationContext,
+            TransferProgress(title = "Sending to $pc…", text = "Sending over Wi-Fi", indeterminate = true),
+            id = Notifications.SEND_FG_ID,
+            deferShort = true,
+        )
+    }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
         val settings = Settings(ctx)
         if (!SecureStore(ctx).hasPairing()) return@withContext Result.failure()
 
+        val budget = FgBudget(ctx)
+        var fgStart = 0L
         var lan: LanClient? = null
         var emittedBatch = false
         try {
@@ -871,6 +918,32 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             val outcome = runner.sendJobs(
                 pcName = settings.pcName,
                 shouldStop = { isStopped },
+                onTransferStart = {
+                    if (fgStart == 0L && budget.remainingMs() > 0L) {
+                        try {
+                            val pc = settings.pcName ?: "your PC"
+                            setForegroundAsync(
+                                Notifications.foregroundProgress(
+                                    ctx,
+                                    TransferProgress(title = "Sending to $pc…", text = "Sending over Wi-Fi", indeterminate = true),
+                                    id = Notifications.SEND_FG_ID,
+                                    deferShort = true,
+                                ),
+                            ).get()
+                            fgStart = System.currentTimeMillis()
+                        } catch (_: Exception) {
+                            // Background retry without FGS exemption: continue inside WorkManager.
+                        }
+                    }
+                },
+                onTransferProgress = { progress ->
+                    if (fgStart != 0L) {
+                        Notifications.updateTransferProgress(ctx, Notifications.SEND_FG_ID, progress)
+                        true
+                    } else {
+                        false
+                    }
+                },
                 onBatchNotification = { model ->
                     emittedBatch = true
                     Notifications.showBatchNotification(ctx, model)
@@ -887,7 +960,6 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     )
                 },
             )
-            if (outcome.sent > 0) OutboxScheduler.checkSoon(ctx)
             when {
                 outcome.retry -> {
                     if (!emittedBatch && !isStopped && runAttemptCount == 0) {
@@ -914,6 +986,8 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 Notifications.showSendResult(ctx, "Quick Send queued", waitingForPc(settings))
             }
             Result.retry()
+        } finally {
+            if (fgStart != 0L) budget.record(fgStart, System.currentTimeMillis())
         }
     }
 }
