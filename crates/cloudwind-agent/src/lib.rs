@@ -28,6 +28,8 @@ mod shelf_runtime;
 mod shelf_services;
 #[cfg(feature = "shelf")]
 mod shelf_sync;
+#[cfg(feature = "shelf")]
+pub mod shell_thumbs;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
 mod shelf_ui;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]

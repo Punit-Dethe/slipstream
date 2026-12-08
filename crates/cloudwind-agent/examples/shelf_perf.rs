@@ -96,6 +96,7 @@ mod harness {
     const SIM_HOVER_POLL: u32 = BASE + 30;
     const SIM_CLIPBOARD_SOURCE: u32 = BASE + 31;
     const PAIR_TEST_DEVICE: u32 = BASE + 32;
+    const CARD_COUNTERS: u32 = BASE + 33;
 
     const S_SHOWN: isize = 1;
     const S_MAPPED: isize = 2;
@@ -422,6 +423,10 @@ mod harness {
         fs::create_dir_all(state_dir)?;
         fs::create_dir_all(media)?;
         let store = SqliteStore::open_in_state_dir(state_dir)?;
+        if mix == "secret" {
+            // Only the seeding needs a sealer; the card never unseals.
+            store.set_sealer(std::sync::Arc::new(cloudwind_shelf_core::TestSealer::new([7; 32])));
+        }
         // Source icons: `files` uses 96 distinct apps (more than the 64-entry icon cache),
         // everything else three shared icons like the mixed library.
         let icon_count = if matches!(mix, "files" | "mixed") { 96 } else { 3 };
@@ -533,7 +538,16 @@ mod harness {
                     }
                     file_item(Kind::File, path, format!("Report {i}.pdf"), "application/pdf", None)?
                 }
-                "links" => NewItem::from_text(Lane::Clipboard, format!("https://example.com/articles/{i}/{}", WORDS[i % WORDS.len()]), origin.clone(), created_at),
+                "links" | "links-preview" | "links-favicon" | "links-plain" => NewItem::from_text(Lane::Clipboard, format!("https://example.com/articles/{i}/{}", WORDS[i % WORDS.len()]), origin.clone(), created_at),
+                "audio" => {
+                    let path = media.join(format!("voice-{}.mp3", i % distinct));
+                    if !path.exists() {
+                        fs::write(&path, [0u8; 64])?;
+                    }
+                    file_item(Kind::File, path, format!("Voice memo {i}.mp3"), "audio/mpeg", None)?
+                }
+                // Short plain text (no long bodies, no fallback scripts): the per-card text floor.
+                "text-short" | "rich" | "secret" => NewItem::from_text(Lane::Clipboard, text(i, 8 + (i * 7) % 24), origin.clone(), created_at),
                 "colors" => NewItem::from_text(Lane::Clipboard, format!("#{:06X}", (i * 2_654_435_761) & 0xFF_FFFF), origin.clone(), created_at),
                 "code" => NewItem::from_text(
                     Lane::Clipboard,
@@ -551,8 +565,23 @@ mod harness {
                 }
                 other => bail!("unknown --mix {other}"),
             };
+            let mut item = item;
+            if mix == "secret" {
+                item.secret_kind = Some(cloudwind_shelf_core::SecretKind::ApiKey);
+                item.secret_concealed = true;
+            }
             let stored = store.insert(item)?;
-            if mix == "links" {
+            if mix == "rich" {
+                let html = format!("<p><b>{}</b> {}</p>", text(i, 3), text(i + 1, 12));
+                store.set_rich_formats(&stored.id, Some(html.as_bytes()), None)?;
+            }
+            let link_kind = match mix {
+                "links" if i % 2 == 0 => Some(true),
+                "links" | "links-favicon" => Some(false),
+                "links-preview" => Some(true),
+                _ => None,
+            };
+            if let Some(preview) = link_kind {
                 let (_, thumb) = image_file(i)?;
                 let favicon = media.join(format!("icon-{}.png", i % icons.len()));
                 store.set_link_meta(
@@ -560,8 +589,8 @@ mod harness {
                     Some(cloudwind_shelf_core::LinkMeta {
                         title: Some(format!("Article {i}: {}", text(i, 6))),
                         description: Some(text(i + 1, 18)),
-                        image: Some(if i % 2 == 0 { thumb } else { favicon }),
-                        image_kind: if i % 2 == 0 {
+                        image: Some(if preview { thumb } else { favicon }),
+                        image_kind: if preview {
                             cloudwind_shelf_core::LinkImageKind::Preview
                         } else {
                             cloudwind_shelf_core::LinkImageKind::Favicon
@@ -1192,6 +1221,13 @@ mod harness {
                 run.cpu_mark = cpu_ms(run.agent.process);
                 let info = run.agent.send(SCROLL_INFO, 0)?;
                 let heap = run.agent.send(HEAP_STAT, 0)?;
+                let mut cards = [-1isize; 5];
+                for (i, slot) in cards.iter_mut().enumerate() {
+                    *slot = run.agent.send(CARD_COUNTERS, i).unwrap_or(-1);
+                }
+                if cards[3] > 0 {
+                    cards[3] /= 1024;
+                }
                 let first = (info & 0xFFFF_FFFF) as usize;
                 let total = (info >> 32) as usize;
                 rows.push(ScrollRow {
@@ -1203,11 +1239,16 @@ mod harness {
                     sample: s,
                     heap_busy: (heap & 0xFFFF_FFFF) as f64 / 1024.0,
                     heap_committed: (heap >> 32) as f64 / 1024.0,
+                    cards,
                 });
                 Ok((first, total))
             };
             record(self, 0, "open", 0)?;
             self.dump("scroll-open");
+            // Open and still: first-frame work, async artwork and the 1 s SQLite rest release done.
+            std::thread::sleep(Duration::from_secs(3));
+            record(self, 0, "open_idle_3s", 0)?;
+            self.dump("scroll-open-idle");
             let trace = self.trace()?;
             let _ = trace;
             let mut frame_times = Vec::new();
@@ -1256,6 +1297,12 @@ mod harness {
             self.time("scroll_frames", Some(frame_times.len() as f64));
             std::thread::sleep(Duration::from_secs(2));
             record(self, 0, "idle_2s", 0)?;
+            // Does memory come back while the shelf stays open after scrolling stops?
+            std::thread::sleep(Duration::from_secs(8));
+            record(self, 0, "idle_10s", 0)?;
+            std::thread::sleep(Duration::from_secs(20));
+            record(self, 0, "idle_30s", 0)?;
+            self.dump("scroll-settled");
             a.send(HIDE, 0)?;
             a.wait(200, quiet, |s| s & S_MAPPED == 0)?;
             std::thread::sleep(Duration::from_secs(1));
@@ -1738,6 +1785,9 @@ mod harness {
         sample: Sample,
         heap_busy: f64,
         heap_committed: f64,
+        /// `CARD_COUNTERS`: materialised cards, Rust card-window rows, artwork rasters, their
+        /// KiB, source icons (-1 when the agent predates the probe query).
+        cards: [isize; 5],
     }
 
     struct Desktop(HDESK);
@@ -1778,7 +1828,7 @@ mod harness {
         let mut pages_csv = String::from("run,state,pass,direction,page,offset_px,first_card,last_card\n");
         let mut idle_csv = String::from("label,items,run,sec,private_bytes_mib,private_ws_mib,ws_mib,threads,handles,cpu_ms\n");
         let mut timings_csv = String::from("label,items,run,metric,value\n");
-        let mut scroll_csv = String::from("label,items,mix,run,pass,phase,page,first,total,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,heap_busy_mib,heap_committed_mib,cpu_ms\n");
+        let mut scroll_csv = String::from("label,items,mix,run,pass,phase,page,first,total,private_bytes_mib,private_ws_mib,ws_mib,peak_ws_mib,heap_busy_mib,heap_committed_mib,cpu_ms,cards,card_rows,rasters,raster_kib,icons\n");
 
         for (set, &n) in args.items.iter().enumerate() {
             let template = root.join(format!("template-{}-{n}", args.mix));
@@ -1828,6 +1878,12 @@ mod harness {
                     let mut json: serde_json::Value =
                         serde_json::from_slice(&fs::read(source.join("config.json"))?)?;
                     json["shelf"]["keep_grain_out_of_all"] = false.into();
+                    if args.shelf_size != Default::default() {
+                        json["shelf"]["shelf_size"] = serde_json::to_value(args.shelf_size)?;
+                    }
+                    if args.hover_open {
+                        json["shelf"]["hover_open_enabled"] = false.into();
+                    }
                     json["lan_port"] = ports.0.into();
                     json["ui_port"] = ports.1.into();
                     json["receive_dir"] = profile.join("receive").to_string_lossy().as_ref().into();
@@ -1871,9 +1927,10 @@ mod harness {
                             let s = row.sample;
                             let _ = writeln!(
                                 scroll_csv,
-                                "{},{n},{},{run},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.1}",
+                                "{},{n},{},{run},{},{},{},{},{},{:.3},{:.3},{:.3},{:.3},{:.3},{:.3},{:.1},{},{},{},{},{}",
                                 args.label, args.mix, row.pass, row.phase, row.page, row.first, row.total,
-                                s.private_bytes, s.private_ws, s.ws, s.peak_ws, row.heap_busy, row.heap_committed, s.cpu_ms
+                                s.private_bytes, s.private_ws, s.ws, s.peak_ws, row.heap_busy, row.heap_committed, s.cpu_ms,
+                                row.cards[0], row.cards[1], row.cards[2], row.cards[3], row.cards[4]
                             );
                         }
                     })

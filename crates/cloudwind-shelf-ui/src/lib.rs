@@ -2849,6 +2849,20 @@ impl ShelfController {
         self.state.borrow().dragging
     }
 
+    /// Perf-harness counters (docs/perf/HARNESS.md): `[materialised cards, rows held in the Rust
+    /// card window, cached artwork rasters, their bytes, cached source icons]`.
+    #[doc(hidden)]
+    pub fn perf_card_counters(&self) -> [usize; 5] {
+        let state = self.state.borrow();
+        [
+            state.visible_model.row_count(),
+            state.window_items.len(),
+            state.thumbs.len() - state.thumbs.icon_count(),
+            state.thumbs.cached_thumb_bytes(),
+            state.thumbs.icon_count(),
+        ]
+    }
+
     /// While one of our own cards is being dragged, the drop target under the window point
     /// (logical pixels): a droppable tab pill (Favorites or a category), or
     /// [`tab_drop::CARD_SEND_TARGET`] for the in-shelf Quick Send box when a phone can take it.
