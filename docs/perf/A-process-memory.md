@@ -177,8 +177,7 @@ Allocation trace on the pre-merge code (`exp-alloc-trace`, see [HARNESS.md](HARN
 1. **Search focus loads TSF for the life of the process** (+9–11 threads, ~+3 MiB private,
    +16 MiB total WS; 0 items: 4.71 → 7.45 MiB). Hover-open focuses search, so every user pays it
    on the first open. Deferring focus until the user types would avoid it for mouse-only users,
-   but that is a behaviour change to the hover path (session E / owner). **Done 2026-12-08:**
-   hover-open no longer takes focus (see `docs/HOVER_TRIGGER.md` → *Keyboard focus*).
+   but that is a behaviour change to the hover path (session E / owner).
 2. **Preview decode via the Shell thumbnail stack** (`windowscodecs`, `thumbcache`, `urlmon`,
    `PROPSYS`) leaves ~+4 MiB private while the preview is open and its DLLs loaded afterwards
    (session C noted a pixel-identical replacement decoder is the blocker).

@@ -299,8 +299,7 @@ preview_memory -- 1.5 <video>`.
 ### Top-center hover open and auto-close
 See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, and state machines.
 - [ ] Move the pointer to the top center of the monitor and rest for ~220 ms with no mouse button held → the Shelf opens
-  in normal mode on that monitor **without** taking keyboard focus: typing still goes to the app underneath. Click a
-  card inside the Shelf → it takes focus; press **/** → search focuses with no slash typed (in search, **/** types).
+  in normal mode on that monitor with keyboard focus in search.
 - [ ] Maximized browser with tabs at `y = 0`: sweep quickly across the top center, and click several tabs near the top
   center (leaving the pointer resting on the clicked tab) → clicks reach the tabs normally and the Shelf does **not**
   open. Move down into the page and back to the top center without clicking → opens cleanly.
@@ -333,8 +332,8 @@ The integrated shelf opens at the top center of the monitor **under the pointer*
 arrival and drag mode. Where an item above says "primary monitor", expect the pointer's monitor instead. See
 `docs/SPIKE_RESULTS.md` → *Shelf integration* for the scripted checks already run.
 - [ ] With a maximized browser (and, if you have one, an always-on-top window) in front, hover the hot zone → the Shelf
-  appears **on top**, unfocused. Open it with the Shelf hotkey instead → search focused; type during the reveal and
-  check the whole query appears. After a hover-open, click the search field and type, then move off the Shelf and panel → the Shelf hides and Windows hands off focus. Repeat with the Shelf hotkey
+  appears **on top** with search focused. Type during the reveal and check the whole query appears.
+  Move off the Shelf and panel → the Shelf hides and Windows hands off focus. Repeat with the Shelf hotkey
   and dismiss with Esc.
 - [ ] While the Shelf is focused, activate a different app → the Shelf hides, that app keeps focus,
   and the previous app's taskbar button stays quiet.

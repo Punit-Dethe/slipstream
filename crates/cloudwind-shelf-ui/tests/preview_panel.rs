@@ -466,8 +466,8 @@ fn preview_panel_state_machine() {
     ));
     assert_eq!(picked.get(), 3);
 
-    // Hotkey reveals (and Ctrl+F / "/") use deferred search focus; hover-open never focuses.
-    // Printable keys reach the search query even before the notch exposes the input.
+    // Hover and hotkey reveals use the same deferred search focus. Printable
+    // keys reach the search query even before the notch exposes the input.
     ctrl.close_preview();
     w.set_notch_reveal(0.2);
     w.invoke_focus_cards();
@@ -478,23 +478,6 @@ fn preview_panel_state_machine() {
     slint::platform::update_timers_and_animations();
     w.window().dispatch_event(WindowEvent::KeyPressed { text: "b".into() });
     assert_eq!(w.get_search_query().as_str(), "ab");
-
-    // "/" from the cards jumps to search without typing a slash; in search it types normally.
-    w.set_search_query("".into());
-    w.invoke_search_changed("".into());
-    w.invoke_focus_cards();
-    w.window().dispatch_event(WindowEvent::KeyPressed { text: "/".into() });
-    w.window().dispatch_event(WindowEvent::KeyReleased { text: "/".into() });
-    assert_eq!(w.get_search_query().as_str(), "", "\"/\" focuses search, not typed");
-    w.window().dispatch_event(WindowEvent::KeyPressed { text: "/".into() });
-    w.window().dispatch_event(WindowEvent::KeyReleased { text: "/".into() });
-    assert_eq!(w.get_search_query().as_str(), "/", "\"/\" types inside the focused search");
-    // Esc in search still goes through the shelf's Esc handling (here: no preview, close).
-    let closes = Rc::new(std::cell::Cell::new(0));
-    let c = closes.clone();
-    w.on_request_close(move || c.set(c.get() + 1));
-    w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Escape.into() });
-    assert_eq!(closes.get(), 1, "Esc from search still requests close");
 
     // Dragging an unzoomed preview leaves it open and never dispatches a native drag.
     w.set_search_query("".into());
