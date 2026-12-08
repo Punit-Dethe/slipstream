@@ -1550,6 +1550,7 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
         .into_json()
         .unwrap();
     assert_eq!(hello["push_wake"], 1);
+    assert_eq!(hello["push_registered"], true);
 
     // Token refresh: the phone sends the new one on its next LAN contact.
     let put = |body: Value| {
@@ -1672,6 +1673,97 @@ fn push_wake_registration_and_wake_over_pinned_tls() {
         .unwrap();
     assert!(odd["lan_token"].is_string());
     assert!(odd.get("push_registered").is_none());
+
+    // The owner's report: a paired phone whose registration never reached the PC. A send cannot
+    // wake it; the decision log says why, and `/hello` tells the phone the PC holds nothing.
+    let old_dev = old["device_id"].as_str().unwrap().to_owned();
+    let old_auth = format!("Bearer {}", old["lan_token"].as_str().unwrap());
+    let hello_of = |auth: &str| -> Value {
+        client
+            .get(&format!("{base}/hello"))
+            .set("Authorization", auth)
+            .call()
+            .unwrap()
+            .into_json()
+            .unwrap()
+    };
+    assert_eq!(hello_of(&old_auth)["push_registered"], false);
+    assert_eq!(hello_of(&auth)["push_registered"], false, "withdrawn above");
+    outbox
+        .enqueue_for(&[old_dev.clone()], vec![outbox::Outgoing::Text("unwakeable".into())])
+        .unwrap();
+    let log_path = state_dir.join("lan").join(crate::push_wake::LOG_FILE);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !std::fs::read_to_string(&log_path)
+        .unwrap_or_default()
+        .contains("no push registration")
+    {
+        assert!(Instant::now() < deadline, "missing registration was not logged");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(wakes.lock().unwrap().len(), 1, "nothing to wake with");
+
+    // The phone (told by `/hello`) sends its registration; the next send wakes it, even with a
+    // stale Instant receive long-poll still parked from before the app was swiped away.
+    assert_eq!(
+        client
+            .put(&format!("{base}/push"))
+            .set("Authorization", &old_auth)
+            .send_json(json!({ "v": 1, "fcm_token": "late-token-0123456789", "ticket": ticket }))
+            .unwrap()
+            .status(),
+        204
+    );
+    assert_eq!(hello_of(&old_auth)["push_registered"], true);
+    let snapshot: Value = client
+        .get(&format!("{base}/events"))
+        .set("Authorization", &old_auth)
+        .call()
+        .unwrap()
+        .into_json()
+        .unwrap();
+    let cursor = snapshot["outbox_generation"].as_str().unwrap().to_owned();
+    let stale = {
+        let (client, url, auth) = (
+            client.clone(),
+            format!("{base}/events?after_outbox={cursor}&wait=60"),
+            old_auth.clone(),
+        );
+        thread::spawn(move || client.get(&url).set("Authorization", &auth).call().map(|_| ()))
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !outbox.has_event_listener(&old_dev) {
+        assert!(Instant::now() < deadline, "long-poll not parked");
+        thread::sleep(Duration::from_millis(10));
+    }
+    outbox
+        .enqueue_for(&[old_dev.clone()], vec![outbox::Outgoing::Text("wake me".into())])
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while wakes.lock().unwrap().len() < 2 {
+        assert!(Instant::now() < deadline, "the stale listener blocked the wake");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(wakes.lock().unwrap()[1].2, old_dev);
+    let _ = stale.join();
+    // The woken phone reaches the outbox: the episode ends.
+    client
+        .get(&format!("{base}/outbox"))
+        .set("Authorization", &old_auth)
+        .call()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let log = loop {
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        if log.contains("phone connected") {
+            break log;
+        }
+        assert!(Instant::now() < deadline, "{log}");
+        thread::sleep(Duration::from_millis(10));
+    };
+    assert!(log.contains("push registration stored"), "{log}");
+    assert!(log.contains("wake sent"), "{log}");
+    assert!(!log.contains("late-token") && !log.contains(&old_dev), "{log}");
 
     outbox.shutdown();
     lan_server.unblock();

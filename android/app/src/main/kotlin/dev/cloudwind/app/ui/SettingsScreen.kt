@@ -39,12 +39,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cloudwind.app.BuildConfig
 import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.UiState
 
-internal fun pushWakeSettingsFootnote(status: PushWakeStatus): String = when (status) {
+internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? = null): String = when (status) {
     PushWakeStatus.AVAILABLE ->
         "Transfers from your PC wake Slipstream briefly and stop when done. Nothing runs while idle."
+    PushWakeStatus.SETTING_UP ->
+        "Push wake is being set up. Until it's ready, open Slipstream on home Wi-Fi to receive transfers from your PC."
+    PushWakeStatus.NOT_WORKING ->
+        "Push wake isn't working${problem?.let { ": $it" } ?: ""}. Open Slipstream on home Wi-Fi to receive transfers from your PC."
     PushWakeStatus.NOTIFICATIONS_OFF ->
         "Notifications are off. Turn them on to receive transfers while Slipstream is closed, or open the app to receive."
     PushWakeStatus.NO_PLAY_SERVICES ->
@@ -239,7 +244,7 @@ fun SettingsScreen(
                     Text("Dark", fontSize = 14.sp, color = col.ink2)
                 }
             }
-            SectionFootnote(pushWakeSettingsFootnote(ui.pushWakeStatus))
+            SectionFootnote(pushWakeSettingsFootnote(ui.pushWakeStatus, ui.pushWakeProblem))
         }
 
         // ---- About ----
@@ -251,7 +256,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "Slipstream 0.1.0",
+                text = "Slipstream ${BuildConfig.VERSION_NAME}",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = col.ink2,

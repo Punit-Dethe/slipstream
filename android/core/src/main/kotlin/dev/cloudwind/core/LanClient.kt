@@ -51,6 +51,8 @@ fun lanAuthToken(key: ByteArray): String {
     val quick_text: Boolean = false,
     /** Slipstream push wake protocol version the PC accepts (`PUT /lan/v1/push`); 0 on older PCs. */
     val push_wake: Int = 0,
+    /** Whether the PC holds a push registration for this phone; null on PCs that don't say. */
+    val push_registered: Boolean? = null,
 )
 @Serializable data class LanPairReply(
     val v: Int = 1,

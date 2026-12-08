@@ -78,6 +78,54 @@ class SlipstreamWakeServiceTest {
         assertTrue(pushWakeSettingsFootnote(PushWakeStatus.AVAILABLE).contains("Nothing runs while idle"))
     }
 
+    @Test fun pushWakeStatusShowsWhetherThePcHasTheRegistration() {
+        // The owner's report: Settings said "available" while the PC held no registration.
+        assertEquals(
+            PushWakeStatus.SETTING_UP,
+            resolvePushWakeStatus(isBuiltIn = true, playServicesReady = true, notificationsEnabled = true, registeredOnPc = false),
+        )
+        val problem = relayRegistrationProblem(502, "fcm_project_mismatch")
+        assertEquals(
+            PushWakeStatus.NOT_WORKING,
+            resolvePushWakeStatus(true, true, true, registeredOnPc = false, problem = problem),
+        )
+        assertEquals(
+            PushWakeStatus.AVAILABLE,
+            resolvePushWakeStatus(true, true, true, registeredOnPc = true, problem = problem),
+        )
+        // Notifications off still wins: the registration is withdrawn on purpose.
+        assertEquals(
+            PushWakeStatus.NOTIFICATIONS_OFF,
+            resolvePushWakeStatus(true, true, false, registeredOnPc = false, problem = problem),
+        )
+        val note = pushWakeSettingsFootnote(PushWakeStatus.NOT_WORKING, problem)
+        assertTrue(note, note.contains("different Firebase project"))
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.SETTING_UP).contains("open Slipstream"))
+    }
+
+    @Test fun relayRegistrationProblemsReadPlainly() {
+        assertTrue(relayRegistrationProblem(400, "bad_token").contains("rejected"))
+        assertTrue(relayRegistrationProblem(503, "not_configured").contains("isn't configured"))
+        assertTrue(relayRegistrationProblem(429, "rate_limited").contains("busy"))
+        assertEquals("the wake relay replied HTTP 500 (internal)", relayRegistrationProblem(500, "internal"))
+        assertEquals("the wake relay replied HTTP 502", relayRegistrationProblem(502, null))
+    }
+
+    @Test fun aPcThatLostTheRegistrationGetsItAgain() {
+        val reg = LanPushRegistration(fcm_token = "fcm-token-0123456789abcdef", ticket = "A".repeat(43))
+        val synced = SlipstreamWake.registrationKey("dev-1", reg)
+        // The PC says it holds nothing (rewritten paired_devices.json, relay 410, re-pair): send again.
+        val after = syncedKeyAfterHello(synced, pcHasRegistration = false)
+        assertEquals(null, after)
+        assertTrue(shouldSyncPushRegistration(true, 1, "dev-1", reg, after))
+        // The PC has it, or an older PC doesn't say: nothing to do.
+        assertEquals(synced, syncedKeyAfterHello(synced, pcHasRegistration = true))
+        assertEquals(synced, syncedKeyAfterHello(synced, pcHasRegistration = null))
+        assertFalse(shouldSyncPushRegistration(true, 1, "dev-1", reg, synced))
+        // Notifications off and the PC holds nothing: nothing to withdraw either.
+        assertFalse(shouldSyncPushRegistration(true, 1, "dev-1", null, syncedKeyAfterHello(synced, false)))
+    }
+
     @Test fun pushSyncDetectsRotatedWithdrawnAndUnsupportedPcStates() {
         val reg = LanPushRegistration(
             fcm_token = "fcm-token-0123456789abcdef",

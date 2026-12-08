@@ -51,6 +51,8 @@ object LanSession {
         /** Push-wake version from `hello` / `pair` and this phone's device id (SlipstreamPush). */
         val pushWake: Int = 0,
         val deviceId: String? = null,
+        /** Whether the PC says it holds our push registration (`hello`); null = not reported. */
+        val pcHasPush: Boolean? = null,
     )
 
     /**
@@ -354,7 +356,13 @@ object LanSession {
             sslFactory = sslFactory,
         )
         // New or rotated FCM token / ticket goes to the PC on this LAN contact.
-        SlipstreamPush.syncIfNeeded(ctx, client, pcVersion = match.pushWake, deviceId = match.deviceId)
+        SlipstreamPush.syncIfNeeded(
+            ctx,
+            client,
+            pcVersion = match.pushWake,
+            deviceId = match.deviceId,
+            pcHasRegistration = match.pcHasPush,
+        )
         return if (shouldCache) cache(client, deviceName, network) else client
     }
 
@@ -456,6 +464,7 @@ object LanSession {
                     reusableClient = if (keepClient) client else null,
                     pushWake = info.push_wake,
                     deviceId = info.device_id ?: pairing.deviceId,
+                    pcHasPush = info.push_registered,
                 )
             } else {
                 client.close()

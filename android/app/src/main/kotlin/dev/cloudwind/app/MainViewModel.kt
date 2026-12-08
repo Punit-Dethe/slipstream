@@ -43,6 +43,8 @@ data class UiState(
     val notificationsOn: Boolean = true,
     /** Whether FCM push wake is active, paused (notifications off), or unavailable on this phone/build. */
     val pushWakeStatus: PushWakeStatus = PushWakeStatus.AVAILABLE,
+    /** Why push wake isn't working ([PushWakeStatus.NOT_WORKING]), in plain words. */
+    val pushWakeProblem: String? = null,
     // ---- Clipboard-first shelf mirror ----
     val shelfCategories: List<ShelfCategory> = emptyList(),
     val shelfItems: List<ShelfItem> = emptyList(),
@@ -129,12 +131,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         observedOutboxVersion = curOutboxVersion
         val notifOn = FromPcNotifications.enabled(app)
         val pushStatus = SlipstreamPush.status(app)
+        val pushProblem = SlipstreamPush.problem(app)
         _state.update {
             it.copy(
                 fromPc = list ?: it.fromPc,
                 pendingFromPc = pending ?: it.pendingFromPc,
                 notificationsOn = notifOn,
                 pushWakeStatus = pushStatus,
+                pushWakeProblem = pushProblem,
             )
         }
     }

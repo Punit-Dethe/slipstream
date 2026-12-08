@@ -138,7 +138,10 @@ export function fcmSendUrl(projectId) {
 
 /**
  * Map an FCM HTTP v1 error to what the PC should do:
- * - "gone": the token is dead or not ours; the PC forgets it until the phone sends a new one.
+ * - "gone": the token is dead or malformed; the PC forgets it until the phone sends a new one.
+ * - "project_mismatch": the token belongs to another Firebase project than the relay's service
+ *   account (a relay setup error, docs/PUSH_WAKE_SETUP.md). Never "gone": every phone would look
+ *   dead and the PCs would throw away good registrations.
  * - "rate_limited": back off.
  * - "error": transient; the PC backs off and the phone's periodic check covers it.
  */
@@ -154,7 +157,8 @@ export function classifyFcmError(status, bodyText) {
   } catch {
     // Not JSON: fall back to the status code.
   }
-  if (code === "UNREGISTERED" || code === "SENDER_ID_MISMATCH" || status === 404) return "gone";
+  if (code === "SENDER_ID_MISMATCH") return "project_mismatch";
+  if (code === "UNREGISTERED" || status === 404) return "gone";
   // Our payload is fixed and valid, so INVALID_ARGUMENT means the token is malformed or stale.
   if (code === "INVALID_ARGUMENT" || status === 400) return "gone";
   if (code === "QUOTA_EXCEEDED" || status === 429) return "rate_limited";

@@ -10,11 +10,61 @@
 
 use std::{
     collections::HashMap,
+    path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
     time::{Duration, Instant},
 };
 
 use crate::paired_devices::{PairedDevices, PushRegistration};
+
+/// Decision log, `<state>/lan/push_wake.log`: one line per wake decision and registration change,
+/// so "why didn't my phone wake?" has an answer. Never holds tokens or tickets; phones appear as a
+/// short hash of their pairing id. Kept under ~64 KB (one `.old` generation).
+pub(crate) const LOG_FILE: &str = "push_wake.log";
+const LOG_MAX_BYTES: u64 = 64 * 1024;
+
+pub(crate) fn log_event(path: Option<&Path>, device_id: &str, msg: &str) {
+    use sha2::{Digest, Sha256};
+    use std::io::Write as _;
+    let Some(path) = path else {
+        return;
+    };
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+        let _ = std::fs::rename(path, path.with_extension("log.old"));
+    }
+    let digest = Sha256::digest(device_id.as_bytes());
+    let line = format!(
+        "{} phone#{:02x}{:02x}{:02x} {msg}\n",
+        utc_stamp(crate::paired_devices::now_secs()),
+        digest[0],
+        digest[1],
+        digest[2]
+    );
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// `YYYY-MM-DD HH:MM:SSZ` (UTC) without a date crate.
+fn utc_stamp(unix: u64) -> String {
+    let (days, secs) = (unix / 86_400, unix % 86_400);
+    // Civil-from-days (Howard Hinnant), valid for every date after 1970.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
 
 /// Build-time default relay URL (`SLIPSTREAM_WAKE_RELAY_URL=https://… cargo build`), used when
 /// `config.json` has no `slipstream_wake_relay_url`. An empty config value turns push wake off.
@@ -43,7 +93,8 @@ pub(crate) enum WakeOutcome {
     /// FCM says the token is dead: forget it until the phone sends a new one.
     Gone,
     RateLimited,
-    Failed,
+    /// Relay error (its HTTP status) or unreachable (`0`). Retried within the episode.
+    Failed(u16),
 }
 
 /// Sends one wake: `(relay base URL, registration, opaque pairing id)`.
@@ -116,6 +167,8 @@ pub(crate) struct PushWake {
     queue: Weak<dyn WakeQueue>,
     sender: WakeSender,
     timing: Timing,
+    /// [`LOG_FILE`] path; `None` logs nothing (tests).
+    log: Option<PathBuf>,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -127,6 +180,7 @@ impl PushWake {
         queue: Weak<dyn WakeQueue>,
         sender: WakeSender,
         timing: Timing,
+        log: Option<PathBuf>,
     ) -> Arc<Self> {
         Arc::new(Self {
             relay,
@@ -134,9 +188,14 @@ impl PushWake {
             queue,
             sender,
             timing,
+            log,
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
         })
+    }
+
+    fn log(&self, device_id: &str, msg: &str) {
+        log_event(self.log.as_deref(), device_id, msg);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -246,6 +305,7 @@ impl PushWake {
             .unwrap_or_else(Instant::now);
         // An open app or Instant receive listener picks new items up within this window.
         if self.wait_for_contact(device_id, started, self.timing.grace) {
+            self.log(device_id, "phone connected by itself (app open), no wake needed");
             return;
         }
         let mut attempts = 0;
@@ -254,11 +314,20 @@ impl PushWake {
                 let Some(queue) = self.queue.upgrade() else {
                     return;
                 };
-                if !queue.has_pending_for(device_id) || queue.has_event_listener(device_id) {
+                if !queue.has_pending_for(device_id) {
+                    self.log(device_id, "nothing pending any more, no wake needed");
+                    return;
+                }
+                if queue.has_event_listener(device_id) {
+                    self.log(device_id, "phone is listening (Instant receive), skipping wake");
                     return;
                 }
             }
             let Some(reg) = self.paired.push_registration(device_id) else {
+                self.log(
+                    device_id,
+                    "no push registration from this phone, cannot wake it (items wait until the app is opened)",
+                );
                 return;
             };
             let now = Instant::now();
@@ -266,12 +335,21 @@ impl PushWake {
             if let Some(next) = next.filter(|n| *n > now) {
                 // Backing off: wait it out if short, else leave it to the phone's periodic check.
                 let hold = next - now;
-                if hold > self.timing.max_hold || self.wait_for_contact(device_id, started, hold) {
+                if hold > self.timing.max_hold {
+                    self.log(
+                        device_id,
+                        &format!("backing off after unanswered wakes ({} s left), gave up for now", hold.as_secs()),
+                    );
+                    return;
+                }
+                if self.wait_for_contact(device_id, started, hold) {
+                    self.log(device_id, "phone connected");
                     return;
                 }
                 continue;
             }
             if attempts >= self.timing.max_attempts {
+                self.log(device_id, &format!("no answer after {attempts} wake(s), gave up for now"));
                 return;
             }
             attempts += 1;
@@ -279,18 +357,40 @@ impl PushWake {
             match (self.sender)(&self.relay, &reg, device_id) {
                 WakeOutcome::Sent => {
                     self.note_sent(device_id, sent_at);
+                    self.log(device_id, "wake sent (relay accepted it)");
                     if self.wait_for_contact(device_id, sent_at, self.timing.connect_timeout) {
+                        let ms = sent_at.elapsed().as_millis();
+                        self.log(device_id, &format!("phone connected {ms} ms after the wake"));
                         return;
                     }
+                    self.log(
+                        device_id,
+                        &format!(
+                            "phone did not connect within {} s of the wake",
+                            self.timing.connect_timeout.as_secs()
+                        ),
+                    );
                     self.note_failure(device_id);
                 }
                 WakeOutcome::Gone => {
+                    self.log(device_id, "relay returned 410 (FCM token dead), registration forgotten until the phone sends a new one");
                     self.paired.clear_push_if_token(device_id, &reg.fcm_token);
                     return;
                 }
-                WakeOutcome::RateLimited | WakeOutcome::Failed => {
+                WakeOutcome::RateLimited => {
+                    self.log(device_id, "relay returned 429 (rate limited)");
                     self.note_failure(device_id);
                     return;
+                }
+                WakeOutcome::Failed(status) => {
+                    if status == 0 {
+                        self.log(device_id, "relay unreachable");
+                    } else {
+                        self.log(device_id, &format!("relay returned {status}"));
+                    }
+                    // Often transient (the PC just woke, Wi-Fi coming up): retry after the
+                    // backoff while it stays within `max_hold`, up to `max_attempts`.
+                    self.note_failure(device_id);
                 }
             }
         }
@@ -310,7 +410,8 @@ pub(crate) fn http_sender() -> WakeSender {
             Ok(_) => WakeOutcome::Sent,
             Err(ureq::Error::Status(410, _)) => WakeOutcome::Gone,
             Err(ureq::Error::Status(429, _)) => WakeOutcome::RateLimited,
-            Err(_) => WakeOutcome::Failed,
+            Err(ureq::Error::Status(code, _)) => WakeOutcome::Failed(code),
+            Err(_) => WakeOutcome::Failed(0),
         }
     })
 }
@@ -356,6 +457,11 @@ mod tests {
     }
 
     fn rig(outcome: WakeOutcome, timing: Timing, register: bool) -> Rig {
+        rig_seq(vec![outcome], timing, register)
+    }
+
+    /// The relay answers `outcomes` in order, then repeats the last one.
+    fn rig_seq(outcomes: Vec<WakeOutcome>, timing: Timing, register: bool) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let paired = Arc::new(PairedDevices::load(dir.path(), None).unwrap());
         let offer = paired.create_offer(1).unwrap();
@@ -368,12 +474,25 @@ mod tests {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let log = sent.clone();
         let sender: WakeSender = Arc::new(move |relay, reg, pc| {
-            log.lock().unwrap().push((relay.to_owned(), reg.fcm_token.clone(), pc.to_owned()));
-            outcome
+            let mut log = log.lock().unwrap();
+            log.push((relay.to_owned(), reg.fcm_token.clone(), pc.to_owned()));
+            outcomes[(log.len() - 1).min(outcomes.len() - 1)]
         });
         let q: Arc<dyn WakeQueue> = queue.clone();
-        let wake = PushWake::new("https://relay.test".into(), paired.clone(), Arc::downgrade(&q), sender, timing);
+        let log_path = dir.path().join(LOG_FILE);
+        let wake = PushWake::new(
+            "https://relay.test".into(),
+            paired.clone(),
+            Arc::downgrade(&q),
+            sender,
+            timing,
+            Some(log_path),
+        );
         Rig { _dir: dir, paired, queue, sent, wake, dev: dev.id }
+    }
+
+    fn log_text(r: &Rig) -> String {
+        std::fs::read_to_string(r._dir.path().join(LOG_FILE)).unwrap_or_default()
     }
 
     fn wait_idle(r: &Rig) {
@@ -473,7 +592,7 @@ mod tests {
         t.max_hold = Duration::from_millis(1);
         t.min_interval = Duration::from_secs(60);
         t.max_backoff = Duration::from_secs(600);
-        let r = rig(WakeOutcome::Failed, t, true);
+        let r = rig(WakeOutcome::Failed(502), t, true);
         r.wake.on_ready(&r.dev);
         wait_idle(&r);
         assert_eq!(sent(&r), 1);
@@ -496,6 +615,63 @@ mod tests {
         r.wake.on_ready(&r.dev);
         wait_idle(&r);
         assert_eq!(sent(&r), 1);
+    }
+
+    /// The owner's report: a paired phone whose push registration never reached the PC. The PC
+    /// cannot wake it and says so in the decision log (it used to return silently).
+    #[test]
+    fn missing_registration_is_logged_and_nothing_is_sent() {
+        let r = rig(WakeOutcome::Sent, fast(), false);
+        r.wake.on_ready(&r.dev);
+        wait_idle(&r);
+        assert_eq!(sent(&r), 0);
+        let log = log_text(&r);
+        assert!(log.contains("no push registration from this phone"), "{log}");
+        assert!(!log.contains(&r.dev), "the log names phones by a short hash only");
+    }
+
+    /// A transient relay failure (PC just woke, Wi-Fi still coming up) is retried within the
+    /// episode instead of waiting for the next send or the app to be opened.
+    #[test]
+    fn transient_relay_failure_is_retried() {
+        let mut t = fast();
+        t.connect_timeout = Duration::from_secs(5);
+        let r = rig_seq(vec![WakeOutcome::Failed(0), WakeOutcome::Sent], t, true);
+        r.wake.on_ready(&r.dev);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while sent(&r) < 2 {
+            assert!(Instant::now() < deadline, "the failed wake was not retried");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        r.wake.note_contact(&r.dev);
+        r.queue.pending.store(false, Ordering::SeqCst);
+        wait_idle(&r);
+        assert_eq!(sent(&r), 2);
+        let log = log_text(&r);
+        assert!(log.contains("relay unreachable"), "{log}");
+        assert!(log.contains("wake sent"), "{log}");
+        assert!(log.contains("phone connected"), "{log}");
+        assert!(!log.contains("fcm-token"), "never log the token");
+    }
+
+    #[test]
+    fn decision_log_lines_and_rotation() {
+        assert_eq!(utc_stamp(0), "1970-01-01 00:00:00Z");
+        // The owner's pairing time: 2026-12-08 23:52:26 IST.
+        assert_eq!(utc_stamp(1_796_754_146), "2026-12-08 18:22:26Z");
+        assert_eq!(utc_stamp(951_782_400), "2000-02-29 00:00:00Z");
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOG_FILE);
+        log_event(Some(&path), "dev-0123456789abcdef", "wake sent");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.ends_with(" wake sent\n") && text.contains(" phone#"), "{text}");
+        assert!(!text.contains("dev-0123456789abcdef"));
+        std::fs::write(&path, vec![b'x'; LOG_MAX_BYTES as usize + 1]).unwrap();
+        log_event(Some(&path), "dev-0123456789abcdef", "after rotation");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("after rotation"));
+        assert!(path.with_extension("log.old").exists());
+        log_event(None, "dev-x", "ignored");
     }
 
     #[test]

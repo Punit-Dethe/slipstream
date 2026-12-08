@@ -437,11 +437,32 @@ impl Lan {
             }
             None => sender,
         };
-        let wake = crate::push_wake::PushWake::new(relay, pd.clone(), Arc::downgrade(&queue), sender, timing);
+        let wake = crate::push_wake::PushWake::new(
+            relay,
+            pd.clone(),
+            Arc::downgrade(&queue),
+            sender,
+            timing,
+            Some(self.push_log_path()),
+        );
         let hook = wake.clone();
         outbox.set_ready_hook(Some(Arc::new(move |dev: &str| hook.on_ready(dev))));
         self.push_wake = Some(wake);
         self
+    }
+
+    /// Push wake decision log (`push_wake::LOG_FILE`, next to the LAN state).
+    #[cfg(feature = "shelf")]
+    fn push_log_path(&self) -> PathBuf {
+        self.state.lan_dir.join(crate::push_wake::LOG_FILE)
+    }
+
+    /// One line in the push wake decision log (only builds with push wake have one).
+    fn push_log(&self, device_id: &str, msg: &str) {
+        #[cfg(feature = "shelf")]
+        crate::push_wake::log_event(Some(&self.push_log_path()), device_id, msg);
+        #[cfg(not(feature = "shelf"))]
+        let _ = (device_id, msg);
     }
 
     /// Whether this PC stores push-wake registrations (`push_wake` in `/hello` and `/pair`).
@@ -1079,6 +1100,9 @@ impl Lan {
                         });
                     if registered {
                         reply["push_registered"] = true.into();
+                        self.push_log(&dev.id, "paired; push registration stored");
+                    } else {
+                        self.push_log(&dev.id, "paired without a push registration (the phone sends it later)");
                     }
                 }
                 req.respond_json(200, &reply.to_string());
@@ -1240,15 +1264,22 @@ impl Lan {
                     "pc_name": self.pc_name(),
                     "addrs": crate::local_addrs(),
                 });
+                if self.push_wake_capable() {
+                    obj["push_wake"] = 1.into();
+                    // Lets the phone notice a registration the PC lost (re-pair, restored or
+                    // rewritten paired_devices.json, relay 410) and send it again.
+                    let registered = self
+                        .paired_devices
+                        .as_ref()
+                        .is_some_and(|pd| pd.push_registration(&device_id).is_some());
+                    obj["push_registered"] = registered.into();
+                }
                 if self.paired_devices.is_some() {
                     obj["device_id"] = serde_json::Value::String(device_id);
                 }
                 #[cfg(feature = "shelf")]
                 if self.shelf_store().is_some() {
                     obj["quick_text"] = serde_json::Value::Bool(true);
-                }
-                if self.push_wake_capable() {
-                    obj["push_wake"] = 1.into();
                 }
                 (200, obj.to_string())
             }
@@ -1400,14 +1431,21 @@ impl Lan {
                     .and_then(|v| push_registration_from_json(&v, crate::paired_devices::now_secs()));
                 match reg {
                     Some(reg) => {
-                        pd.set_push(device_id, Some(reg));
+                        if pd.set_push(device_id, Some(reg)) {
+                            self.push_log(device_id, "push registration stored");
+                        }
                         req.respond_empty(204, &[]);
                     }
-                    None => req.respond_json(400, r#"{"error":"bad_request"}"#),
+                    None => {
+                        self.push_log(device_id, "push registration refused (malformed or unknown version)");
+                        req.respond_json(400, r#"{"error":"bad_request"}"#)
+                    }
                 }
             }
             "DELETE" => {
-                pd.set_push(device_id, None);
+                if pd.set_push(device_id, None) {
+                    self.push_log(device_id, "push registration withdrawn by the phone (notifications off)");
+                }
                 req.respond_empty(204, &[]);
             }
             _ => req.respond_json(405, r#"{"error":"method_not_allowed"}"#),

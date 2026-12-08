@@ -9,8 +9,8 @@ No KV, D1, R2, Durable Objects or other paid features. The only state is a cache
 | Route | Body | Replies |
 | --- | --- | --- |
 | `GET /` | | `200 {"service":"slipstream-wake","v":1}` |
-| `POST /v1/register` | `{"token":"<fcm token>"}` | `200 {"v":1,"ticket":"…"}`; `400 bad_token` (malformed, or FCM rejects it in a `validate_only` dry run); `429 rate_limited`; `502 upstream` |
-| `POST /v1/wake` | `{"token","ticket","pc"}` | `200 {"ok":true}`; `400 bad_request`; `403 bad_ticket`; `410 token_gone` (FCM says the token is dead, so the PC forgets it); `429 rate_limited`; `502 upstream` |
+| `POST /v1/register` | `{"token":"<fcm token>"}` | `200 {"v":1,"ticket":"…"}`; `400 bad_token` (malformed, or FCM rejects it in a `validate_only` dry run); `429 rate_limited`; `502 fcm_project_mismatch` (the service account is from another Firebase project than the app); `502 upstream` |
+| `POST /v1/wake` | `{"token","ticket","pc"}` | `200 {"ok":true}`; `400 bad_request`; `403 bad_ticket`; `410 token_gone` (FCM says the token is dead, so the PC forgets it); `429 rate_limited`; `502 fcm_project_mismatch` (setup error: the PC keeps the registration); `502 upstream` |
 
 Without both secrets every `POST` returns `503 not_configured`. Bodies over 8 KiB return `413`.
 
