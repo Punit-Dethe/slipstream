@@ -142,7 +142,10 @@ struct Inner {
     editing: bool,
     edit_is_new: bool,
     edit_body_editable: bool,
-    edit_original_body: Option<String>,
+    /// The body the editor opened with (zeroized on drop: it may be a decrypted secret).
+    edit_original_body: Option<ZeroizedText>,
+    /// The editor holds a decrypted secret value (saving re-seals it).
+    edit_secret: bool,
     return_to_view_on_exit: bool,
 }
 
@@ -196,6 +199,7 @@ impl PreviewView {
                 edit_is_new: false,
                 edit_body_editable: false,
                 edit_original_body: None,
+                edit_secret: false,
                 return_to_view_on_exit: false,
             }),
             timer: Timer::default(),
@@ -252,12 +256,18 @@ impl PreviewView {
         self.inner.borrow().edit_is_new
     }
 
-    pub(crate) fn edit_body_editable(&self) -> bool {
-        self.inner.borrow().edit_body_editable
+
+    /// Whether `body` differs from what the editor opened with (no plaintext copy is handed out).
+    pub(crate) fn edit_body_changed(&self, body: &str) -> bool {
+        let inner = self.inner.borrow();
+        inner.edit_body_editable
+            && inner.edit_original_body.as_ref().map(ZeroizedText::as_str) != Some(body)
     }
 
-    pub(crate) fn edit_original_body(&self) -> Option<String> {
-        self.inner.borrow().edit_original_body.clone()
+    /// Whether the open editor holds a decrypted secret value.
+    pub(crate) fn edit_is_secret(&self) -> bool {
+        let inner = self.inner.borrow();
+        inner.editing && inner.edit_secret
     }
 
     pub(crate) fn return_to_view_on_exit(&self) -> bool {
@@ -666,6 +676,7 @@ impl PreviewView {
             inner.edit_is_new = true;
             inner.edit_body_editable = true;
             inner.edit_original_body = None;
+            inner.edit_secret = false;
             inner.return_to_view_on_exit = false;
             inner.target = None;
             inner.zoom_load = None;
@@ -701,6 +712,24 @@ impl PreviewView {
         focus_title: bool,
         return_to_view: bool,
     ) {
+        self.open_edit_with(item, rich_kinds, focus_title, return_to_view, None);
+    }
+
+    /// Open the editor on a concealed item with its decrypted value (after OS auth or inside
+    /// the 60 s window). The value lives only in the editor and a zeroized copy for change
+    /// detection; leaving the editor clears both.
+    pub(crate) fn open_edit_secret(&self, item: &Item, value: String) {
+        self.open_edit_with(item, (false, false), false, true, Some(ZeroizedText(value)));
+    }
+
+    fn open_edit_with(
+        &self,
+        item: &Item,
+        rich_kinds: (bool, bool),
+        focus_title: bool,
+        return_to_view: bool,
+        mut secret_value: Option<ZeroizedText>,
+    ) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -709,14 +738,24 @@ impl PreviewView {
         let scale = window.window().scale_factor();
         let kind = classify(item).unwrap_or(PreviewKind::File);
         let initial_title = item.custom_title.clone().unwrap_or_default();
-        // Concealed secrets rename only: the encrypted value never enters the editor.
+        let edit_secret = item.secret_concealed && secret_value.is_some();
+        // Concealed secrets edit their value only once decrypted (`open_edit_secret`); protected
+        // files rename only.
         let (edit_body_editable, initial_body, edit_body_notice, is_code) = if item.secret_concealed {
-            (
-                false,
-                String::new(),
-                "The secret value stays hidden and can't be edited. Only the title changes.".to_owned(),
-                false,
-            )
+            match secret_value.as_mut() {
+                Some(value) => (
+                    true,
+                    std::mem::take(&mut value.0),
+                    "Saving encrypts the new value again on this PC.".to_owned(),
+                    false,
+                ),
+                None => (
+                    false,
+                    String::new(),
+                    "The protected contents stay sealed. Only the title changes.".to_owned(),
+                    false,
+                ),
+            }
         } else {
             match &item.payload {
                 Payload::Text(t) => {
@@ -833,6 +872,11 @@ impl PreviewView {
         };
         let size = panel_size(&layout, spec, false);
 
+        // Zeroized when dropped: it may be a decrypted secret.
+        let initial_body = ZeroizedText(initial_body);
+        if self.inner.borrow().shelf_hiding {
+            return;
+        }
         window.set_preview_edit_title(initial_title.as_str().into());
         window.set_preview_edit_body(initial_body.as_str().into());
         window.set_preview_edit_initial_title(initial_title.as_str().into());
@@ -841,9 +885,7 @@ impl PreviewView {
 
         {
             let mut inner = self.inner.borrow_mut();
-            if inner.shelf_hiding {
-                return;
-            }
+            inner.edit_secret = edit_secret;
             inner.generation += 1;
             let generation = inner.generation;
             data.revision = generation as i32;
@@ -951,6 +993,7 @@ impl PreviewView {
             inner.edit_is_new = false;
             inner.edit_body_editable = false;
             inner.edit_original_body = None;
+            inner.edit_secret = false;
             inner.return_to_view_on_exit = false;
             if was_editing {
                 clear_window_edit_fields(&window);
@@ -1059,6 +1102,7 @@ impl PreviewView {
             inner.edit_is_new = false;
             inner.edit_body_editable = false;
             inner.edit_original_body = None;
+            inner.edit_secret = false;
             inner.return_to_view_on_exit = false;
             inner.shown.active = false;
             inner.shown.editing = false;
@@ -1346,6 +1390,7 @@ impl PreviewView {
             inner.edit_is_new = false;
             inner.edit_body_editable = false;
             inner.edit_original_body = None;
+            inner.edit_secret = false;
             inner.return_to_view_on_exit = false;
             inner.shown = PreviewData::default();
             inner.panel = PanelSize {
@@ -1771,6 +1816,8 @@ fn build_request(
             let kept = item.expires_at.is_none();
             data.type_label = label.into();
             data.secret_kept = kept;
+            data.secret_is_file =
+                item.secret_kind == Some(cloudwind_shelf_core::secrets::SecretKind::ProtectedFile);
             if let Some(custom) = item.custom_title.as_deref() {
                 data.title = custom.into();
                 data.dims_text = custom.into();

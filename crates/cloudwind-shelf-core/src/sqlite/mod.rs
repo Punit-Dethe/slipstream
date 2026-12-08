@@ -31,6 +31,7 @@ mod grain;
 mod library;
 mod maintenance;
 mod promotion;
+mod protect;
 mod recovery;
 mod schema;
 mod sync;
@@ -38,6 +39,8 @@ mod sync;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod protect_tests;
 
 use std::{
     ffi::OsString,
@@ -55,6 +58,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
 
 pub use schema::SCHEMA_VERSION;
+pub use protect::{shred_file, SEALED_DIR_NAME};
 pub use sync::{CreatedCategory, SyncCategory, SyncChanges, SyncItem, TOMBSTONE_RETENTION_MS};
 
 use crate::{
@@ -653,36 +657,17 @@ impl SqliteStore {
 
     /// Decrypt and return the plaintext of a concealed secret on demand (never cached in memory).
     /// Returns `Ok(None)` if the item does not exist or has no sealed secret entry.
+    /// Protected files have no text value and return an error.
     pub fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
-        let row: Option<(Vec<u8>, Option<i64>, bool)> = {
-            let conn = self.lock();
-            conn.query_row(
-                "SELECT s.sealed, i.expires_at, i.secret_concealed
-                 FROM item_secrets s
-                 JOIN items i ON i.id = s.item_id
-                 WHERE s.item_id = ?1",
-                [&id.0],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()
-            .db()?
-        };
-        let Some((sealed, expires_at, concealed)) = row else {
+        let Some(mut payload) = self.unseal_protected_payload(id)? else {
             return Ok(None);
         };
-        if !concealed {
-            return Ok(None);
+        if payload.is_file() {
+            return Err(ShelfError::InvalidInput(
+                "Protected files open or copy as files".into(),
+            ));
         }
-        if let Some(exp) = expires_at.map(from_db) {
-            if exp <= crate::now_secs() {
-                return Err(ShelfError::Other(anyhow::anyhow!("Secret has expired")));
-            }
-        }
-        let sealer = self.current_sealer()?;
-        let bytes = sealer.unseal(&sealed)?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| ShelfError::Other(anyhow::anyhow!("sealed secret is not valid UTF-8")))?;
-        Ok(Some(text))
+        Ok(Some(std::mem::take(&mut payload.text)))
     }
 
     pub(super) fn ensure_healthy(&self) -> Result<()> {
@@ -976,6 +961,10 @@ impl SqliteStore {
         self.ensure_healthy()?;
         let mut scan = self.gc_scan.lock().unwrap_or_else(|err| err.into_inner());
         if scan.is_none() {
+            // Start of a new GC cycle: also drop sealed blobs no protected file references.
+            if let Err(err) = self.collect_orphan_sealed() {
+                eprintln!("warning: sealed blob cleanup deferred: {err}");
+            }
             *scan = Some((
                 fs::read_dir(&self.shelf_dir)?,
                 fs::read_dir(self.thumbs_dir())?,
@@ -1500,6 +1489,9 @@ impl SqliteStore {
     /// open in a viewer on Windows stays behind).
     fn remove_owned_files(&self, conn: &Connection, removed: &[Item]) {
         for it in removed {
+            if it.secret_kind == Some(crate::secrets::SecretKind::ProtectedFile) {
+                self.remove_sealed_blob(&it.id);
+            }
             let mut paths: Vec<&Path> = Vec::with_capacity(3);
             if let Payload::File { path, .. } = &it.payload {
                 paths.push(path);
@@ -1756,7 +1748,8 @@ impl SqliteStore {
         if gone.is_empty() {
             return;
         }
-        for (_, paths) in &gone {
+        for (id, paths) in &gone {
+            self.remove_sealed_blob(id);
             self.remove_owned_paths(conn, paths.iter().flatten().map(PathBuf::as_path));
         }
         self.emit(
@@ -2144,6 +2137,26 @@ impl ItemStore for SqliteStore {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .release_memory();
+    }
+
+    fn unseal_protected(&self, id: &ItemId) -> Result<Option<crate::ProtectedPayload>> {
+        self.unseal_protected_payload(id)
+    }
+
+    fn protect_item(&self, id: &ItemId) -> Result<Item> {
+        self.protect_existing_item(id)
+    }
+
+    fn unprotect_item(&self, id: &ItemId) -> Result<Item> {
+        self.unprotect_existing_item(id)
+    }
+
+    fn update_secret_value(&self, id: &ItemId, value: String) -> Result<Item> {
+        self.update_concealed_value(id, value)
+    }
+
+    fn decrypt_protected_file(&self, id: &ItemId, dst_dir: &Path) -> Result<PathBuf> {
+        self.decrypt_protected_file_to(id, dst_dir)
     }
 
     fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {

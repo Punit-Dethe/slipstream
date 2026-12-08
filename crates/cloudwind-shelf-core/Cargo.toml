@@ -10,7 +10,7 @@ license.workspace = true
 fake = []
 # `sqlite::SqliteStore`: the persistent `ItemStore` (bundled SQLite with FTS5). The agent's
 # `shelf` feature enables this.
-sqlite = ["dep:rusqlite", "dep:tempfile"]
+sqlite = ["dep:rusqlite", "dep:tempfile", "dep:cloudwind-core"]
 # `linkmeta::LinkPreviewer`: opt-in link previews (page title + og:image) fetched over HTTP(S)
 # with `ureq`. Nothing is fetched unless the user enabled link previews.
 linkmeta = ["dep:serde_json", "dep:ureq", "dep:url"]
@@ -24,6 +24,9 @@ serde_json = { version = "1", optional = true }
 sha2 = "0.10"
 thiserror = "2"
 anyhow = "1"
+zeroize = "1"
+# sqlite: streamed XChaCha20-Poly1305 file format for protected files (already in the workspace).
+cloudwind-core = { path = "../cloudwind-core", optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"], optional = true }
 # Preview decoding: reduced-size IDCT for JPEG (image's zune-jpeg only decodes at full size) and
 # ICC to sRGB conversion (moxcms, already compiled for image). No rayon: no thread pool.

@@ -16,7 +16,7 @@ use std::{
 
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
-    CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
+    secrets::SecretKind, CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
     Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize, ShelfTextSize,
     ShelfTextWeight, StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
 };
@@ -408,6 +408,9 @@ struct ControllerState {
     open_events: Option<OpenShelfEvents>,
     saving: HashSet<ItemId>,
     secret_in_flight: bool,
+    /// A reveal in flight was started by "Edit secret": open the editor instead of the
+    /// 60 s reveal when it succeeds.
+    pending_secret_edit: Option<ItemId>,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -1776,6 +1779,11 @@ impl ControllerState {
     /// clipboard as one entry, in on-screen order.
     fn pick_focused(&mut self, window: &ShelfWindow, keep_open: bool) {
         if let Some(ids) = self.multi_selected_ids() {
+            if self.any_concealed(&ids) {
+                window.set_pick_keep_open(keep_open);
+                self.spawn_secret_copy_items(window, ids, true);
+                return;
+            }
             match self.api.copy_items_to_clipboard(&ids) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
@@ -1807,6 +1815,10 @@ impl ControllerState {
     /// focus back, as Alt+Enter does.
     fn pick_focused_plain(&mut self, window: &ShelfWindow) {
         if let Some(ids) = self.multi_selected_ids() {
+            if self.any_concealed(&ids) {
+                self.spawn_secret_copy_items(window, ids, true);
+                return;
+            }
             match self.api.copy_items_to_clipboard(&ids) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
@@ -1835,6 +1847,22 @@ impl ControllerState {
     /// Authenticate, unseal, and copy a concealed secret on a short-lived worker thread so OS
     /// biometric/PIN prompts never freeze the shelf UI thread.
     fn spawn_secret_copy(&mut self, window: &ShelfWindow, id: ItemId, from_keyboard: bool) {
+        self.spawn_secret_copy_items(window, vec![id], from_keyboard);
+    }
+
+    fn any_concealed(&mut self, ids: &[ItemId]) -> bool {
+        let store = self.api.store();
+        ids.iter().any(|id| {
+            self.item_by_id(id)
+                .or_else(|| store.get(id))
+                .is_some_and(|it| it.secret_concealed)
+        })
+    }
+
+    /// Copy one or several items (at least one concealed) on a worker thread: one OS prompt
+    /// (or the 60 s window) covers every concealed card of the action.
+    fn spawn_secret_copy_items(&mut self, window: &ShelfWindow, ids: Vec<ItemId>, from_keyboard: bool) {
+        let Some(id) = ids.first().cloned() else { return };
         if self.secret_in_flight {
             return;
         }
@@ -1844,7 +1872,7 @@ impl ControllerState {
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
-            let error = api.copy_to_clipboard(&id).err().map(|err| err.to_string());
+            let error = api.copy_items_to_clipboard(&ids).err().map(|err| err.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     if error.is_none() && from_keyboard {
@@ -1857,6 +1885,86 @@ impl ControllerState {
                 }
             });
         });
+    }
+
+    /// Authenticate (or use the 60 s window) and open a protected file or link on a worker
+    /// thread. Finishes like a copy: the shelf hands focus to the opened app.
+    fn spawn_secret_open(&mut self, window: &ShelfWindow, id: ItemId) {
+        if self.secret_in_flight {
+            return;
+        }
+        self.secret_in_flight = true;
+        window.set_secret_auth_in_flight(true);
+        window.invoke_secret_auth_started();
+        let api = Arc::clone(&self.api);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let error = api.open_protected(&id).err().map(|err| err.to_string());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.invoke_card_secret_copy_finished(id.0.into(), error.unwrap_or_default().into());
+                }
+            });
+        });
+    }
+
+    /// Authenticate (or use the 60 s window) and restore a concealed item as a plain item.
+    fn spawn_secret_unprotect(&mut self, window: &ShelfWindow, id: ItemId) {
+        if self.secret_in_flight {
+            return;
+        }
+        self.secret_in_flight = true;
+        window.set_secret_auth_in_flight(true);
+        window.invoke_secret_auth_started();
+        let api = Arc::clone(&self.api);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let error = api.unprotect_item(&id).err().map(|err| err.to_string());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.invoke_card_secret_unprotect_finished(id.0.into(), error.unwrap_or_default().into());
+                }
+            });
+        });
+    }
+
+    /// Seal the plain items among `ids` ("Protect"). Never prompts: encrypting reveals nothing.
+    fn protect_items(&mut self, window: &ShelfWindow, ids: Vec<ItemId>) {
+        let mut done = 0;
+        let mut failed = None;
+        let mut updated = Vec::new();
+        for id in ids {
+            if self.item_by_id(&id).or_else(|| self.api.store().get(&id)).is_some_and(|it| it.secret_concealed) {
+                continue;
+            }
+            match self.api.protect_item(&id) {
+                Ok(item) => {
+                    done += 1;
+                    self.paste_stack
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove_item(&id);
+                    updated.push(item);
+                }
+                Err(err) => failed = Some(err),
+            }
+        }
+        self.reload_all(window);
+        let preview = Rc::clone(&self.preview);
+        if let Some(item) = updated
+            .into_iter()
+            .find(|it| preview.target_id().as_ref() == Some(&it.id))
+        {
+            if !preview.is_editing() {
+                preview.show_with_rich(&item, (false, false));
+            }
+        }
+        match (done, failed) {
+            (_, Some(err)) => self.show_error(window, format!("Could not protect: {err}")),
+            (1, None) => self.toast(window, ToastKind::Success, "Protected"),
+            (0, None) => {}
+            (n, None) => self.toast(window, ToastKind::Success, format!("Protected {n} items")),
+        }
     }
 
     /// Authenticate and unseal a concealed secret on a worker thread for transient preview.
@@ -2440,6 +2548,7 @@ impl ShelfController {
             open_events: None,
             saving: HashSet::new(),
             secret_in_flight: false,
+            pending_secret_edit: None,
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -2576,6 +2685,7 @@ impl ShelfController {
         state.card_send_motion.snap_hidden();
         // Free the preview's raster, text and canvas with the rest.
         state.preview.finish_shelf_hide();
+        state.api.end_secret_sessions();
         state.suspended = true;
         state.timestamp_timer.stop();
         state.open_events = None;
@@ -3297,7 +3407,14 @@ impl ShelfController {
                     let item_id = ItemId(id.to_string());
                     if let Some(item) = s.api.store().get(&item_id) {
                         if item.secret_concealed {
-                            s.spawn_secret_copy(&w, item_id, false);
+                            if matches!(
+                                item.secret_kind,
+                                Some(SecretKind::ProtectedFile | SecretKind::ProtectedLink)
+                            ) {
+                                s.spawn_secret_open(&w, item_id);
+                            } else {
+                                s.spawn_secret_copy(&w, item_id, false);
+                            }
                             return;
                         }
                         match item.kind {
@@ -3414,6 +3531,7 @@ impl ShelfController {
                     w.invoke_secret_auth_finished(true);
                     let preview = Rc::clone(&state.preview);
                     preview.set_secret_verifying(&item_id, false);
+                    let for_edit = state.pending_secret_edit.take().as_ref() == Some(&item_id);
                     if !error.is_empty() {
                         state.show_error(&w, error.to_string());
                         return;
@@ -3421,16 +3539,68 @@ impl ShelfController {
                     let item = state
                         .item_by_id(&item_id)
                         .or_else(|| state.api.store().get(&item_id));
-                    (item, preview)
+                    (item.map(|it| (it, for_edit)), preview)
                 };
-                if let Some(item) = item {
-                    preview.store_revealed_secret(&item, text.to_string(), Instant::now());
+                match item {
+                    Some((item, true)) => {
+                        w.set_show_about(false);
+                        w.set_category_menu_open(false);
+                        w.set_pill_menu_open(false);
+                        preview.open_edit_secret(&item, text.to_string());
+                        w.invoke_request_text_focus();
+                    }
+                    Some((item, false)) => {
+                        preview.store_revealed_secret(&item, text.to_string(), Instant::now());
+                    }
+                    None => {}
                 }
             });
         }
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
+            window.on_card_protect({
+                let st = Rc::clone(&st);
+                let weak = weak.clone();
+                move |id, protect| {
+                    let Some(w) = weak.upgrade() else { return };
+                    let item_id = ItemId(id.to_string());
+                    let mut s = st.borrow_mut();
+                    if protect {
+                        let ids = s.menu_ids_for(&item_id);
+                        s.protect_items(&w, ids);
+                    } else {
+                        s.spawn_secret_unprotect(&w, item_id);
+                    }
+                }
+            });
+            window.on_card_secret_unprotect_finished({
+                let st = Rc::clone(&st);
+                let weak = weak.clone();
+                move |id, error| {
+                    let Some(w) = weak.upgrade() else { return };
+                    let item_id = ItemId(id.to_string());
+                    let mut s = st.borrow_mut();
+                    s.secret_in_flight = false;
+                    w.set_secret_auth_in_flight(false);
+                    w.invoke_secret_auth_finished(true);
+                    if !error.is_empty() {
+                        s.show_error(&w, error.to_string());
+                        return;
+                    }
+                    let preview = Rc::clone(&s.preview);
+                    preview.forget_secret(&item_id);
+                    s.reload_all(&w);
+                    s.toast(&w, ToastKind::Success, "Unprotected");
+                    let restore = (preview.target_id().as_ref() == Some(&item_id))
+                        .then(|| s.full_item_for_preview(&item_id))
+                        .flatten();
+                    drop(s);
+                    if let Some((item, rich_kinds)) = restore {
+                        preview.show_with_rich(&item, rich_kinds);
+                    }
+                }
+            });
             window.on_card_secret_keep(move |id, keep| {
                 let Some(w) = weak.upgrade() else { return };
                 let item_id = ItemId(id.to_string());
@@ -3895,6 +4065,16 @@ impl ShelfController {
                     s.preview.target_id()
                 };
                 if let Some(id) = target_id {
+                    let is_file = {
+                        let s = st.borrow();
+                        s.item_by_id(&id)
+                            .or_else(|| s.api.store().get(&id))
+                            .is_some_and(|it| it.secret_kind == Some(SecretKind::ProtectedFile))
+                    };
+                    if is_file {
+                        st.borrow_mut().spawn_secret_open(&w, id);
+                        return;
+                    }
                     let already = st.borrow().preview.is_secret_revealed_at(&id, Instant::now());
                     if !already {
                         st.borrow_mut().spawn_secret_reveal(&w, id);
@@ -3950,6 +4130,21 @@ impl ShelfController {
                         (preview, found)
                     };
                     if let Some((item, rich_kinds)) = found {
+                        // Preview Edit button (`focus_title == false`) on a concealed text secret
+                        // verifies first (or uses the 60 s session) and opens the value editor;
+                        // preview-title clicks (`focus_title == true`) and protected files stay
+                        // title-only without auth or plaintext.
+                        if !focus_title
+                            && item.secret_concealed
+                            && item.secret_kind != Some(SecretKind::ProtectedFile)
+                        {
+                            let mut s = st.borrow_mut();
+                            if !s.secret_in_flight {
+                                s.pending_secret_edit = Some(item.id.clone());
+                                s.spawn_secret_reveal(&w, item.id);
+                            }
+                            return;
+                        }
                         preview.open_edit(&item, rich_kinds, focus_title, true);
                         w.invoke_request_text_focus();
                     }
@@ -4150,7 +4345,8 @@ impl ShelfController {
                     let Some((item, rich_kinds)) = found else {
                         return;
                     };
-                    // Concealed secrets open the editor title only (`open_edit` never loads the value).
+                    // Concealed secrets open the editor title-only (`open_edit` never loads the
+                    // value or prompts; the preview Edit button handles value edits).
                     let was_previewing_same = preview.is_open()
                         && !preview.is_editing()
                         && preview.target_id().as_ref() == Some(&item.id);
@@ -4197,14 +4393,14 @@ impl ShelfController {
                         let t = title.trim();
                         if t.is_empty() { None } else { Some(t.to_owned()) }
                     };
-                    let (preview, is_new, body_editable, original_body, return_to_view, target_id) = {
+                    let (preview, is_new, body_changed, is_secret, return_to_view, target_id) = {
                         let s = st.borrow();
                         let p = Rc::clone(&s.preview);
                         (
                             Rc::clone(&p),
                             p.edit_is_new(),
-                            p.edit_body_editable(),
-                            p.edit_original_body(),
+                            p.edit_body_changed(body.as_str()),
+                            p.edit_is_secret(),
                             p.return_to_view_on_exit(),
                             p.target_id(),
                         )
@@ -4228,17 +4424,23 @@ impl ShelfController {
                                 }
                             }
                         } else if let Some(id) = target_id {
-                            let body_changed = body_editable
-                                && original_body.as_deref() != Some(body.as_str());
-                            let text_arg = if body_changed {
+                            // A secret's new value is re-sealed; the plain path never sees it.
+                            let sealed = if is_secret && body_changed {
+                                s.api.update_secret(&id, body.to_string()).map(|_| ())
+                            } else {
+                                Ok(())
+                            };
+                            let text_arg = if body_changed && !is_secret {
                                 Some(body.to_string())
                             } else {
                                 None
                             };
-                            match s.api.update_item(&id, text_arg, Some(title_opt)) {
+                            match sealed.and_then(|()| s.api.update_item(&id, text_arg, Some(title_opt))) {
                                 Ok(updated) => {
                                     s.reload_all(&w);
-                                    let msg = if body_changed {
+                                    let msg = if body_changed && is_secret {
+                                        "Secret updated"
+                                    } else if body_changed {
                                         "Clip updated"
                                     } else {
                                         "Title updated"
@@ -4696,6 +4898,19 @@ impl ShelfController {
         };
         if let Some(item) = item {
             self.preview().store_revealed_secret(&item, plaintext, now);
+        }
+    }
+
+    /// Test/screenshot hook: open the secret value editor as if OS auth (or the 60 s window)
+    /// had just returned `value` for `id`.
+    #[doc(hidden)]
+    pub fn edit_secret_for_test(&self, id: &ItemId, value: String) {
+        let item = {
+            let s = self.state.borrow();
+            s.item_by_id(id).or_else(|| s.api.store().get(id))
+        };
+        if let Some(item) = item {
+            self.preview().open_edit_secret(&item, value);
         }
     }
 

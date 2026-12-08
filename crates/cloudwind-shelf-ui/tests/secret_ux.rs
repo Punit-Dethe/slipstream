@@ -189,6 +189,14 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
         .iter()
         .any(|c| matches!(c, FakeCall::RevealSecret(_))));
 
+    // Preview-title click (`focus_title = true`) also stays title-only with no auth/plaintext.
+    ctrl.window().invoke_preview_edit(true);
+    let p_title = ctrl.window().get_preview();
+    assert!(p_title.editing && !p_title.edit_body_editable);
+    assert_eq!(ctrl.window().get_preview_edit_body().as_str(), "");
+    assert_eq!(auth_starts.get(), 0);
+    ctrl.window().invoke_preview_edit_cancel();
+
     // 4. Reveal flow + 60-second window (persist across close/reopen and switching items).
     let t0 = Instant::now();
     ctrl.reveal_secret_for_test(&api_key.id, fake_api_val.to_owned(), t0);
@@ -251,6 +259,47 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     assert_eq!(auth_finishes.get(), 1);
     assert!(last_keep_open.get());
     assert!(!ctrl.window().get_preview().secret_revealed);
+
+    // 4b. Preview Edit button (`focus_title = false`) on a concealed text secret requires OS auth,
+    //     opens with the decrypted fake value, re-seals on Save, and clears the editor copy on
+    //     Save and Cancel.
+    let rotated_api_val = "sk-test-XXXX-0000-FAKE-ROTATED-5678";
+    let starts_before_edit = auth_starts.get();
+    ctrl.window().invoke_preview_edit(false);
+    assert!(ctrl.window().get_secret_auth_in_flight());
+    assert_eq!(auth_starts.get(), starts_before_edit + 1);
+    assert!(!ctrl.window().get_preview().editing);
+    ctrl.window().invoke_card_secret_reveal_finished(
+        api_key.id.0.as_str().into(),
+        fake_api_val.into(),
+        "".into(),
+    );
+    assert!(!ctrl.window().get_secret_auth_in_flight());
+    let pe = ctrl.window().get_preview();
+    assert!(pe.editing && !pe.edit_is_new && pe.edit_body_editable);
+    assert_eq!(ctrl.window().get_preview_edit_body().as_str(), fake_api_val);
+    ctrl.window().set_preview_edit_body(rotated_api_val.into());
+    ctrl.window().invoke_try_preview_edit_save();
+    assert!(!ctrl.window().get_preview().editing);
+    assert_eq!(
+        ctrl.window().get_preview_edit_body().as_str(),
+        "",
+        "Save must clear the editor copy of the secret"
+    );
+    assert_eq!(
+        store.unseal_secret(&api_key.id).unwrap().as_deref(),
+        Some(rotated_api_val),
+        "Save must re-seal the edited secret value"
+    );
+    // Cancel also clears the editor's copy.
+    ctrl.edit_secret_for_test(&api_key.id, rotated_api_val.to_owned());
+    assert_eq!(ctrl.window().get_preview_edit_body().as_str(), rotated_api_val);
+    ctrl.window().invoke_preview_edit_cancel();
+    assert_eq!(
+        ctrl.window().get_preview_edit_body().as_str(),
+        "",
+        "Cancel must clear the editor copy of the secret"
+    );
 
     // 5. Copy without revealing invokes copy path and never populates the reveal cache.
     ctrl.close_preview();

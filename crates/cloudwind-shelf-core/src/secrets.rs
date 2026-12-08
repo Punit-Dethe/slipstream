@@ -28,10 +28,16 @@ pub enum SecretKind {
     ConnectionString,
     SignInLink,
     LicenseKey,
+    /// A text, rich-text, colour or JSON item the user chose to protect ("Protect" action).
+    ProtectedNote,
+    /// A link the user chose to protect.
+    ProtectedLink,
+    /// A file the user chose to protect; its bytes live in an app-owned sealed blob.
+    ProtectedFile,
 }
 
 impl SecretKind {
-    pub const ALL: [SecretKind; 8] = [
+    pub const ALL: [SecretKind; 11] = [
         SecretKind::ApiKey,
         SecretKind::AuthToken,
         SecretKind::PrivateKey,
@@ -40,7 +46,18 @@ impl SecretKind {
         SecretKind::ConnectionString,
         SecretKind::SignInLink,
         SecretKind::LicenseKey,
+        SecretKind::ProtectedNote,
+        SecretKind::ProtectedLink,
+        SecretKind::ProtectedFile,
     ];
+
+    /// `true` for kinds created by the user's "Protect" action (never by detection).
+    pub fn is_user_protected(self) -> bool {
+        matches!(
+            self,
+            Self::ProtectedNote | Self::ProtectedLink | Self::ProtectedFile
+        )
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -52,6 +69,9 @@ impl SecretKind {
             Self::ConnectionString => "connection_string",
             Self::SignInLink => "sign_in_link",
             Self::LicenseKey => "license_key",
+            Self::ProtectedNote => "protected_note",
+            Self::ProtectedLink => "protected_link",
+            Self::ProtectedFile => "protected_file",
         }
     }
 
@@ -70,6 +90,9 @@ impl SecretKind {
             Self::ConnectionString => "Connection string",
             Self::SignInLink => "Sign-in link",
             Self::LicenseKey => "License key",
+            Self::ProtectedNote => "Protected note",
+            Self::ProtectedLink => "Protected link",
+            Self::ProtectedFile => "Protected file",
         }
     }
 }

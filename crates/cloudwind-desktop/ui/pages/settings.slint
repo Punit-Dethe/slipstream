@@ -55,6 +55,7 @@ export global SettingsState {
     in-out property <string> category: "General";
     in-out property <bool> advanced-open;
     in property <bool> is-macos: false;
+    in property <bool> is-linux: false;
     in property <bool> supports-install;
     in property <bool> supports-drag-zone;
     in property <bool> supports-hover;
@@ -815,11 +816,16 @@ export component SettingsPage inherits Rectangle {
                         Hairline { }
                         SettingRow {
                             title: SettingsState.is-macos
-                                ? "Require Touch ID to reveal"
-                                : "Require Windows Hello / unlock to reveal";
-                            subtitle: SettingsState.is-macos
-                                ? "Verify with Touch ID or your macOS password before revealing or copying a concealed secret."
-                                : "Verify with Windows Hello or your device login before revealing or copying a concealed secret.";
+                                ? "Ask for Touch ID before showing or copying secrets"
+                                : SettingsState.is-linux
+                                ? "Ask for your password before showing or copying secrets"
+                                : "Ask for Windows Hello before showing or copying secrets";
+                            subtitle: (SettingsState.is-macos
+                                ? "Touch ID or your Mac password"
+                                : SettingsState.is-linux
+                                ? "Your system password (polkit)"
+                                : "Windows Hello or your PIN")
+                                + " unlocks a secret for 60 seconds. When off, secrets stay encrypted and hidden until you press Reveal.";
                             ToggleSwitch {
                                 checked: SettingsState.require-auth-for-secrets;
                                 y: (parent.height - self.height) / 2;
