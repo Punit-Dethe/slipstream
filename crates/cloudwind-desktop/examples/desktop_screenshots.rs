@@ -403,6 +403,8 @@ fn main() -> anyhow::Result<()> {
         ("General", "04_settings_general.png", 1100.0, 980.0),
         ("Shelf", "05_settings_shelf.png", 1100.0, 1040.0),
         ("Clipboard", "06_settings_clipboard.png", 1100.0, 760.0),
+        // Full Clipboard page down to "Privacy & Secrets" (the Windows Hello toggle).
+        ("Clipboard", "14_settings_privacy_secrets.png", 1100.0, 1400.0),
         ("About", "10_settings_about.png", 1100.0, 640.0),
     ] {
         settings.set_category(category.into());

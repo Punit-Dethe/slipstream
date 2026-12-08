@@ -738,6 +738,11 @@ export component LibraryPage inherits Rectangle {
                         clicked => { root.act(root.menu-card.secret-kept ? "unkeep-secret" : "keep-secret", ""); }
                         SaveIcon { y: 7.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
                     }
+                    MenuRow {
+                        text: "Unprotect";
+                        clicked => { root.act("unprotect", ""); }
+                        LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
+                    }
                     MenuSeparator { }
                     MenuRow {
                         text: "Delete secret";
@@ -794,6 +799,12 @@ export component LibraryPage inherits Rectangle {
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }
                         FolderIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    if !root.menu-card.is-quick-send : MenuRow {
+                        text: "Protect";
+                        detail: "Encrypt";
+                        clicked => { root.act("protect", ""); }
+                        LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
                     }
                     MenuSeparator { }
                     MenuRow {

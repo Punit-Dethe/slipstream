@@ -2689,7 +2689,7 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
         "Chrome",
     ))?;
 
-    let ctrl = showcase(store, CardSize::Default)?;
+    let ctrl = showcase(store.clone(), CardSize::Default)?;
     ctrl.set_shelf_size(ShelfSize::Medium);
     ctrl.set_shelf_style(false, 0.0);
 
@@ -2766,6 +2766,66 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
             ShelfEdge::Top,
         )?;
         ctrl.window().invoke_preview_edit_cancel();
+    }
+
+    // 98: Editing a secret's value: after OS auth (or inside the 60 s window) the preview
+    // editor opens with the decrypted value below the title. Fake value only.
+    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl.set_theme(theme);
+        ctrl.edit_secret_for_test(&google_key.id, "sk-test-XXXX-0000-FAKE-ROTATED-KEY".to_owned());
+        fit_canvas(&ctrl);
+        slint::platform::update_timers_and_animations();
+        render_edge_to_png(
+            &out_dir.join(format!("98_preview_secret_edit_value_{suffix}.png")),
+            light_bg,
+            ShelfEdge::Top,
+        )?;
+        ctrl.window().invoke_preview_edit_cancel();
+    }
+    ctrl.close_preview();
+    ctrl.set_theme(ThemeMode::Dark);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+
+    // 99: Right-click "Protect" on a plain card, and "Rename title" / "Unprotect" on a secret.
+    let weak = ctrl.window().as_weak();
+    ctrl.window().on_menu_canvas_changed(move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.window().set_size(LogicalSize::new(
+                ui.get_shelf_canvas_width(),
+                ui.get_shelf_canvas_height(),
+            ));
+        }
+    });
+    ctrl.window().invoke_open_menu_for_slot(4, 920.0, 120.0);
+    render_edge_to_png(&out_dir.join("99_protect_menu_dark.png"), false, ShelfEdge::Top)?;
+    ctrl.window().set_category_menu_open(false);
+    ctrl.window().invoke_open_menu_for_slot(0, 640.0, 120.0);
+    render_edge_to_png(&out_dir.join("99b_unprotect_menu_dark.png"), false, ShelfEdge::Top)?;
+    ctrl.window().set_category_menu_open(false);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+
+    // 100: A protected file previews locked; its button opens a short-lived decrypted copy
+    // after OS auth (no thumbnail, name or contents on screen).
+    let pdf = store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        PathBuf::from("Q3-salaries.pdf"),
+        482_133,
+        "application/pdf",
+        None,
+        Origin::pc(None),
+        FIXED_NOW - 10,
+    ))?;
+    store.protect_item(&pdf.id)?;
+    ctrl.select_tab("history");
+    ctrl.preview_card(0);
+    fit_canvas(&ctrl);
+    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl.set_theme(theme);
+        render_edge_to_png(
+            &out_dir.join(format!("100_protected_file_preview_{suffix}.png")),
+            light_bg,
+            ShelfEdge::Top,
+        )?;
     }
 
     ctrl.close_preview();

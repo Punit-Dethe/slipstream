@@ -44,7 +44,7 @@ pub use video::open_video_in_process;
 
 pub(crate) use clipboard::{watch_clipboard, ClipGuardInner};
 pub(crate) use clipboard_write::{
-    set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_text, set_clipboard_text,
+    set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_mixed, set_clipboard_text,
     write_rich_text,
 };
 pub(crate) use hotkey::{register_global_hotkey, HotkeyGuardInner};

@@ -268,12 +268,12 @@ fn refresh(hooks: &Hooks) {
 /// Stage through the normal clipboard API. Secret verification can display an OS dialog, so
 /// run it off the UI thread and write the result only while this item is still at the front.
 fn stage(hooks: &Hooks, generation: u64, id: ItemId) {
-    let secret = hooks.api.store().get(&id).is_some_and(|item| item.secret_concealed);
-    if !secret {
+    let secret = hooks.api.store().get(&id).filter(|item| item.secret_concealed);
+    let Some(secret) = secret else {
         let written = hooks.api.copy_to_clipboard(&id).is_ok();
         mark_staged(generation, id, written, clipboard_sequence() as u32);
         return;
-    }
+    };
     let prepare = SESSION.with_borrow_mut(|slot| {
         let Some(session) = slot.as_mut().filter(|s| s.generation == generation) else { return false };
         if session.preparing_secret.as_ref() == Some(&id) {
@@ -287,7 +287,7 @@ fn stage(hooks: &Hooks, generation: u64, id: ItemId) {
     if prepare {
         let api = Arc::clone(&hooks.api);
         std::thread::spawn(move || {
-            let secret = api.reveal_secret(&id);
+            let write = api.prepare_concealed_copy(&secret);
             let _ = slint::invoke_from_event_loop(move || {
                 let preparing = SESSION.with_borrow(|slot| {
                     slot.as_ref().is_some_and(|session| {
@@ -297,7 +297,7 @@ fn stage(hooks: &Hooks, generation: u64, id: ItemId) {
                 if !preparing || lock(&stack()).front() != Some(&id) {
                     return;
                 }
-                let written = secret.is_ok_and(|text| cloudwind_platform::set_clipboard_secret_text(&text).is_ok());
+                let written = write.is_ok_and(|write| write().is_ok());
                 mark_staged(generation, id, written, clipboard_sequence() as u32);
                 if let Some(hooks) = self::hooks() {
                     refresh(&hooks);

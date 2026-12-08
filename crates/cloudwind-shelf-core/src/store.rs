@@ -246,6 +246,36 @@ pub trait ItemStore: Send + Sync {
         Err(crate::ShelfError::Unsupported("secret unsealing".into()))
     }
 
+    /// Decrypt a concealed item's full sealed payload (text, rich formats, or protected-file
+    /// details including the blob key). Never cached; zeroized on drop.
+    fn unseal_protected(&self, _id: &ItemId) -> Result<Option<crate::ProtectedPayload>> {
+        Err(crate::ShelfError::Unsupported("secret unsealing".into()))
+    }
+
+    /// Seal an existing plain item ("Protect"): its payload, rich formats and (for files) the
+    /// file bytes are encrypted; every plaintext copy in the database, the search index and
+    /// Slipstream's own storage is removed. Files outside app storage are never touched.
+    fn protect_item(&self, _id: &ItemId) -> Result<Item> {
+        Err(crate::ShelfError::Unsupported("protecting items".into()))
+    }
+
+    /// Reverse of [`Self::protect_item`] (also works on detected secrets). Callers authenticate.
+    fn unprotect_item(&self, _id: &ItemId) -> Result<Item> {
+        Err(crate::ShelfError::Unsupported("unprotecting items".into()))
+    }
+
+    /// Replace a concealed text-like item's value and re-seal it. Plaintext never reaches the
+    /// database or the search index; stored rich formats are dropped (as for plain edits).
+    fn update_secret_value(&self, _id: &ItemId, _value: String) -> Result<Item> {
+        Err(crate::ShelfError::Unsupported("editing secrets".into()))
+    }
+
+    /// Decrypt a protected file into a fresh unique folder under `dst_dir` and return the path.
+    /// The caller owns (and must delete) the plaintext copy.
+    fn decrypt_protected_file(&self, _id: &ItemId, _dst_dir: &Path) -> Result<std::path::PathBuf> {
+        Err(crate::ShelfError::Unsupported("protected files".into()))
+    }
+
     /// Update only an item's `expires_at` timestamp (`None` = permanent / kept).
     fn set_expires_at(&self, _id: &ItemId, _expires_at: Option<u64>) -> Result<()> {
         Err(crate::ShelfError::Unsupported("updating expiry".into()))

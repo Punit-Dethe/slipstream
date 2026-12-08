@@ -625,6 +625,39 @@ pub trait ShelfApi: Send + Sync {
     fn reveal_secret(&self, _id: &ItemId) -> Result<String> {
         Err(crate::ShelfError::Unsupported("secret reveal".into()))
     }
+    /// "Protect": seal an existing plain item (text, rich text, link, colour or file) so it
+    /// behaves like a detected secret. Needs no authentication: it reveals nothing.
+    fn protect_item(&self, id: &ItemId) -> Result<crate::Item> {
+        self.store().protect_item(id)
+    }
+    /// Authenticate (or use the 60 s session) and open a protected file (short-lived plaintext
+    /// copy in app storage) or protected link. Blocks during the OS prompt: call off the UI thread.
+    fn open_protected(&self, _id: &ItemId) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("opening protected items".into()))
+    }
+    /// Verify the user before a protected file drag. Call off the UI thread.
+    fn authorize_protected_drag(&self, _ids: &[ItemId]) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("dragging protected files".into()))
+    }
+    /// Prepare an already authorized protected file for a native drag gesture without prompting.
+    fn protected_drag_path(&self, _id: &ItemId) -> Result<std::path::PathBuf> {
+        Err(crate::ShelfError::Unsupported("dragging protected files".into()))
+    }
+    /// "Unprotect": authenticate (or use the item's 60 s session) and restore the plain item.
+    fn unprotect_item(&self, _id: &ItemId) -> Result<crate::Item> {
+        Err(crate::ShelfError::Unsupported("unprotecting items".into()))
+    }
+    /// Replace a concealed item's value and re-seal it. The editor only opens after
+    /// [`Self::reveal_secret`] succeeded, so saving does not prompt again.
+    fn update_secret(&self, id: &ItemId, value: String) -> Result<crate::Item> {
+        self.store().update_secret_value(id, value)
+    }
+    /// Whether `id` is inside its 60 s post-authentication window (never prompts).
+    fn secret_unlocked(&self, _id: &ItemId) -> bool {
+        false
+    }
+    /// End every 60 s secret window (the shelf closed).
+    fn end_secret_sessions(&self) {}
     /// Toggle whether a concealed secret is kept permanently (`keep = true` clears `expires_at`
     /// so it stays until deleted; `keep = false` restores auto-expiry using the configured secret
     /// TTL or the default 1 hour).

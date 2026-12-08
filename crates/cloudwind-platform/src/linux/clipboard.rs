@@ -436,10 +436,10 @@ pub(crate) fn set_clipboard_transient(text: Option<&str>, paths: &[PathBuf]) -> 
     set_selection(text, None, None, paths, true, false)
 }
 
-/// Write secret text tagged with `x-kde-passwordManagerHint` + transient + self-write markers so
+/// Write protected contents with `x-kde-passwordManagerHint` + transient + self-write markers so
 /// clipboard managers and Slipstream's own watcher never re-capture it.
-pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
-    set_selection(Some(text), None, None, &[], true, true)
+pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    set_selection(text, None, None, paths, true, true)
 }
 
 fn set_selection(

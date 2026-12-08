@@ -1438,6 +1438,14 @@ impl Library {
             }
             "reveal-secret" => self.reveal_secret(id),
             "hide-secret" => self.hide_secret(id),
+            // Protect seals a plain item; Unprotect verifies (Windows Hello / Touch ID /
+            // polkit, or the item's 60 s window) in the agent before restoring it.
+            "protect" if !is_concealed => {
+                self.post_item(id, "protect", json!({}), Some("Protected".into()), true);
+            }
+            "unprotect" if is_concealed => {
+                self.post_item(id, "unprotect", json!({}), Some("Unprotected".into()), true);
+            }
             "keep-secret" | "unkeep-secret" => {
                 if !is_concealed {
                     return;

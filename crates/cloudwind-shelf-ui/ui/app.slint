@@ -559,8 +559,8 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(4)
-        : MenuMetrics.page-height(6
+        ? MenuMetrics.page-height(7)
+        : MenuMetrics.page-height(8
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
             + (root.menu-card.can-save ? 1 : 0));
@@ -910,10 +910,14 @@ export component ShelfWindow inherits Window {
     callback card-secret-copy-finished(id: string, error: string);
     callback card-secret-reveal-finished(id: string, text: string, error: string);
     callback card-secret-keep(id: string, keep: bool);
+    // Right-click "Protect" seals a plain item; "Unprotect" verifies, then restores it.
+    callback card-protect(id: string, protect: bool);
+    callback card-secret-unprotect-finished(id: string, error: string);
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
     callback card-drag-started(id: string);
+    callback protected-drag-auth-finished(error: string);
     // Batch callbacks. Send/delete are kept for the controller; clear-selection is the "Copy N"
     // pill's × and the first Esc.
     callback send-selected-clicked();
@@ -1308,7 +1312,7 @@ export component ShelfWindow inherits Window {
 
             // Ctrl+E (⌘E on macOS): open focused/selected item in the preview editor.
             // Ctrl+R (⌘R on macOS): open focused/selected item in rename mode (title focused).
-            // Works even while the search field has focus; secrets use their guarded title-only path.
+            // Works even while the search field has focus; editing a secret value verifies first.
             if !root.show-about && !root.preview.editing && !root.adding-category
                 && root.mode == UiShelfMode.normal
                 && ev.modifiers.control && !ev.modifiers.meta
@@ -3269,6 +3273,19 @@ export component ShelfWindow inherits Window {
                             submenu: true;
                             clicked => { root.category-menu-page = "categories"; }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        MenuRow {
+                            text: root.menu-card.secret-concealed ? "Unprotect"
+                                : root.menu-sel-n > 0 ? "Protect " + root.menu-sel-n + " items" : "Protect";
+                            detail: root.menu-card.secret-concealed ? "" : "Encrypt";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                let protect = !root.menu-card.secret-concealed;
+                                root.close-card-menu();
+                                root.card-protect(id, protect);
+                            }
+                            LockIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
                         }
 
                         MenuSeparator {}

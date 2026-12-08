@@ -281,8 +281,19 @@ pub(super) fn items(
     Ok(items)
 }
 
-fn write_to_board(board: &NSPasteboard, text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+fn write_to_board(
+    board: &NSPasteboard,
+    text: Option<&str>,
+    paths: &[PathBuf],
+    sensitive: bool,
+) -> Result<()> {
     let items = items(text, paths, true)?;
+    if sensitive {
+        for item in &items {
+            item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.ConcealedType"));
+            item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.TransientType"));
+        }
+    }
     let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
         .iter()
         .map(|item| ProtocolObject::from_ref(&**item))
@@ -304,7 +315,7 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
     let board = NSPasteboard::generalPasteboard();
-    write_to_board(&board, text, paths)
+    write_to_board(&board, text, paths, false)
 }
 
 fn write_rich_to_board(
@@ -339,22 +350,12 @@ pub(crate) fn write_rich_text(
     write_rich_to_board(&board, plain, html, rtf)
 }
 
-/// Write secret text to the macOS pasteboard tagged with `org.nspasteboard.ConcealedType`,
+/// Write protected contents to the macOS pasteboard tagged with `org.nspasteboard.ConcealedType`,
 /// `org.nspasteboard.TransientType`, and Slipstream's own self-write marker so clipboard managers
 /// and Slipstream's own watcher never record it.
-pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
+pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
     let board = NSPasteboard::generalPasteboard();
-    let item = NSPasteboardItem::new();
-    item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
-    item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.ConcealedType"));
-    item.setString_forType(ns_string!("1"), ns_string!("org.nspasteboard.TransientType"));
-    item.setString_forType(ns_string!("1"), ns_string!("app.slipstream.clipboard"));
-    let writer = ProtocolObject::from_ref(&*item);
-    board.clearContents();
-    if !board.writeObjects(&NSArray::from_slice(&[writer])) {
-        return Err(PlatformError::Unsupported("pasteboard secret write"));
-    }
-    Ok(())
+    write_to_board(&board, text, paths, true)
 }
 #[cfg(test)]
 mod tests {
@@ -465,7 +466,7 @@ mod tests {
         assert!(snap.text.is_none());
 
         // 7. Own write is excluded from recapture
-        write_to_board(&board, Some("copied out"), &[]).unwrap();
+        write_to_board(&board, Some("copied out"), &[], false).unwrap();
         let snap = read_clipboard_from(&board, board.changeCount(), false).unwrap();
         assert!(snap.excluded);
         assert!(snap.text.is_none());

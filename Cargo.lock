@@ -812,6 +812,7 @@ dependencies = [
  "windows-sys 0.61.2",
  "winresource",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]
@@ -885,6 +886,7 @@ name = "cloudwind-shelf-core"
 version = "0.1.2"
 dependencies = [
  "anyhow",
+ "cloudwind-core",
  "image",
  "jpeg-decoder",
  "moxcms",
@@ -898,6 +900,7 @@ dependencies = [
  "tiny_http",
  "ureq",
  "url",
+ "zeroize",
 ]
 
 [[package]]

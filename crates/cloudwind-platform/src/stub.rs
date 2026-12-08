@@ -137,8 +137,8 @@ pub(crate) fn watch_paste_advance(
     unsupported("watch_paste_advance")
 }
 
-pub(crate) fn set_clipboard_secret_text(_text: &str) -> Result<()> {
-    unsupported("set_clipboard_secret_text")
+pub(crate) fn set_clipboard_secret_mixed(_text: Option<&str>, _paths: &[PathBuf]) -> Result<()> {
+    unsupported("set_clipboard_secret_mixed")
 }
 
 pub(crate) fn seal_secret(_plaintext: &[u8]) -> Result<Vec<u8>> {

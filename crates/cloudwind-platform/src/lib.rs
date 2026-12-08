@@ -592,10 +592,15 @@ pub fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> 
 /// `x-kde-passwordManagerHint` + transient marker on Linux) so clipboard managers and Slipstream's
 /// own watcher never re-capture it.
 pub fn set_clipboard_secret_text(text: &str) -> Result<()> {
+    set_clipboard_secret_mixed(Some(text), &[])
+}
+
+/// Copy protected text and/or files with the same privacy markers as secret text.
+pub fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
     #[cfg(target_os = "linux")]
-    return linux::set_clipboard_secret_text(text);
+    return linux::set_clipboard_secret_mixed(text, paths);
     #[cfg(not(target_os = "linux"))]
-    imp::set_clipboard_secret_text(text)
+    imp::set_clipboard_secret_mixed(text, paths)
 }
 
 /// Encrypt a secret payload at rest using the OS-backed keystore/DPAPI.

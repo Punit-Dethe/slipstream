@@ -29,7 +29,7 @@ pub(crate) use paste_watch::{
 };
 pub use clipboard::{clipboard_change_count, read_clipboard};
 pub(crate) use clipboard::{
-    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_text,
+    foreground_app, set_clipboard_files, set_clipboard_mixed, set_clipboard_secret_mixed,
     set_clipboard_text, write_rich_text,
 };
 pub(crate) use secrets::{authenticate_secret_access, seal_secret, unseal_secret};

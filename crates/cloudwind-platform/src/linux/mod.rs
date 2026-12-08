@@ -11,7 +11,7 @@ pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pi
 pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
 
 pub(crate) use clipboard::{
-    set_clipboard_mixed, set_clipboard_secret_text, watch_clipboard, write_rich_text, Watch,
+    set_clipboard_mixed, set_clipboard_secret_mixed, watch_clipboard, write_rich_text, Watch,
 };
 pub(crate) use paste_watch::{
     current_foreground_target_id, watch_paste_advance, PasteWatchGuardInner,

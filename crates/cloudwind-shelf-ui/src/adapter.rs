@@ -837,6 +837,8 @@ pub fn item_to_card_data(
         select_order: 0,
         stack_order: 0,
         secret_concealed: item.secret_concealed,
+        protected_file: item.secret_concealed
+            && item.secret_kind == Some(cloudwind_shelf_core::SecretKind::ProtectedFile),
         secret_label: secret_label_str.into(),
         secret_kept: item.secret_concealed && item.expires_at.is_none(),
     }

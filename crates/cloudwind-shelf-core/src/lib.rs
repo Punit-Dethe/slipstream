@@ -25,6 +25,7 @@ mod library;
 mod model;
 mod multi_copy;
 pub mod paste_stack;
+pub mod protected;
 mod retention;
 pub mod secrets;
 mod store;
@@ -75,6 +76,9 @@ pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
 };
 pub use paste_stack::{CollectPaste, PasteStack, ANY_APP_TARGET};
+pub use protected::{
+    ProtectedPayload, ProtectedType, SecretSessions, ZeroizingBytes, SECRET_SESSION_WINDOW,
+};
 pub use secrets::{
     detect_secret, SecretKind, SecretSealer, TestSealer, DEFAULT_SECRET_AUTO_EXPIRE_SECS,
 };

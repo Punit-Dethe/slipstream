@@ -1,15 +1,19 @@
 //! In-process Shelf actions and Quick Send transfer routing.
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use cloudwind_shelf_core::{
-    detect_kind, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Kind,
-    Lane, Payload, Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfError,
-    ShelfSettings, TransformKind,
+    detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, EventWake, Item,
+    ItemId, ItemStore, Kind, Lane, Payload, Result, SecretSessions, SendHandle, SendProgress,
+    SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     drops::DropStore,
@@ -22,12 +26,50 @@ use crate::{
 
 const OUTBOX_HANDLE: &str = "outbox:";
 
+/// Folder (next to `shelf.db`) for short-lived plaintext copies of protected files that are
+/// being opened, copied or dragged.
+const UNSEALED_DIR_NAME: &str = "unsealed";
+/// Plaintext copies older than this are shredded and deleted (the app that received the paste
+/// or drop has read the file by then). Anything left is wiped on the next start.
+const UNSEALED_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// OS user verification (Windows Hello / Touch ID / polkit). Tests inject a fake.
+type Authenticator = Box<dyn Fn(&str) -> std::result::Result<bool, String> + Send + Sync>;
+
+type PlatformResult = std::result::Result<(), cloudwind_platform::PlatformError>;
+type SecretClipboardWrite = Box<dyn FnOnce() -> Result<()> + Send>;
+
+/// Clock and clipboard writes used by the secret paths (tests swap in fakes, so they never
+/// touch the real clipboard or wait 60 s).
+struct SecretIo {
+    clock: fn() -> Instant,
+    secret_text: fn(&str) -> PlatformResult,
+    files: fn(&[PathBuf]) -> PlatformResult,
+    mixed: fn(Option<&str>, &[PathBuf]) -> PlatformResult,
+}
+
+impl Default for SecretIo {
+    fn default() -> Self {
+        Self {
+            clock: Instant::now,
+            secret_text: cloudwind_platform::set_clipboard_secret_text,
+            files: |paths| cloudwind_platform::set_clipboard_secret_mixed(None, paths),
+            mixed: cloudwind_platform::set_clipboard_secret_mixed,
+        }
+    }
+}
+
 pub(crate) struct AgentShelfApi {
     runtime: Arc<Runtime>,
     drops: Arc<DropStore>,
     bridge: Arc<ShelfBridge>,
     device_subscribers: Mutex<Vec<(mpsc::SyncSender<()>, EventWake)>>,
     pub(crate) runtime_wake: Arc<Wake>,
+    /// Per-item "authenticated until" markers (no plaintext).
+    secret_sessions: SecretSessions,
+    authenticator: Authenticator,
+    io: SecretIo,
+    unsealed_cleanup_armed: Arc<Mutex<bool>>,
 }
 
 impl AgentShelfApi {
@@ -36,12 +78,139 @@ impl AgentShelfApi {
         drops: Arc<DropStore>,
         bridge: Arc<ShelfBridge>,
     ) -> Self {
-        Self {
+        let api = Self {
             runtime,
             drops,
             bridge,
             device_subscribers: Mutex::default(),
             runtime_wake: Wake::new(),
+            secret_sessions: SecretSessions::default(),
+            authenticator: Box::new(|reason| {
+                cloudwind_platform::authenticate_secret_access(reason).map_err(|e| e.to_string())
+            }),
+            io: SecretIo::default(),
+            unsealed_cleanup_armed: Arc::default(),
+        };
+        // Plaintext copies left by a crash or a quit inside the TTL: wipe them now.
+        cleanup_unsealed_dir(&api.unsealed_dir(), None);
+        api
+    }
+
+    #[cfg(test)]
+    fn with_fakes(mut self, auth: Authenticator, io: SecretIo) -> Self {
+        self.authenticator = auth;
+        self.io = io;
+        self
+    }
+
+    fn unsealed_dir(&self) -> PathBuf {
+        let shelf = self.bridge.store().shelf_dir();
+        shelf.parent().unwrap_or(shelf).join(UNSEALED_DIR_NAME)
+    }
+
+    /// Prompt once (unless auth is off or every concealed item is inside its 60 s window) and
+    /// unlock all concealed items of this action together.
+    fn authorize_secrets(&self, items: &[&Item]) -> Result<()> {
+        let concealed: Vec<&Item> = items.iter().copied().filter(|i| i.secret_concealed).collect();
+        if concealed.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<ItemId> = concealed.iter().map(|i| i.id.clone()).collect();
+        let require = self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets);
+        let reason = match concealed.as_slice() {
+            [one] => format!(
+                "Verify your identity to access this {}",
+                one.secret_kind.map(|k| k.label()).unwrap_or("concealed secret")
+            ),
+            many => format!("Verify your identity to access {} secrets", many.len()),
+        };
+        self.secret_sessions
+            .authorize(&ids, require, self.io.clock, || (self.authenticator)(&reason))
+    }
+
+    fn live_item(&self, id: &ItemId) -> Result<Item> {
+        let item = self
+            .store()
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if item
+            .effective_expires_at()
+            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
+        {
+            return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
+        }
+        Ok(item)
+    }
+
+    /// Decrypt a protected file into the app's `unsealed` folder (caller already authorized)
+    /// and arm the TTL cleanup.
+    fn unsealed_copy(&self, id: &ItemId) -> Result<PathBuf> {
+        let dir = self.unsealed_dir();
+        let mut cleaning = self.unsealed_cleanup_armed.lock().unwrap_or_else(|e| e.into_inner());
+        cleanup_unsealed_dir(&dir, Some(UNSEALED_TTL));
+        let path = self.store().decrypt_protected_file(id, &dir)?;
+        if !*cleaning {
+            let armed = Arc::clone(&self.unsealed_cleanup_armed);
+            let spawned = std::thread::Builder::new()
+                .name("unsealed-cleanup".into())
+                .stack_size(64 * 1024)
+                .spawn(move || loop {
+                    std::thread::sleep(UNSEALED_TTL + Duration::from_secs(5));
+                    let mut cleaning = armed.lock().unwrap_or_else(|e| e.into_inner());
+                    if cleanup_unsealed_dir(&dir, Some(UNSEALED_TTL)) == 0 {
+                        *cleaning = false;
+                        break;
+                    }
+                });
+            *cleaning = spawned.is_ok();
+        }
+        Ok(path)
+    }
+
+    /// Authorize and prepare a clipboard write that can be discarded if the stack changes
+    /// while authentication or decryption is in progress.
+    pub(crate) fn prepare_concealed_copy(&self, item: &Item) -> Result<SecretClipboardWrite> {
+        self.authorize_secrets(&[item])?;
+        if item.secret_kind == Some(SecretKind::ProtectedFile) {
+            let path = self.unsealed_copy(&item.id)?;
+            let write = self.io.files;
+            return Ok(Box::new(move || write(&[path]).map_err(clipboard_error)));
+        }
+        let secret = self
+            .store()
+            .unseal_secret(&item.id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
+        let secret = Zeroizing::new(secret);
+        let write = self.io.secret_text;
+        Ok(Box::new(move || write(&secret).map_err(clipboard_error)))
+    }
+
+    fn copy_concealed(&self, item: &Item) -> Result<()> {
+        self.prepare_concealed_copy(item)?()
+    }
+
+    /// Open a protected file (temp copy) or protected link after authorization.
+    fn open_concealed(&self, item: &Item) -> Result<()> {
+        match item.secret_kind {
+            Some(SecretKind::ProtectedFile) => {
+                self.authorize_secrets(&[item])?;
+                let path = self.unsealed_copy(&item.id)?;
+                open_target(&path.to_string_lossy());
+                Ok(())
+            }
+            Some(SecretKind::ProtectedLink) | Some(SecretKind::SignInLink) => {
+                self.authorize_secrets(&[item])?;
+                let mut url = self
+                    .store()
+                    .unseal_secret(&item.id)?
+                    .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
+                if detect_kind(&url) == Kind::Link {
+                    open_target(url.trim());
+                }
+                url.zeroize();
+                Ok(())
+            }
+            _ => Err(ShelfError::InvalidInput("This secret has nothing to open".into())),
         }
     }
 
@@ -240,7 +409,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {
+        // Deleting reveals nothing, so it never prompts (the shelf offers Undo instead).
         let _settings = self.runtime.lock_settings();
+        self.secret_sessions.forget(id);
         if let Some(drop_id) = self.bridge.drop_id_for(id) {
             self.drops.delete_from_shelf(&drop_id)?;
             self.bridge.remove(&drop_id)?;
@@ -481,6 +652,7 @@ impl ShelfApi for AgentShelfApi {
     fn open(&self, id: &ItemId) {
         if let Some(item) = self.store().get(id) {
             if item.secret_concealed {
+                let _ = self.open_concealed(&item);
                 return;
             }
             match item.payload {
@@ -515,9 +687,7 @@ impl ShelfApi for AgentShelfApi {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
         if item.secret_concealed {
-            let secret = self.reveal_secret(id)?;
-            return cloudwind_platform::set_clipboard_secret_text(&secret)
-                .map_err(clipboard_error);
+            return self.copy_concealed(&item);
         }
         let result = match item.payload {
             Payload::File { path, .. } => {
@@ -559,9 +729,7 @@ impl ShelfApi for AgentShelfApi {
             return Err(ShelfError::Other(anyhow::anyhow!("Item has expired")));
         }
         if item.secret_concealed {
-            let secret = self.reveal_secret(id)?;
-            return cloudwind_platform::set_clipboard_secret_text(&secret)
-                .map_err(clipboard_error);
+            return self.copy_concealed(&item);
         }
         let result = match item.payload {
             Payload::File { path, .. } => {
@@ -604,45 +772,79 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn reveal_secret(&self, id: &ItemId) -> Result<String> {
-        let item = self
-            .store()
-            .get(id)
-            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if item
-            .effective_expires_at()
-            .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
-        {
-            return Err(ShelfError::Other(anyhow::anyhow!("Secret has expired")));
-        }
+        let item = self.live_item(id).map_err(|_| {
+            ShelfError::Other(anyhow::anyhow!("Secret has expired or was removed"))
+        })?;
         if !item.secret_concealed {
             return Ok(item.payload.as_text().unwrap_or_default().to_owned());
         }
-        let require_auth = self
-            .runtime
-            .with_shelf_settings(|s| s.require_auth_for_secrets);
-        if require_auth {
-            let label = item
-                .secret_kind
-                .map(|k| k.label())
-                .unwrap_or("concealed secret");
-            let reason = format!("Verify your identity to access this {label}");
-            match cloudwind_platform::authenticate_secret_access(&reason) {
-                Ok(true) => {}
-                Ok(false) => {
-                    return Err(ShelfError::InvalidInput(
-                        "Authentication cancelled".into(),
-                    ));
-                }
-                Err(err) => {
-                    return Err(ShelfError::Other(anyhow::anyhow!(
-                        "Authentication unavailable: {err}"
-                    )));
-                }
-            }
+        if item.secret_kind == Some(SecretKind::ProtectedFile) {
+            return Err(ShelfError::InvalidInput(
+                "Protected files open or copy as files".into(),
+            ));
         }
+        self.authorize_secrets(&[&item])?;
         self.store()
             .unseal_secret(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
+    }
+
+    fn open_protected(&self, id: &ItemId) -> Result<()> {
+        let item = self.live_item(id)?;
+        self.open_concealed(&item)
+    }
+
+    fn authorize_protected_drag(&self, ids: &[ItemId]) -> Result<()> {
+        let items = ids.iter().map(|id| self.live_item(id)).collect::<Result<Vec<_>>>()?;
+        let items: Vec<_> = items.iter().collect();
+        self.authorize_secrets(&items)
+    }
+
+    fn protected_drag_path(&self, id: &ItemId) -> Result<PathBuf> {
+        let item = self.live_item(id)?;
+        if item.secret_kind != Some(SecretKind::ProtectedFile) || !self.secret_unlocked(id) {
+            return Err(ShelfError::InvalidInput("Unlock the protected file before dragging it".into()));
+        }
+        self.unsealed_copy(id)
+    }
+
+    fn protect_item(&self, id: &ItemId) -> Result<Item> {
+        // Encrypting reveals nothing, so it never prompts.
+        let _settings = self.runtime.lock_settings();
+        if self.bridge.drop_id_for(id).is_some() || self.is_temporary_quick_send(id)? {
+            return Err(ShelfError::InvalidInput(
+                "Save this Quick Send item to your shelf before protecting it".into(),
+            ));
+        }
+        self.bridge.store().protect_item(id)
+    }
+
+    fn unprotect_item(&self, id: &ItemId) -> Result<Item> {
+        let item = self.live_item(id)?;
+        if !item.secret_concealed {
+            return Err(ShelfError::InvalidInput("This item is not protected".into()));
+        }
+        self.authorize_secrets(&[&item])?;
+        let _settings = self.runtime.lock_settings();
+        let plain = self.bridge.store().unprotect_item(id)?;
+        self.secret_sessions.forget(id);
+        Ok(plain)
+    }
+
+    fn update_secret(&self, id: &ItemId, value: String) -> Result<Item> {
+        // The editor only received the value after `reveal_secret` authorized this item, and
+        // writing a new value reveals nothing, so saving does not prompt again.
+        let _settings = self.runtime.lock_settings();
+        self.bridge.store().update_secret_value(id, value)
+    }
+
+    fn secret_unlocked(&self, id: &ItemId) -> bool {
+        !self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets)
+            || self.secret_sessions.is_unlocked(id, (self.io.clock)())
+    }
+
+    fn end_secret_sessions(&self) {
+        self.secret_sessions.end_all();
     }
 
     fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
@@ -675,15 +877,122 @@ impl ShelfApi for AgentShelfApi {
             return self.copy_to_clipboard(id);
         }
         let store = self.store();
-        let items: Vec<_> = ids.iter().filter_map(|id| store.get(id)).collect();
-        let clip = cloudwind_shelf_core::combine_for_clipboard(
-            &items,
-            cloudwind_shelf_core::now_secs(),
-            |id, path| self.file_path(id, path.to_path_buf()),
-        )?;
-        cloudwind_platform::set_clipboard_mixed(clip.text.as_deref(), &clip.files)
-            .map_err(clipboard_error)
+        let now = cloudwind_shelf_core::now_secs();
+        let items: Vec<_> = ids
+            .iter()
+            .filter_map(|id| store.get(id))
+            .filter(|it| !it.effective_expires_at().is_some_and(|at| at <= now))
+            .collect();
+        if !items.iter().any(|it| it.secret_concealed) {
+            let clip = cloudwind_shelf_core::combine_for_clipboard(&items, now, |id, path| {
+                self.file_path(id, path.to_path_buf())
+            })?;
+            return cloudwind_platform::set_clipboard_mixed(clip.text.as_deref(), &clip.files)
+                .map_err(clipboard_error);
+        }
+        // One prompt unlocks every concealed card of this multi-selection.
+        let refs: Vec<&Item> = items.iter().collect();
+        self.authorize_secrets(&refs)?;
+        let mut texts: Vec<String> = Vec::new();
+        let mut files = Vec::new();
+        let mut result = Ok(());
+        for item in &items {
+            if item.secret_concealed {
+                if item.secret_kind == Some(SecretKind::ProtectedFile) {
+                    match self.unsealed_copy(&item.id) {
+                        Ok(path) => files.push(path),
+                        Err(err) => result = Err(err),
+                    }
+                } else {
+                    match store.unseal_secret(&item.id) {
+                        Ok(Some(text)) => texts.push(text),
+                        Ok(None) => {}
+                        Err(err) => result = Err(err),
+                    }
+                }
+                continue;
+            }
+            match &item.payload {
+                Payload::File { path, .. } => files.extend(self.file_path(&item.id, path.clone())),
+                Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => texts.push(t.clone()),
+            }
+        }
+        if result.is_ok() {
+            let mut text = texts.join(cloudwind_shelf_core::MULTI_COPY_SEPARATOR);
+            result = if text.len() > cloudwind_shelf_core::MAX_MULTI_COPY_TEXT_BYTES {
+                Err(ShelfError::Other(anyhow::anyhow!("Too much text to copy at once")))
+            } else if files.is_empty() {
+                // Secret markers keep clipboard history / cloud clipboard from keeping it.
+                (self.io.secret_text)(&text).map_err(clipboard_error)
+            } else {
+                (self.io.mixed)((!text.is_empty()).then_some(text.as_str()), &files)
+                    .map_err(clipboard_error)
+            };
+            text.zeroize();
+        }
+        for t in &mut texts {
+            t.zeroize();
+        }
+        result
     }
+}
+
+/// Shred and delete plaintext copies in `dir` older than `max_age` (`None` = all of them).
+/// Returns how many copies are still there (too new, or held open by another app).
+fn cleanup_unsealed_dir(dir: &Path, max_age: Option<Duration>) -> usize {
+    let Some(parent) = dir.parent().and_then(|path| path.canonicalize().ok()) else {
+        return 0;
+    };
+    let Ok(dir) = dir.canonicalize() else {
+        return 0;
+    };
+    if dir.parent() != Some(parent.as_path())
+        || dir.file_name() != Some(std::ffi::OsStr::new(UNSEALED_DIR_NAME))
+    {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let now = SystemTime::now();
+    let mut left = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // Clean only directories made by the decryptor. A symlink or junction can point out of storage.
+        if !entry.file_name().to_string_lossy().starts_with("open-")
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !path.canonicalize().is_ok_and(|real| real == path)
+        {
+            continue;
+        }
+        let due = max_age.is_none_or(|age| {
+            entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .map(|t| now.duration_since(t).unwrap_or_default() >= age)
+                .unwrap_or(true)
+        });
+        if !due {
+            left += 1;
+            continue;
+        }
+        if let Ok(files) = std::fs::read_dir(&path) {
+            for file in files.flatten() {
+                let file_path = file.path();
+                if file.file_type().is_ok_and(|kind| kind.is_file())
+                    && file_path.canonicalize().is_ok_and(|real| real == file_path)
+                {
+                    cloudwind_shelf_core::sqlite::shred_file(&file_path);
+                    let _ = std::fs::remove_file(file_path);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir(&path);
+        if path.exists() {
+            left += 1;
+        }
+    }
+    left
 }
 
 fn clipboard_error(err: cloudwind_platform::PlatformError) -> ShelfError {
@@ -906,5 +1215,134 @@ mod tests {
             ),
             Err(ShelfError::DeviceNotFound(id)) if id == "test"
         ));
+    }
+
+    mod secret_sessions {
+        use super::*;
+        use std::{
+            cell::{Cell, RefCell},
+            sync::atomic::AtomicUsize,
+        };
+
+        thread_local! {
+            static OFFSET: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+            static CLIPBOARD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        }
+
+        fn clock() -> Instant {
+            Instant::now() + OFFSET.with(Cell::get)
+        }
+        fn fake_text(text: &str) -> PlatformResult {
+            CLIPBOARD.with(|c| c.borrow_mut().push(text.to_owned()));
+            Ok(())
+        }
+        fn fake_files(paths: &[PathBuf]) -> PlatformResult {
+            CLIPBOARD.with(|c| c.borrow_mut().push(format!("files:{}", paths.len())));
+            Ok(())
+        }
+        fn fake_mixed(text: Option<&str>, paths: &[PathBuf]) -> PlatformResult {
+            CLIPBOARD.with(|c| {
+                c.borrow_mut()
+                    .push(format!("mixed:{}:{}", text.unwrap_or_default(), paths.len()))
+            });
+            Ok(())
+        }
+        fn last_clip() -> String {
+            CLIPBOARD.with(|c| c.borrow().last().cloned().unwrap_or_default())
+        }
+
+        /// One fake OS prompt unlocks an item (or a whole multi-selection) for 60 s: copy,
+        /// edit (open + save), multi-copy and delete never re-prompt; the window expires after
+        /// 60 s and ends when the shelf closes. No real Windows Hello prompt or clipboard.
+        #[test]
+        fn one_auth_unlocks_copy_edit_delete_for_60_seconds() {
+            let dir = tempfile::tempdir().unwrap();
+            let recv = dir.path().join("received");
+            let runtime = Arc::new(Runtime::new(
+                None, recv, 3600, 0, 0, String::new(), None, String::new(),
+            ));
+            assert!(runtime.with_shelf_settings(|s| s.require_auth_for_secrets));
+            let store = Arc::new(
+                SqliteStore::open_in_state_dir(dir.path())
+                    .unwrap()
+                    .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default())),
+            );
+            let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+            let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+            let prompts = Arc::new(AtomicUsize::new(0));
+            let allow = Arc::new(AtomicBool::new(true));
+            let api = AgentShelfApi::new(runtime, drops, bridge).with_fakes(
+                {
+                    let (prompts, allow) = (prompts.clone(), allow.clone());
+                    Box::new(move |_reason| {
+                        prompts.fetch_add(1, Ordering::SeqCst);
+                        Ok(allow.load(Ordering::SeqCst))
+                    })
+                },
+                SecretIo { clock, secret_text: fake_text, files: fake_files, mixed: fake_mixed },
+            );
+            let count = || prompts.load(Ordering::SeqCst);
+            let now = now_secs();
+
+            let mut detected = NewItem::from_text(Lane::Clipboard, "sk-test-XXXXdetected0001", Origin::pc(None), now);
+            detected.secret_kind = Some(SecretKind::ApiKey);
+            detected.secret_concealed = true;
+            let key = store.insert(detected).unwrap().id;
+
+            api.copy_to_clipboard(&key).unwrap();
+            assert_eq!((count(), last_clip()), (1, "sk-test-XXXXdetected0001".to_owned()));
+            // Edit: opening the editor reveals (no prompt), saving re-seals (no prompt).
+            assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXXdetected0001");
+            api.update_secret(&key, "sk-test-XXXXrotated0002".into()).unwrap();
+            api.copy_as_plain_text(&key).unwrap();
+            assert_eq!((count(), last_clip()), (1, "sk-test-XXXXrotated0002".to_owned()));
+            assert!(api.secret_unlocked(&key));
+
+            // Protect a note and a file; one prompt for the multi-selection unlocks both.
+            let note = store
+                .insert(NewItem::from_text(Lane::Clipboard, "wifi: sk-test-XXXXnote", Origin::pc(None), now))
+                .unwrap()
+                .id;
+            let pdf = store.write_owned_file("plan.pdf", b"%PDF sk-test-XXXX", false).unwrap();
+            let file = store
+                .insert(NewItem::from_file(Lane::Clipboard, &pdf, 17, "application/pdf", None, Origin::pc(None), now))
+                .unwrap()
+                .id;
+            api.protect_item(&note).unwrap();
+            api.protect_item(&file).unwrap();
+            assert_eq!(count(), 1, "protecting never prompts");
+            api.copy_items_to_clipboard(&[note.clone(), file.clone()]).unwrap();
+            assert_eq!((count(), last_clip()), (2, "mixed:wifi: sk-test-XXXXnote:1".to_owned()));
+            api.copy_to_clipboard(&file).unwrap();
+            api.copy_to_clipboard(&note).unwrap();
+            assert_eq!(count(), 2);
+            let unsealed = api.unsealed_dir();
+            assert_eq!(cleanup_unsealed_dir(&unsealed, Some(UNSEALED_TTL)), 2, "fresh copies stay");
+
+            // Delete never prompts.
+            api.delete(&note).unwrap();
+            assert_eq!(count(), 2);
+
+            // The window ends after 60 s.
+            OFFSET.with(|o| o.set(Duration::from_secs(61)));
+            assert!(!api.secret_unlocked(&key));
+            api.copy_to_clipboard(&key).unwrap();
+            assert_eq!(count(), 3);
+            // Closing the shelf ends it too; a cancelled prompt copies nothing.
+            api.end_secret_sessions();
+            allow.store(false, Ordering::SeqCst);
+            CLIPBOARD.with(|c| c.borrow_mut().clear());
+            assert!(api.copy_to_clipboard(&key).is_err());
+            assert!(api.unprotect_item(&file).is_err());
+            assert_eq!((count(), last_clip()), (5, String::new()));
+            allow.store(true, Ordering::SeqCst);
+            let plain = api.unprotect_item(&file).unwrap();
+            assert!(!plain.secret_concealed);
+            assert_eq!(count(), 6);
+
+            // Plaintext copies are shredded and removed.
+            assert_eq!(cleanup_unsealed_dir(&unsealed, None), 0);
+            assert_eq!(std::fs::read_dir(&unsealed).unwrap().count(), 0);
+        }
     }
 }

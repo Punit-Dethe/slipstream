@@ -53,11 +53,11 @@ pub(crate) fn write_rich_text(
     write_formats(formats)
 }
 
-/// Write secret text to the clipboard tagged with Windows privacy/exclusion formats
+/// Write protected contents with Windows privacy/exclusion formats
 /// (`ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`,
 /// `CanUploadToCloudClipboard = 0`) plus Slipstream's own self-write marker.
-pub(crate) fn set_clipboard_secret_text(text: &str) -> Result<()> {
-    write_transient(vec![(CF_UNICODETEXT.0.into(), text_bytes(text)?)])
+pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    write_transient(mixed_formats(text, paths)?)
 }
 
 pub(crate) fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
@@ -71,6 +71,10 @@ pub(crate) fn set_clipboard_files(paths: &[PathBuf]) -> Result<()> {
 
 /// Text (`CF_UNICODETEXT`), a file list (`CF_HDROP`), or both in a single clipboard write.
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
+    write_formats(mixed_formats(text, paths)?)
+}
+
+fn mixed_formats(text: Option<&str>, paths: &[PathBuf]) -> Result<Vec<(u32, Vec<u8>)>> {
     let mut formats = Vec::with_capacity(3);
     if !paths.is_empty() {
         let effect = unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) };
@@ -86,7 +90,7 @@ pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Resu
     if formats.is_empty() {
         return Err(PlatformError::InvalidArgument("nothing to copy".into()));
     }
-    write_formats(formats)
+    Ok(formats)
 }
 
 fn text_bytes(text: &str) -> Result<Vec<u8>> {

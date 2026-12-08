@@ -329,8 +329,9 @@ fn click_selects_space_previews_alt_s_arms() {
     w.invoke_request_preview_edit_cancel();
     w.invoke_preview_close();
 
-    // Ctrl+E / Ctrl+R on a concealed secret use the guarded title-only path (never load value).
-    let mut secret_new = NewItem::from_text(Lane::Clipboard, "sk_live_hidden_secret", Origin::pc(None), NOW + 10);
+    // Ctrl+R keeps the value hidden, while Ctrl+E waits for authentication before showing it.
+    let fake_value = "sk-test-XXXX-FAKE";
+    let mut secret_new = NewItem::from_text(Lane::Clipboard, fake_value, Origin::pc(None), NOW + 10);
     secret_new.secret_concealed = true;
     secret_new.secret_kind = Some(SecretKind::ApiKey);
     let secret = api.store().insert(secret_new).expect("insert secret");
@@ -339,12 +340,26 @@ fn click_selects_space_previews_alt_s_arms() {
     assert_eq!(card_id(&ctrl, 0), secret.id);
     w.invoke_focus_search();
     let calls_before_secret_edit = api.calls().len();
-    chord(&w, &[Key::Control], "e");
-    assert!(w.get_preview().editing, "Ctrl+E opens title-only rename on concealed secret");
+    chord(&w, &[Key::Control], "r");
+    assert!(w.get_preview().editing, "Ctrl+R opens title-only rename on concealed secret");
     assert_eq!(w.get_preview().id.as_str(), secret.id.0.as_str());
     assert!(!w.get_preview().edit_body_editable, "secret value stays non-editable");
     assert_eq!(w.get_preview_edit_body().as_str(), "", "secret value never enters editor");
     assert!(w.get_preview_edit_focus_title(), "title field is focused for secret");
     assert_eq!(api.calls().len(), calls_before_secret_edit, "no secret copy/auth triggered");
     w.invoke_request_preview_edit_cancel();
+
+    w.invoke_focus_search();
+    chord(&w, &[Key::Control], "e");
+    assert!(w.get_secret_auth_in_flight());
+    assert!(!w.get_preview().editing);
+    w.invoke_card_secret_reveal_finished(secret.id.0.as_str().into(), fake_value.into(), "".into());
+    assert!(w.get_preview().editing && w.get_preview().edit_body_editable);
+    assert_eq!(w.get_preview_edit_body().as_str(), fake_value);
+    w.invoke_preview_edit_cancel();
+    assert_eq!(w.get_preview_edit_body().as_str(), "");
+
+    w.invoke_stack_clear();
+    w.invoke_stack_create(secret.id.0.as_str().into());
+    assert_eq!(w.get_stack_count(), 1, "concealed card can be queued from its menu");
 }

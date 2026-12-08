@@ -473,16 +473,130 @@ impl ItemStore for FakeStore {
         gone.len()
     }
 
-    fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
+    fn unseal_protected(&self, id: &ItemId) -> Result<Option<crate::ProtectedPayload>> {
         let st = self.lock();
         let Some(sealed) = st.sealed_secrets.get(id) else {
             return Ok(None);
         };
-        let sealer = crate::secrets::TestSealer::default();
-        let bytes = sealer.unseal(sealed)?;
-        let text = String::from_utf8(bytes)
-            .map_err(|_| ShelfError::Other(anyhow::anyhow!("sealed secret is not valid UTF-8")))?;
-        Ok(Some(text))
+        let bytes = crate::secrets::TestSealer::default().unseal(sealed)?;
+        crate::ProtectedPayload::decode(bytes).map(Some)
+    }
+
+    fn protect_item(&self, id: &ItemId) -> Result<Item> {
+        use crate::{secrets::SecretKind, Payload, ProtectedPayload, ProtectedType};
+        let mut st = self.lock();
+        let rich = st.rich_formats.remove(id);
+        let item = st.find_mut(id)?;
+        if item.secret_concealed {
+            return Err(ShelfError::InvalidInput("This item is already protected".into()));
+        }
+        // In-memory reference only: a fake file stays where it is (no real file crypto).
+        let (mut payload, kind) = match &item.payload {
+            Payload::Text(t) => (ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()), SecretKind::ProtectedNote),
+            Payload::Hex(h) => (ProtectedPayload::text(ProtectedType::Hex, item.kind, h.clone()), SecretKind::ProtectedNote),
+            Payload::Url(u) => (ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()), SecretKind::ProtectedLink),
+            Payload::File { name, mime, size, .. } => {
+                let mut p = ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
+                p.file_name = name.clone();
+                p.mime = mime.clone();
+                p.size = *size;
+                (p, SecretKind::ProtectedFile)
+            }
+        };
+        if let Some(rich) = rich {
+            payload.html = rich.html;
+            payload.rtf = rich.rtf;
+        }
+        let sealed = crate::secrets::TestSealer::default().seal(&payload.encode())?;
+        item.kind = Kind::Text;
+        item.payload = Payload::Text(String::new());
+        item.has_rich = false;
+        item.thumb = None;
+        item.link_meta = None;
+        item.secret_kind = Some(kind);
+        item.secret_concealed = true;
+        let out = item.clone();
+        st.sealed_secrets.insert(id.clone(), sealed);
+        st.emit(ShelfEvent::Changed(id.clone()));
+        Ok(out)
+    }
+
+    fn unprotect_item(&self, id: &ItemId) -> Result<Item> {
+        use crate::{Payload, ProtectedType};
+        let mut payload = self
+            .unseal_protected(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        let mut st = self.lock();
+        let html = payload.html.take();
+        let rtf = payload.rtf.take();
+        let item = st.find_mut(id)?;
+        item.secret_kind = None;
+        item.secret_concealed = false;
+        let text = std::mem::take(&mut payload.text);
+        if payload.is_file() {
+            item.kind = payload.kind;
+            item.payload = Payload::File {
+                path: PathBuf::from(&payload.file_name),
+                name: payload.file_name.clone(),
+                size: payload.size,
+                mime: payload.mime.clone(),
+                sha256: None,
+            };
+        } else if payload.enveloped {
+            item.kind = payload.kind;
+            item.payload = match payload.ptype {
+                ProtectedType::Url => Payload::Url(text),
+                ProtectedType::Hex => Payload::Hex(text),
+                _ => Payload::Text(text),
+            };
+        } else {
+            let fresh = NewItem::from_text(Lane::Clipboard, text, Origin::pc(None), 0);
+            item.kind = fresh.kind;
+            item.payload = fresh.payload;
+        }
+        item.has_rich = html.is_some() || rtf.is_some();
+        let out = item.clone();
+        if out.has_rich {
+            st.rich_formats.insert(id.clone(), RichFormats { html, rtf });
+        }
+        st.sealed_secrets.remove(id);
+        st.emit(ShelfEvent::Changed(id.clone()));
+        Ok(out)
+    }
+
+    fn update_secret_value(&self, id: &ItemId, value: String) -> Result<Item> {
+        if value.trim().is_empty() {
+            return Err(ShelfError::InvalidInput("The secret value cannot be empty".into()));
+        }
+        let mut payload = self
+            .unseal_protected(id)?
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if payload.is_file() {
+            return Err(ShelfError::InvalidInput(
+                "Protected files can be renamed but not edited".into(),
+            ));
+        }
+        payload.text = value;
+        payload.html = None;
+        payload.rtf = None;
+        let sealed = crate::secrets::TestSealer::default().seal(&payload.encode())?;
+        let mut st = self.lock();
+        let out = st.find_mut(id)?.clone();
+        st.sealed_secrets.insert(id.clone(), sealed);
+        st.emit(ShelfEvent::Changed(id.clone()));
+        Ok(out)
+    }
+
+    fn unseal_secret(&self, id: &ItemId) -> Result<Option<String>> {
+        let Some(mut payload) = self.unseal_protected(id)? else {
+            return Ok(None);
+        };
+        if payload.is_file() {
+            return Err(ShelfError::InvalidInput(
+                "Protected files open or copy as files".into(),
+            ));
+        }
+        Ok(Some(std::mem::take(&mut payload.text)))
     }
 
     fn set_expires_at(&self, id: &ItemId, expires_at: Option<u64>) -> Result<()> {
@@ -573,6 +687,9 @@ pub enum FakeCall {
     Send(DeviceId, Vec<ItemId>),
     RevealSecret(ItemId),
     SetSecretKept(ItemId, bool),
+    Protect(ItemId),
+    Unprotect(ItemId),
+    UpdateSecret(ItemId),
 }
 
 struct FakeSend {
@@ -864,6 +981,24 @@ impl ShelfApi for FakeShelfApi {
         self.store
             .unseal_secret(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
+    }
+
+    fn protect_item(&self, id: &ItemId) -> Result<Item> {
+        let item = self.store.protect_item(id)?;
+        self.record(FakeCall::Protect(id.clone()));
+        Ok(item)
+    }
+
+    fn unprotect_item(&self, id: &ItemId) -> Result<Item> {
+        let item = self.store.unprotect_item(id)?;
+        self.record(FakeCall::Unprotect(id.clone()));
+        Ok(item)
+    }
+
+    fn update_secret(&self, id: &ItemId, value: String) -> Result<Item> {
+        let item = self.store.update_secret_value(id, value)?;
+        self.record(FakeCall::UpdateSecret(id.clone()));
+        Ok(item)
     }
 
     fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {

@@ -516,6 +516,21 @@ pub(crate) fn handle(
                 }
             });
         }
+        ("POST", ["items", id, "protect"]) => {
+            let id = ItemId((*id).to_owned());
+            match api.protect_item(&id) {
+                Ok(_) => ok(&mut stream),
+                Err(err) => send_shelf_error(&mut stream, err),
+            }
+        }
+        ("POST", ["items", id, "unprotect"]) => {
+            let id = ItemId((*id).to_owned());
+            // May show an OS prompt: run off the single-threaded API loop.
+            std::thread::spawn(move || match api.unprotect_item(&id) {
+                Ok(_) => ok(&mut stream),
+                Err(err) => send_shelf_error(&mut stream, err),
+            });
+        }
         ("POST", ["items", id, "copy"]) => {
             let id = ItemId((*id).to_owned());
             let is_secret = store

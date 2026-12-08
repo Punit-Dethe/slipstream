@@ -69,6 +69,7 @@ export struct CardData {
     stack-order: int,
     // Concealed secret: never holds plaintext; renders title (custom or detected type) + lock.
     secret-concealed: bool,
+    protected-file: bool,
     secret-label: string,
     // `true` when the user opted out of auto-expiry ("Keep") for this secret.
     secret-kept: bool,
