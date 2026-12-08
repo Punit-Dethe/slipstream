@@ -66,16 +66,18 @@ impl Query {
 
 /// Case-insensitive substring match over the item's text, URL, hex, file name, link title,
 /// source-app name and origin device. An empty / whitespace-only needle matches everything.
-/// Concealed secrets never match non-empty search queries.
+/// Concealed secrets match only their detected type label and optional custom title (never their
+/// secret value or source metadata).
 pub(crate) fn search_matches(item: &Item, needle: &str) -> bool {
     let needle = needle.trim().to_lowercase();
     if needle.is_empty() {
         return true;
     }
-    if item.secret_concealed {
-        return false;
-    }
     let hit = |s: &str| s.to_lowercase().contains(&needle);
+    if item.secret_concealed {
+        let label = item.secret_kind.map(|k| k.label()).unwrap_or("Secret");
+        return hit(label) || item.custom_title.as_deref().is_some_and(hit);
+    }
     let payload_hit = match &item.payload {
         Payload::Text(s) | Payload::Url(s) => hit(s),
         Payload::Hex(s) => hit(s) || crate::kind::color_search_terms(s).is_some_and(|t| t.contains(&needle)),
@@ -236,6 +238,11 @@ pub trait ItemStore: Send + Sync {
     /// Returns `Ok(None)` if the item does not exist or is not a concealed secret.
     fn unseal_secret(&self, _id: &ItemId) -> Result<Option<String>> {
         Err(crate::ShelfError::Unsupported("secret unsealing".into()))
+    }
+
+    /// Update only an item's `expires_at` timestamp (`None` = permanent / kept).
+    fn set_expires_at(&self, _id: &ItemId, _expires_at: Option<u64>) -> Result<()> {
+        Err(crate::ShelfError::Unsupported("updating expiry".into()))
     }
 
     /// Fallible reads so callers can distinguish storage failures from an empty shelf.

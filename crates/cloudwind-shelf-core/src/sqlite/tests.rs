@@ -2482,7 +2482,7 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
             )
             .unwrap();
         assert_eq!(text, "");
-        assert_eq!(search_body, "");
+        assert_eq!(search_body, "api key");
         assert_eq!(dedupe_key, None);
 
         let sealed: Vec<u8> = conn
@@ -2499,7 +2499,8 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
         );
     }
 
-    // 3. FTS5 & card search never match concealed secret plaintext.
+    // 3. FTS5 & card search never match concealed secret plaintext, but DO match default
+    //    type title ("API key") and renamed custom titles ("Google API key").
     assert!(store.list(&Query::Search("ghp_1234".into()), 10, 0).is_empty());
     assert!(store
         .try_list_cards_window(
@@ -2513,6 +2514,33 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
         )
         .unwrap()
         .is_empty());
+    assert_eq!(store.list(&Query::Search("api key".into()), 10, 0).len(), 1);
+    assert_eq!(
+        store
+            .try_list_cards_window(
+                &crate::LibraryFilter {
+                    search: "api key".into(),
+                    ..Default::default()
+                },
+                10,
+                0,
+                &[],
+            )
+            .unwrap()
+            .len(),
+        1
+    );
+    // Renaming works for concealed secrets and updates search index; body edit stays rejected.
+    assert!(store
+        .update_item(&item.id, Some("replaced".into()), None)
+        .is_err());
+    let renamed = store
+        .update_item(&item.id, None, Some(Some("Google API key".into())))
+        .unwrap();
+    assert_eq!(renamed.custom_title.as_deref(), Some("Google API key"));
+    assert_eq!(store.list(&Query::Search("google".into()), 10, 0).len(), 1);
+    assert_eq!(store.list(&Query::Search("api key".into()), 10, 0).len(), 1);
+    assert!(store.list(&Query::Search("ghp_1234".into()), 10, 0).is_empty());
 
     // 4. Sync changes never emit concealed secrets even inside a shared category.
     let sync = store.sync_changes(None, 100).unwrap();
@@ -2566,4 +2594,44 @@ fn expired_concealed_secret_sweeps_even_if_favorited_or_categorized_and_cascades
         )
         .unwrap();
     assert_eq!(secret_rows, 0);
+}
+
+#[test]
+fn kept_concealed_secret_survives_expiry_and_history_eviction_and_password_is_searchable() {
+    let d = tempfile::tempdir().unwrap();
+    let store = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
+
+    let mut pw = clip("Tr0ub4dor&3!fake-pw-test", 1_000).expiring_at(Some(2_000));
+    pw.secret_kind = Some(crate::SecretKind::Password);
+    pw.secret_concealed = true;
+    let pw = store.insert(pw).unwrap();
+
+    // Default type title "Password" is searchable; value is never indexed.
+    assert_eq!(store.list(&Query::Search("password".into()), 10, 0).len(), 1);
+    assert!(store.list(&Query::Search("tr0ub4dor".into()), 10, 0).is_empty());
+
+    // Keep (clear expires_at) protects against both TTL expiry and 15-day/max-item eviction.
+    store.set_expires_at(&pw.id, None).unwrap();
+    let kept = store.get(&pw.id).unwrap();
+    assert!(kept.is_exempt());
+    assert_eq!(kept.effective_expires_at(), None);
+
+    // Insert more normal items than clipboard_max_items and advance time past 15 days.
+    let policy = RetentionPolicy {
+        clipboard_max_items: 2,
+        clipboard_max_age_secs: 86_400,
+        ..RetentionPolicy::default()
+    };
+    for i in 0..4 {
+        store.insert(clip(&format!("normal-{i}"), 190_000 + i)).unwrap();
+    }
+    let swept = store.sweep(200_000, &policy);
+    assert_eq!(swept, 2, "only the excess normal history items should be evicted");
+    assert!(store.get(&pw.id).is_some(), "kept secret must survive until deleted");
+
+    // Toggling Keep off restores auto-expiry and sweeps when reached.
+    store.set_expires_at(&pw.id, Some(200_500)).unwrap();
+    assert_eq!(store.sweep(200_499, &policy), 0);
+    assert_eq!(store.sweep(200_500, &policy), 1);
+    assert!(store.get(&pw.id).is_none());
 }

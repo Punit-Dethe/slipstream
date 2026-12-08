@@ -78,49 +78,60 @@ export component LibraryCard inherits Rectangle {
         PlayIcon { x: 11px; y: 10px; width: 16px; height: 16px; icon-color: #ffffff; }
     }
 
-    // Concealed secret: never render plaintext; show lock icon, secret kind, and masked bullets
-    if data.secret-concealed : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 24px;
-        spacing: 8px;
-        alignment: center;
-        HorizontalLayout {
-            spacing: 7px;
-            height: 22px;
+    // Concealed secret: never render plaintext or masked bullets; top-right type label above lock badge
+    if data.secret-concealed : Rectangle {
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            x: parent.width - pad - self.width;
+            y: pad - 2px;
+            width: min(self.preferred-width, parent.width - pad * 2);
+            spacing: 4px;
             alignment: start;
-            Rectangle {
-                width: 22px;
-                height: 22px;
-                border-radius: 11px;
-                background: #ffffff14;
-                LockIcon { x: 4px; y: 4px; width: 14px; height: 14px; icon-color: Theme.ink; }
-            }
+            opacity: show-actions ? 0 : 1;
+            animate opacity { duration: Theme.anim-fast; }
+
             Text {
                 text: data.secret-label != "" ? data.secret-label : "Secret";
-                color: Theme.ink;
+                color: Theme.ink-3;
                 font-family: Theme.font-sans;
-                font-size: 12.5px;
+                font-size: 10.5px;
                 font-weight: 600;
-                vertical-alignment: center;
+                horizontal-alignment: right;
                 overflow: elide;
             }
+            HorizontalLayout {
+                alignment: end;
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: Theme.chip-bg;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    LockIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: Theme.orange; }
+                }
+            }
         }
-        Text {
-            text: "••••••••••••";
-            color: Theme.ink-2;
-            font-family: Theme.font-mono;
-            font-size: 14px;
-            letter-spacing: 2px;
-            overflow: elide;
-        }
-        Text {
-            text: "Protected · Click to reveal";
-            color: Theme.ink-3;
-            font-family: Theme.font-sans;
-            font-size: 11px;
-            overflow: elide;
+
+        VerticalLayout {
+            x: pad;
+            y: pad;
+            width: parent.width - pad * 2;
+            height: parent.height - pad * 2 - 26px;
+            alignment: end;
+            spacing: 4px;
+
+            Text {
+                text: data.custom-title != "" ? data.custom-title : (data.secret-label != "" ? data.secret-label : "Secret");
+                color: Theme.ink;
+                font-family: Theme.font-sans;
+                font-size: 13.5px;
+                font-weight: 650;
+                wrap: word-wrap;
+                overflow: elide;
+            }
         }
     }
 
@@ -321,7 +332,7 @@ export component LibraryCard inherits Rectangle {
     }
 
     // Custom title badge for non-text cards (link, file, image, video, color).
-    if data.custom-title != "" && data.kind != "text" && data.kind != "code" && data.kind != "" : Rectangle {
+    if data.custom-title != "" && data.kind != "text" && data.kind != "code" && data.kind != "" && !data.secret-concealed : Rectangle {
         x: pad;
         y: pad;
         width: min(parent.width - pad * 2, ct-label.preferred-width + 14px);
@@ -376,6 +387,21 @@ export component LibraryCard inherits Rectangle {
                 color: #ffffff;
                 font-size: 8px;
                 font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        if data.secret-concealed && data.secret-kept : Rectangle {
+            y: 2px;
+            height: 14px;
+            width: kept-lbl.preferred-width + 10px;
+            border-radius: 7px;
+            background: Theme.accent-tint;
+            kept-lbl := Text {
+                text: "Kept";
+                color: Theme.accent;
+                font-size: 9px;
+                font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

@@ -178,7 +178,68 @@ pub(crate) fn user_version(conn: &Connection) -> rusqlite::Result<i32> {
 /// Migrate to [`SCHEMA_VERSION`]. Returns whether the FTS5 index is available.
 pub(crate) fn migrate(conn: &mut Connection) -> Result<bool> {
     migrate_to(conn, SCHEMA_VERSION)?;
+    backfill_secret_search_titles(conn)?;
     fts_enabled(conn).db()
+}
+
+/// Populate `search_body` with detected type label + custom title (never plaintext) for any
+/// concealed secrets inserted by earlier v16 builds that left `search_body` blank.
+fn backfill_secret_search_titles(conn: &mut Connection) -> Result<()> {
+    use crate::kind::SEARCH_SEP;
+
+    let has_pending: bool = conn
+        .query_row(
+            "SELECT 1 FROM items WHERE secret_concealed = 1 AND search_body = '' LIMIT 1",
+            [],
+            |_| Ok(true),
+        )
+        .map_or_else(
+            |e| match e {
+                rusqlite::Error::QueryReturnedNoRows => Ok(false),
+                other => Err(other),
+            },
+            Ok,
+        )
+        .db()?;
+    if !has_pending {
+        return Ok(());
+    }
+    let tx = conn.transaction().db()?;
+    let rows: Vec<(i64, Option<String>, Option<String>)> = {
+        let mut st = tx
+            .prepare(
+                "SELECT seq, secret_kind, custom_title FROM items
+                 WHERE secret_concealed = 1 AND search_body = ''",
+            )
+            .db()?;
+        let mapped = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .db()?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>().db()?
+    };
+    {
+        let mut upd = tx
+            .prepare("UPDATE items SET search_body = ?1 WHERE seq = ?2")
+            .db()?;
+        for (seq, kind_str, custom_title) in rows {
+            let label = kind_str
+                .as_deref()
+                .and_then(crate::secrets::SecretKind::parse)
+                .map(|k| k.label())
+                .unwrap_or("Secret");
+            let mut parts: Vec<&str> = Vec::with_capacity(2);
+            parts.push(label);
+            if let Some(title) = custom_title.as_deref() {
+                if !title.trim().is_empty() {
+                    parts.push(title);
+                }
+            }
+            let body = parts.join(&SEARCH_SEP.to_string()).to_lowercase();
+            upd.execute(rusqlite::params![body, seq]).db()?;
+        }
+    }
+    tx.commit().db()?;
+    Ok(())
 }
 
 /// Additive covering and ordered indexes for paged shelf queries and counts.

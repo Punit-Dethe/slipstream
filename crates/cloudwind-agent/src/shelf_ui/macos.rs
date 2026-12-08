@@ -383,6 +383,8 @@ impl Host {
                     || ui.get_keyboard_active()
                     || ui.get_category_menu_open()
                     || ui.get_pill_menu_open()
+                    || ui.get_editor_open()
+                    || ui.get_secret_auth_in_flight()
                     || ui.get_show_about()
                     || ui.get_mode() == cloudwind_shelf_ui::UiShelfMode::Drag
             });
@@ -542,6 +544,27 @@ impl Host {
                 controller.sync_paste_stack();
             }
         });
+        ui.on_secret_auth_started(|| {
+            with_host(|host| {
+                // Keep the shelf open while LocalAuthentication / Keychain prompt is active.
+                host.hover_open.set(false);
+                host.close_timer.stop();
+                host.arrival_timer.stop();
+            });
+        });
+        ui.on_secret_auth_finished(|keep_open| {
+            if !keep_open {
+                return;
+            }
+            with_host(|host| {
+                if host.visibility.is_open() {
+                    host.report(host.focus_search());
+                    if let Some(c) = host.controller.borrow().as_ref() {
+                        c.window().invoke_focus_cards();
+                    }
+                }
+            });
+        });
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {
@@ -674,7 +697,16 @@ impl Host {
             controller.select_tab("quick-send");
             self.arrival_timer
                 .start(slint::TimerMode::SingleShot, Duration::from_secs(5), || {
-                    with_host(|host| host.report(host.hide()));
+                    with_host(|host| {
+                        let auth_busy = host
+                            .controller
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|c| c.window().get_secret_auth_in_flight());
+                        if !auth_busy {
+                            host.report(host.hide());
+                        }
+                    });
                 });
         }
         self.visibility.map();

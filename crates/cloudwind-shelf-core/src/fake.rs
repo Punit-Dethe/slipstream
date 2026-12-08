@@ -297,6 +297,11 @@ impl ItemStore for FakeStore {
                     "Only text clips can edit their body".into(),
                 ));
             }
+            if item.secret_concealed {
+                return Err(ShelfError::InvalidInput(
+                    "Concealed secrets cannot be edited".into(),
+                ));
+            }
             if new_text.trim().is_empty() {
                 return Err(ShelfError::InvalidInput(
                     "Clip text cannot be empty".into(),
@@ -449,6 +454,13 @@ impl ItemStore for FakeStore {
         Ok(Some(text))
     }
 
+    fn set_expires_at(&self, id: &ItemId, expires_at: Option<u64>) -> Result<()> {
+        let mut st = self.lock();
+        st.find_mut(id)?.expires_at = expires_at;
+        st.emit(ShelfEvent::Changed(id.clone()));
+        Ok(())
+    }
+
     fn subscribe(&self) -> Receiver<ShelfEvent> {
         self.subscribe_with_wake(Arc::new(|| {}))
     }
@@ -528,6 +540,8 @@ pub enum FakeCall {
     /// Several items copied as one clipboard entry, in order.
     CopyItemsToClipboard(Vec<ItemId>),
     Send(DeviceId, Vec<ItemId>),
+    RevealSecret(ItemId),
+    SetSecretKept(ItemId, bool),
 }
 
 struct FakeSend {
@@ -815,9 +829,35 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn reveal_secret(&self, id: &ItemId) -> Result<String> {
+        self.record(FakeCall::RevealSecret(id.clone()));
         self.store
             .unseal_secret(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
+    }
+
+    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
+        let item = self
+            .store
+            .get(id)
+            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+        if !item.secret_concealed {
+            return Err(ShelfError::InvalidInput(
+                "Only secret items can toggle Keep".into(),
+            ));
+        }
+        let expires_at = if keep {
+            None
+        } else {
+            let secs = self
+                .settings()
+                .secret_auto_expire_secs
+                .or(crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
+                .unwrap_or(3600);
+            Some(crate::now_secs().saturating_add(secs))
+        };
+        self.store.set_expires_at(id, expires_at)?;
+        self.record(FakeCall::SetSecretKept(id.clone(), keep));
+        Ok(())
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

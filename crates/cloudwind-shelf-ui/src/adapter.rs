@@ -647,9 +647,14 @@ pub fn item_to_card_data(
         (Some(_), Some(_)) => LinkArtwork::Favicon,
         _ => LinkArtwork::Globe,
     };
+    let secret_label_str = if item.secret_concealed {
+        item.secret_kind.map(|k| k.label()).unwrap_or("Secret")
+    } else {
+        ""
+    };
     let (title, subtitle, body_text, size_text, file_ext) = if item.secret_concealed {
         (
-            String::new(),
+            secret_label_str.to_owned(),
             String::new(),
             String::new(),
             String::new(),
@@ -816,14 +821,8 @@ pub fn item_to_card_data(
         select_order: 0,
         stack_order: 0,
         secret_concealed: item.secret_concealed,
-        secret_label: if item.secret_concealed {
-            item.secret_kind
-                .map(|k| k.label())
-                .unwrap_or("Secret")
-                .into()
-        } else {
-            SharedString::default()
-        },
+        secret_label: secret_label_str.into(),
+        secret_kept: item.secret_concealed && item.expires_at.is_none(),
     }
 }
 

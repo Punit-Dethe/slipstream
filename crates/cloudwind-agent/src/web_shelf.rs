@@ -559,7 +559,7 @@ pub(crate) fn handle(
 fn item_route(
     stream: &mut TcpStream,
     api: &AgentShelfApi,
-    _store: &SqliteStore,
+    store: &SqliteStore,
     item: Item,
     method: &str,
     rest: &[&str],
@@ -627,6 +627,23 @@ fn item_route(
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),
         },
+        ("POST", ["keep"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                keep: bool,
+            }
+            let Some(req) = parse_body::<Req>(stream, body) else {
+                return;
+            };
+            match api.set_secret_kept(&id, req.keep) {
+                Ok(()) => match store.try_get_item(&id) {
+                    Ok(Some(updated)) => send_json(stream, &detail_of(&updated, api)),
+                    Ok(None) => send_error(stream, "404 Not Found", "not_found"),
+                    Err(e) => send_shelf_error(stream, e),
+                },
+                Err(e) => send_shelf_error(stream, e),
+            }
+        }
         ("POST", ["delete"]) => match api.delete(&id) {
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),

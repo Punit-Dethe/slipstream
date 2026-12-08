@@ -461,45 +461,77 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Concealed secret: lock icon, masked bullets, and secret kind label ─────────────
-    if data.secret-concealed : VerticalLayout {
-        x: root.pad;
-        y: root.content-top;
-        width: root.content-w;
-        height: root.content-h;
-        alignment: end;
-        spacing: CardMetrics.size == 0 ? 3px : 5px;
+    // ── Concealed secret: top-right type label above lock badge, title bottom-aligned ──
+    if data.secret-concealed : Rectangle {
+        width: 100%;
+        height: 100%;
 
-        HorizontalLayout {
-            spacing: 5px;
+        // Top-right: small type label directly above the lock badge (fades while hover controls show).
+        VerticalLayout {
+            private property <length> right-reserve: data.favorite ? CardMetrics.button + 6px : 0px;
+            x: root.width - root.pad - self.width - self.right-reserve;
+            y: root.pad - 2px;
+            width: min(self.preferred-width, root.content-w - self.right-reserve);
+            spacing: 3px;
             alignment: start;
-
-            LockIcon {
-                y: (parent.height - self.height) / 2;
-                width: CardMetrics.size == 0 ? 12px : 13px;
-                height: self.width;
-                icon-color: Theme.orange;
-            }
+            opacity: root.show-actions ? 0 : 1;
+            animate opacity { duration: Theme.anim-fast; }
 
             Text {
                 text: data.secret-label != "" ? data.secret-label : "Secret";
-                color: Theme.card-ink-2;
+                color: Theme.card-meta;
                 font-family: Theme.font-sans;
-                font-size: CardMetrics.label-size + 0.5px;
+                font-size: CardMetrics.label-size;
                 font-weight: CardMetrics.weight(600);
-                vertical-alignment: center;
+                horizontal-alignment: right;
                 overflow: elide;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+
+                Rectangle {
+                    private property <length> d: CardMetrics.size == 0 ? 22px : CardMetrics.size == 3 ? 28px : 24px;
+                    width: self.d;
+                    height: self.d;
+                    border-radius: self.d / 2;
+                    background: Theme.card-hint-bg;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+
+                    LockIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: CardMetrics.size == 0 ? 11px : CardMetrics.size == 3 ? 14px : 12px;
+                        height: self.width;
+                        icon-color: Theme.orange;
+                    }
+                }
             }
         }
 
-        Text {
-            text: "••••••••••••";
-            color: Theme.card-ink;
-            font-family: Theme.font-mono;
-            font-size: CardMetrics.body-size + 1px;
-            font-weight: CardMetrics.weight(600);
-            letter-spacing: 1.5px;
-            overflow: elide;
+        // Card title: user's renamed title if set, otherwise the detected secret type.
+        // Never shows the secret value or a masked bullet rendering on shelf cards.
+        VerticalLayout {
+            x: root.pad;
+            y: root.content-top;
+            width: root.content-w;
+            height: root.content-h;
+            alignment: end;
+
+            Text {
+                text: data.custom-title != "" ? data.custom-title
+                    : (data.title != "" ? data.title
+                    : (data.secret-label != "" ? data.secret-label : "Secret"));
+                color: Theme.card-ink;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.body-size + 1px;
+                font-weight: CardMetrics.weight(650);
+                wrap: word-wrap;
+                overflow: elide;
+                height: min(self.preferred-height, root.line-budget(root.content-h, 2));
+                vertical-alignment: top;
+            }
         }
     }
 
@@ -636,6 +668,27 @@ export component ShelfCard inherits Rectangle {
                 height: 100%;
                 text: "Rich";
                 color: root.is-media-bg ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.hint-size;
+                font-weight: CardMetrics.weight(600);
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.shortcut-hint == "" && data.secret-concealed && data.secret-kept : Rectangle {
+            horizontal-stretch: 0;
+            y: (root.footer-h - self.height) / 2;
+            width: kept-text.preferred-width + 8px;
+            height: min(root.footer-h, CardMetrics.hint-size + 7px);
+            border-radius: 4px;
+            background: Theme.accent-tint;
+
+            kept-text := Text {
+                width: 100%;
+                height: 100%;
+                text: "Kept";
+                color: Theme.accent;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
                 font-weight: CardMetrics.weight(600);

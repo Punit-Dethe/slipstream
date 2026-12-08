@@ -1232,10 +1232,7 @@ impl Library {
         let Some(summary) = self.summary(id) else {
             return;
         };
-        if summary.secret_concealed {
-            return;
-        }
-        let is_text = matches!(summary.kind.as_str(), "text" | "code");
+        let is_text = !summary.secret_concealed && matches!(summary.kind.as_str(), "text" | "code");
         let title = summary.custom_title.clone().unwrap_or_default();
         if !is_text {
             if let Some(ui) = self.ui() {
@@ -1441,6 +1438,18 @@ impl Library {
             }
             "reveal-secret" => self.reveal_secret(id),
             "hide-secret" => self.hide_secret(id),
+            "keep-secret" | "unkeep-secret" => {
+                if !is_concealed {
+                    return;
+                }
+                let keep = name == "keep-secret";
+                let msg = if keep {
+                    "Kept — won't auto-expire"
+                } else {
+                    "Auto-expiry restored"
+                };
+                self.post_item(id, "keep", json!({ "keep": keep }), Some(msg.into()), true);
+            }
             "open" => {
                 if is_concealed {
                     self.copy_secret(id);
@@ -1797,11 +1806,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
     let mut card = LibCard {
         id: s.id.clone().into(),
         kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
-        custom_title: if s.secret_concealed {
-            SharedString::new()
-        } else {
-            s.custom_title.as_deref().unwrap_or("").into()
-        },
+        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         has_thumb: !s.secret_concealed && thumb.is_some(),
         thumb: if s.secret_concealed { Image::default() } else { thumb.unwrap_or_default() },
         time: format::relative_time(s.created_at, now).into(),
@@ -1823,9 +1828,11 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
             .clone()
             .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
             .into(),
+        secret_kept: s.secret_concealed && s.expires_at.is_none(),
         ..Default::default()
     };
     if s.secret_concealed {
+        card.title = card.secret_label.clone();
         return card;
     }
     match s.kind.as_str() {
@@ -1878,11 +1885,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
     let mut out = LibDetail {
         id: s.id.clone().into(),
         kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
-        custom_title: if s.secret_concealed {
-            SharedString::new()
-        } else {
-            s.custom_title.as_deref().unwrap_or("").into()
-        },
+        custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         loading: !s.secret_concealed && d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
         created: format::local_datetime(s.created_at).into(),
         source: if s.source_device == "pc" {
@@ -1914,9 +1917,11 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
             .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
             .into(),
         secret_revealed: false,
+        secret_kept: s.secret_concealed && s.expires_at.is_none(),
         ..Default::default()
     };
     if s.secret_concealed {
+        out.title = out.secret_label.clone();
         return out;
     }
     match s.kind.as_str() {

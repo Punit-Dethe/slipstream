@@ -348,10 +348,16 @@ fn decode_item(
 }
 
 /// Lowercased searchable text, mirroring `store::search_matches` field by field.
-/// Concealed secrets always have an empty `search_body` so they never appear in FTS5 or search.
+/// Concealed secrets index ONLY their detected type label and optional custom title — never
+/// their secret value, source metadata, or link metadata.
 fn search_body(it: &Item) -> String {
     if it.secret_concealed {
-        return String::new();
+        let mut parts: Vec<&str> = Vec::with_capacity(2);
+        parts.push(it.secret_kind.map(|k| k.label()).unwrap_or("Secret"));
+        if let Some(title) = it.custom_title.as_deref() {
+            parts.push(title);
+        }
+        return parts.join(&SEARCH_SEP.to_string()).to_lowercase();
     }
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(match &it.payload {
@@ -1685,6 +1691,7 @@ impl SqliteStore {
                 "WITH cutoff AS (
                     SELECT created_at, id FROM items
                     WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                        AND secret_concealed = 0
                         AND (expires_at IS NULL OR NOT ((expires_at BETWEEN 0 AND ?5)
                             OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1)))
                     ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
@@ -1698,6 +1705,7 @@ impl SqliteStore {
                  ), history AS (
                     SELECT seq FROM items
                     WHERE lane = 'clipboard' AND favorite = 0 AND category IS NULL AND saved_from IS NULL
+                        AND secret_concealed = 0
                         AND (created_at <= ?3 OR (created_at, id) <= (SELECT created_at, id FROM cutoff))
                     ORDER BY created_at, id LIMIT ?4
                  )
@@ -2604,6 +2612,10 @@ impl ItemStore for SqliteStore {
                 0
             }
         }
+    }
+
+    fn set_expires_at(&self, id: &ItemId, expires_at: Option<u64>) -> Result<()> {
+        SqliteStore::set_expires_at(self, id, expires_at)
     }
 
     fn subscribe_with_wake(&self, wake: crate::EventWake) -> Receiver<ShelfEvent> {

@@ -4,7 +4,7 @@
 // the height. This file only lays out one item's content.
 
 import { Theme } from "theme.slint";
-import { CopyIcon, FolderIcon, OpenIcon, CloseIcon, PlayIcon, PauseIcon, VolumeIcon, GlobeIcon } from "icons.slint";
+import { CopyIcon, FolderIcon, OpenIcon, CloseIcon, PlayIcon, PauseIcon, VolumeIcon, GlobeIcon, LockIcon } from "icons.slint";
 
 // Inline video playback (src/video_view.rs, docs/perf/VIDEO_PLAYBACK.md). The frame itself is a
 // separate `image` property so a new frame redraws only the video rectangle.
@@ -32,7 +32,7 @@ export struct PreviewData {
     active: bool,
     id: string,
     revision: int,
-    // "image" | "video" | "svg" | "text" | "color" | "link"
+    // "image" | "video" | "svg" | "text" | "color" | "link" | "secret"
     kind: string,
     type-label: string,
     dims-text: string,
@@ -61,6 +61,11 @@ export struct PreviewData {
     link-description: string,
     link-desc-lines: int,
     link-thumb: bool,
+    // Concealed secrets (kind == "secret"): hidden until OS auth, then visible for 60s.
+    secret-revealed: bool,
+    secret-verifying: bool,
+    secret-countdown: string,
+    secret-kept: bool,
 }
 
 component HeaderChip inherits Rectangle {
@@ -520,6 +525,8 @@ export component PreviewPanel inherits Rectangle {
     callback open-clicked();
     callback close-clicked();
     callback sharpen-image();
+    callback reveal-secret-clicked();
+    callback hide-secret-clicked();
 
     background: Theme.panel-bg;
     border-radius: 18px;
@@ -816,9 +823,175 @@ export component PreviewPanel inherits Rectangle {
                     overflow: elide;
                 }
             }
+            // Secret reveal area: hidden behind OS auth until revealed for 60s.
+            if root.data.kind == "secret" && !root.data.secret-revealed : VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 36px;
+                        height: 36px;
+                        border-radius: 18px;
+                        background: Theme.chip-bg;
+                        border-width: 1px;
+                        border-color: Theme.card-border;
+                        LockIcon {
+                            x: 10px;
+                            y: 10px;
+                            width: 16px;
+                            height: 16px;
+                            icon-color: Theme.orange;
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.data.title != "" ? root.data.title : root.data.type-label;
+                    color: Theme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: root.data.secret-verifying
+                        ? "Waiting for system verification…"
+                        : "Protected · Verify to reveal";
+                    color: Theme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: reveal-row.preferred-width + 24px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: root.data.secret-verifying
+                            ? Theme.chip-bg
+                            : reveal-ta.pressed ? Theme.accent-hover-tint : reveal-ta.has-hover ? Theme.accent : Theme.accent;
+                        opacity: root.data.secret-verifying ? 0.65 : (reveal-ta.has-hover ? 0.92 : 1.0);
+                        animate opacity { duration: 90ms; easing: ease-out; }
+                        accessible-role: button;
+                        accessible-label: root.data.secret-verifying ? "Verifying" : "Reveal secret";
+
+                        reveal-ta := TouchArea {
+                            enabled: !root.data.secret-verifying;
+                            mouse-cursor: root.data.secret-verifying ? default : pointer;
+                            clicked => { root.reveal-secret-clicked(); }
+                        }
+
+                        reveal-row := HorizontalLayout {
+                            spacing: 6px;
+                            alignment: center;
+                            LockIcon {
+                                y: (parent.height - self.height) / 2;
+                                width: 12px;
+                                height: 12px;
+                                icon-color: root.data.secret-verifying ? Theme.ink-2 : Theme.on-accent;
+                            }
+                            Text {
+                                text: root.data.secret-verifying ? "Verifying…" : "Reveal";
+                                color: root.data.secret-verifying ? Theme.ink-2 : Theme.on-accent;
+                                font-family: Theme.font-sans;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.data.kind == "secret" && root.data.secret-revealed : VerticalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: Theme.card-surface-subtle;
+                    border-width: 1px;
+                    border-color: Theme.card-border;
+                    clip: true;
+
+                    secret-view := Flickable {
+                        x: 10px;
+                        y: 8px;
+                        width: parent.width - 20px;
+                        height: parent.height - 16px;
+                        mouse-drag-pan-enabled: false;
+                        content-height: secret-body.height;
+
+                        secret-body := Text {
+                            y: 0px;
+                            width: secret-view.width;
+                            height: max(secret-view.height, self.preferred-height);
+                            text: root.data.body-text;
+                            color: Theme.ink;
+                            font-family: Theme.font-mono;
+                            font-size: 12px;
+                            wrap: char-wrap;
+                            vertical-alignment: top;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 6px;
+
+                    LockIcon {
+                        y: 5px;
+                        width: 12px;
+                        height: 12px;
+                        icon-color: Theme.orange;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.data.secret-countdown;
+                        color: Theme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        width: hide-label.preferred-width + 18px;
+                        height: 22px;
+                        border-radius: 11px;
+                        background: hide-ta.pressed ? Theme.tab-hover : hide-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                        accessible-role: button;
+                        accessible-label: "Hide secret";
+
+                        hide-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.hide-secret-clicked(); }
+                        }
+
+                        hide-label := Text {
+                            text: "Hide";
+                            color: Theme.ink-2;
+                            font-family: Theme.font-sans;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
         }
 
-        if root.data.title != "" && root.data.kind != "link" : Text {
+        if root.data.title != "" && root.data.kind != "link" && root.data.kind != "secret" : Text {
             height: 18px;
             text: root.data.title;
             color: Theme.ink;
