@@ -460,9 +460,9 @@ struct ControllerState {
     preview: Rc<preview_view::PreviewView>,
     // Shared Paste Stack state machine (also read/mutated by the native host when armed).
     paste_stack: Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>>,
-    // Double-click detection on cards: plain click records (id, when); a second plain click on
-    // the same card within `double_click_interval` copies it via the Enter path.
-    last_card_click: Option<(ItemId, Instant)>,
+    // Both clicks must use the same Shift modifier so a range selection after a plain click
+    // does not copy the card.
+    last_card_click: Option<(ItemId, Instant, bool)>,
     double_click_interval: Duration,
     copied_flash_timer: Timer,
 }
@@ -3304,11 +3304,14 @@ impl ShelfController {
                             let now = Instant::now();
                             let is_double_click = !ctrl
                                 && !s.double_click_interval.is_zero()
-                                && s.last_card_click.as_ref().is_some_and(|(prev_id, prev_at)| {
-                                    prev_id == &clicked_id
-                                        && now.saturating_duration_since(*prev_at)
-                                            <= s.double_click_interval
-                                });
+                                && s.last_card_click.as_ref().is_some_and(
+                                    |(prev_id, prev_at, prev_shift)| {
+                                        prev_id == &clicked_id
+                                            && shift == *prev_shift
+                                            && now.saturating_duration_since(*prev_at)
+                                                <= s.double_click_interval
+                                    },
+                                );
                             if is_double_click {
                                 // Double-click copies via the exact same path as Enter (auto-paste
                                 // where applicable, shelf-close behaviour, and secret auth rules).
@@ -3328,7 +3331,7 @@ impl ShelfController {
                             if ctrl {
                                 s.last_card_click = None;
                             } else {
-                                s.last_card_click = Some((clicked_id.clone(), now));
+                                s.last_card_click = Some((clicked_id.clone(), now, shift));
                             }
                             let total = s.total_items;
                             // Compute range IDs before mutating selection if Shift is held.

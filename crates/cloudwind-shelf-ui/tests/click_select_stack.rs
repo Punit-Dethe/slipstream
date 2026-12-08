@@ -239,6 +239,11 @@ fn click_selects_space_previews_alt_s_arms() {
     click(&ctrl, 1, true, false);
     assert_eq!(api.calls().len(), calls_before_ctrl, "rapid Ctrl+click must not double-click copy");
 
+    click(&ctrl, 2, false, false);
+    click(&ctrl, 2, false, true);
+    assert_eq!(api.calls().len(), calls_before_ctrl, "changing Shift between clicks must not copy");
+    w.invoke_clear_selection_clicked();
+
     // Plain double-click selects on click 1 and copies via Enter path on click 2 (no preview).
     let calls_before_dbl = api.calls().len();
     click(&ctrl, 2, false, false);
