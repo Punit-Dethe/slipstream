@@ -27,8 +27,49 @@ pub(crate) fn trim_working_set() {
     imp::trim_working_set();
 }
 
+/// Whether a thread started or exited in this process since the last call (clears the flag).
+///
+/// Windows thread-pool workers (`TppWorkerThread`, owned by TSF, COM, the Shell, WinSock…) come
+/// and go on the OS's own schedule, minutes after the activity that needed them: measured 95–105 s
+/// after a hide (after the 65 s settle trim) and again ~4.5 min later. Each start or exit runs
+/// `DLL_THREAD_ATTACH`/`DETACH` in every loaded DLL and faults ~0.9–1.4 MiB back into the private
+/// working set of an otherwise idle process (docs/perf/Q-shelf-memory-attribution.md). The
+/// maintenance tick checks this flag to trim once more, with no extra timer or wakeup. Always
+/// `false` where there is no working-set trim (Linux, macOS).
+pub(crate) fn take_thread_churn() -> bool {
+    imp::take_thread_churn()
+}
+
 #[cfg(windows)]
 mod imp {
+    use core::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static THREAD_CHURN: AtomicBool = AtomicBool::new(false);
+
+    /// PE TLS callback: the loader calls it on every thread start and exit in the process, under
+    /// the loader lock, so it only stores an atomic. `.CRT$XLY` sorts after the CRT's and std's
+    /// own callbacks and before the terminating `.CRT$XLZ`.
+    #[used]
+    #[link_section = ".CRT$XLY"]
+    static ON_THREAD_CHANGE: TlsCallback = on_thread_change;
+
+    type TlsCallback = unsafe extern "system" fn(*mut c_void, u32, *mut c_void);
+
+    unsafe extern "system" fn on_thread_change(_module: *mut c_void, reason: u32, _: *mut c_void) {
+        const DLL_THREAD_ATTACH: u32 = 2;
+        const DLL_THREAD_DETACH: u32 = 3;
+        if reason == DLL_THREAD_ATTACH || reason == DLL_THREAD_DETACH {
+            THREAD_CHURN.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn take_thread_churn() -> bool {
+        // Reading the static also keeps the callback's object file in the final link.
+        std::hint::black_box(&ON_THREAD_CHANGE);
+        THREAD_CHURN.swap(false, Ordering::Relaxed)
+    }
+
     use windows_sys::Win32::System::{
         Memory::{
             GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation,
@@ -98,6 +139,10 @@ mod imp {
     }
 
     pub(super) fn trim_working_set() {}
+
+    pub(super) fn take_thread_churn() -> bool {
+        false
+    }
 }
 
 /// macOS's default zone allocator keeps freed regions for reuse. Pressure relief with a NULL zone
@@ -117,6 +162,10 @@ mod imp {
     }
 
     pub(super) fn trim_working_set() {}
+
+    pub(super) fn take_thread_churn() -> bool {
+        false
+    }
 }
 
 #[cfg(not(any(windows, all(target_os = "linux", target_env = "gnu"), target_os = "macos")))]
@@ -125,6 +174,10 @@ mod imp {
 
     pub(super) fn release_free_heap() {}
     pub(super) fn trim_working_set() {}
+
+    pub(super) fn take_thread_churn() -> bool {
+        false
+    }
 }
 
 #[cfg(test)]
@@ -141,5 +194,16 @@ mod tests {
         // The heap still works afterwards.
         let after = vec![7u8; 256 * 1024];
         assert_eq!(after[after.len() - 1], 7);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn thread_start_and_exit_set_the_churn_flag() {
+        std::thread::spawn(|| {}).join().unwrap();
+        assert!(super::take_thread_churn(), "TLS callback ran");
+        // Cleared by the read. Other tests may start threads concurrently, so only check that
+        // another thread sets it again.
+        std::thread::spawn(|| {}).join().unwrap();
+        assert!(super::take_thread_churn());
     }
 }
