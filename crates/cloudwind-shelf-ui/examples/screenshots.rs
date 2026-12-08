@@ -544,7 +544,7 @@ fn main() -> anyhow::Result<()> {
         }
         render_window_to_png(&out_dir.join("15g_multi_select_copy_pill.png"), false)?;
 
-        // 15j. Paste Stack pill: [Arm] (N selected) [×], idle and armed, dark and light. The
+        // 15j. Paste Stack pill: [icon N Stack] [×], idle and armed, dark and light. The
         // right-click "Add 3 to paste stack" queues the selection; Arm stages item #1.
         w.invoke_stack_toggle_card(id_at(1));
         for theme in [ThemeMode::Dark, ThemeMode::Light] {

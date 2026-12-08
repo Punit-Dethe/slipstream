@@ -1645,8 +1645,8 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Paste Stack: [Arm] (N selected) [×], shown while ≥1 item is queued. Alt+S
-                    // queues the selection and arms in one go; the Arm key re-arms or pauses.
+                    // Paste Stack: [icon N Stack] [×], shown while ≥1 item is queued. Alt+S
+                    // queues the selection and arms in one go; the button re-arms or pauses.
                     if root.stack-count > 0 && root.mode == UiShelfMode.normal : HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 4px;
@@ -1662,7 +1662,8 @@ export component ShelfWindow inherits Window {
                             border-width: root.stack-armed ? 1px : 0px;
                             border-color: Theme.stack-armed-border;
                             accessible-role: button;
-                            accessible-label: root.stack-armed ? "Pause paste stack" : "Arm paste stack (Alt+S)";
+                            accessible-label: root.stack-armed ? "Pause paste stack, " + root.stack-count + " items"
+                                : "Arm paste stack, " + root.stack-count + " items (Alt+S)";
                             animate background { duration: Theme.anim-fast; }
 
                             arm-ta := TouchArea {
@@ -1694,37 +1695,21 @@ export component ShelfWindow inherits Window {
                                     icon-color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
                                 }
                                 Text {
-                                    text: root.stack-armed ? (arm-ta.has-hover ? "Pause" : "Armed") : "Arm";
+                                    text: root.stack-count;
+                                    color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 12px;
+                                    font-weight: 800;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.stack-armed ? (arm-ta.has-hover ? "Pause" : "Armed") : "Stack";
                                     color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
                                     font-family: Theme.font-sans;
                                     font-size: 11.5px;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
-                            }
-                        }
-
-                        Rectangle {
-                            y: 2px;
-                            width: stack-count-label.preferred-width + 18px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: transparent;
-                            border-width: 1px;
-                            border-color: Theme.stack-count-border;
-                            accessible-role: text;
-                            accessible-label: root.stack-count + " selected in paste stack";
-
-                            stack-count-label := Text {
-                                width: 100%;
-                                height: 100%;
-                                text: root.stack-count + " selected";
-                                color: Theme.ink-2;
-                                font-family: Theme.font-sans;
-                                font-size: 11px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
                             }
                         }
 
