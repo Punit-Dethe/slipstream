@@ -111,10 +111,18 @@ powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File crates/cloudwind-ag
   dropping moves the card there (pill count bumps, pill pulses once, "Moved to …" toast). Drop on the star pill →
   starred (a second drop does not unstar). The card's current category, History, All and Quick Send never highlight
   and show the no-drop cursor. Dragging the same card on past the shelf edge still drops into Explorer/Notepad.
+- [ ] Click a card → it alone is selected (ring + wash, no badge, no preview). Arrow keys move the selection;
+  clicking empty space in the card row clears it.
 - [ ] Ctrl+click three cards (text, an image, a file) out of order → each gets a 1/2/3 badge in left-to-right
-  order and a "Copy 3" pill appears. Press Enter (or Ctrl+C, or click the pill) → the shelf closes; Ctrl+V in
-  Explorer pastes both files, Ctrl+V in Notepad pastes the text. Esc first clears the selection, then closes;
-  a plain click clears it; Ctrl+1..9 still copies one card.
+  order and a "Copy 3" pill appears (only from 2 selected). Press Enter (or Ctrl+C, or click the pill) → the shelf
+  closes; Ctrl+V in Explorer pastes both files, Ctrl+V in Notepad pastes the text. Esc first clears the selection,
+  then closes; a plain click selects just that card; Ctrl+1..9 still copies one card.
+- [ ] Right-click a card inside a multi-selection → Send / Delete / Move / Add to paste stack read "N items" and act
+  on all of them; right-click a card outside it → acts on that card only.
+- [ ] Paste Stack: select three cards, press **Alt+S** → the shelf hides and the stack arms; each Ctrl+V in Notepad
+  pastes the next card in on-screen order. Alt+S with no multi-selection queues the focused card. Alt+S while typing in
+  search arms too and types no "s". Reopen the shelf → the pill shows [Arm] (N selected) [×]; Arm re-arms, × clears.
+  Check the pill in dark and light themes.
 - [ ] Drag a card from the left half of the row → a Quick Send box appears on the right on a black backing
   with a soft fade; from the right half → on the left. Drop on it → sent to the phone like right-click → Send
   (a multi-selection sends all of it). Dragging on past the shelf still drops into other apps.
@@ -267,26 +275,26 @@ See `docs/SHELF_PREVIEW.md`. Automated: `cargo test -p cloudwind-shelf-ui` (`tes
 the preview screenshots alone (the argument is the display scale). Set
 `CLOUDWIND_PREVIEW_VIDEO` to a video file for a real poster. RAM: `cargo run --release -p cloudwind-shelf-ui --example
 preview_memory -- 1.5 <video>`.
-- [ ] Click an image card → the panel slides out under the Shelf with the image; click another image → it cross-fades
-  and resizes; click the same card again → it slides away.
-- [ ] Click a colour, an SVG copied as text, a long text and a video → swatch with HEX/RGB/CMYK/HSL; SVG render plus
-  markup; scrollable text; poster with size, duration and Play (opens the default player).
-- [ ] Click a PDF card → it is only selected; double-click still opens it; Enter, Ctrl+1..9 and the panel's
+- [ ] Click an image card → only selected, no panel. Its hover **eye** icon → the panel slides out under the Shelf
+  with the image; another image's eye → it cross-fades and resizes; the same eye again → it slides away.
+- [ ] Preview (eye or Space) a colour, an SVG copied as text, a long text and a video → swatch with HEX/RGB/CMYK/HSL;
+  SVG render plus markup; scrollable text; poster with size, duration and Play (opens the default player).
+- [ ] Click a PDF card → it is only selected; double-click does nothing extra; Enter, Ctrl+1..9 and the panel's
   **Copy** paste back as before.
-- [ ] With **Link previews** on, click a Dribbble or YouTube link → its image at panel width, title, up to two
+- [ ] With **Link previews** on, preview a Dribbble or YouTube link → its image at panel width, title, up to two
   description lines and the URL; a site that only has a favicon → a small logo beside the title, never a big image;
   **Open in browser** opens the page.
-- [ ] With cards focused press Space → the preview toggles. Press Esc with the panel open → only the panel closes; Esc
-  again → the Shelf closes.
+- [ ] With cards focused press Space → the preview toggles (Space again closes it). Press Esc with the panel open →
+  only the panel closes; Esc again → the Shelf closes.
 - [ ] Move the pointer from the Shelf onto the panel and around it → the Shelf stays open; leave both → it auto-closes.
 - [ ] Repeat at the bottom (panel above the Shelf) and the left/right edges (panel beside the column toward the centre);
   the Shelf does not jump while the panel opens or closes.
 - [ ] Wheel over an image → zooms toward the pointer up to 4×. Drag while zoomed → pans within
   the panel. Drag any preview at 1× → no native drag. Drag its card → native drag starts.
-- [ ] Open and close a preview, then Ctrl+click a different card → only the second card has a
-  blue ring and badge, and **Copy 1** appears. Esc clears the selection. With no selection,
-  Shift+click a card, then Shift+click another → selects the range between the two.
-- [ ] Settings → **Show previews** off → plain clicks move keyboard focus and an open panel closes.
+- [ ] Open and close a preview with the eye, then Ctrl+click a different card → only the second card is selected
+  (no badge and no Copy pill for one card). Shift+click a card, then Shift+click another → selects the range
+  between the two.
+- [ ] Settings → **Show previews** off → the eye icon and Space do nothing and an open panel closes.
 
 ### Top-center hover open and auto-close
 See `docs/HOVER_TRIGGER.md` for the adaptive polling design, idle measurements, and state machines.

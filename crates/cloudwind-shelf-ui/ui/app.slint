@@ -37,6 +37,7 @@ import {
     TransformIcon,
     EditIcon,
     StackIcon,
+    PauseIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -555,6 +556,9 @@ export component ShelfWindow inherits Window {
     private property <length> canvas-top: root.edge == NotchEdge.bottom ? root.work-height - root.height
         : root.edge == NotchEdge.top ? 0px : (root.work-height - root.height) / 2;
     private property <length> menu-width: min(212px, max(1px, root.work-width - 12px));
+    // Right-click on a card inside a multi-selection: Send, Delete, Move and the paste stack
+    // act on all of it (0 = just the clicked card).
+    private property <int> menu-sel-n: root.menu-card.selected && root.selected-count > 1 ? root.selected-count : 0;
     private property <bool> menu-can-open: !root.menu-card.secret-concealed && root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color;
     private property <bool> menu-can-reveal: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video);
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
@@ -859,13 +863,18 @@ export component ShelfWindow inherits Window {
     callback category-shortcut(category-id: string);
     callback cycle-tab(step: int);
     callback visible-range-changed(first-index: int, visible-count: int);
+    // A click selects (Ctrl/Cmd toggles, Shift adds a range); it never opens the preview.
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
+    // The card's eye icon: show, switch or hide that card's preview.
+    callback card-preview-clicked(id: string, index: int);
     callback card-open(id: string);
     callback card-copy(id: string);
     callback card-copy-plain(id: string);
     callback card-transform(id: string, transform-id: string);
     callback card-favorite(id: string);
     callback card-delete(id: string);
+    // Right-click Delete: the whole selection when the card is part of it.
+    callback menu-delete(id: string);
     callback card-save(id: string);
     callback card-save-finished(id: string, error: string);
     callback card-secret-copy-finished(id: string, error: string);
@@ -908,8 +917,11 @@ export component ShelfWindow inherits Window {
     callback clip-editor-save(mode: string, id: string, title: string, body: string);
     callback clip-editor-cancel();
     callback stack-toggle-card(id: string);
-    callback stack-toggle-focused();
+    // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
+    callback stack-add-selection();
     callback stack-arm();
+    // The pill's Arm button while armed: pause (the queue stays).
+    callback stack-disarm();
     callback stack-clear();
 
     public function sync-palette() {
@@ -1182,10 +1194,36 @@ export component ShelfWindow inherits Window {
         root.pill-menu-page = "main";
     }
 
+    // Alt+S (Option+S on macOS), no other modifiers.
+    function is-stack-shortcut(ev: KeyEvent) -> bool {
+        return ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift
+            && (ev.text == "s" || ev.text == "S");
+    }
+
     // Top-level keyboard navigation scope
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
+
+        // Runs before the search field sees the key. A TextInput only refuses Ctrl+letter, so
+        // Alt+letter would otherwise type into search: Alt+S still arms the stack, and other
+        // Alt+letter chords are swallowed (except on macOS, where Option+letter types accents,
+        // and AltGr, which arrives as Ctrl+Alt). Everything else reaches the field as before.
+        capture-key-pressed(ev) => {
+            if !search-input.has-focus || root.show-about || root.editor-open || root.adding-category
+                || root.mode == UiShelfMode.drag {
+                return reject;
+            }
+            if root.is-stack-shortcut(ev) {
+                root.stack-add-selection();
+                return accept;
+            }
+            if !root.mac-keys && ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta
+                && root.is-search-text(ev.text) {
+                return accept;
+            }
+            reject
+        }
 
         key-pressed(ev) => {
             if ev.text == Key.Escape {
@@ -1209,12 +1247,13 @@ export component ShelfWindow inherits Window {
                     root.cancel-add-category();
                     return accept;
                 }
-                if root.selected-count > 0 && root.mode == UiShelfMode.normal {
-                    root.clear-selection-clicked();
-                    return accept;
-                }
                 if root.preview.active {
                     root.preview-close();
+                    return accept;
+                }
+                // A single selected card is just the cursor: Esc goes on to close the shelf.
+                if root.selected-count > 1 && root.mode == UiShelfMode.normal {
+                    root.clear-selection-clicked();
                     return accept;
                 }
                 // Type-filter mode is sticky: only the grid pill leaves it, never Esc.
@@ -1240,10 +1279,10 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
 
-            // Alt+Shift+P: arm the Paste Stack when items are queued.
-            if ev.modifiers.alt && ev.modifiers.shift && !ev.modifiers.control && !ev.modifiers.meta
-                && (ev.text == "p" || ev.text == "P") && root.stack-count > 0 {
-                root.stack-arm();
+            // Alt+S: queue the selection and arm the Paste Stack (also while typing in search;
+            // see capture-key-pressed).
+            if root.is-stack-shortcut(ev) {
+                root.stack-add-selection();
                 return accept;
             }
 
@@ -1277,16 +1316,9 @@ export component ShelfWindow inherits Window {
                 return reject;
             }
 
-            // Alt+S: toggle the focused card in the Paste Stack.
-            if ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift
-                && (ev.text == "s" || ev.text == "S") {
-                root.stack-toggle-focused();
-                return accept;
-            }
-
-            // Ctrl+C copies the selection, like Enter.
+            // Ctrl+C copies the selection (or the focused card), like Enter.
             if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt
-                && (ev.text == "c" || ev.text == "C") && root.selected-count > 0 {
+                && (ev.text == "c" || ev.text == "C") && root.total-card-count > 0 {
                 root.key-enter();
                 return accept;
             }
@@ -1525,8 +1557,8 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // The pill copies or clears the explicit selection.
-                    if root.selected-count > 0 && root.mode == UiShelfMode.normal : Rectangle {
+                    // The pill copies or clears a multi-selection (2+ cards).
+                    if root.selected-count > 1 && root.mode == UiShelfMode.normal : Rectangle {
                         horizontal-stretch: 0;
                         y: 2px;
                         width: copy-n-row.preferred-width;
@@ -1613,86 +1645,110 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Paste Stack pill: shown while ≥1 item is queued.
-                    if root.stack-count > 0 && root.mode == UiShelfMode.normal : Rectangle {
+                    // Paste Stack: [Arm] (N selected) [×], shown while ≥1 item is queued. Alt+S
+                    // queues the selection and arms in one go; the Arm key re-arms or pauses.
+                    if root.stack-count > 0 && root.mode == UiShelfMode.normal : HorizontalLayout {
                         horizontal-stretch: 0;
-                        y: 2px;
-                        width: stack-pill-row.preferred-width;
-                        height: 22px;
-                        border-radius: 11px;
-                        background: Theme.orange-tint;
-                        border-width: 1px;
-                        border-color: Theme.orange-border;
+                        spacing: 4px;
 
-                        stack-pill-row := HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 3px;
-                            spacing: 5px;
+                        Rectangle {
+                            y: 1px;
+                            width: arm-row.preferred-width;
+                            height: 24px;
+                            border-radius: 12px;
+                            background: root.stack-armed
+                                ? (arm-ta.has-hover ? Theme.stack-armed-hover : Theme.stack-armed-bg)
+                                : (arm-ta.has-hover ? Theme.stack-arm-hover : Theme.stack-arm-bg);
+                            border-width: root.stack-armed ? 1px : 0px;
+                            border-color: Theme.stack-armed-border;
+                            accessible-role: button;
+                            accessible-label: root.stack-armed ? "Pause paste stack" : "Arm paste stack (Alt+S)";
+                            animate background { duration: Theme.anim-fast; }
 
-                            StackIcon {
-                                y: 5px;
-                                width: 11px;
-                                height: 11px;
-                                icon-color: Theme.orange;
-                            }
-
-                            Text {
-                                text: "Stack " + root.stack-count;
-                                color: Theme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-
-                            Rectangle {
-                                y: 2px;
-                                height: 16px;
-                                width: arm-label.preferred-width + 10px;
-                                border-radius: 8px;
-                                background: arm-ta.has-hover ? Theme.orange : Theme.orange.with-alpha(0.85);
-                                accessible-role: button;
-                                accessible-label: "Arm paste stack";
-
-                                arm-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.stack-arm(); }
+                            arm-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if root.stack-armed {
+                                        root.stack-disarm();
+                                    } else {
+                                        root.stack-arm();
+                                    }
                                 }
+                            }
 
-                                arm-label := Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: root.stack-armed ? "Armed" : "Arm";
-                                    color: #ffffff;
+                            arm-row := HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 11px;
+                                spacing: 5px;
+
+                                if root.stack-armed && arm-ta.has-hover : PauseIcon {
+                                    y: 6px;
+                                    width: 12px;
+                                    height: 12px;
+                                    icon-color: Theme.stack-armed-ink;
+                                }
+                                if !root.stack-armed || !arm-ta.has-hover : StackIcon {
+                                    y: 5px;
+                                    width: 14px;
+                                    height: 14px;
+                                    icon-color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
+                                }
+                                Text {
+                                    text: root.stack-armed ? (arm-ta.has-hover ? "Pause" : "Armed") : "Arm";
+                                    color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
                                     font-family: Theme.font-sans;
-                                    font-size: 10px;
+                                    font-size: 11.5px;
                                     font-weight: 700;
-                                    horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
                             }
+                        }
 
-                            Rectangle {
-                                y: 2px;
-                                width: 16px;
-                                height: 16px;
-                                border-radius: 8px;
-                                background: clear-stack-ta.has-hover ? Theme.chip-hover : transparent;
-                                accessible-role: button;
-                                accessible-label: "Clear paste stack";
+                        Rectangle {
+                            y: 2px;
+                            width: stack-count-label.preferred-width + 18px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: transparent;
+                            border-width: 1px;
+                            border-color: Theme.stack-count-border;
+                            accessible-role: text;
+                            accessible-label: root.stack-count + " selected in paste stack";
 
-                                clear-stack-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.stack-clear(); }
-                                }
+                            stack-count-label := Text {
+                                width: 100%;
+                                height: 100%;
+                                text: root.stack-count + " selected";
+                                color: Theme.ink-2;
+                                font-family: Theme.font-sans;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
 
-                                CloseIcon {
-                                    x: 4px;
-                                    y: 4px;
-                                    width: 8px;
-                                    height: 8px;
-                                    icon-color: Theme.ink-2;
-                                }
+                        Rectangle {
+                            y: 2px;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: clear-stack-ta.has-hover ? Theme.chip-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Clear paste stack";
+                            animate background { duration: Theme.anim-fast; }
+
+                            clear-stack-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stack-clear(); }
+                            }
+
+                            CloseIcon {
+                                x: 6px;
+                                y: 6px;
+                                width: 10px;
+                                height: 10px;
+                                icon-color: clear-stack-ta.has-hover ? Theme.ink : Theme.ink-2;
                             }
                         }
                     }
@@ -2334,6 +2390,16 @@ export component ShelfWindow inherits Window {
                             width: 100%;
                             height: 100%;
 
+                            // A click on empty space between or beside the cards clears the
+                            // selection (cards take their own clicks).
+                            clicked => {
+                                root.keyboard-nav = false;
+                                key-scope.focus();
+                                if root.selected-count > 0 {
+                                    root.clear-selection-clicked();
+                                }
+                            }
+
                             scroll-event(ev) => {
                                 // Vertical wheel maps to horizontal; horizontal wheel / touchpad too.
                                 let d = abs(ev.delta-x) > abs(ev.delta-y) ? ev.delta-x : ev.delta-y;
@@ -2370,6 +2436,11 @@ export component ShelfWindow inherits Window {
                                     root.keyboard-nav = false;
                                     key-scope.focus();
                                     root.card-clicked(id, idx, ctrl, shift);
+                                }
+                                preview-clicked(id, idx) => {
+                                    root.keyboard-nav = false;
+                                    key-scope.focus();
+                                    root.card-preview-clicked(id, idx);
                                 }
                                 copy-clicked(id) => {
                                     root.card-copy(id);
@@ -3238,7 +3309,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
-                            text: "Send to device";
+                            text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
                             enabled: root.has-sendable-device;
                             detail: root.has-sendable-device ? root.selected-device-alias : "Offline";
                             clicked => {
@@ -3269,7 +3340,8 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
-                            text: root.menu-card.stack-order > 0 ? "Remove from paste stack" : "Add to paste stack";
+                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to paste stack"
+                                : root.menu-card.stack-order > 0 ? "Remove from paste stack" : "Add to paste stack";
                             detail: "Alt+S";
                             clicked => {
                                 let id = root.menu-card.id;
@@ -3280,7 +3352,8 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
-                            text: root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
+                            text: root.menu-sel-n > 0 ? "Move " + root.menu-sel-n + " to category"
+                                : root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
                             submenu: true;
                             clicked => { root.category-menu-page = "categories"; }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -3289,11 +3362,13 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            text: root.menu-card.secret-concealed ? "Delete secret" : "Delete";
+                            text: root.menu-sel-n > 0 ? "Delete " + root.menu-sel-n + " items"
+                                : root.menu-card.secret-concealed ? "Delete secret" : "Delete";
                             danger: true;
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-delete(root.menu-card.id);
+                                root.menu-delete(id);
                             }
                             TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                         }

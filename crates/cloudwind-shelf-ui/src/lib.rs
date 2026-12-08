@@ -607,6 +607,25 @@ impl ControllerState {
         out
     }
 
+    /// Make the card at `index` the whole selection (arrow keys keep focus and selection
+    /// together). A card outside the loaded window keeps just the focus.
+    fn select_single(&mut self, index: usize) {
+        self.selection.clear();
+        if let Some(item) = self.item_at_loaded(index) {
+            self.selection.select_only(index, item.id);
+        }
+        self.selection.focused_index = index;
+    }
+
+    /// The cards a right-click menu action on `id` covers: the whole multi-selection when `id`
+    /// is part of it, otherwise just `id`.
+    fn menu_ids_for(&mut self, id: &ItemId) -> Vec<ItemId> {
+        match self.multi_selected_ids() {
+            Some(ids) if ids.contains(id) => ids,
+            _ => vec![id.clone()],
+        }
+    }
+
     fn multi_selected_ids(&mut self) -> Option<Vec<ItemId>> {
         if !self.selection.is_multi() {
             return None;
@@ -617,7 +636,8 @@ impl ControllerState {
 
     fn select_orders_for_slice(&mut self, start: usize, end: usize) -> Vec<i32> {
         let count = end.saturating_sub(start);
-        if self.selection.selected.is_empty() || count == 0 {
+        // A single selected card carries no order badge; numbers appear from two upwards.
+        if !self.selection.is_multi() || count == 0 {
             return vec![0; count];
         }
         // Fast path: all selected IDs are inside `window_items`.
@@ -1293,6 +1313,30 @@ impl ControllerState {
         card.select_order = order;
         card.stack_order = stack_order;
         card
+    }
+
+    /// Append `ids` to the paste stack in order, skipping cards already queued and concealed
+    /// secrets. Returns how many were added.
+    fn enqueue_for_stack(&self, window: &ShelfWindow, ids: &[ItemId]) -> usize {
+        let mut skipped_secret = false;
+        let mut added = 0;
+        {
+            let mut stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+            for id in ids {
+                if self.item_by_id(id).is_some_and(|it| it.secret_concealed) {
+                    skipped_secret = true;
+                    continue;
+                }
+                if stack.position_of(id).is_none() {
+                    stack.enqueue(id.clone());
+                    added += 1;
+                }
+            }
+        }
+        if skipped_secret {
+            self.toast(window, ToastKind::Info, "Concealed secrets cannot be queued");
+        }
+        added
     }
 
     fn stack_order_of(&self, id: &ItemId) -> i32 {
@@ -3184,30 +3228,46 @@ impl ShelfController {
                             );
                             s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
-                            // A plain click shows, switches or hides the preview.
-                            if !ctrl && !shift {
-                                let item = s.item_at_loaded(idx);
-                                let preview = Rc::clone(&s.preview);
-                                if let Some(item) = item {
-                                    if item.secret_concealed {
-                                        let already_open = preview.is_open()
-                                            && preview.target_id().as_ref() == Some(&item.id);
-                                        if already_open {
-                                            drop(s);
-                                            preview.close();
-                                        } else if preview.enabled() {
-                                            s.spawn_secret_reveal(&w, item.id);
-                                        } else {
-                                            s.spawn_secret_copy(&w, item.id, false);
-                                        }
-                                    } else {
-                                        drop(s);
-                                        preview.click(&item);
-                                    }
-                                }
+                            // A click only selects. An open preview follows the clicked card,
+                            // as it follows the arrow keys; the eye icon and Space open it.
+                            let preview = Rc::clone(&s.preview);
+                            if preview.is_open() {
+                                let item = s.item_at_loaded(idx).filter(|it| !it.secret_concealed);
+                                drop(s);
+                                preview.follow(item.as_ref());
                             }
                         }
                     }
+                }
+            });
+        }
+
+        // Card eye icon: show, switch or hide the preview of that card (keeps the selection).
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_preview_clicked(move |_id, index| {
+                let Some(w) = weak.upgrade() else { return };
+                let Ok(idx) = usize::try_from(index) else { return };
+                let mut s = st.borrow_mut();
+                let Some(item) = s.item_at_loaded(idx) else { return };
+                s.selection.focused_index = idx;
+                s.sync_visible_cards(&w);
+                let preview = Rc::clone(&s.preview);
+                if item.secret_concealed {
+                    let already_open =
+                        preview.is_open() && preview.target_id().as_ref() == Some(&item.id);
+                    if already_open {
+                        drop(s);
+                        preview.close();
+                    } else if preview.enabled() {
+                        s.spawn_secret_reveal(&w, item.id);
+                    } else {
+                        s.spawn_secret_copy(&w, item.id, false);
+                    }
+                } else {
+                    drop(s);
+                    preview.click(&item);
                 }
             });
         }
@@ -3377,6 +3437,17 @@ impl ShelfController {
                 }
             });
         }
+        // Right-click Delete: the whole selection when the card is part of it.
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_menu_delete(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let ids = st.borrow_mut().menu_ids_for(&ItemId(id.to_string()));
+                    ControllerState::soft_delete(&st, &w, ids);
+                }
+            });
+        }
 
         // Move card to category
         {
@@ -3399,15 +3470,25 @@ impl ShelfController {
                                 .map(|c| c.name.clone())
                         })
                         .unwrap_or_else(|| "All".to_owned());
-                    let id = ItemId(item_id.to_string());
-                    let saving = target.is_some() && s.api.store().get(&id).is_some_and(|item| {
-                        item.lane == Lane::QuickSend && item.expires_at.is_some()
+                    let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
+                    let saving = target.is_some() && ids.iter().any(|id| {
+                        s.api.store().get(id).is_some_and(|item| {
+                            item.lane == Lane::QuickSend && item.expires_at.is_some()
+                        })
                     });
                     let verb = if saving { "Saved" } else { "Moved" };
-                    match s.api.set_category(&id, target) {
+                    let result = ids
+                        .iter()
+                        .try_for_each(|id| s.api.set_category(id, target.clone()));
+                    match result {
                         Ok(()) => {
                             s.reload_all(&w);
-                            s.toast(&w, ToastKind::Success, format!("{verb} to {cat_name}"));
+                            let what = if ids.len() > 1 {
+                                format!("{verb} {} items to {cat_name}", ids.len())
+                            } else {
+                                format!("{verb} to {cat_name}")
+                            };
+                            s.toast(&w, ToastKind::Success, what);
                         }
                         Err(err) => {
                             let action = if saving { "save" } else { "move" };
@@ -3620,7 +3701,8 @@ impl ShelfController {
                         let mut s = st.borrow_mut();
                         let total = s.total_items;
                         let idx = s.selection.move_focus_len(total, delta);
-                        if idx.is_some() {
+                        if let Some(i) = idx {
+                            s.select_single(i);
                             s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
@@ -3651,7 +3733,8 @@ impl ShelfController {
                         let mut s = st.borrow_mut();
                         let total = s.total_items;
                         let idx = s.selection.jump_focus_len(total, to_end);
-                        if idx.is_some() {
+                        if let Some(i) = idx {
+                            s.select_single(i);
                             s.invalidate_selection_order();
                             s.sync_visible_cards(&w);
                         }
@@ -4045,8 +4128,19 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_stack_toggle_card(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
                     let item_id = ItemId(id.to_string());
+                    let ids = st.borrow_mut().menu_ids_for(&item_id);
+                    if ids.len() > 1 {
+                        // Right-click on a multi-selection: queue all of it (in on-screen order).
+                        let s = st.borrow();
+                        let added = s.enqueue_for_stack(&w, &ids);
+                        s.sync_paste_stack_ui(&w);
+                        if added > 0 {
+                            s.toast(&w, ToastKind::Info, format!("Added {added} to paste stack"));
+                        }
+                        return;
+                    }
+                    let s = st.borrow();
                     if s.item_by_id(&item_id).is_some_and(|it| it.secret_concealed) {
                         s.toast(&w, ToastKind::Info, "Concealed secrets cannot be queued");
                         return;
@@ -4067,18 +4161,21 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_stack_toggle_focused(move || {
+            // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
+            window.on_stack_add_selection(move || {
                 if let Some(w) = weak.upgrade() {
-                    let focused_id = {
-                        let s = st.borrow();
-                        let idx = s.selection.focused_index;
-                        s.window_items
-                            .get(idx.saturating_sub(s.window_offset))
-                            .filter(|_| idx >= s.window_offset)
-                            .map(|it| it.id.0.clone())
+                    let ready = {
+                        let mut s = st.borrow_mut();
+                        let ids = s.ordered_selected_ids();
+                        s.enqueue_for_stack(&w, &ids);
+                        s.sync_paste_stack_ui(&w);
+                        let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
+                        len > 0
                     };
-                    if let Some(id) = focused_id {
-                        w.invoke_stack_toggle_card(id.into());
+                    // Native hosts hide the shelf, refocus the previous app and install the
+                    // temporary paste watcher; each Ctrl+V there pastes the next item.
+                    if ready {
+                        w.invoke_stack_arm();
                     }
                 }
             });
@@ -4093,6 +4190,18 @@ impl ShelfController {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clear();
+                    s.sync_paste_stack_ui(&w);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_disarm(move || {
+                // Native hosts also tear down the OS paste watcher (paste_stack_host).
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).disarm();
                     s.sync_paste_stack_ui(&w);
                 }
             });
@@ -4384,7 +4493,7 @@ impl ShelfController {
         self.preview().held_bytes()
     }
 
-    /// Click the card at `index` as the pointer does (selection plus preview).
+    /// Click the card at `index` as the pointer does (selects it; never opens the preview).
     pub fn click_card(&self, index: usize) {
         let id = self
             .state
@@ -4394,6 +4503,18 @@ impl ShelfController {
             .unwrap_or_default();
         self.window
             .invoke_card_clicked(id, index.min(i32::MAX as usize) as i32, false, false);
+    }
+
+    /// Click the eye icon of the card at `index` (shows, switches or hides its preview).
+    pub fn preview_card(&self, index: usize) {
+        let id = self
+            .state
+            .borrow_mut()
+            .item_at_loaded(index)
+            .map(|it| it.id.as_str().into())
+            .unwrap_or_default();
+        self.window
+            .invoke_card_preview_clicked(id, index.min(i32::MAX as usize) as i32);
     }
 
     /// Test hook: how close two clicks on one card must be to count as a double-click.
@@ -5368,9 +5489,17 @@ mod tests {
         assert_eq!(sel.selected.len(), 2);
         assert!(!sel.selected.contains(&ItemId("id-2".into())));
 
-        // Arrow navigation moves keyboard focus and clears explicit selection.
+        // Arrow navigation moves keyboard focus and the single selection together.
         assert_eq!(sel.move_focus(&items, 1), Some(3));
-        assert!(sel.selected.is_empty());
+        assert_eq!(sel.selected.len(), 1);
+        assert!(sel.selected.contains(&ItemId("id-3".into())));
+
+        // A plain click replaces the selection with that one card.
+        sel.click(&items, 0, true, false);
+        sel.click(&items, 1, false, false);
+        assert_eq!(sel.selected.len(), 1);
+        assert!(sel.selected.contains(&ItemId("id-1".into())));
+        assert!(!sel.is_multi());
 
         assert_eq!(sel.jump_focus(&items, false), Some(0));
         assert_eq!(sel.jump_focus(&items, true), Some(4));

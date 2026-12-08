@@ -928,6 +928,13 @@ impl DesktopWindow {
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
+        ui.on_stack_disarm(|| {
+            let stack = with_window(|window| window.controller.paste_stack());
+            if let Some(stack) = stack {
+                super::paste_stack_host::pause(&stack);
+                with_window(|w| w.controller.sync_paste_stack());
+            }
+        });
         ui.on_stack_arm(|| {
             let info = with_window(|window| {
                 let target = window

@@ -1112,9 +1112,9 @@ mod bench {
 
         // Warmup all 4 kinds once
         for i in 0..4 {
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
         }
 
@@ -1132,7 +1132,7 @@ mod bench {
                 let base_mem = proc_mem();
                 let am = alloc_mark();
                 let t0 = Instant::now();
-                ctrl.click_card(i);
+                ctrl.preview_card(i);
                 render(&ctrl);
                 open_us.push(t0.elapsed().as_micros() as u64);
                 let ad_open = alloc_since(am);
@@ -1142,7 +1142,7 @@ mod bench {
                 peak_heap.push(ad_open.peak_over_start as u64);
                 priv_delta_open = m_open.private_bytes as isize - base_mem.private_bytes as isize;
 
-                ctrl.click_card(i);
+                ctrl.preview_card(i);
                 render(&ctrl);
                 let ad_close = alloc_since(am);
                 let m_close = proc_mem();
@@ -1168,7 +1168,7 @@ mod bench {
         {
             let base_mem = proc_mem();
             let am = alloc_mark();
-            ctrl.click_card(0);
+            ctrl.preview_card(0);
             render(&ctrl);
             let raster_1x = ctrl.preview_held_bytes();
             let w = ctrl.window();
@@ -1201,7 +1201,7 @@ mod bench {
             let raster_reset = ctrl.preview_held_bytes();
             let m_reset = proc_mem();
 
-            ctrl.click_card(0);
+            ctrl.preview_card(0);
             render(&ctrl);
             let ad_end = alloc_since(am);
             let m_end = proc_mem();

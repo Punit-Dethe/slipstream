@@ -29,6 +29,7 @@ import {
     FileGlyph,
     GlobeIcon,
     LockIcon,
+    EyeIcon,
 } from "icons.slint";
 
 component OverlayButton inherits Rectangle {
@@ -79,6 +80,8 @@ export component ShelfCard inherits Rectangle {
     in property <string> shortcut-hint: "";
 
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
+    // Hover eye icon: open (or close) this card's preview. A plain click only selects.
+    callback preview-clicked(id: string, index: int);
     callback copy-clicked(id: string);
     callback favorite-clicked(id: string);
     callback save-clicked(id: string);
@@ -89,7 +92,9 @@ export component ShelfCard inherits Rectangle {
     callback drag-started(id: string);
 
     out property <bool> hovered: card-ta.has-hover;
-    private property <bool> selected: data.select-order > 0;
+    // Selected (a click, arrow keys, Ctrl/Shift+click). The order badge shows only for 2+.
+    private property <bool> selected: data.selected;
+    private property <bool> has-order: data.select-order > 0;
     private property <bool> show-actions: root.force-hover || root.menu-open || card-ta.has-hover;
     private property <float> overlay-op: root.show-actions ? 1 : 0;
     animate overlay-op { duration: Theme.anim-fast; easing: ease-out; }
@@ -104,6 +109,8 @@ export component ShelfCard inherits Rectangle {
     out property <length> copy-button-x: data.is-quick-send ? 6px : root.copy-x;
     out property <length> save-button-x: data.is-quick-send ? root.star-x : root.copy-x - root.action-step;
     out property <length> delete-button-x: data.is-quick-send ? root.star-x : 6px;
+    // Eye (Preview) sits next to the top-left button: Delete on regular cards, Copy on Quick Send.
+    out property <length> preview-button-x: 6px + root.action-step;
 
     private property <bool> is-media-bg:
         data.kind == CardKind.image
@@ -664,7 +671,7 @@ export component ShelfCard inherits Rectangle {
             : @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
     }
 
-    // Part of a multi-selection: a faint accent wash under the ring.
+    // Selected: a faint accent wash under the ring.
     if root.selected : Rectangle {
         width: 100%;
         height: 100%;
@@ -687,7 +694,7 @@ export component ShelfCard inherits Rectangle {
 
     // Paste order (1, 2, 3…, on-screen order) in the top-left corner. The Ctrl+N hint keeps its
     // footer spot. The hover band covers the badge while it shows Delete.
-    if root.selected : Rectangle {
+    if root.has-order : Rectangle {
         x: 7px;
         y: 7px;
         width: max(self.height, order-text.preferred-width + 8px);
@@ -713,7 +720,7 @@ export component ShelfCard inherits Rectangle {
     // Paste Stack order badge (1, 2, 3…), visually distinct from blue circular multi-select:
     // rounded amber square/pill sitting at top-left (shifted right if multi-selected).
     if data.stack-order > 0 : Rectangle {
-        x: root.selected ? 7px + (root.footer-h + 6px) + 4px : 7px;
+        x: root.has-order ? 7px + (root.footer-h + 6px) + 4px : 7px;
         y: 7px;
         width: max(self.height, stack-order-text.preferred-width + 10px);
         height: root.footer-h + 4px;
@@ -766,8 +773,9 @@ export component ShelfCard inherits Rectangle {
                 }
             } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
                 if root.pointer-down && !root.drag-fired {
-                    // Plain click: focus this card. Ctrl+click toggles it in a multi-selection,
-                    // Shift+click selects a range.
+                    // Plain click: select just this card (never previews; that is the eye
+                    // icon or Space). Ctrl/Cmd+click toggles it, Shift+click selects a range.
+                    // No double-click action.
                     root.card-clicked(data.id, data.model-index,
                         ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift);
                 }
@@ -787,8 +795,9 @@ export component ShelfCard inherits Rectangle {
         }
 
         // Hover band: a soft shade across the top.
-        // - Regular cards: Delete (top-left), Copy (left of Star), Star (top-right).
-        // - Quick Send cards: Copy (top-left) and Save to PC (top-right, same corner as Star;
+        // - Regular cards: Delete (top-left), Preview eye (beside it), Copy (left of Star),
+        //   Star (top-right).
+        // - Quick Send cards: Copy (top-left), Preview eye (beside it) and Save to PC (top-right, same corner as Star;
         //   or Delete top-right for non-file Quick Send items). Full menu stays on right-click.
         // Instantiated on demand while hovered or fading out so resting cards carry zero extra buttons.
         if root.show-actions || root.overlay-op > 0 : Rectangle {
@@ -809,6 +818,22 @@ export component ShelfCard inherits Rectangle {
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 TrashIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: CardMetrics.button-icon;
+                    height: CardMetrics.button-icon;
+                    icon-color: root.hover-icon-ink;
+                }
+            }
+
+            OverlayButton {
+                x: root.preview-button-x;
+                y: 6px;
+                on-media: root.dark-hover-band;
+                label: data.secret-concealed ? "Reveal secret (Space)" : "Preview (Space)";
+                clicked => { root.preview-clicked(data.id, data.model-index); }
+                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
+                EyeIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;

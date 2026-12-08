@@ -55,6 +55,13 @@ pub(super) fn disarm_silent() {
     }
 }
 
+/// The shelf's Arm button while armed: tear down the OS paste watcher and disarm `stack`,
+/// keeping the queued items so Arm (or Alt+S) can resume.
+pub(super) fn pause(stack: &Arc<Mutex<PasteStack>>) {
+    disarm_silent();
+    stack.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+}
+
 /// Arm `stack` for `target_id`, stage item #1 onto the clipboard (with self-copy suppression),
 /// and install the temporary OS paste observer.
 ///

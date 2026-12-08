@@ -145,7 +145,7 @@ fn preview_panel_state_machine() {
     assert_eq!(w.get_total_card_count(), 9);
 
     // Click the 4K image: open, decoded at panel size, canvas grows by the reserve.
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert!(ctrl.preview_open());
     let preview = w.get_preview();
     assert!(preview.active);
@@ -186,7 +186,7 @@ fn preview_panel_state_machine() {
     assert_eq!(ctrl.preview_held_bytes(), (sharpened.width * sharpened.height * 4) as usize);
 
     // Another card switches: one raster, taller panel for the portrait (clamped).
-    ctrl.click_card(1);
+    ctrl.preview_card(1);
     assert_eq!(ctrl.preview_item().unwrap(), api.store().list(&cloudwind_shelf_core::Query::All, 2, 0)[1].id);
     let portrait_h = w.get_preview_panel_height();
     assert!(portrait_h > landscape_h, "portrait {portrait_h} vs landscape {landscape_h}");
@@ -196,7 +196,7 @@ fn preview_panel_state_machine() {
     assert!(w.get_shelf_canvas_height() <= w.get_work_depth());
 
     // Clicking the previewed card again closes and frees.
-    ctrl.click_card(1);
+    ctrl.preview_card(1);
     assert!(!ctrl.preview_open());
     assert!(ctrl.preview_closed());
     assert_eq!(ctrl.preview_held_bytes(), 0);
@@ -205,14 +205,14 @@ fn preview_panel_state_machine() {
     assert!(!w.get_preview().active);
 
     // Text, colour and SVG previews.
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "text");
     assert!(p.can_copy && !p.can_open);
     assert!(p.body_text.contains("Line two"));
     assert_eq!(p.dims_text.as_str(), "3 lines");
     assert_eq!(ctrl.preview_held_bytes(), 0, "text holds no raster");
-    ctrl.click_card(3);
+    ctrl.preview_card(3);
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "color");
     assert!(p.can_copy && !p.can_open);
@@ -228,7 +228,7 @@ fn preview_panel_state_machine() {
             ("HSL".to_owned(), "hsl(264, 91%, 79%)".to_owned()),
         ]
     );
-    ctrl.click_card(4);
+    ctrl.preview_card(4);
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "svg");
     assert!(p.can_copy && !p.can_open, "copied SVG has no file to open");
@@ -236,12 +236,12 @@ fn preview_panel_state_machine() {
     assert!(p.body_text.starts_with("<svg"));
 
     // A card without a preview (PDF) only selects and closes the panel.
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     assert!(!ctrl.preview_open());
     assert_eq!(w.get_focused_card_index(), 5);
 
     // A link without fetched metadata: the compact view (globe, host, URL).
-    ctrl.click_card(6);
+    ctrl.preview_card(6);
     assert!(ctrl.preview_open());
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "link");
@@ -252,7 +252,7 @@ fn preview_panel_state_machine() {
     let compact_h = w.get_preview_panel_height();
 
     // A link with a page preview: decoded at the panel's width, title, two description lines.
-    ctrl.click_card(7);
+    ctrl.preview_card(7);
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "link");
     assert!(p.link_thumb && p.has_image);
@@ -266,7 +266,7 @@ fn preview_panel_state_machine() {
     assert!(w.get_preview_panel_height() > compact_h + 200.0);
 
     // Only a favicon: a small logo, never a big image.
-    ctrl.click_card(8);
+    ctrl.preview_card(8);
     let p = w.get_preview();
     assert!(!p.link_thumb, "favicon is not shown big");
     assert!(p.can_open);
@@ -276,23 +276,35 @@ fn preview_panel_state_machine() {
     assert!(logo.width <= side && logo.height <= side, "favicon decoded at logo size: {logo:?}");
     assert_eq!(p.link_desc_lines, 0);
     assert_eq!(w.get_preview_panel_height(), compact_h);
-    ctrl.click_card(8);
+    ctrl.preview_card(8);
     assert!(!ctrl.preview_open());
 
-    // Space toggles the focused card's preview (none for the PDF; the colour has one).
+    // Space toggles the clicked (selected) card's preview (none for the PDF; the colour has
+    // one). A plain click only selects.
     ctrl.click_card(5);
     w.invoke_key_preview_toggle();
     assert!(!ctrl.preview_open(), "PDFs have no preview");
     ctrl.click_card(3);
-    ctrl.click_card(3);
-    assert!(!ctrl.preview_open());
+    assert!(!ctrl.preview_open(), "a click never opens the preview");
+    assert_eq!(w.get_focused_card_index(), 3);
     w.invoke_key_preview_toggle();
     assert!(ctrl.preview_open());
+    assert_eq!(
+        ctrl.preview_item().unwrap(),
+        api.store().list(&cloudwind_shelf_core::Query::All, 4, 0)[3].id
+    );
+    // An open preview follows a plain click to another card, as it follows the arrows.
+    ctrl.click_card(2);
+    assert_eq!(
+        ctrl.preview_item().unwrap(),
+        api.store().list(&cloudwind_shelf_core::Query::All, 3, 0)[2].id
+    );
+    ctrl.click_card(3);
     w.invoke_key_preview_toggle();
     assert!(!ctrl.preview_open());
 
     // Esc closes the preview first, then would close the shelf.
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     w.invoke_focus_cards();
     w.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Escape.into(),
@@ -301,7 +313,7 @@ fn preview_panel_state_machine() {
     assert!(w.window().is_visible(), "and not the shelf");
 
     // Keyboard focus moves follow an open preview.
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     w.invoke_key_navigate(1);
     assert_eq!(
         ctrl.preview_item().unwrap(),
@@ -336,26 +348,26 @@ fn preview_panel_state_machine() {
     assert!(!w.get_preview().active);
 
     // Turning previews off closes an open one and makes clicks select only.
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert!(ctrl.preview_open());
     ctrl.set_previews_enabled(false);
     assert!(!ctrl.preview_open());
     assert_eq!(ctrl.preview_held_bytes(), 0);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert!(!ctrl.preview_open());
     ctrl.set_previews_enabled(true);
 
     // With motion: the panel slides out, the switch cross-fades, and close frees only once
     // it has slid away.
     ctrl.set_reduced_motion(false);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert!(ctrl.step_preview(Duration::from_millis(16)));
     let mid = w.get_preview_reveal();
     assert!(mid > 0.0 && mid < 1.0, "mid-open reveal {mid}");
     while ctrl.step_preview(Duration::from_millis(16)) {}
     assert_eq!(w.get_preview_reveal(), 1.0);
     assert_eq!(w.get_preview_content(), 1.0);
-    ctrl.click_card(1);
+    ctrl.preview_card(1);
     ctrl.step_preview(Duration::from_millis(30));
     assert!(w.get_preview_content() < 1.0, "old body fading out");
     while ctrl.step_preview(Duration::from_millis(16)) {}
@@ -380,14 +392,14 @@ fn preview_panel_state_machine() {
     ctrl.set_reduced_motion(true);
     ctrl.set_preview_double_click_interval(Duration::from_secs(5));
     let calls_before = api.calls().len();
-    ctrl.click_card(2);
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
+    ctrl.preview_card(2);
     assert!(ctrl.preview_open(), "second click of a double-click is ignored");
     assert_eq!(api.calls().len(), calls_before, "double-click must not copy or open");
     assert_eq!(picked.get(), 0, "double-click must not pick/hide");
 
-    // Real pointer double-click on the first card (4K image) also opens only the inline
-    // preview and never invokes api.open() or item_picked.
+    // A real pointer double-click on the first card (4K image) only selects it: no preview,
+    // no api.open(), no item_picked.
     ctrl.close_preview();
     fit(&ctrl);
     let card0_point = slint::LogicalPosition::new(
@@ -404,9 +416,13 @@ fn preview_panel_state_machine() {
             button: slint::platform::PointerEventButton::Left,
         });
     }
-    assert!(ctrl.preview_open(), "pointer double-click opens inline preview");
+    assert!(!ctrl.preview_open(), "pointer clicks never open the preview");
+    assert_eq!(w.get_focused_card_index(), 0);
+    assert_eq!(w.get_selected_count(), 1);
     assert_eq!(api.calls().len(), calls_before, "pointer double-click must not open externally");
     assert_eq!(picked.get(), 0, "pointer double-click must not pick/hide");
+    ctrl.preview_card(0);
+    assert!(ctrl.preview_open(), "the eye icon opens it");
 
     // The preview header's Open button and Enter still open/copy and pick as expected.
     w.invoke_preview_open();
@@ -439,7 +455,7 @@ fn preview_panel_state_machine() {
     w.set_search_query("".into());
     w.invoke_search_changed("".into());
     ctrl.set_preview_double_click_interval(Duration::ZERO);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     fit(&ctrl);
     w.window().dispatch_event(WindowEvent::PointerPressed {
         position: image_point,

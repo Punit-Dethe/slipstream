@@ -889,8 +889,16 @@ impl SelectionState {
             }
             self.anchor_index = (!self.selected.is_empty()).then_some(index);
         } else {
-            self.clear();
+            self.select_only(index, clicked_id.clone());
         }
+        self.focused_index = index;
+    }
+
+    /// A plain click (or arrow-key move): `id` at `index` becomes the whole selection.
+    pub fn select_only(&mut self, index: usize, id: ItemId) {
+        self.selected.clear();
+        self.selected.insert(id);
+        self.anchor_index = Some(index);
         self.focused_index = index;
     }
 
@@ -960,7 +968,7 @@ impl SelectionState {
             }
             self.anchor_index = (!self.selected.is_empty()).then_some(index);
         } else {
-            self.clear();
+            self.select_only(index, clicked.id.clone());
         }
         self.focused_index = index;
     }
@@ -971,8 +979,7 @@ impl SelectionState {
         }
         let next =
             (self.focused_index as i64 + delta as i64).clamp(0, (items.len() - 1) as i64) as usize;
-        self.focused_index = next;
-        self.clear();
+        self.select_only(next, items[next].id.clone());
         Some(next)
     }
 
@@ -1003,7 +1010,8 @@ impl SelectionState {
     pub fn select_orders(&self, items: &[Item], start: usize, end: usize) -> Vec<i32> {
         let end = end.min(items.len());
         let start = start.min(end);
-        if self.selected.is_empty() {
+        // A single selected card carries no order badge; numbers appear from two upwards.
+        if !self.is_multi() {
             return vec![0; end - start];
         }
         let mut order = items[..start]
@@ -1128,7 +1136,7 @@ mod multi_select_tests {
         sel.click(&items, 4, true, false);
         assert!(!sel.is_multi());
         assert_eq!(sel.multi_ids(&items), None, "one card is a normal pick");
-        assert_eq!(sel.select_orders(&items, 0, 6), [0, 0, 0, 0, 1, 0]);
+        assert_eq!(sel.select_orders(&items, 0, 6), [0; 6], "no badge for a single card");
 
         sel.click(&items, 1, true, false);
         sel.click(&items, 3, true, false);
