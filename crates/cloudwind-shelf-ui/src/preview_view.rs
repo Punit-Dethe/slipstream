@@ -20,13 +20,13 @@ use cloudwind_shelf_core::{Item, ItemId, Payload};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 
 use crate::{
-    format::format_size,
+    format::{file_extension_badge, file_family, format_size},
     preview::{
         classify, description_lines, estimate_lines, format_duration, image_dimensions,
-        link_facts, link_media_box, media_box, panel_size,
-        run_job, truncate_chars, BodySpec, ColorFormats, LoadJob, MediaFacts, PanelSize,
-        PreviewKind, PreviewMotion, ShelfLayout, Step, MAX_PREVIEW_CHARS, PANEL_PAD,
-        LINK_FAVICON, SVG_RENDER_H,
+        link_facts, link_media_box, looks_like_code_or_markup, media_box, panel_size,
+        prepare_preview_text, run_job, BodySpec, ColorFormats, LoadJob, MediaFacts, PanelSize,
+        PreviewKind, PreviewMotion, ShelfLayout, Step, LINK_FAVICON, MAX_EDIT_CHARS,
+        MAX_PREVIEW_CHARS, MAX_PREVIEW_LINES, PANEL_PAD, SVG_RENDER_H,
     },
     video_view::{ScrubPhase, VideoView, FOLLOW_DEBOUNCE},
     PreviewColorRow, PreviewData, ShelfWindow,
@@ -95,6 +95,12 @@ struct Inner {
     panel: PanelSize,
     reserve: f32,
     animating: bool,
+    /// Inline editor state inside the preview panel.
+    editing: bool,
+    edit_is_new: bool,
+    edit_body_editable: bool,
+    edit_original_body: Option<String>,
+    return_to_view_on_exit: bool,
 }
 
 /// The preview controller attached to one shelf window.
@@ -136,6 +142,11 @@ impl PreviewView {
                 },
                 reserve: 0.0,
                 animating: false,
+                editing: false,
+                edit_is_new: false,
+                edit_body_editable: false,
+                edit_original_body: None,
+                return_to_view_on_exit: false,
             }),
             timer: Timer::default(),
             compositor_backed: Cell::new(None),
@@ -174,6 +185,27 @@ impl PreviewView {
 
     pub(crate) fn is_closed(&self) -> bool {
         self.inner.borrow().motion.is_closed()
+    }
+
+    pub(crate) fn is_editing(&self) -> bool {
+        let inner = self.inner.borrow();
+        inner.motion.is_open() && inner.editing
+    }
+
+    pub(crate) fn edit_is_new(&self) -> bool {
+        self.inner.borrow().edit_is_new
+    }
+
+    pub(crate) fn edit_body_editable(&self) -> bool {
+        self.inner.borrow().edit_body_editable
+    }
+
+    pub(crate) fn edit_original_body(&self) -> Option<String> {
+        self.inner.borrow().edit_original_body.clone()
+    }
+
+    pub(crate) fn return_to_view_on_exit(&self) -> bool {
+        self.inner.borrow().return_to_view_on_exit
     }
 
     pub(crate) fn target_id(&self) -> Option<ItemId> {
@@ -235,7 +267,12 @@ impl PreviewView {
     /// again) close. Cards without a preview close an open panel. A rapid second click on the
     /// same card is ignored so an accidental double-click does not immediately close the preview
     /// (double-clicking a card no longer opens external apps or copies).
+    #[allow(dead_code)]
     pub(crate) fn click(&self, item: &Item) {
+        self.click_with_rich(item, (false, false));
+    }
+
+    pub(crate) fn click_with_rich(&self, item: &Item, rich_kinds: (bool, bool)) {
         let now = Instant::now();
         let (enabled, second_click, same) = {
             let mut inner = self.inner.borrow_mut();
@@ -245,6 +282,7 @@ impl PreviewView {
                 .is_some_and(|(id, at)| *id == item.id && now.duration_since(*at) < inner.double_click);
             inner.last_click = Some((item.id.clone(), now));
             let same = inner.motion.is_open()
+                && !inner.editing
                 && inner.target.as_ref().is_some_and(|t| t.id == item.id);
             (inner.enabled, second, same)
         };
@@ -254,7 +292,7 @@ impl PreviewView {
         if same || item.secret_concealed || classify(item).is_none() {
             self.close();
         } else {
-            self.show(item);
+            self.show_with_rich(item, rich_kinds);
         }
     }
 
@@ -268,30 +306,40 @@ impl PreviewView {
         revealed.secret_concealed = false;
         revealed.kind = cloudwind_shelf_core::Kind::Text;
         revealed.payload = Payload::Text(plaintext);
-        self.show(&revealed);
+        self.show_inner(&revealed, (false, false), None, false);
     }
 
     /// Space: toggle the preview of the focused card.
+    #[allow(dead_code)]
     pub(crate) fn toggle(&self, item: Option<&Item>) {
+        self.toggle_with_rich(item.map(|it| (it, (false, false))));
+    }
+
+    pub(crate) fn toggle_with_rich(&self, item: Option<(&Item, (bool, bool))>) {
         if !self.enabled() {
             return;
         }
         if self.is_open() {
             self.close();
-        } else if let Some(item) = item.filter(|it| classify(it).is_some()) {
-            self.show(item);
+        } else if let Some((item, rich_kinds)) = item.filter(|(it, _)| classify(it).is_some()) {
+            self.show_with_rich(item, rich_kinds);
         }
     }
 
     /// Keyboard focus moved while the panel is open: follow it.
+    #[allow(dead_code)]
     pub(crate) fn follow(&self, item: Option<&Item>) {
-        if !self.is_open() {
+        self.follow_with_rich(item.map(|it| (it, (false, false))));
+    }
+
+    pub(crate) fn follow_with_rich(&self, item: Option<(&Item, (bool, bool))>) {
+        if !self.is_open() || self.is_editing() {
             return;
         }
         match item {
-            Some(item) if classify(item).is_some() => {
+            Some((item, rich_kinds)) if classify(item).is_some() => {
                 if self.target_id().as_ref() != Some(&item.id) {
-                    self.show_from(item, Some(FOLLOW_DEBOUNCE));
+                    self.show_inner(item, rich_kinds, Some(FOLLOW_DEBOUNCE), true);
                 }
             }
             _ => self.close(),
@@ -300,6 +348,12 @@ impl PreviewView {
 
     /// The shelf's items changed: close if the previewed item is gone (deleted, filtered out).
     pub(crate) fn retain_with(&self, contains: impl FnOnce(&ItemId) -> bool) {
+        {
+            let inner = self.inner.borrow();
+            if inner.editing && inner.edit_is_new {
+                return;
+            }
+        }
         if let Some(id) = self.target_id() {
             if !contains(&id) {
                 self.close();
@@ -308,12 +362,278 @@ impl PreviewView {
     }
 
     /// Show `item` (open, or switch with a cross-fade). A video starts its player at once.
+    #[allow(dead_code)]
     pub(crate) fn show(&self, item: &Item) {
-        self.show_from(item, None);
+        self.show_with_rich(item, (false, false));
+    }
+
+    pub(crate) fn show_with_rich(&self, item: &Item, rich_kinds: (bool, bool)) {
+        self.show_inner(item, rich_kinds, None, true);
+    }
+
+    /// Open the preview panel in New Clip edit mode (empty title + body).
+    pub(crate) fn open_new_clip(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        self.video.stop();
+        let layout = read_layout(&window);
+        let spec = BodySpec::Editor {
+            body_editable: true,
+            media_dims: None,
+        };
+        let size = panel_size(&layout, spec, false);
+        window.set_preview_edit_title(Default::default());
+        window.set_preview_edit_body(Default::default());
+        window.set_preview_edit_initial_title(Default::default());
+        window.set_preview_edit_initial_body(Default::default());
+        window.set_preview_edit_confirm_discard(false);
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.shelf_hiding {
+                return;
+            }
+            inner.generation += 1;
+            let generation = inner.generation;
+            let data = PreviewData {
+                active: true,
+                id: Default::default(),
+                revision: generation as i32,
+                kind: PreviewKind::Text.as_str().into(),
+                type_label: PreviewKind::Text.label().into(),
+                editing: true,
+                edit_is_new: true,
+                edit_body_editable: true,
+                ..PreviewData::default()
+            };
+            inner.editing = true;
+            inner.edit_is_new = true;
+            inner.edit_body_editable = true;
+            inner.edit_original_body = None;
+            inner.return_to_view_on_exit = false;
+            inner.target = None;
+            inner.zoom_load = None;
+            inner.loader.queued = None;
+            inner.panel = size;
+            inner.reserve = inner.reserve.max(layout.reserve_for(size));
+            if inner.motion.is_open() {
+                inner.pending = None;
+                inner.pending_ready = false;
+                inner.shown = data;
+                window.set_preview(inner.shown.clone());
+                inner.motion.resize(size.height);
+            } else {
+                inner.pending = Some(data);
+                inner.pending_ready = true;
+                inner.motion.request(size.height);
+                inner.motion.content_ready();
+                let step = inner.motion.advance(0.0);
+                Self::handle_step(&mut inner, &window, step);
+            }
+            inner.animating = !inner.reduced_motion;
+        }
+        self.after_change(&window);
+        window.invoke_focus_preview_editor(false);
+    }
+
+    /// Open the preview panel in edit / rename mode for `item` (works for every item type,
+    /// including non-previewable files and even when passive previews are disabled).
+    pub(crate) fn open_edit(
+        &self,
+        item: &Item,
+        rich_kinds: (bool, bool),
+        focus_title: bool,
+        return_to_view: bool,
+    ) {
+        if item.secret_concealed {
+            return;
+        }
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        self.video.stop();
+        let layout = read_layout(&window);
+        let scale = window.window().scale_factor();
+        let kind = classify(item).unwrap_or(PreviewKind::File);
+        let initial_title = item.custom_title.clone().unwrap_or_default();
+        let (edit_body_editable, initial_body, edit_body_notice, is_code) = match &item.payload {
+            Payload::Text(t) => {
+                let chars = t.chars().count();
+                if chars <= MAX_EDIT_CHARS {
+                    (true, t.clone(), String::new(), looks_like_code_or_markup(t))
+                } else {
+                    (
+                        false,
+                        String::new(),
+                        format!(
+                            "This clip is too large to edit inline ({} characters). You can still edit its title.",
+                            thousands(chars)
+                        ),
+                        false,
+                    )
+                }
+            }
+            Payload::Url(u) => (true, u.clone(), String::new(), false),
+            Payload::File { .. } | Payload::Hex(_) => (false, String::new(), String::new(), false),
+        };
+
+        let existing_image = {
+            let inner = self.inner.borrow();
+            if inner.shown.id.as_str() == item.id.as_str() && inner.shown.has_image {
+                Some(inner.shown.image.clone())
+            } else {
+                None
+            }
+        };
+
+        let mut data = PreviewData {
+            active: true,
+            id: item.id.as_str().into(),
+            kind: kind.as_str().into(),
+            type_label: kind.label().into(),
+            is_code,
+            has_rich: item.has_rich,
+            rich_label: format_rich_label(item.has_rich, rich_kinds).into(),
+            editing: true,
+            edit_is_new: false,
+            edit_body_editable,
+            edit_body_notice: edit_body_notice.into(),
+            ..PreviewData::default()
+        };
+
+        let mut media_dims: Option<(u32, u32)> = None;
+        let mut job: Option<LoadJob> = None;
+
+        if !edit_body_editable {
+            match kind {
+                PreviewKind::Image | PreviewKind::Video | PreviewKind::Svg => {
+                    if let Payload::File { name, size, .. } = &item.payload {
+                        data.title = name.as_str().into();
+                        data.size_text = format_size(*size).into();
+                    }
+                    let path = file_path(item);
+                    if kind == PreviewKind::Image {
+                        media_dims = path.as_deref().and_then(image_dimensions);
+                    }
+                    if let Some(img) = existing_image {
+                        data.image = img;
+                        data.has_image = true;
+                    } else if path.is_some() {
+                        let width = layout.panel_width();
+                        let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
+                        let box_w = (content_w * scale).round() as u32;
+                        let box_h = (220.0 * scale).round() as u32;
+                        data.loading = true;
+                        job = Some(LoadJob {
+                            generation: 0,
+                            kind,
+                            path,
+                            svg_text: None,
+                            box_w,
+                            box_h,
+                            src_dims: media_dims,
+                        });
+                    }
+                }
+                PreviewKind::Color => {
+                    if let Payload::Hex(h) = &item.payload {
+                        if let Some(c) = ColorFormats::from_hex(h) {
+                            let (r, g, b) = c.rgb;
+                            data.swatch = slint::Color::from_argb_u8(c.alpha, r, g, b);
+                            data.dims_text = c.hex.into();
+                        }
+                    }
+                }
+                PreviewKind::File => {
+                    if let Payload::File { name, size, .. } = &item.payload {
+                        let ext = file_extension_badge(name);
+                        let fam = file_family(&ext);
+                        if fam == "audio" {
+                            data.type_label = "Audio".into();
+                        }
+                        data.title = name.as_str().into();
+                        data.size_text = format_size(*size).into();
+                        data.file_ext = ext.into();
+                        data.file_family = fam.into();
+                    }
+                }
+                PreviewKind::Text | PreviewKind::Link => {}
+            }
+        }
+
+        let spec = BodySpec::Editor {
+            body_editable: edit_body_editable,
+            media_dims,
+        };
+        let size = panel_size(&layout, spec, false);
+
+        window.set_preview_edit_title(initial_title.as_str().into());
+        window.set_preview_edit_body(initial_body.as_str().into());
+        window.set_preview_edit_initial_title(initial_title.as_str().into());
+        window.set_preview_edit_initial_body(initial_body.as_str().into());
+        window.set_preview_edit_confirm_discard(false);
+
+        {
+            let mut inner = self.inner.borrow_mut();
+            if inner.shelf_hiding {
+                return;
+            }
+            inner.generation += 1;
+            let generation = inner.generation;
+            data.revision = generation as i32;
+            inner.editing = true;
+            inner.edit_is_new = false;
+            inner.edit_body_editable = edit_body_editable;
+            inner.edit_original_body = edit_body_editable.then_some(initial_body);
+            inner.return_to_view_on_exit = return_to_view && classify(item).is_some();
+            inner.target = Some(Target {
+                id: item.id.clone(),
+                spec,
+                footer: false,
+            });
+            inner.zoom_load = None;
+            inner.loader.queued = None;
+            inner.panel = size;
+            inner.reserve = inner.reserve.max(layout.reserve_for(size));
+            if inner.motion.is_open() {
+                inner.pending = None;
+                inner.pending_ready = false;
+                inner.shown = data;
+                window.set_preview(inner.shown.clone());
+                inner.motion.resize(size.height);
+            } else {
+                inner.pending = Some(data);
+                inner.pending_ready = true;
+                inner.motion.request(size.height);
+                inner.motion.content_ready();
+                let step = inner.motion.advance(0.0);
+                Self::handle_step(&mut inner, &window, step);
+            }
+            if let Some(mut job) = job {
+                job.generation = generation;
+                if inner.sync_loading {
+                    let loaded = finish_job(&job);
+                    Self::accept_loaded(&mut inner, &window, &layout, loaded);
+                } else if inner.loader.in_flight.is_some() {
+                    inner.loader.queued = Some(job);
+                } else {
+                    inner.loader.in_flight = Some(spawn_load(job));
+                }
+            }
+            inner.animating = !inner.reduced_motion;
+        }
+        self.after_change(&window);
+        window.invoke_focus_preview_editor(focus_title || !edit_body_editable);
     }
 
     /// Show `item`; a video starts its player after `video_delay` (arrow-key follow).
-    fn show_from(&self, item: &Item, video_delay: Option<Duration>) {
+    fn show_inner(
+        &self,
+        item: &Item,
+        rich_kinds: (bool, bool),
+        video_delay: Option<Duration>,
+        can_edit: bool,
+    ) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -323,11 +643,21 @@ impl PreviewView {
         };
         let layout = read_layout(&window);
         let scale = window.window().scale_factor();
-        let (mut info, spec, footer, job) = build_request(item, kind, &layout, scale);
+        let (mut info, spec, footer, job) =
+            build_request(item, kind, rich_kinds, can_edit, &layout, scale);
         {
             let mut inner = self.inner.borrow_mut();
-            if !inner.enabled || inner.shelf_hiding {
+            if (!inner.enabled && !inner.editing) || inner.shelf_hiding {
                 return;
+            }
+            let was_editing = inner.editing;
+            inner.editing = false;
+            inner.edit_is_new = false;
+            inner.edit_body_editable = false;
+            inner.edit_original_body = None;
+            inner.return_to_view_on_exit = false;
+            if was_editing {
+                clear_window_edit_fields(&window);
             }
             inner.generation += 1;
             let generation = inner.generation;
@@ -426,7 +756,14 @@ impl PreviewView {
             inner.pending = None;
             inner.loader.queued = None;
             // Esc now goes to the shelf; the panel keeps its content while it slides away.
+            inner.editing = false;
+            inner.edit_is_new = false;
+            inner.edit_body_editable = false;
+            inner.edit_original_body = None;
+            inner.return_to_view_on_exit = false;
             inner.shown.active = false;
+            inner.shown.editing = false;
+            clear_window_edit_fields(&window);
             window.set_preview(inner.shown.clone());
         }
         self.after_change(&window);
@@ -702,12 +1039,18 @@ impl PreviewView {
             inner.pending = None;
             inner.pending_ready = false;
             inner.loader = Loader::default();
+            inner.editing = false;
+            inner.edit_is_new = false;
+            inner.edit_body_editable = false;
+            inner.edit_original_body = None;
+            inner.return_to_view_on_exit = false;
             inner.shown = PreviewData::default();
             inner.panel = PanelSize {
                 width: 0.0,
                 height: 0.0,
             };
             inner.reserve = 0.0;
+            clear_window_edit_fields(window);
             window.set_preview(PreviewData::default());
         }
     }
@@ -719,12 +1062,20 @@ impl PreviewView {
         let Some(pending) = inner.pending.as_mut() else {
             if let Some(buffer) = loaded.buffer {
                 let current = inner.shown.image.size();
-                if buffer.width() > current.width || buffer.height() > current.height {
+                if !inner.shown.has_image
+                    || buffer.width() > current.width
+                    || buffer.height() > current.height
+                {
                     inner.shown.image = Image::default();
                     window.set_preview(inner.shown.clone());
                     inner.shown.image = Image::from_rgba8(buffer);
+                    inner.shown.has_image = true;
+                    inner.shown.loading = false;
                     window.set_preview(inner.shown.clone());
                 }
+            } else if inner.shown.loading {
+                inner.shown.loading = false;
+                window.set_preview(inner.shown.clone());
             }
             return;
         };
@@ -749,7 +1100,9 @@ impl PreviewView {
             };
         }
         if let Some(markup) = loaded.markup {
-            pending.body_text = markup.into();
+            let prep = prepare_preview_text(&markup);
+            pending.body_text = prep.shown.as_str().into();
+            pending.text_chunks = chunks_model(&prep.chunks);
         }
         if let Some(media) = loaded.media {
             if media.width > 0 && media.height > 0 {
@@ -760,11 +1113,18 @@ impl PreviewView {
             }
             if let Some(target) = inner.target.as_mut() {
                 if media.width > 0 && media.height > 0 {
-                    target.spec = BodySpec::Media(Some((media.width, media.height)));
+                    target.spec = if pending.editing {
+                        BodySpec::Editor {
+                            body_editable: false,
+                            media_dims: Some((media.width, media.height)),
+                        }
+                    } else {
+                        BodySpec::Media(Some((media.width, media.height)))
+                    };
                     let size = panel_size(layout, target.spec, target.footer);
                     inner.panel = size;
                     inner.motion.resize(size.height);
-            inner.animating = !inner.reduced_motion;
+                    inner.animating = !inner.reduced_motion;
                     inner.reserve = inner.reserve.max(layout.reserve_for(size));
                 }
             }
@@ -861,11 +1221,38 @@ fn thousands(n: usize) -> String {
     out
 }
 
+fn clear_window_edit_fields(window: &ShelfWindow) {
+    window.set_preview_edit_title(Default::default());
+    window.set_preview_edit_body(Default::default());
+    window.set_preview_edit_initial_title(Default::default());
+    window.set_preview_edit_initial_body(Default::default());
+    window.set_preview_edit_confirm_discard(false);
+}
+
+fn chunks_model(chunks: &[String]) -> ModelRc<slint::SharedString> {
+    let items: Vec<slint::SharedString> = chunks.iter().map(|c| c.as_str().into()).collect();
+    ModelRc::new(VecModel::from(items))
+}
+
+fn format_rich_label(has_rich: bool, rich_kinds: (bool, bool)) -> &'static str {
+    if !has_rich {
+        return "";
+    }
+    match rich_kinds {
+        (true, true) => "Rich text",
+        (true, false) => "HTML",
+        (false, true) => "RTF",
+        (false, false) => "Rich text",
+    }
+}
+
 /// The header and body for `item`, how its height is decided, and the decode job if it needs
 /// one.
 fn build_request(
     item: &Item,
     kind: PreviewKind,
+    rich_kinds: (bool, bool),
+    can_edit: bool,
     layout: &ShelfLayout,
     scale: f32,
 ) -> (PreviewData, BodySpec, bool, Option<LoadJob>) {
@@ -874,12 +1261,15 @@ fn build_request(
         id: item.id.as_str().into(),
         kind: kind.as_str().into(),
         type_label: kind.label().into(),
+        has_rich: item.has_rich,
+        rich_label: format_rich_label(item.has_rich, rich_kinds).into(),
         can_copy: true,
+        can_edit: can_edit && !item.secret_concealed,
         ..PreviewData::default()
     };
     let file_backed = item.kind.is_file_backed();
     if let Payload::File { name, size, .. } = &item.payload {
-        data.title = name.as_str().into();
+        data.title = item.custom_title.as_deref().unwrap_or(name.as_str()).into();
         data.size_text = format_size(*size).into();
         data.can_reveal = true;
         data.can_open = true;
@@ -928,58 +1318,79 @@ fn build_request(
         PreviewKind::Svg => {
             data.loading = true;
             data.type_label = "SVG".into();
-            let footer = file_backed;
-            let size = panel_size(layout, BodySpec::Svg, footer);
-            let mut job = job(None, size, footer);
+            if !file_backed {
+                if let Some(custom) = item.custom_title.as_deref() {
+                    data.title = custom.into();
+                }
+            }
+            let has_title = !data.title.is_empty();
+            let size = panel_size(layout, BodySpec::Svg, has_title);
+            let mut job = job(None, size, has_title);
             if let Payload::Text(text) = &item.payload {
-                let (shown, _) = truncate_chars(text, MAX_PREVIEW_CHARS);
-                data.body_text = shown.into();
+                let prep = prepare_preview_text(text);
+                data.body_text = prep.shown.as_str().into();
+                data.text_chunks = chunks_model(&prep.chunks);
                 data.size_text = format_size(text.len() as u64).into();
                 job.svg_text = Some(text.clone());
                 job.path = None;
             }
-            (data, BodySpec::Svg, footer, Some(job))
+            (data, BodySpec::Svg, has_title, Some(job))
         }
         PreviewKind::Text => {
             let text = match &item.payload {
                 Payload::Text(t) => t.as_str(),
                 _ => "",
             };
-            let total = text.chars().count();
-            let (shown, cut) = truncate_chars(text, MAX_PREVIEW_CHARS);
-            data.body_text = shown.into();
+            if let Some(custom) = item.custom_title.as_deref() {
+                data.title = custom.into();
+            }
+            let has_title = !data.title.is_empty();
+            let prep = prepare_preview_text(text);
+            data.body_text = prep.shown.as_str().into();
+            data.text_chunks = chunks_model(&prep.chunks);
+            data.is_code = looks_like_code_or_markup(text);
             data.size_text = format!(
                 "{} {}",
-                thousands(total),
-                if total == 1 { "character" } else { "characters" }
+                thousands(prep.total_chars),
+                if prep.total_chars == 1 { "character" } else { "characters" }
             )
             .into();
-            let lines = text.lines().count().max(1);
             data.dims_text = format!(
                 "{} {}",
-                thousands(lines),
-                if lines == 1 { "line" } else { "lines" }
+                thousands(prep.total_lines),
+                if prep.total_lines == 1 { "line" } else { "lines" }
             )
             .into();
-            if cut {
+            if prep.truncated_by_chars {
                 data.note = format!(
                     "Showing the first {} of {} characters. Copy takes all of it.",
                     thousands(MAX_PREVIEW_CHARS),
-                    thousands(total)
+                    thousands(prep.total_chars)
+                )
+                .into();
+            } else if prep.truncated_by_lines {
+                data.note = format!(
+                    "Showing the first {} of {} lines. Copy takes all of it.",
+                    thousands(MAX_PREVIEW_LINES),
+                    thousands(prep.total_lines)
                 )
                 .into();
             }
-            let mut lines = estimate_lines(shown, content_w);
-            if cut {
+            let mut lines = estimate_lines(&prep.shown, content_w);
+            if prep.truncated() {
                 lines += 2;
             }
-            (data, BodySpec::Text(lines), false, None)
+            (data, BodySpec::Text(lines), has_title, None)
         }
         PreviewKind::Color => {
             let hex = match &item.payload {
                 Payload::Hex(h) => h.as_str(),
                 _ => "",
             };
+            if let Some(custom) = item.custom_title.as_deref() {
+                data.title = custom.into();
+            }
+            let has_title = !data.title.is_empty();
             if let Some(c) = ColorFormats::from_hex(hex) {
                 let (r, g, b) = c.rgb;
                 data.swatch = slint::Color::from_argb_u8(c.alpha, r, g, b);
@@ -998,7 +1409,7 @@ fn build_request(
                 .collect::<Vec<_>>();
                 data.color_rows = ModelRc::new(VecModel::from(rows));
             }
-            (data, BodySpec::Color, false, None)
+            (data, BodySpec::Color, has_title, None)
         }
         PreviewKind::Link => {
             let Some(facts) = link_facts(item) else {
@@ -1006,7 +1417,12 @@ fn build_request(
             };
             data.can_open = true;
             data.dims_text = facts.host.as_str().into();
-            data.title = facts.title.clone().unwrap_or_else(|| facts.host.clone()).into();
+            data.title = item
+                .custom_title
+                .clone()
+                .or_else(|| facts.title.clone())
+                .unwrap_or_else(|| facts.host.clone())
+                .into();
             data.link_url = facts.url.as_str().into();
             data.link_host = facts.host.as_str().into();
             let desc_lines = description_lines(facts.description.as_deref(), content_w);
@@ -1041,5 +1457,6 @@ fn build_request(
                 (data, BodySpec::LinkCompact(desc_lines), false, job)
             }
         }
+        PreviewKind::File => (data, BodySpec::Text(3), false, None),
     }
 }

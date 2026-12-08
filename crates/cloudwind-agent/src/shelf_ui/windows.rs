@@ -1397,6 +1397,7 @@ impl DesktopWindow {
             || ui.get_pill_menu_open()
             || ui.get_adding_category()
             || ui.get_show_about()
+            || ui.get_preview().editing
             || ui.get_mode() == UiShelfMode::Drag
             || ui.get_reorder_source() >= 0
             || self.controller.is_dragging()

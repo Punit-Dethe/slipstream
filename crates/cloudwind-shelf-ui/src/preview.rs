@@ -12,7 +12,9 @@ use std::{
 
 use cloudwind_shelf_core::{thumbs::Thumbnail, Item, Kind, Payload};
 
-/// What the panel shows for an item. Files other than images and videos have no preview.
+/// What the panel shows for an item. Files other than images and videos have no view-mode
+/// preview (`classify` returns `None`), but `PreviewKind::File` is used when opening the preview
+/// panel to rename a file item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewKind {
     Image,
@@ -21,6 +23,7 @@ pub enum PreviewKind {
     Text,
     Color,
     Link,
+    File,
 }
 
 impl PreviewKind {
@@ -32,6 +35,7 @@ impl PreviewKind {
             Self::Text => "text",
             Self::Color => "color",
             Self::Link => "link",
+            Self::File => "file",
         }
     }
 
@@ -44,6 +48,7 @@ impl PreviewKind {
             Self::Text => "Text",
             Self::Color => "Color",
             Self::Link => "Link",
+            Self::File => "File",
         }
     }
 
@@ -58,6 +63,16 @@ impl PreviewKind {
 pub const MAX_SVG_BYTES: u64 = 2 * 1024 * 1024;
 /// Text shown in the panel is cut here; the rest stays one Copy away.
 pub const MAX_PREVIEW_CHARS: usize = 20_000;
+/// Line cap for text/markup previews so total layout height stays safely below the software
+/// renderer's 16-bit physical coordinate ceiling even at 200% DPI.
+pub const MAX_PREVIEW_LINES: usize = 600;
+/// Maximum lines per rendered `Text` chunk inside the preview `Flickable`.
+pub const PREVIEW_CHUNK_LINES: usize = 40;
+/// Maximum characters per rendered `Text` chunk inside the preview `Flickable`.
+pub const PREVIEW_CHUNK_CHARS: usize = 2_000;
+/// Largest clip body opened inside the inline `TextInput` editor; larger clips can still rename
+/// their title without laying out megabytes of editable text.
+pub const MAX_EDIT_CHARS: usize = 100_000;
 
 /// The preview for `item`, or `None` when it has none (files other than images and videos,
 /// or concealed secrets which require explicit OS authentication before revealing).
@@ -199,6 +214,148 @@ pub fn truncate_chars(text: &str, max: usize) -> (&str, bool) {
     }
 }
 
+/// Capped and chunked preview text ready for the Slint `Flickable` text view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedPreviewText {
+    /// Capped, `\n`-normalized text (at most `MAX_PREVIEW_CHARS` chars and `MAX_PREVIEW_LINES`
+    /// lines).
+    pub shown: String,
+    /// `shown` split into bounded chunks (`<= PREVIEW_CHUNK_LINES` lines and
+    /// `<= PREVIEW_CHUNK_CHARS` chars) so Slint never lays out one huge `Text` block.
+    pub chunks: Vec<String>,
+    pub total_chars: usize,
+    pub total_lines: usize,
+    pub truncated_by_chars: bool,
+    pub truncated_by_lines: bool,
+}
+
+impl PreparedPreviewText {
+    pub fn truncated(&self) -> bool {
+        self.truncated_by_chars || self.truncated_by_lines
+    }
+}
+
+/// Normalize line endings, cap to `MAX_PREVIEW_CHARS` and `MAX_PREVIEW_LINES`, and split into
+/// bounded chunks without ever allocating more than the capped preview text.
+pub fn prepare_preview_text(raw: &str) -> PreparedPreviewText {
+    let total_lines = raw.lines().count().max(1);
+    let mut shown = String::with_capacity(raw.len().min(MAX_PREVIEW_CHARS));
+    let mut total_chars = 0usize;
+    let mut shown_chars = 0usize;
+    let mut shown_lines = 1usize;
+    let mut truncated_by_chars = false;
+    let mut truncated_by_lines = false;
+    let mut chars = raw.chars().peekable();
+    while let Some(mut ch) = chars.next() {
+        if ch == '\r' {
+            if chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            ch = '\n';
+        }
+        total_chars += 1;
+        if truncated_by_chars || truncated_by_lines {
+            continue;
+        }
+        if shown_chars >= MAX_PREVIEW_CHARS {
+            truncated_by_chars = true;
+            continue;
+        }
+        if ch == '\n' {
+            if shown_lines >= MAX_PREVIEW_LINES {
+                truncated_by_lines = true;
+                continue;
+            }
+            shown_lines += 1;
+        }
+        shown.push(ch);
+        shown_chars += 1;
+    }
+    let chunks = chunk_preview_text(&shown);
+    PreparedPreviewText {
+        shown,
+        chunks,
+        total_chars,
+        total_lines,
+        truncated_by_chars,
+        truncated_by_lines,
+    }
+}
+
+/// Split already-capped `\n`-normalized text into chunks of at most `PREVIEW_CHUNK_LINES` lines
+/// and `PREVIEW_CHUNK_CHARS` characters.
+pub fn chunk_preview_text(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        return vec![String::new()];
+    }
+    let mut chunks = Vec::new();
+    let mut cur = String::new();
+    let mut cur_lines = 0usize;
+    let mut cur_chars = 0usize;
+    for line in text.split('\n') {
+        let line_chars = line.chars().count();
+        if line_chars > PREVIEW_CHUNK_CHARS {
+            if cur_lines > 0 {
+                chunks.push(std::mem::take(&mut cur));
+                cur_lines = 0;
+                cur_chars = 0;
+            }
+            let mut rest = line;
+            while !rest.is_empty() {
+                let (part, cut) = truncate_chars(rest, PREVIEW_CHUNK_CHARS);
+                chunks.push(part.to_owned());
+                if !cut {
+                    break;
+                }
+                rest = &rest[part.len()..];
+            }
+            continue;
+        }
+        if cur_lines > 0
+            && (cur_lines >= PREVIEW_CHUNK_LINES || cur_chars + 1 + line_chars > PREVIEW_CHUNK_CHARS)
+        {
+            chunks.push(std::mem::take(&mut cur));
+            cur_lines = 0;
+            cur_chars = 0;
+        }
+        if cur_lines > 0 {
+            cur.push('\n');
+            cur_chars += 1;
+        }
+        cur.push_str(line);
+        cur_lines += 1;
+        cur_chars += line_chars;
+    }
+    if cur_lines > 0 || chunks.is_empty() {
+        chunks.push(cur);
+    }
+    chunks
+}
+
+/// Whether raw text looks like code or HTML/XML/RTF markup (renders in monospace with char-wrap).
+pub fn looks_like_code_or_markup(text: &str) -> bool {
+    if cloudwind_shelf_core::looks_like_code(text) {
+        return true;
+    }
+    let head: String = text
+        .trim_start()
+        .chars()
+        .take(64)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    head.starts_with("<!doctype")
+        || head.starts_with("<html")
+        || head.starts_with("<head")
+        || head.starts_with("<body")
+        || head.starts_with("<div")
+        || head.starts_with("<table")
+        || head.starts_with("<section")
+        || head.starts_with("<article")
+        || head.starts_with("<p>")
+        || head.starts_with("<p ")
+        || head.starts_with("{\\rtf")
+}
+
 // ---------------------------------------------------------------------------------------------
 // Colours
 // ---------------------------------------------------------------------------------------------
@@ -328,9 +485,15 @@ pub const COLOR_BODY_H: f32 = 128.0 + 10.0 + 4.0 * 20.0;
 pub const SVG_RENDER_H: f32 = 150.0;
 pub const SVG_MARKUP_H: f32 = 132.0;
 pub const SVG_BODY_H: f32 = SVG_RENDER_H + 10.0 + 16.0 + SVG_MARKUP_H;
-pub const TEXT_LINE_H: f32 = 18.0;
+pub const TEXT_LINE_H: f32 = 16.0;
 pub const TEXT_MIN_H: f32 = 3.0 * TEXT_LINE_H;
-pub const TEXT_MAX_H: f32 = 16.0 * TEXT_LINE_H;
+pub const TEXT_MAX_H: f32 = 22.0 * TEXT_LINE_H;
+/// Sticky footer bar (10px gap + 34px bar) in edit mode.
+pub const EDIT_FOOTER_H: f32 = 44.0;
+/// Comfortable editor body (title field + gap + scrollable body) before work-area clamping.
+pub const EDIT_BODY_H: f32 = 320.0;
+/// Compact rename-only editor body (title field + gap + file/color/notice strip).
+pub const EDIT_RENAME_COMPACT_H: f32 = 122.0;
 /// Side panels (left / right mounts) are this wide at most.
 pub const SIDE_PANEL_MAX_W: f32 = 440.0;
 pub const SIDE_PANEL_MIN_W: f32 = 240.0;
@@ -424,12 +587,17 @@ pub enum BodySpec {
     Svg,
     /// Estimated wrapped line count.
     Text(u32),
-    /// A link with a preview image (its size once known) above the title, description lines
-    /// (0–2) and URL.
+    /// A link with a preview image (its size once known), title above the image, description lines
+    /// (0–2) and URL below.
     LinkThumb(Option<(u32, u32)>, u8),
     /// A link without a big image: logo (favicon or globe) beside the title and host, then the
     /// description lines (0–2) and URL.
     LinkCompact(u8),
+    /// Inline editor inside the preview panel (New clip, Edit clip, or Rename).
+    Editor {
+        body_editable: bool,
+        media_dims: Option<(u32, u32)>,
+    },
 }
 
 /// Link text block: title, description lines and URL.
@@ -467,7 +635,11 @@ pub fn description_lines(description: Option<&str>, content_w: f32) -> u8 {
 pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSize {
     let width = layout.panel_width();
     let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
-    let chrome = panel_chrome_height(width, footer);
+    let chrome = if matches!(spec, BodySpec::Editor { .. }) {
+        2.0 * PANEL_PAD + HEADER_H + HEADER_GAP + EDIT_FOOTER_H
+    } else {
+        panel_chrome_height(width, footer)
+    };
     let max_h = layout.max_panel_height();
     let max_body = (max_h - chrome).max(1.0);
     let body = match spec {
@@ -489,6 +661,19 @@ pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSi
             natural.clamp(MIN_MEDIA_H.min(max_media), max_media) + text
         }
         BodySpec::LinkCompact(desc) => link_compact_h(desc).min(max_body),
+        BodySpec::Editor {
+            body_editable,
+            media_dims,
+        } => {
+            if body_editable {
+                EDIT_BODY_H.min(max_body)
+            } else if let Some((w, h)) = media_dims.filter(|(w, h)| *w > 0 && *h > 0) {
+                let natural = content_w * h as f32 / w as f32;
+                (42.0 + natural.clamp(MIN_MEDIA_H, 240.0)).min(max_body)
+            } else {
+                EDIT_RENAME_COMPACT_H.min(max_body)
+            }
+        }
     };
     PanelSize {
         width,
@@ -499,16 +684,17 @@ pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSi
 /// A rough wrapped line count for `text` in a body `content_w` px wide (12 px Segoe UI averages
 /// about 6.4 px per character).
 pub fn estimate_lines(text: &str, content_w: f32) -> u32 {
+    let trimmed = text.trim_end_matches(['\r', '\n']);
     let per_line = (content_w / 6.4).max(8.0) as usize;
     let mut lines = 0u32;
-    for line in text.split('\n').take(64) {
+    for line in trimmed.split('\n').take(64) {
         let chars = line.chars().count();
         lines = lines.saturating_add((chars.max(1).div_ceil(per_line)) as u32);
         if lines > 64 {
             break;
         }
     }
-    lines
+    lines.max(1)
 }
 
 /// The decode box (physical px) for media in a panel of `size` at `scale`.
@@ -902,7 +1088,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
                     result.pixels = Some(rasterize_svg(&bytes, job.box_w, job.box_h)?);
                 }
             }
-            PreviewKind::Text | PreviewKind::Color => {}
+            PreviewKind::Text | PreviewKind::Color | PreviewKind::File => {}
         }
         Ok(())
     })();
@@ -1223,6 +1409,50 @@ mod tests {
         assert_eq!(estimate_lines(&"x".repeat(250), 640.0), 3);
         assert_eq!(format_duration(65_000), "1:05");
         assert_eq!(format_duration(3_723_000), "1:02:03");
+
+        // Chunking and dual capping (chars + lines).
+        let many_lines = (0..1_000)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let prep = prepare_preview_text(&many_lines);
+        assert!(prep.truncated_by_lines);
+        assert!(!prep.truncated_by_chars);
+        assert_eq!(prep.total_lines, 1_000);
+        assert_eq!(prep.shown.lines().count(), MAX_PREVIEW_LINES);
+        assert!(prep.chunks.len() >= MAX_PREVIEW_LINES / PREVIEW_CHUNK_LINES);
+        assert!(prep.chunks.iter().all(|c| c.lines().count() <= PREVIEW_CHUNK_LINES));
+        assert!(prep.chunks.iter().all(|c| c.chars().count() <= PREVIEW_CHUNK_CHARS));
+
+        let minified_html = format!("<div>{}</div>", "a".repeat(30_000));
+        let prep_html = prepare_preview_text(&minified_html);
+        assert!(prep_html.truncated_by_chars);
+        assert_eq!(prep_html.shown.chars().count(), MAX_PREVIEW_CHARS);
+        assert_eq!(prep_html.chunks.len(), MAX_PREVIEW_CHARS / PREVIEW_CHUNK_CHARS);
+        assert!(looks_like_code_or_markup(&minified_html));
+        assert!(!looks_like_code_or_markup("Quarterly launch plan for Q4."));
+
+        // Editor geometry stays clamped inside work area.
+        let layout = top_layout();
+        let ed = panel_size(
+            &layout,
+            BodySpec::Editor {
+                body_editable: true,
+                media_dims: None,
+            },
+            false,
+        );
+        assert!(ed.height <= layout.max_panel_height());
+        assert!(ed.height >= 300.0);
+        let ren = panel_size(
+            &layout,
+            BodySpec::Editor {
+                body_editable: false,
+                media_dims: None,
+            },
+            false,
+        );
+        assert!(ren.height < ed.height);
     }
 
     #[test]

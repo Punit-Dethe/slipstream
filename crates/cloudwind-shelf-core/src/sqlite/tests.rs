@@ -2376,7 +2376,7 @@ fn migration_v13_to_v15_update_item_fts_search_and_sync_rev_bump() {
     assert_eq!(p3.items.len(), 1);
     assert_eq!(p3.items[0].item.custom_title, None);
 
-    // 6. Non-text items can rename custom_title, but reject body text edits.
+    // 6. Links can edit both body URL and custom_title; file/color items can rename but reject body edits.
     let link = store
         .insert(
             NewItem::from_text(
@@ -2390,16 +2390,66 @@ fn migration_v13_to_v15_update_item_fts_search_and_sync_rev_bump() {
         .unwrap();
     assert_eq!(link.custom_title.as_deref(), Some("Docs Home"));
     assert_eq!(store.list(&Query::Search("docs home".into()), 10, 0).len(), 1);
+    let edited_link = store
+        .update_item(
+            &link.id,
+            Some("  https://slipstream.example.com/api  ".into()),
+            Some(Some("API Reference".into())),
+        )
+        .unwrap();
+    assert_eq!(
+        edited_link.payload,
+        Payload::Url("https://slipstream.example.com/api".into())
+    );
+    assert_eq!(edited_link.custom_title.as_deref(), Some("API Reference"));
     assert!(matches!(
-        store.update_item(&link.id, Some("not allowed".into()), None),
+        store.update_item(&link.id, Some("   ".into()), None),
         Err(ShelfError::InvalidInput(_))
     ));
-    let renamed_link = store
-        .update_item(&link.id, None, Some(Some("API Reference".into())))
-        .unwrap();
-    assert_eq!(renamed_link.custom_title.as_deref(), Some("API Reference"));
 
-    // 7. Reject empty text body and missing item ids.
+    let color = store
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "#336699",
+            Origin::pc(None),
+            2001,
+        ))
+        .unwrap();
+    assert!(matches!(
+        store.update_item(&color.id, Some("#112233".into()), None),
+        Err(ShelfError::InvalidInput(_))
+    ));
+    let renamed_color = store
+        .update_item(&color.id, None, Some(Some("Brand Blue".into())))
+        .unwrap();
+    assert_eq!(renamed_color.custom_title.as_deref(), Some("Brand Blue"));
+
+    // 7. Rich format kinds query and preservation on rename-only vs clearing on body edit.
+    store
+        .set_rich_formats(&ItemId("it-legacy".into()), Some(b"<b>hi</b>"), None)
+        .unwrap();
+    assert_eq!(
+        store.rich_format_kinds(&ItemId("it-legacy".into())),
+        (true, false)
+    );
+    let renamed_rich = store
+        .update_item(&ItemId("it-legacy".into()), None, Some(Some("Rich Note".into())))
+        .unwrap();
+    assert!(renamed_rich.has_rich);
+    assert_eq!(
+        store.rich_format_kinds(&ItemId("it-legacy".into())),
+        (true, false)
+    );
+    let edited_rich = store
+        .update_item(&ItemId("it-legacy".into()), Some("plain now".into()), None)
+        .unwrap();
+    assert!(!edited_rich.has_rich);
+    assert_eq!(
+        store.rich_format_kinds(&ItemId("it-legacy".into())),
+        (false, false)
+    );
+
+    // 8. Reject empty text body and missing item ids.
     assert!(matches!(
         store.update_item(&ItemId("it-legacy".into()), Some("   ".into()), None),
         Err(ShelfError::InvalidInput(_))

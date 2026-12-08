@@ -449,6 +449,7 @@ impl Host {
                     || ui.get_category_menu_open()
                     || ui.get_pill_menu_open()
                     || ui.get_show_about()
+                    || ui.get_preview().editing
                     || ui.get_mode() == cloudwind_shelf_ui::UiShelfMode::Drag
             });
             let action = machine.step(

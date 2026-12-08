@@ -132,44 +132,47 @@ fn track4_alt_digits_removed_tab_and_search_jump_work_editor_and_paste_stack() {
     });
     assert_eq!(ui.get_active_tab_id().as_str(), "insp");
 
-    // 2. Inline editor: New clip into active collection ("insp"), then Edit clip & Rename title.
+    // 2. Preview panel editor: New clip into active collection ("insp"), then Edit clip & Rename.
     ui.invoke_open_new_clip();
-    assert!(ui.get_editor_open());
-    assert_eq!(ui.get_editor_mode().as_str(), "new");
-    ui.invoke_clip_editor_save(
-        "new".into(),
-        "".into(),
-        "API Key Hint".into(),
-        "sk-test-12345".into(),
-    );
-    assert!(!ui.get_editor_open());
+    assert!(ui.get_preview().active);
+    assert!(ui.get_preview().editing);
+    assert!(ui.get_preview().edit_is_new);
+    assert!(ui.get_preview().edit_body_editable);
+    ui.invoke_preview_edit_save("API Key Hint".into(), "sk-test-12345".into());
+    assert!(!ui.get_preview().editing);
+    assert!(!ctrl.preview_open());
     assert_eq!(ui.get_visible_cards().row_count(), 1);
     let created = ui.get_visible_cards().row_data(0).unwrap();
     assert_eq!(created.custom_title.as_str(), "API Key Hint");
     assert_eq!(created.body_text.as_str(), "sk-test-12345");
 
-    // Edit the created clip's title & body
+    // Edit the created clip's title & body inside the preview panel
     ui.invoke_open_edit_clip(created.id.clone());
-    assert!(ui.get_editor_open());
-    assert_eq!(ui.get_editor_mode().as_str(), "edit");
-    assert_eq!(ui.get_editor_title().as_str(), "API Key Hint");
-    assert_eq!(ui.get_editor_body().as_str(), "sk-test-12345");
-    ui.invoke_clip_editor_save(
-        "edit".into(),
-        created.id.clone(),
-        "Updated Title".into(),
-        "sk-prod-99999".into(),
-    );
-    assert!(!ui.get_editor_open());
+    assert!(ui.get_preview().editing);
+    assert!(!ui.get_preview().edit_is_new);
+    assert!(ui.get_preview().edit_body_editable);
+    assert_eq!(ui.get_preview_edit_title().as_str(), "API Key Hint");
+    assert_eq!(ui.get_preview_edit_body().as_str(), "sk-test-12345");
+    ui.invoke_preview_edit_save("Updated Title".into(), "sk-prod-99999".into());
+    assert!(!ui.get_preview().editing);
     let edited = api.store().get(&ItemId(created.id.to_string())).unwrap();
     assert_eq!(edited.custom_title.as_deref(), Some("Updated Title"));
     assert_eq!(edited.payload, Payload::Text("sk-prod-99999".into()));
 
-    // Esc cancels an open editor cleanly
+    // Esc cancels a clean new clip immediately, and asks confirmation only when dirty.
     ui.invoke_open_new_clip();
-    assert!(ui.get_editor_open());
-    ui.invoke_clip_editor_cancel();
-    assert!(!ui.get_editor_open());
+    assert!(ui.get_preview().editing);
+    ui.invoke_request_preview_edit_cancel();
+    assert!(!ui.get_preview().editing);
+
+    ui.invoke_open_new_clip();
+    assert!(ui.get_preview().editing);
+    ui.set_preview_edit_body("unsaved draft".into());
+    ui.invoke_request_preview_edit_cancel();
+    assert!(ui.get_preview().editing, "dirty editor asks confirmation before discarding");
+    assert!(ui.get_preview_edit_confirm_discard());
+    ui.invoke_request_preview_edit_cancel();
+    assert!(!ui.get_preview().editing, "second cancel discards unsaved changes");
 
     // 3. Paste Stack UI: enqueue, numbered badges, clear, arm.
     ctrl.select_tab("history");

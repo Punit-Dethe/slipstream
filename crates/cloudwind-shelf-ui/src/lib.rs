@@ -501,6 +501,23 @@ impl ControllerState {
             .next()
     }
 
+    /// Fetch the full stored row (never the 1,024-byte `CARD_COLS` stub) plus zero-blob rich
+    /// format kinds `(has_html, has_rtf)` for the preview panel.
+    fn full_item_for_preview(&self, id: &ItemId) -> Option<(Item, (bool, bool))> {
+        let item = self.api.store().get(id)?;
+        let rich_kinds = if item.has_rich {
+            self.api.store().rich_format_kinds(&item.id)
+        } else {
+            (false, false)
+        };
+        Some((item, rich_kinds))
+    }
+
+    fn full_item_for_preview_at(&self, index: usize) -> Option<(Item, (bool, bool))> {
+        let stub = self.item_at_loaded(index)?;
+        self.full_item_for_preview(&stub.id)
+    }
+
     fn index_of_id(&self, id: &ItemId) -> Option<usize> {
         if let Some(rel) = self.window_items.iter().position(|it| &it.id == id) {
             return Some(self.window_offset + rel);
@@ -2486,10 +2503,6 @@ impl ShelfController {
     pub fn suspend(&self) {
         self.window.set_reorder_source(-1);
         self.window.set_reorder_target(-1);
-        self.window.set_editor_open(false);
-        self.window.set_editor_item_id("".into());
-        self.window.set_editor_title("".into());
-        self.window.set_editor_body("".into());
         let mut state = self.state.borrow_mut();
         // A hidden shelf can't offer Undo any more.
         state.commit_pending_delete(&self.window);
@@ -3186,9 +3199,8 @@ impl ShelfController {
                             s.sync_visible_cards(&w);
                             // A plain click shows, switches or hides the preview.
                             if !ctrl && !shift {
-                                let item = s.item_at_loaded(idx);
                                 let preview = Rc::clone(&s.preview);
-                                if let Some(item) = item {
+                                if let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) {
                                     if item.secret_concealed {
                                         let already_open = preview.is_open()
                                             && preview.target_id().as_ref() == Some(&item.id);
@@ -3202,7 +3214,7 @@ impl ShelfController {
                                         }
                                     } else {
                                         drop(s);
-                                        preview.click(&item);
+                                        preview.click_with_rich(&item, rich_kinds);
                                     }
                                 }
                             }
@@ -3625,8 +3637,8 @@ impl ShelfController {
                             s.sync_visible_cards(&w);
                         }
                         let preview = Rc::clone(&s.preview);
-                        let item = if preview.is_open() {
-                            idx.and_then(|i| s.item_at_loaded(i))
+                        let item = if preview.is_open() && !preview.is_editing() {
+                            idx.and_then(|i| s.full_item_for_preview_at(i))
                         } else {
                             None
                         };
@@ -3635,8 +3647,8 @@ impl ShelfController {
                     if let Some(idx) = next_idx {
                         w.invoke_ensure_card_visible(idx as i32);
                         // An open preview follows the keyboard focus.
-                        if preview.is_open() {
-                            preview.follow(item.as_ref());
+                        if preview.is_open() && !preview.is_editing() {
+                            preview.follow_with_rich(item.as_ref().map(|(it, r)| (it, *r)));
                         }
                     }
                 }
@@ -3656,8 +3668,8 @@ impl ShelfController {
                             s.sync_visible_cards(&w);
                         }
                         let preview = Rc::clone(&s.preview);
-                        let item = if preview.is_open() {
-                            idx.and_then(|i| s.item_at_loaded(i))
+                        let item = if preview.is_open() && !preview.is_editing() {
+                            idx.and_then(|i| s.full_item_for_preview_at(i))
                         } else {
                             None
                         };
@@ -3665,8 +3677,8 @@ impl ShelfController {
                     };
                     if let Some(idx) = next_idx {
                         w.invoke_ensure_card_visible(idx as i32);
-                        if preview.is_open() {
-                            preview.follow(item.as_ref());
+                        if preview.is_open() && !preview.is_editing() {
+                            preview.follow_with_rich(item.as_ref().map(|(it, r)| (it, *r)));
                         }
                     }
                 }
@@ -3708,19 +3720,22 @@ impl ShelfController {
                 let (item, preview) = {
                     let s = st.borrow();
                     let idx = s.selection.focused_index;
-                    (s.item_at_loaded(idx), Rc::clone(&s.preview))
+                    (s.full_item_for_preview_at(idx), Rc::clone(&s.preview))
                 };
+                if preview.is_editing() {
+                    return;
+                }
                 // On an open video preview, Space plays and pauses (Esc closes).
                 if preview.video_active() {
                     preview.video_toggle();
                 } else if preview.is_open() {
                     preview.close();
-                } else if let Some(it) = item.as_ref().filter(|it| it.secret_concealed) {
+                } else if let Some((it, _)) = item.as_ref().filter(|(it, _)| it.secret_concealed) {
                     if let Some(w) = weak.upgrade() {
                         st.borrow_mut().spawn_secret_reveal(&w, it.id.clone());
                     }
                 } else {
-                    preview.toggle(item.as_ref());
+                    preview.toggle_with_rich(item.as_ref().map(|(it, r)| (it, *r)));
                 }
             });
         }
@@ -3761,6 +3776,39 @@ impl ShelfController {
                     let id = w.get_preview().id;
                     if !id.is_empty() {
                         w.invoke_card_copy(id);
+                    }
+                }
+            });
+        }
+        {
+            let weak = window.as_weak();
+            window.on_preview_copy_plain(move || {
+                if let Some(w) = weak.upgrade() {
+                    let id = w.get_preview().id;
+                    if !id.is_empty() {
+                        w.invoke_card_copy_plain(id);
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_preview_edit(move |focus_title| {
+                if let Some(w) = weak.upgrade() {
+                    let (preview, found) = {
+                        let s = st.borrow();
+                        let preview = Rc::clone(&s.preview);
+                        let found = preview
+                            .target_id()
+                            .and_then(|id| s.full_item_for_preview(&id));
+                        (preview, found)
+                    };
+                    if let Some((item, rich_kinds)) = found {
+                        if !item.secret_concealed {
+                            preview.open_edit(&item, rich_kinds, focus_title, true);
+                            w.invoke_request_text_focus();
+                        }
                     }
                 }
             });
@@ -3928,19 +3976,17 @@ impl ShelfController {
                 }
             });
         }
-        // Inline clip editor (New clip / Edit clip / Rename title)
+        // Preview panel clip editor (New clip / Edit clip / Rename)
         {
+            let st = Rc::clone(state);
             let weak = window.as_weak();
             window.on_open_new_clip(move || {
                 if let Some(w) = weak.upgrade() {
                     w.set_show_about(false);
                     w.set_category_menu_open(false);
                     w.set_pill_menu_open(false);
-                    w.set_editor_mode("new".into());
-                    w.set_editor_item_id("".into());
-                    w.set_editor_title("".into());
-                    w.set_editor_body("".into());
-                    w.set_editor_open(true);
+                    let preview = Rc::clone(&st.borrow().preview);
+                    preview.open_new_clip();
                     w.invoke_request_text_focus();
                 }
             });
@@ -3950,32 +3996,53 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_open_edit_clip(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    let item = st.borrow().api.store().get(&ItemId(id.to_string()));
-                    let Some(item) = item else { return };
-                    let (mode, body) = match &item.payload {
-                        Payload::Text(text) => ("edit", text.clone()),
-                        _ => ("rename", String::new()),
+                    let item_id = ItemId(id.to_string());
+                    let (preview, found) = {
+                        let s = st.borrow();
+                        (
+                            Rc::clone(&s.preview),
+                            s.full_item_for_preview(&item_id),
+                        )
                     };
+                    let Some((item, rich_kinds)) = found else {
+                        return;
+                    };
+                    if item.secret_concealed {
+                        return;
+                    }
+                    let was_previewing_same = preview.is_open()
+                        && !preview.is_editing()
+                        && preview.target_id().as_ref() == Some(&item.id);
                     w.set_show_about(false);
                     w.set_category_menu_open(false);
                     w.set_pill_menu_open(false);
-                    w.set_editor_mode(mode.into());
-                    w.set_editor_item_id(item.id.0.into());
-                    w.set_editor_title(item.custom_title.unwrap_or_default().into());
-                    w.set_editor_body(body.into());
-                    w.set_editor_open(true);
+                    preview.open_edit(&item, rich_kinds, false, was_previewing_same);
                     w.invoke_request_text_focus();
                 }
             });
         }
         {
+            let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_clip_editor_cancel(move || {
+            window.on_preview_edit_cancel(move || {
                 if let Some(w) = weak.upgrade() {
-                    w.set_editor_open(false);
-                    w.set_editor_item_id("".into());
-                    w.set_editor_title("".into());
-                    w.set_editor_body("".into());
+                    let (preview, restore) = {
+                        let s = st.borrow();
+                        let preview = Rc::clone(&s.preview);
+                        let restore = if preview.return_to_view_on_exit() {
+                            preview
+                                .target_id()
+                                .and_then(|id| s.full_item_for_preview(&id))
+                        } else {
+                            None
+                        };
+                        (preview, restore)
+                    };
+                    if let Some((item, rich_kinds)) = restore {
+                        preview.show_with_rich(&item, rich_kinds);
+                    } else {
+                        preview.close();
+                    }
                     w.invoke_focus_cards();
                 }
             });
@@ -3983,56 +4050,88 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_clip_editor_save(move |mode, id, title, body| {
+            window.on_preview_edit_save(move |title, body| {
                 if let Some(w) = weak.upgrade() {
                     let title_opt = {
                         let t = title.trim();
                         if t.is_empty() { None } else { Some(t.to_owned()) }
                     };
-                    let result = {
+                    let (preview, is_new, body_editable, original_body, return_to_view, target_id) = {
+                        let s = st.borrow();
+                        let p = Rc::clone(&s.preview);
+                        (
+                            Rc::clone(&p),
+                            p.edit_is_new(),
+                            p.edit_body_editable(),
+                            p.edit_original_body(),
+                            p.return_to_view_on_exit(),
+                            p.target_id(),
+                        )
+                    };
+                    let outcome = {
                         let mut s = st.borrow_mut();
-                        let res = match mode.as_str() {
-                            "new" => {
-                                let cat = match &s.active_tab {
-                                    ActiveTab::Category(c) => Some(CategoryId(c.clone())),
-                                    _ => None,
-                                };
-                                s.api.create_text_clip(body.to_string(), title_opt, cat)
+                        if is_new {
+                            let cat = match &s.active_tab {
+                                ActiveTab::Category(c) => Some(CategoryId(c.clone())),
+                                _ => None,
+                            };
+                            match s.api.create_text_clip(body.to_string(), title_opt, cat) {
+                                Ok(_) => {
+                                    s.reload_all(&w);
+                                    s.toast(&w, ToastKind::Success, "Clip saved");
+                                    Ok(None)
+                                }
+                                Err(err) => {
+                                    s.show_error(&w, err.to_string());
+                                    Err(())
+                                }
                             }
-                            "edit" => s.api.update_item(
-                                &ItemId(id.to_string()),
-                                Some(body.to_string()),
-                                Some(title_opt),
-                            ),
-                            "rename" => s.api.update_item(
-                                &ItemId(id.to_string()),
-                                None,
-                                Some(title_opt),
-                            ),
-                            _ => return,
-                        };
-                        match res {
-                            Ok(_) => {
-                                s.reload_all(&w);
-                                let msg = match mode.as_str() {
-                                    "new" => "Clip saved",
-                                    "edit" => "Clip updated",
-                                    _ => "Title updated",
-                                };
-                                s.toast(&w, ToastKind::Success, msg);
-                                Ok(())
+                        } else if let Some(id) = target_id {
+                            let body_changed = body_editable
+                                && original_body.as_deref() != Some(body.as_str());
+                            let text_arg = if body_changed {
+                                Some(body.to_string())
+                            } else {
+                                None
+                            };
+                            match s.api.update_item(&id, text_arg, Some(title_opt)) {
+                                Ok(updated) => {
+                                    s.reload_all(&w);
+                                    let msg = if body_changed {
+                                        "Clip updated"
+                                    } else {
+                                        "Title updated"
+                                    };
+                                    s.toast(&w, ToastKind::Success, msg);
+                                    let restore = if return_to_view
+                                        && preview::classify(&updated).is_some()
+                                    {
+                                        let rich_kinds = if updated.has_rich {
+                                            s.api.store().rich_format_kinds(&updated.id)
+                                        } else {
+                                            (false, false)
+                                        };
+                                        Some((updated, rich_kinds))
+                                    } else {
+                                        None
+                                    };
+                                    Ok(restore)
+                                }
+                                Err(err) => {
+                                    s.show_error(&w, err.to_string());
+                                    Err(())
+                                }
                             }
-                            Err(err) => {
-                                s.show_error(&w, err.to_string());
-                                Err(())
-                            }
+                        } else {
+                            Err(())
                         }
                     };
-                    if result.is_ok() {
-                        w.set_editor_open(false);
-                        w.set_editor_item_id("".into());
-                        w.set_editor_title("".into());
-                        w.set_editor_body("".into());
+                    if let Ok(restore) = outcome {
+                        if let Some((item, rich_kinds)) = restore {
+                            preview.show_with_rich(&item, rich_kinds);
+                        } else {
+                            preview.close();
+                        }
                         w.invoke_focus_cards();
                     }
                 }

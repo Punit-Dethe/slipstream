@@ -1,10 +1,22 @@
 // The preview panel attached to the shelf (docs/SHELF_PREVIEW.md). It sits under a top
 // shelf, over a bottom one and beside a side column, as wide as the notch on top / bottom.
 // Rust (`src/preview_view.rs`) owns everything that moves: the reveal, the body cross-fade and
-// the height. This file only lays out one item's content.
+// the height. This file lays out both view mode and the inline preview editor.
 
 import { Theme } from "theme.slint";
-import { CopyIcon, FolderIcon, OpenIcon, CloseIcon, PlayIcon, PauseIcon, VolumeIcon, GlobeIcon } from "icons.slint";
+import {
+    CopyIcon,
+    FolderIcon,
+    OpenIcon,
+    CloseIcon,
+    PlayIcon,
+    PauseIcon,
+    VolumeIcon,
+    GlobeIcon,
+    EditIcon,
+    ClipboardIcon,
+    FileGlyph,
+} from "icons.slint";
 
 // Inline video playback (src/video_view.rs, docs/perf/VIDEO_PLAYBACK.md). The frame itself is a
 // separate `image` property so a new frame redraws only the video rectangle.
@@ -32,16 +44,21 @@ export struct PreviewData {
     active: bool,
     id: string,
     revision: int,
-    // "image" | "video" | "svg" | "text" | "color" | "link"
+    // "image" | "video" | "svg" | "text" | "color" | "link" | "file"
     kind: string,
     type-label: string,
     dims-text: string,
     size-text: string,
-    // File name under the body ("" for copied text, SVG markup and colours).
+    // Display title (custom title, file name, or link title). Shown above media.
     title: string,
-    // Text body, or the SVG markup.
+    // Capped plain text or SVG markup (also split into `text-chunks` for bounded layout).
     body-text: string,
-    // "Showing the first 20,000 of 81,204 characters", or "".
+    text-chunks: [string],
+    is-code: bool,
+    // Rich clipboard formats (HTML / RTF stored lazily in `item_formats`).
+    has-rich: bool,
+    rich-label: string,
+    // "Showing the first 20,000 of 81,204 characters. Copy takes all of it.", or "".
     note: string,
     has-image: bool,
     image: image,
@@ -49,6 +66,7 @@ export struct PreviewData {
     color-rows: [PreviewColorRow],
     duration-text: string,
     can-copy: bool,
+    can-edit: bool,
     can-reveal: bool,
     can-open: bool,
     can-play: bool,
@@ -61,23 +79,35 @@ export struct PreviewData {
     link-description: string,
     link-desc-lines: int,
     link-thumb: bool,
+    // File rename strip metadata (for non-previewable files like PDFs, audio, archives).
+    file-ext: string,
+    file-family: string,
+    // Edit mode state inside the preview panel (New clip, Edit clip, or Rename).
+    editing: bool,
+    edit-is-new: bool,
+    edit-body-editable: bool,
+    edit-body-notice: string,
 }
 
 component HeaderChip inherits Rectangle {
     in property <string> text;
     // The first chip (the kind) reads a step brighter than the facts after it.
     in property <bool> primary: false;
+    // Subtle border for rich-format badges ("HTML", "RTF", "Rich text").
+    in property <bool> emphasized: false;
     height: 24px;
     preferred-width: label.preferred-width + 20px;
     border-radius: 12px;
     background: Theme.chip-bg;
+    border-width: root.emphasized ? 1px : 0px;
+    border-color: Theme.chip-active-border;
     visible: root.text != "";
 
     label := Text {
         x: 10px;
         width: max(0px, parent.width - 20px);
         text: root.text;
-        color: root.primary ? Theme.ink : Theme.ink-2;
+        color: (root.primary || root.emphasized) ? Theme.ink : Theme.ink-2;
         font-size: 11px;
         font-weight: 600;
         vertical-alignment: center;
@@ -91,7 +121,7 @@ component HeaderButton inherits Rectangle {
     in property <string> text: "";
     callback clicked();
     height: 24px;
-    width: root.text == "" ? 24px : 64px;
+    width: root.text == "" ? 24px : max(58px, row.preferred-width + 18px);
     border-radius: 12px;
     background: ta.pressed ? Theme.tab-hover : ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
     // Runs only while the pointer crosses the button; nothing animates at rest.
@@ -104,7 +134,7 @@ component HeaderButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    HorizontalLayout {
+    row := HorizontalLayout {
         spacing: 5px;
         alignment: center;
         Rectangle {
@@ -117,6 +147,144 @@ component HeaderButton inherits Rectangle {
             font-size: 11px;
             font-weight: 600;
             vertical-alignment: center;
+        }
+    }
+}
+
+// Clickable title row shown above media (images, videos, link thumbnails, titled clips).
+component PreviewTitleRow inherits Rectangle {
+    in property <string> title;
+    in property <bool> editable: true;
+    in property <length> font-size: 13px;
+    callback clicked();
+
+    height: 20px;
+    border-radius: 6px;
+    background: root.editable && ta.has-hover ? Theme.chip-bg : transparent;
+    animate background { duration: 90ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.editable ? ("Edit title: " + root.title) : root.title;
+
+    ta := TouchArea {
+        enabled: root.editable;
+        mouse-cursor: root.editable ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: root.editable && ta.has-hover ? 6px : 0px;
+        padding-right: root.editable && ta.has-hover ? 6px : 0px;
+        spacing: 6px;
+        alignment: start;
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.title;
+            color: Theme.ink;
+            font-size: root.font-size;
+            font-weight: 600;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.editable && ta.has-hover : EditIcon {
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            icon-color: Theme.ink-2;
+        }
+    }
+}
+
+// Scrollable, chunked text viewer with reset-on-revision and an interactive vertical scrollbar.
+// Rendering text as bounded chunks (`<= 40` lines / `<= 2,000` chars) keeps every Slint `Text`
+// item small and prevents 16-bit coordinate overflow in the software renderer.
+component PreviewTextScroller inherits Rectangle {
+    in property <[string]> chunks;
+    in property <int> revision: 0;
+    in property <bool> mono: false;
+    in property <length> font-size: 12px;
+    in property <color> ink: Theme.ink;
+
+    private property <length> max-scroll: max(0px, flick.content-height - flick.height);
+    private property <bool> scrollable: root.max-scroll > 1px;
+    private property <float> scroll-frac: root.scrollable
+        ? clamp(-flick.content-y / root.max-scroll, 0, 1) : 0;
+    private property <length> thumb-h: root.scrollable
+        ? clamp(root.height * (flick.height / max(1px, flick.content-height)), 24px, root.height)
+        : root.height;
+    private property <length> thumb-y: root.scroll-frac * max(0px, root.height - root.thumb-h);
+
+    changed revision => {
+        flick.content-y = 0px;
+    }
+
+    clip: true;
+
+    flick := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, text-col.preferred-height);
+
+        text-col := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: max(0px, flick.width - 10px);
+            spacing: 0px;
+            alignment: start;
+
+            for chunk in root.chunks : Text {
+                width: parent.width;
+                text: chunk;
+                color: root.ink;
+                font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+                font-size: root.font-size;
+                wrap: root.mono ? char-wrap : word-wrap;
+                vertical-alignment: top;
+            }
+        }
+    }
+
+    if root.scrollable : Rectangle {
+        x: parent.width - 8px;
+        y: 0px;
+        width: 8px;
+        height: parent.height;
+
+        Rectangle {
+            x: 2px;
+            y: root.thumb-y;
+            width: 4px;
+            height: root.thumb-h;
+            border-radius: 2px;
+            background: sb-ta.pressed || sb-ta.has-hover
+                ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
+            animate background { duration: 90ms; easing: ease-out; }
+        }
+
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll;
+                }
+            }
+            scroll-event(ev) => {
+                flick.content-y = clamp(flick.content-y + ev.delta-y, -root.max-scroll, 0px);
+                accept
+            }
         }
     }
 }
@@ -144,22 +312,12 @@ component LinkDescription inherits Text {
     vertical-alignment: top;
 }
 
-// Title, up to two lines of description and the URL under a link's preview image. The block
-// keeps the height Rust reserved for it (`preview::link_text_h`).
-component LinkText inherits VerticalLayout {
+// Description (0-2 lines) and URL below a link's thumbnail (the title sits above the thumbnail).
+component LinkBelowMedia inherits VerticalLayout {
     in property <PreviewData> data;
-    height: 20px + (root.data.link-desc-lines > 0 ? 6px + root.data.link-desc-lines * 17px : 0px) + 6px + 16px;
+    height: (root.data.link-desc-lines > 0 ? root.data.link-desc-lines * 17px + 6px : 0px) + 16px;
     alignment: start;
     spacing: 6px;
-    Text {
-        height: 20px;
-        text: root.data.title;
-        color: Theme.ink;
-        font-size: 14px;
-        font-weight: 600;
-        overflow: elide;
-        vertical-alignment: center;
-    }
     if root.data.link-desc-lines > 0 : LinkDescription {
         lines: root.data.link-desc-lines;
         text: root.data.link-description;
@@ -436,7 +594,7 @@ component PreviewMedia inherits Rectangle {
         : max(root.width, root.height * root.ratio);
     private property <length> image-height: root.image-width / max(0.001, root.ratio);
     private property <bool> can-pan: root.data.kind == "image" && root.data.active
-        && root.data.has-image && root.zoom > 1;
+        && root.data.has-image && root.zoom > 1 && !root.data.editing;
 
     function pan-offset(offset: length, viewport: length, image: length) -> length {
         // The fitted image is centered in the scaled box. Keep it centered on an axis
@@ -484,7 +642,7 @@ component PreviewMedia inherits Rectangle {
             }
         }
         scroll-event(ev) => {
-            if root.data.kind != "image" || !root.data.active || !root.data.has-image || ev.delta-y == 0px
+            if root.data.kind != "image" || !root.data.active || !root.data.has-image || root.data.editing || ev.delta-y == 0px
                     || abs(self.mouse-x - root.offset-x - root.width * root.zoom / 2) > root.image-width * root.zoom / 2
                     || abs(self.mouse-y - root.offset-y - root.height * root.zoom / 2) > root.image-height * root.zoom / 2 {
                 return reject;
@@ -504,6 +662,423 @@ component PreviewMedia inherits Rectangle {
     @children
 }
 
+// Scrollable multiline body input for edit mode. Always has a visible grey border at rest and a
+// lighter/stronger, thicker neutral grey border when focused (never blue).
+component PreviewBodyEditor inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "Write or paste clip text…";
+    in property <bool> mono: false;
+    in property <int> revision: 0;
+    in property <bool> auto-focus: false;
+    in property <int> focus-seq: 0;
+    callback edited();
+    callback save-requested();
+    callback cancel-requested();
+
+    private property <length> max-scroll: max(0px, body-flick.content-height - body-flick.height);
+    private property <bool> scrollable: root.max-scroll > 1px;
+    private property <float> scroll-frac: root.scrollable
+        ? clamp(-body-flick.content-y / root.max-scroll, 0, 1) : 0;
+    private property <length> thumb-h: root.scrollable
+        ? clamp(body-flick.height * (body-flick.height / max(1px, body-flick.content-height)), 24px, body-flick.height)
+        : body-flick.height;
+    private property <length> thumb-y: root.scroll-frac * max(0px, body-flick.height - root.thumb-h);
+
+    changed revision => {
+        body-flick.content-y = 0px;
+    }
+
+    changed focus-seq => {
+        if root.focus-seq > 0 {
+            body-input.focus();
+        }
+    }
+
+    border-radius: Theme.radius-input;
+    background: Theme.editor-bg;
+    border-width: body-input.has-focus ? 2px : 1px;
+    border-color: body-input.has-focus ? Theme.editor-border-focus : Theme.editor-border;
+    clip: true;
+
+    if root.text == "" : Text {
+        x: 11px;
+        y: 9px;
+        width: max(0px, parent.width - 22px);
+        text: root.placeholder;
+        color: Theme.ink-3;
+        font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+        font-size: 12px;
+    }
+
+    body-flick := Flickable {
+        x: 10px;
+        y: 8px;
+        width: max(0px, parent.width - 22px);
+        height: max(0px, parent.height - 16px);
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, body-input.preferred-height + 8px);
+
+        body-input := TextInput {
+            width: parent.width;
+            height: max(parent.height, self.preferred-height);
+            text <=> root.text;
+            color: Theme.ink;
+            selection-foreground-color: Theme.ink;
+            selection-background-color: Theme.editor-selection-bg;
+            font-family: root.mono ? Theme.font-mono : Theme.font-sans;
+            font-size: 12px;
+            single-line: false;
+            wrap: word-wrap;
+            accessible-role: text-input;
+            accessible-label: "Clip body";
+
+            init => {
+                if root.auto-focus {
+                    self.focus();
+                }
+            }
+
+            edited => {
+                root.edited();
+            }
+
+            cursor-position-changed(pos) => {
+                let line-h = 18px;
+                if pos.y + body-flick.content-y < 0px {
+                    body-flick.content-y = -pos.y;
+                } else if pos.y + line-h + body-flick.content-y > body-flick.height {
+                    body-flick.content-y = max(-root.max-scroll, body-flick.height - pos.y - line-h);
+                }
+            }
+
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.cancel-requested();
+                    return accept;
+                }
+                if (ev.modifiers.control || ev.modifiers.meta)
+                        && (ev.text == "s" || ev.text == "S" || ev.text == Key.Return) {
+                    root.save-requested();
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
+    if root.scrollable : Rectangle {
+        x: parent.width - 10px;
+        y: 8px;
+        width: 8px;
+        height: body-flick.height;
+
+        Rectangle {
+            x: 2px;
+            y: root.thumb-y;
+            width: 4px;
+            height: root.thumb-h;
+            border-radius: 2px;
+            background: sb-ta.pressed || sb-ta.has-hover
+                ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
+            animate background { duration: 90ms; easing: ease-out; }
+        }
+
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    let travel = max(1px, body-flick.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    body-flick.content-y = -f * root.max-scroll;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let travel = max(1px, body-flick.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    body-flick.content-y = -f * root.max-scroll;
+                }
+            }
+            scroll-event(ev) => {
+                body-flick.content-y = clamp(body-flick.content-y + ev.delta-y, -root.max-scroll, 0px);
+                accept
+            }
+        }
+    }
+}
+
+// Inline edit mode inside the preview body: always puts the title field at the very top,
+// followed by either the scrollable body editor or a compact preview of the item being renamed.
+component PreviewEditorBody inherits VerticalLayout {
+    in property <PreviewData> data;
+    in-out property <string> edit-title;
+    in-out property <string> edit-body;
+    in property <bool> focus-title: false;
+    in property <int> title-focus-seq: 0;
+    in property <int> body-focus-seq: 0;
+    callback edited();
+    callback save-requested();
+    callback cancel-requested();
+
+    private property <int> internal-body-focus-seq: 0;
+
+    changed title-focus-seq => {
+        if root.title-focus-seq > 0 {
+            title-input.focus();
+        }
+    }
+
+    spacing: 8px;
+
+    // Title field at the very top ("Add a title" placeholder, grey border -> lighter thicker grey on focus).
+    Rectangle {
+        height: 34px;
+        border-radius: Theme.radius-input;
+        background: Theme.editor-bg;
+        border-width: title-input.has-focus ? 2px : 1px;
+        border-color: title-input.has-focus ? Theme.editor-border-focus : Theme.editor-border;
+        clip: true;
+
+        if root.edit-title == "" : Text {
+            x: 11px;
+            width: max(0px, parent.width - 22px);
+            height: parent.height;
+            text: "Add a title";
+            color: Theme.ink-3;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+
+        title-input := TextInput {
+            x: 10px;
+            width: max(0px, parent.width - 20px);
+            height: parent.height;
+            text <=> root.edit-title;
+            color: Theme.ink;
+            selection-foreground-color: Theme.ink;
+            selection-background-color: Theme.editor-selection-bg;
+            font-family: Theme.font-sans;
+            font-size: 12.5px;
+            font-weight: 600;
+            single-line: true;
+            vertical-alignment: center;
+            accessible-role: text-input;
+            accessible-label: "Clip title";
+
+            init => {
+                if root.focus-title || !root.data.edit-body-editable {
+                    self.focus();
+                }
+            }
+
+            edited => {
+                root.edited();
+            }
+
+            key-pressed(ev) => {
+                if ev.text == Key.Escape {
+                    root.cancel-requested();
+                    return accept;
+                }
+                if (ev.modifiers.control || ev.modifiers.meta)
+                        && (ev.text == "s" || ev.text == "S" || ev.text == Key.Return) {
+                    root.save-requested();
+                    return accept;
+                }
+                if ev.text == Key.Return {
+                    if root.data.edit-body-editable {
+                        root.internal-body-focus-seq += 1;
+                    } else {
+                        root.save-requested();
+                    }
+                    return accept;
+                }
+                if ev.text == Key.Tab && root.data.edit-body-editable {
+                    root.internal-body-focus-seq += 1;
+                    return accept;
+                }
+                reject
+            }
+        }
+    }
+
+    // Editable body for new clips, text clips, rich clips (as text), and links.
+    if root.data.edit-body-editable : PreviewBodyEditor {
+        vertical-stretch: 1;
+        text <=> root.edit-body;
+        placeholder: root.data.kind == "link" ? "https://…" : "Write or paste clip text…";
+        mono: root.data.is-code || root.data.kind == "link";
+        revision: root.data.revision;
+        auto-focus: !root.focus-title;
+        focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
+        edited => { root.edited(); }
+        save-requested => { root.save-requested(); }
+        cancel-requested => { root.cancel-requested(); }
+    }
+
+    // Rename-only context preview below the title field.
+    if !root.data.edit-body-editable && (root.data.kind == "image" || root.data.kind == "video") : PreviewMedia {
+        vertical-stretch: 1;
+        data: root.data;
+        if !root.data.has-image : Text {
+            text: root.data.title;
+            color: Theme.ink-2;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if !root.data.edit-body-editable && root.data.kind == "svg" : Rectangle {
+        vertical-stretch: 1;
+        border-radius: 10px;
+        background: Theme.svg-plate-bg;
+        border-width: Theme.is-light ? 1px : 0px;
+        border-color: Theme.card-border;
+        clip: true;
+        if root.data.has-image : Image {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            source: root.data.image;
+            image-fit: contain;
+        }
+    }
+
+    if !root.data.edit-body-editable && root.data.kind == "color" : HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: 12px;
+        alignment: start;
+        Rectangle {
+            width: 84px;
+            height: 64px;
+            border-radius: 10px;
+            background: root.data.swatch;
+            border-width: 1px;
+            border-color: Theme.preview-swatch-border;
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: root.data.dims-text;
+                color: Theme.ink;
+                font-family: Theme.font-mono;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: "Color swatch";
+                color: Theme.ink-2;
+                font-size: 11px;
+            }
+        }
+    }
+
+    if !root.data.edit-body-editable && root.data.kind == "file" : Rectangle {
+        vertical-stretch: 1;
+        border-radius: 10px;
+        background: Theme.card-surface-subtle;
+        border-width: 1px;
+        border-color: Theme.card-border;
+
+        HorizontalLayout {
+            padding: 12px;
+            spacing: 12px;
+            alignment: start;
+            FileGlyph {
+                y: (parent.height - self.height) / 2;
+                width: 40px;
+                height: 40px;
+                family: root.data.file-family;
+                icon-color: Theme.file-color(root.data.file-family);
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+                Text {
+                    text: root.data.title;
+                    color: Theme.ink;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                if root.data.size-text != "" : Text {
+                    text: root.data.size-text;
+                    color: Theme.ink-2;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    if !root.data.edit-body-editable && root.data.edit-body-notice != "" : Rectangle {
+        vertical-stretch: 1;
+        border-radius: 10px;
+        background: Theme.card-surface-subtle;
+        border-width: 1px;
+        border-color: Theme.card-border;
+
+        Text {
+            x: 12px;
+            y: 12px;
+            width: max(0px, parent.width - 24px);
+            height: max(0px, parent.height - 24px);
+            text: root.data.edit-body-notice;
+            color: Theme.ink-2;
+            font-size: 12px;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component FooterButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 28px;
+    width: max(68px, lbl.preferred-width + 24px);
+    border-radius: 14px;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.danger
+        ? (ta.pressed ? Theme.red-border : ta.has-hover ? Theme.red-tint : Theme.red-tint)
+        : root.primary
+            ? Theme.tab-active-bg
+            : (ta.pressed ? Theme.tab-hover : ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
+    border-width: root.danger ? 1px : 0px;
+    border-color: Theme.red-border;
+    animate background { duration: 90ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.text;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    lbl := Text {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        color: root.danger ? Theme.red : root.primary ? Theme.tab-active-fg : Theme.ink;
+        font-size: 11.5px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 export component PreviewPanel inherits Rectangle {
     in property <PreviewData> data;
     // Body opacity during a content switch (fade out, swap, fade in).
@@ -512,14 +1087,73 @@ export component PreviewPanel inherits Rectangle {
     in property <PreviewVideo> video;
     in property <image> video-frame;
     in property <float> video-progress;
+    // Inline editor fields (owned by ShelfWindow so Rust can initialize & read them cleanly).
+    in-out property <string> edit-title: "";
+    in-out property <string> edit-body: "";
+    in property <string> edit-initial-title: "";
+    in property <string> edit-initial-body: "";
+    in-out property <bool> edit-confirm-discard: false;
+    in property <bool> edit-focus-title: false;
+    in property <int> edit-focus-seq: 0;
+
     callback video-toggle();
     callback video-mute();
     callback video-scrub(float, int);
     callback copy-clicked();
+    callback copy-plain-clicked();
+    callback edit-clicked(bool);
+    callback edit-save(string, string);
+    callback edit-cancel();
     callback reveal-clicked();
     callback open-clicked();
     callback close-clicked();
     callback sharpen-image();
+
+    private property <bool> focus-title-next: root.edit-focus-title;
+    private property <int> title-focus-seq: 0;
+    private property <int> body-focus-seq: 0;
+    private property <bool> edit-is-dirty:
+        root.edit-title != root.edit-initial-title
+        || (root.data.edit-body-editable && root.edit-body != root.edit-initial-body);
+    private property <bool> edit-can-save:
+        !root.data.edit-body-editable || root.edit-body != "";
+
+    changed edit-focus-seq => {
+        if root.edit-focus-seq > 0 {
+            root.focus-editor(root.edit-focus-title);
+        }
+    }
+
+    public function focus-editor(focus-title: bool) {
+        root.focus-title-next = focus-title || !root.data.edit-body-editable;
+        if root.focus-title-next {
+            root.title-focus-seq += 1;
+        } else {
+            root.body-focus-seq += 1;
+        }
+    }
+
+    public function request-edit-cancel() {
+        if !root.data.editing {
+            return;
+        }
+        if root.edit-confirm-discard {
+            root.edit-confirm-discard = false;
+            root.edit-cancel();
+        } else if root.edit-is-dirty {
+            root.edit-confirm-discard = true;
+        } else {
+            root.edit-cancel();
+        }
+    }
+
+    public function try-edit-save() {
+        if !root.data.editing || !root.edit-can-save {
+            return;
+        }
+        root.edit-confirm-discard = false;
+        root.edit-save(root.edit-title, root.edit-body);
+    }
 
     background: Theme.panel-bg;
     border-radius: 18px;
@@ -534,24 +1168,44 @@ export component PreviewPanel inherits Rectangle {
         padding: 12px;
         spacing: 10px;
 
-        // Header: type, size and dimension chips; actions on the right. A narrow panel (side
-        // mounts) keeps Close in the top-right corner beside the chips and puts Copy / Open /
-        // Show in folder on a second row (the height is mirrored by `panel_chrome_height`).
+        // Header: view mode shows type, rich-format badge, size and dimension chips + actions;
+        // edit mode shows a single clean header row + Close.
         Rectangle {
-            private property <bool> stacked: root.width < 480px;
+            private property <bool> stacked: !root.data.editing && root.width < 480px;
             height: self.stacked ? 58px : 28px;
 
             HorizontalLayout {
                 x: 0px;
                 y: 2px;
-                width: max(0px, (parent.stacked ? close.x : actions.x) - 6px);
+                width: max(0px, (parent.stacked || root.data.editing ? close.x : actions.x) - 6px);
                 height: 24px;
                 spacing: 6px;
                 alignment: start;
-                HeaderChip { text: root.data.type-label; primary: true; }
-                if root.data.dims-text != "" : HeaderChip { text: root.data.dims-text; }
-                if root.data.duration-text != "" : HeaderChip { text: root.data.duration-text; }
-                if root.data.size-text != "" : HeaderChip { text: root.data.size-text; }
+
+                if root.data.editing : HeaderChip {
+                    text: root.data.edit-is-new ? "New clip" : root.data.edit-body-editable ? "Edit clip" : "Rename";
+                    primary: true;
+                }
+                if root.data.editing && !root.data.edit-is-new : HeaderChip {
+                    text: root.data.type-label;
+                }
+                if !root.data.editing : HeaderChip {
+                    text: root.data.type-label;
+                    primary: true;
+                }
+                if root.data.has-rich && root.data.rich-label != "" : HeaderChip {
+                    text: root.data.rich-label;
+                    emphasized: true;
+                }
+                if !root.data.editing && root.data.dims-text != "" : HeaderChip {
+                    text: root.data.dims-text;
+                }
+                if !root.data.editing && root.data.duration-text != "" : HeaderChip {
+                    text: root.data.duration-text;
+                }
+                if !root.data.editing && root.data.size-text != "" : HeaderChip {
+                    text: root.data.size-text;
+                }
             }
 
             actions := HorizontalLayout {
@@ -560,19 +1214,32 @@ export component PreviewPanel inherits Rectangle {
                 width: self.preferred-width;
                 height: 24px;
                 spacing: 6px;
-                if root.data.can-copy : HeaderButton {
+
+                if !root.data.editing && root.data.can-copy : HeaderButton {
                     label: "Copy";
                     text: "Copy";
                     clicked => { root.copy-clicked(); }
                     CopyIcon { icon-color: Theme.ink; }
                 }
-                if root.data.can-open : HeaderButton {
+                if !root.data.editing && root.data.can-edit : HeaderButton {
+                    label: "Edit";
+                    text: "Edit";
+                    clicked => { root.edit-clicked(false); }
+                    EditIcon { icon-color: Theme.ink; }
+                }
+                if !root.data.editing && root.data.has-rich : HeaderButton {
+                    label: "Paste as plain text";
+                    text: root.width < 340px ? "Plain text" : "Paste as plain text";
+                    clicked => { root.copy-plain-clicked(); }
+                    ClipboardIcon { icon-color: Theme.ink; }
+                }
+                if !root.data.editing && root.data.can-open : HeaderButton {
                     label: root.data.kind == "link" ? "Open in browser" : "Open with default app";
                     text: "Open";
                     clicked => { root.open-clicked(); }
                     OpenIcon { icon-color: Theme.ink; }
                 }
-                if root.data.can-reveal : HeaderButton {
+                if !root.data.editing && root.data.can-reveal : HeaderButton {
                     label: "Show in folder";
                     clicked => { root.reveal-clicked(); }
                     FolderIcon { icon-color: Theme.ink-2; }
@@ -582,10 +1249,25 @@ export component PreviewPanel inherits Rectangle {
             close := HeaderButton {
                 x: parent.width - self.width;
                 y: 2px;
-                label: "Close preview";
-                clicked => { root.close-clicked(); }
+                label: root.data.editing ? "Cancel editing" : "Close preview";
+                clicked => {
+                    if root.data.editing {
+                        root.request-edit-cancel();
+                    } else {
+                        root.close-clicked();
+                    }
+                }
                 CloseIcon { icon-color: Theme.ink-2; }
             }
+        }
+
+        // Title ABOVE the body/media for images, videos, SVGs, and titled text/color clips
+        // (links with thumbnails place their clickable title right above the thumbnail inside `body`).
+        if !root.data.editing && root.data.title != "" && root.data.kind != "link" : PreviewTitleRow {
+            title: root.data.title;
+            editable: root.data.can-edit;
+            opacity: root.content;
+            clicked => { root.edit-clicked(true); }
         }
 
         // Body.
@@ -593,9 +1275,24 @@ export component PreviewPanel inherits Rectangle {
             vertical-stretch: 1;
             opacity: root.content;
 
-            // Images and video posters, letterboxed on a dark plate. While the bounded decode
-            // runs the empty plate is the placeholder (most decodes finish within the fade).
-            if root.data.kind == "image" || root.data.kind == "video" : PreviewMedia {
+            // ── Edit mode (New clip / Edit clip / Rename) ────────────────────────────────────
+            if root.data.editing : PreviewEditorBody {
+                data: root.data;
+                edit-title <=> root.edit-title;
+                edit-body <=> root.edit-body;
+                focus-title: root.focus-title-next;
+                title-focus-seq: root.title-focus-seq;
+                body-focus-seq: root.body-focus-seq;
+                edited => { root.edit-confirm-discard = false; }
+                save-requested => { root.try-edit-save(); }
+                cancel-requested => { root.request-edit-cancel(); }
+            }
+
+            // ── View mode ────────────────────────────────────────────────────────────────────
+            // Slot for secret-reveal preview content (owned by the Secrets track).
+
+            // Images and video posters, letterboxed on a subtle plate.
+            if !root.data.editing && (root.data.kind == "image" || root.data.kind == "video") : PreviewMedia {
                 data: root.data;
                 show-frame: root.data.kind == "video" && root.video.show-frame;
                 frame: root.video-frame;
@@ -620,9 +1317,15 @@ export component PreviewPanel inherits Rectangle {
                 }
             }
 
-            // Link with a page preview: the image at panel width, then title, description, URL.
-            if root.data.kind == "link" && root.data.link-thumb : VerticalLayout {
-                spacing: 10px;
+            // Link with a page preview: clickable title ABOVE the thumbnail, description & URL below.
+            if !root.data.editing && root.data.kind == "link" && root.data.link-thumb : VerticalLayout {
+                spacing: 8px;
+                PreviewTitleRow {
+                    title: root.data.title;
+                    font-size: 14px;
+                    editable: root.data.can-edit;
+                    clicked => { root.edit-clicked(true); }
+                }
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 10px;
@@ -642,12 +1345,12 @@ export component PreviewPanel inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
-                LinkText { data: root.data; }
+                LinkBelowMedia { data: root.data; }
             }
 
-            // Link without a page preview: the favicon (no tile) or the line globe beside the
-            // title and host, then the description and URL. Both sit flush with the text below.
-            if root.data.kind == "link" && !root.data.link-thumb : VerticalLayout {
+            // Link without a page preview: favicon or globe beside clickable title and host, then
+            // description and URL.
+            if !root.data.editing && root.data.kind == "link" && !root.data.link-thumb : VerticalLayout {
                 alignment: start;
                 spacing: 10px;
                 HorizontalLayout {
@@ -669,16 +1372,14 @@ export component PreviewPanel inherits Rectangle {
                         }
                     }
                     VerticalLayout {
+                        horizontal-stretch: 1;
                         alignment: center;
                         spacing: 2px;
-                        Text {
-                            height: 20px;
-                            text: root.data.title;
-                            color: Theme.ink;
+                        PreviewTitleRow {
+                            title: root.data.title;
                             font-size: 14px;
-                            font-weight: 600;
-                            overflow: elide;
-                            vertical-alignment: center;
+                            editable: root.data.can-edit;
+                            clicked => { root.edit-clicked(true); }
                         }
                         // Without fetched metadata the title already is the host.
                         if root.data.link-host != root.data.title : Text {
@@ -699,7 +1400,7 @@ export component PreviewPanel inherits Rectangle {
             }
 
             // Colour: swatch and the formats.
-            if root.data.kind == "color" : VerticalLayout {
+            if !root.data.editing && root.data.kind == "color" : VerticalLayout {
                 alignment: start;
                 spacing: 10px;
                 Rectangle {
@@ -734,8 +1435,8 @@ export component PreviewPanel inherits Rectangle {
             }
 
             // SVG: the render on a light plate (icons draw in currentColor = black), then the
-            // markup, scrollable. Render, 10 px gap, 16 px label, markup (`preview::SVG_BODY_H`).
-            if root.data.kind == "svg" : VerticalLayout {
+            // markup, chunked & scrollable.
+            if !root.data.editing && root.data.kind == "svg" : VerticalLayout {
                 spacing: 10px;
                 Rectangle {
                     height: 150px;
@@ -771,42 +1472,27 @@ export component PreviewPanel inherits Rectangle {
                         font-weight: 600;
                         vertical-alignment: top;
                     }
-                    markup := Flickable {
+                    PreviewTextScroller {
                         vertical-stretch: 1;
-                        mouse-drag-pan-enabled: false;
-                        content-height: markup-text.height;
-                        markup-text := Text {
-                            y: 0px;
-                            width: markup.width;
-                            height: max(markup.height, self.preferred-height);
-                            text: root.data.body-text;
-                            color: Theme.ink-2;
-                            font-family: Theme.font-mono;
-                            font-size: 11px;
-                            wrap: char-wrap;
-                            vertical-alignment: top;
-                        }
+                        chunks: root.data.text-chunks;
+                        revision: root.data.revision;
+                        mono: true;
+                        font-size: 11px;
+                        ink: Theme.ink-2;
                     }
                 }
             }
 
-            // Text: scrollable.
-            if root.data.kind == "text" : VerticalLayout {
+            // Text / HTML / RTF / code: chunked & scrollable with no blank bottom gap.
+            if !root.data.editing && root.data.kind == "text" : VerticalLayout {
                 spacing: 6px;
-                text-view := Flickable {
+                PreviewTextScroller {
                     vertical-stretch: 1;
-                    mouse-drag-pan-enabled: false;
-                    content-height: body-text.height;
-                    body-text := Text {
-                        y: 0px;
-                        width: text-view.width;
-                        height: max(text-view.height, self.preferred-height);
-                        text: root.data.body-text;
-                        color: Theme.ink;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                        vertical-alignment: top;
-                    }
+                    chunks: root.data.text-chunks;
+                    revision: root.data.revision;
+                    mono: root.data.is-code;
+                    font-size: root.data.is-code ? 11.5px : 12px;
+                    ink: Theme.ink;
                 }
                 if root.data.note != "" : Text {
                     height: 14px;
@@ -818,15 +1504,62 @@ export component PreviewPanel inherits Rectangle {
             }
         }
 
-        if root.data.title != "" && root.data.kind != "link" : Text {
-            height: 18px;
-            text: root.data.title;
-            color: Theme.ink;
-            font-size: 13px;
-            font-weight: 600;
-            overflow: elide;
-            vertical-alignment: center;
-            opacity: root.content;
+        // Sticky footer bar in edit mode: Save and Cancel never clip, even on tall text or short displays.
+        if root.data.editing : HorizontalLayout {
+            height: 34px;
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.edit-confirm-discard
+                    ? "Discard unsaved changes?"
+                    : (root.data.has-rich && root.data.edit-body-editable && root.edit-body != root.edit-initial-body)
+                        ? "Saving text replaces rich formatting"
+                        : root.data.edit-body-editable
+                            ? "Ctrl+S / Ctrl+Enter to save · Esc to cancel"
+                            : "Enter or Ctrl+S to save · Esc to cancel";
+                color: root.edit-confirm-discard ? Theme.ink : Theme.ink-2;
+                font-size: 11px;
+                font-weight: root.edit-confirm-discard ? 600 : 400;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+
+            if root.edit-confirm-discard : HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                FooterButton {
+                    text: "Keep editing";
+                    clicked => {
+                        root.edit-confirm-discard = false;
+                        root.focus-editor(root.focus-title-next);
+                    }
+                }
+                FooterButton {
+                    text: "Discard";
+                    danger: true;
+                    clicked => {
+                        root.edit-confirm-discard = false;
+                        root.edit-cancel();
+                    }
+                }
+            }
+
+            if !root.edit-confirm-discard : HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                FooterButton {
+                    text: "Cancel";
+                    clicked => { root.request-edit-cancel(); }
+                }
+                FooterButton {
+                    text: "Save";
+                    primary: true;
+                    enabled: root.edit-can-save;
+                    clicked => { root.try-edit-save(); }
+                }
+            }
         }
     }
 }
