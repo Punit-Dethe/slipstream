@@ -27,6 +27,7 @@ use cloudwind_shelf_core::{SendProgress, SendState};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// Virtual send target ID that fans out one send to all currently paired phones with per-device acks.
 pub(crate) const ALL_PHONES_ID: &str = "all-phones";
@@ -52,6 +53,8 @@ const WORKER_IDLE_EXIT: Duration = Duration::from_secs(15);
 /// Maximum queued background staging batches.
 const MAX_STAGING_JOBS: usize = 64;
 const MAX_STAGING_MEMORY: u64 = 64 * 1024 * 1024;
+#[cfg(feature = "shelf")]
+pub(crate) const MAX_PRIVATE_SEND_BYTES: u64 = MAX_STAGING_MEMORY;
 /// Trailing debounce for Instant Receive event wakes so bursts (e.g., 50 quick adds) collapse into one wake.
 const COALESCE_TRAILING: Duration = Duration::from_millis(150);
 /// Hard upper bound on burst coalescing so continuous streams still wake promptly.
@@ -67,6 +70,21 @@ pub(crate) enum Outgoing {
     Png(Vec<u8>),
     Text(String),
     Link(String),
+    #[cfg(feature = "shelf")]
+    Private {
+        bytes: Zeroizing<Vec<u8>>,
+        file: Option<(String, String)>,
+        link: bool,
+    },
+}
+
+#[derive(Clone)]
+struct PrivatePayload(Arc<Zeroizing<Vec<u8>>>);
+
+impl AsRef<[u8]> for PrivatePayload {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,12 +126,14 @@ struct Item {
     size: u64,
     mime: Option<String>,
     text: Option<String>,
+    #[serde(skip)]
+    private: Option<PrivatePayload>,
     created: u64,
 }
 
 impl Item {
     fn uses_blob_copy(&self) -> bool {
-        self.kind == Kind::File && self.source_path.is_none()
+        self.kind == Kind::File && self.source_path.is_none() && self.private.is_none()
     }
 
     fn payload_stem(&self) -> &str {
@@ -127,7 +147,12 @@ impl Item {
             name: self.name.clone(),
             size: self.size,
             mime: self.mime.clone(),
-            text: self.text.clone(),
+            text: match &self.private {
+                Some(payload) if self.kind != Kind::File => {
+                    std::str::from_utf8(payload.as_ref()).ok().map(str::to_owned)
+                }
+                _ => self.text.clone(),
+            },
             sha256: self.sha256.clone(),
             created: self.created,
             batch_id: self.batch_id.clone(),
@@ -356,6 +381,8 @@ enum StagedPayload {
     FileRef { path: PathBuf, mtime: Option<u64> },
     Bytes(Vec<u8>),
     InlineText { kind: Kind, text: String },
+    #[cfg(feature = "shelf")]
+    Private { kind: Kind, data: PrivatePayload },
 }
 
 struct StagingJob {
@@ -600,7 +627,8 @@ impl Inner {
     fn persist<'a>(&self, items: impl Iterator<Item = &'a Item>) -> Result<()> {
         let path = self.dir.join("queue.tmp");
         let mut file = BufWriter::new(File::create(&path)?);
-        serde_json::to_writer(&mut file, &items.collect::<Vec<_>>())?;
+        let durable = items.filter(|item| item.private.is_none()).collect::<Vec<_>>();
+        serde_json::to_writer(&mut file, &durable)?;
         file.flush()?;
         file.get_ref().sync_all()?;
         drop(file);
@@ -775,6 +803,36 @@ impl Inner {
                                     size: text.len() as u64,
                                     mime: None,
                                     text: Some(text.clone()),
+                                    private: None,
+                                    created: job.created,
+                                },
+                                ticket: ticket.clone(),
+                            });
+                        }
+                    }
+                    #[cfg(feature = "shelf")]
+                    StagedPayload::Private { kind, data } => {
+                        for (id, dev_id, ticket, cancelled) in &spec.targets {
+                            if cancelled.load(Ordering::Relaxed) {
+                                continue;
+                            }
+                            ready_entries.push(Pending {
+                                item: Item {
+                                    id: id.clone(),
+                                    device_id: dev_id.clone(),
+                                    blob_id: None,
+                                    source_path: None,
+                                    source_mtime: None,
+                                    sha256: None,
+                                    batch_id: job_batch_id.clone(),
+                                    batch_total: job_batch_total,
+                                    batch_bytes: job_batch_bytes,
+                                    kind: *kind,
+                                    name: spec.name.clone(),
+                                    size: spec.size,
+                                    mime: spec.mime.clone(),
+                                    text: None,
+                                    private: Some(data.clone()),
                                     created: job.created,
                                 },
                                 ticket: ticket.clone(),
@@ -812,6 +870,7 @@ impl Inner {
                                     size,
                                     mime: spec.mime.clone(),
                                     text: None,
+                                    private: None,
                                     created: job.created,
                                 },
                                 ticket: ticket.clone(),
@@ -871,6 +930,7 @@ impl Inner {
                                     size,
                                     mime: spec.mime.clone(),
                                     text: None,
+                                    private: None,
                                     created: job.created,
                                 },
                                 ticket: ticket.clone(),
@@ -930,6 +990,7 @@ impl Inner {
                                     size,
                                     mime: spec.mime.clone(),
                                     text: None,
+                                    private: None,
                                     created: job.created,
                                 },
                                 ticket: ticket.clone(),
@@ -1616,6 +1677,8 @@ impl Outbox {
         // Validate inputs and measure sizes synchronously (metadata only, zero file copies).
         let ref_threshold = self.inner.reference_threshold.load(Ordering::Relaxed);
         let mut needs_worker = false;
+        #[cfg(feature = "shelf")]
+        let mut private_bytes = 0u64;
         let mut added_bytes = 0u64;
         let added_count = items.len();
 
@@ -1630,6 +1693,30 @@ impl Outbox {
         let mut validated = Vec::with_capacity(items.len());
         for outgoing in items {
             match outgoing {
+                #[cfg(feature = "shelf")]
+                Outgoing::Private { bytes, file, link } => {
+                    let size = bytes.len() as u64;
+                    let file = file.or_else(|| {
+                        (bytes.len() > INLINE_LIMIT).then(|| ("message.txt".into(), "text/plain".into()))
+                    });
+                    let (kind, name, mime) = match file {
+                        Some((name, mime)) => (Kind::File, Some(crate::files::safe_name(&name)), Some(clean_mime(mime))),
+                        None => (if link { Kind::Link } else { Kind::Text }, None, None),
+                    };
+                    needs_worker = true;
+                    added_bytes = added_bytes.saturating_add(size);
+                    private_bytes = private_bytes.saturating_add(size);
+                    validated.push(Validated {
+                        payload: StagedPayload::Private {
+                            kind,
+                            data: PrivatePayload(Arc::new(bytes)),
+                        },
+                        kind,
+                        name,
+                        mime,
+                        size,
+                    });
+                }
                 Outgoing::File { path, name, mime } => {
                     let meta = fs::metadata(&path)?;
                     if !meta.is_file() {
@@ -1717,6 +1804,16 @@ impl Outbox {
         if self.inner.stop.load(Ordering::Acquire) {
             bail!("Phone outbox is shutting down");
         }
+        #[cfg(feature = "shelf")]
+        if private_bytes > 0 {
+            let pending_bytes = state.pending.iter().filter(|entry| entry.item.private.is_some())
+                .map(|entry| entry.item.size).sum::<u64>();
+            if pending_bytes.saturating_add(state.staging_memory).saturating_add(private_bytes)
+                > MAX_PRIVATE_SEND_BYTES
+            {
+                bail!("Protected Quick Send is limited to 64 MiB in memory. Wait for pending items to deliver or cancel some first.");
+            }
+        }
         let max_items = state.max_items_per_device;
         let max_bytes = state.max_bytes_per_device;
         for dev_id in &targets {
@@ -1777,6 +1874,7 @@ impl Outbox {
                         size: text.len() as u64,
                         mime: None,
                         text: Some(text.clone()),
+                        private: None,
                         created,
                     }));
                 }
@@ -1806,7 +1904,12 @@ impl Outbox {
         }
 
         let memory = validated.iter()
-            .filter(|v| matches!(v.payload, StagedPayload::Bytes(_) | StagedPayload::InlineText { .. }))
+            .filter(|v| match v.payload {
+                StagedPayload::Bytes(_) | StagedPayload::InlineText { .. } => true,
+                #[cfg(feature = "shelf")]
+                StagedPayload::Private { .. } => true,
+                _ => false,
+            })
             .map(|v| v.size)
             .sum::<u64>();
         if state.staging_memory.saturating_add(memory) > MAX_STAGING_MEMORY {
@@ -2097,7 +2200,11 @@ impl Outbox {
                 _ => return Ok(Download::Unsatisfiable(size)),
             },
         };
-        let reader: Box<dyn Read + Send> = if entry.item.kind == Kind::File {
+        let reader: Box<dyn Read + Send> = if let Some(payload) = &entry.item.private {
+            let mut cursor = Cursor::new(payload.clone());
+            cursor.set_position(offset);
+            Box::new(cursor)
+        } else if entry.item.kind == Kind::File {
             let file_path = match &entry.item.source_path {
                 Some(src) => src.clone(),
                 None => self.data_path(entry.item.payload_stem()),

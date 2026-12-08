@@ -1,6 +1,7 @@
 //! In-process Shelf actions and Quick Send transfer routing.
 
 use std::{
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -620,15 +621,17 @@ impl ShelfApi for AgentShelfApi {
         }
         // Validate the target device and outbox BEFORE unsealing any secret payload or creating
         // a short-lived unsealed file copy.
-        let _ = self.resolve_target_devices(dev)?;
-        if self.runtime.outbox.get().is_none() {
-            return Err(ShelfError::DeviceNotFound(dev.0.clone()));
-        }
+        let targets = self.resolve_target_devices(dev)?;
+        let outbox = self.runtime.outbox.get()
+            .ok_or_else(|| ShelfError::DeviceNotFound(dev.0.clone()))?;
         let store = self.store();
         let live_items: Vec<Item> = items
             .iter()
             .map(|id| self.live_item(id))
             .collect::<Result<Vec<_>>>()?;
+        if !live_items.iter().any(|item| item.secret_concealed) {
+            return self.send_to_device(dev, items);
+        }
         // Reject if ANY concealed item lacks an active unlock grant before unsealing anything.
         if live_items
             .iter()
@@ -639,43 +642,52 @@ impl ShelfApi for AgentShelfApi {
             ));
         }
         let mut outgoing = Vec::with_capacity(live_items.len());
+        let mut remaining = outbox::MAX_PRIVATE_SEND_BYTES;
+        let too_large = || ShelfError::InvalidInput("Protected Quick Send is limited to 64 MiB per selection".into());
         for item in live_items {
-            if item.secret_concealed {
+            let (bytes, file, link) = if item.secret_concealed {
                 let mut payload = store
                     .unseal_protected(&item.id)?
                     .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
-                if payload.is_file() || item.secret_kind == Some(SecretKind::ProtectedFile) {
-                    let path = self.unsealed_copy(&item.id)?;
-                    outgoing.push(Outgoing::File {
-                        path,
-                        name: std::mem::take(&mut payload.file_name),
-                        mime: std::mem::take(&mut payload.mime),
-                    });
+                if payload.is_file() {
+                    if payload.size > remaining {
+                        return Err(too_large());
+                    }
+                    let key = cloudwind_core::LibraryKey::from_base64(payload.file_key.as_deref().unwrap_or_default())
+                        .map_err(|err| ShelfError::Other(err.into()))?;
+                    let sealed = std::fs::File::open(self.bridge.store().sealed_blob_path(&item.id))?;
+                    let mut bytes = Zeroizing::new(vec![0; payload.size as usize]);
+                    let mut output = Cursor::new(bytes.as_mut_slice());
+                    cloudwind_core::decrypt(&key, sealed, &mut output)
+                        .map_err(|err| ShelfError::Other(err.into()))?;
+                    if output.position() != payload.size {
+                        return Err(ShelfError::InvalidInput("Protected file size changed".into()));
+                    }
+                    let file = Some((std::mem::take(&mut payload.file_name), std::mem::take(&mut payload.mime)));
+                    (bytes, file, false)
                 } else {
                     let text = std::mem::take(&mut payload.text);
-                    if payload.ptype == ProtectedType::Url || detect_kind(&text) == Kind::Link {
-                        outgoing.push(Outgoing::Link(text));
-                    } else {
-                        outgoing.push(Outgoing::Text(text));
-                    }
+                    let link = payload.ptype == ProtectedType::Url || detect_kind(&text) == Kind::Link;
+                    (Zeroizing::new(text.into_bytes()), None, link)
                 }
-                continue;
-            }
-            outgoing.push(match item.payload {
-                Payload::File {
-                    path, name, mime, ..
-                } => Outgoing::File {
-                    path: self
-                        .file_path(&item.id, path)
-                        .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?,
-                    name,
-                    mime,
-                },
-                Payload::Url(url) => Outgoing::Link(url),
-                Payload::Text(text) | Payload::Hex(text) => Outgoing::Text(text),
-            });
+            } else {
+                match item.payload {
+                    Payload::File { path, name, mime, .. } => {
+                        let path = self.file_path(&item.id, path)
+                            .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
+                        let mut bytes = Zeroizing::new(Vec::new());
+                        std::fs::File::open(path)?.take(remaining + 1).read_to_end(&mut bytes)?;
+                        (bytes, Some((name, mime)), false)
+                    }
+                    Payload::Url(url) => (Zeroizing::new(url.into_bytes()), None, true),
+                    Payload::Text(text) | Payload::Hex(text) => (Zeroizing::new(text.into_bytes()), None, false),
+                }
+            };
+            remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(too_large)?;
+            outgoing.push(Outgoing::Private { bytes, file, link });
         }
-        self.send_items(dev, outgoing)
+        let id = outbox.enqueue_for(&targets, outgoing)?;
+        Ok(SendHandle(format!("{OUTBOX_HANDLE}{id}")))
     }
 
     fn send_progress(&self, handle: &SendHandle) -> SendProgress {
@@ -1574,6 +1586,25 @@ mod tests {
             assert_eq!(count(), 3);
             let file_handle = api.send_unlocked_to_device(&dev_id, &[file_item.clone()]).unwrap();
             assert!(file_handle.0.starts_with(OUTBOX_HANDLE));
+
+            let outbox = api.runtime.outbox.get().unwrap();
+            outbox.wait_staging_idle();
+            let listing = serde_json::to_value(outbox.list(&dev_id.0, Duration::ZERO).unwrap()).unwrap();
+            let queued = listing["items"].as_array().unwrap();
+            assert_eq!(queued.len(), 3);
+            assert!(queued.iter().any(|entry| entry["text"] == "sk-test-XXXX-reveal-copy-0001"));
+            let file_id = queued.iter().find(|entry| entry["name"] == "secret-plan.pdf").unwrap()["id"]
+                .as_str().unwrap();
+            let crate::outbox::Download::Body { mut body, .. } = outbox.download(&dev_id.0, file_id, None).unwrap() else {
+                panic!("authorized recipient should be able to read the protected file");
+            };
+            let mut received = Vec::new();
+            body.read_to_end(&mut received).unwrap();
+            assert_eq!(received, b"%PDF fake-secret-file");
+            let durable = dir.path().join("outbox");
+            assert_eq!(std::fs::read(durable.join("queue.json")).unwrap(), b"[]");
+            assert_eq!(std::fs::read_dir(durable).unwrap().count(), 1);
+            assert!(!unsealed.exists(), "Quick Send must never stage a plaintext file on disk");
 
             // 7. Expired grants and ended sessions block Quick Send drop again.
             OFFSET.with(|o| o.set(Duration::from_secs(61)));

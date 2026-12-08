@@ -6,7 +6,7 @@ use std::{
     rc::Rc,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc, Arc, Mutex, MutexGuard, Once, OnceLock,
+        mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
@@ -33,9 +33,7 @@ const NOW: u64 = 1_800_000_000;
 
 type UiCallback = Box<dyn FnOnce() + Send>;
 
-static PLATFORM_INIT: Once = Once::new();
 static EVENT_RX: OnceLock<Mutex<mpsc::Receiver<UiCallback>>> = OnceLock::new();
-static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 struct EventQueue(mpsc::Sender<UiCallback>);
@@ -69,15 +67,16 @@ impl Platform for Headless {
     }
 }
 
-fn acquire_headless() -> MutexGuard<'static, ()> {
-    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    PLATFORM_INIT.call_once(|| {
-        let (tx, rx) = mpsc::channel();
-        let _ = EVENT_RX.set(Mutex::new(rx));
-        slint::platform::set_platform(Box::new(Headless(EventQueue(tx)))).expect("headless platform");
-    });
+#[test]
+fn secret_ux() {
+    // Slint binds its platform to this thread. Run all scenarios on that thread.
+    let (tx, rx) = mpsc::channel();
+    assert!(EVENT_RX.set(Mutex::new(rx)).is_ok());
+    slint::platform::set_platform(Box::new(Headless(EventQueue(tx)))).expect("headless platform");
+    secret_card_title_rename_search_reveal_window_keep_and_auth_hooks();
+    reveal_close_preview_double_click_prompts_once_and_preserves_scoping();
     drain_pending_events();
-    guard
+    unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected();
 }
 
 fn drain_pending_events() {
@@ -250,10 +249,7 @@ fn secret_item(value: &str, kind: SecretKind, created_at: u64, expires_at: Optio
     item
 }
 
-#[test]
 fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
-    let _guard = acquire_headless();
-
     let store = Arc::new(FakeStore::new());
     let fake_api_val = "sk-test-XXXX-0000-FAKE-API-KEY-1234";
     let fake_pw_val = "FakeTestPw!9988#NotReal";
@@ -550,10 +546,7 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     drain_pending_events();
 }
 
-#[test]
 fn reveal_close_preview_double_click_prompts_once_and_preserves_scoping() {
-    let _guard = acquire_headless();
-
     let store = Arc::new(FakeStore::new());
     let fake_c_val = "ghp_test_XXXX0000FAKETOKEN3333";
     let fake_b_val = "FakeTestPw!2222#NotReal";
@@ -707,10 +700,7 @@ fn reveal_close_preview_double_click_prompts_once_and_preserves_scoping() {
     assert!(auth_finishes.get() >= 7);
 }
 
-#[test]
 fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
-    let _guard = acquire_headless();
-
     let store = Arc::new(FakeStore::new());
     store
         .upsert_category(Category {
