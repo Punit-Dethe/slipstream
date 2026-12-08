@@ -9,7 +9,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ICON)
             .set("ProductName", "Slipstream")
-            .set("FileDescription", "Slipstream PC Agent")
+            .set("FileDescription", "Slipstream")
             .set("CompanyName", "Slipstream");
         // Segment heap (Windows 10 2004+; older builds ignore the element) and Per-Monitor DPI v2
         // awareness declared in the manifest so early OS/shell/DLL calls use physical coordinates

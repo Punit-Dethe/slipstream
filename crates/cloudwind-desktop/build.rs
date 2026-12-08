@@ -12,7 +12,7 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ICON)
             .set("ProductName", "Slipstream")
-            .set("FileDescription", "Slipstream Desktop")
+            .set("FileDescription", "Slipstream")
             .set("CompanyName", "Slipstream");
         res.set_manifest(
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
