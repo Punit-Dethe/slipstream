@@ -139,6 +139,9 @@ export global Theme {
     out property <color> card-ink: is-light ? #141418 : #f2f2f7;
     out property <color> card-ink-2: is-light ? #464650 : #ebebf5a6;
     out property <color> card-meta: is-light ? #5a5a66 : #ebebf585;
+    // Soft, low-saturation blue for the domain meta line on no-thumbnail link cards
+    // (>= 6:1 contrast on card-bg in both themes, calm beside the accent selection border).
+    out property <color> link-ink: is-light ? #386291 : #83a5cc;
     // Quick Send items expiring within the hour: a warm, low-key tint (text only, no block).
     out property <color> card-meta-urgent: is-light ? #a64b00 : #f0c27a;
     out property <color> card-meta-urgent-on-media: #f0c27a;

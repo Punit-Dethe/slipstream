@@ -396,12 +396,8 @@ impl PillSwap {
     }
 }
 
-/// A drop of one or more concealed secrets waiting for drop-time OS authentication.
+/// A Quick Send drop of one or more concealed secrets waiting for drop-time OS authentication.
 enum PendingSecretDrop {
-    Tab {
-        ids: Vec<ItemId>,
-        tab_id: String,
-    },
     QuickSend {
         device_id: DeviceId,
         device_alias: String,
@@ -2142,6 +2138,7 @@ impl ControllerState {
                     if error.is_none() {
                         w.set_pick_from_keyboard(false);
                         w.set_pick_keep_open(false);
+                        w.set_pick_external_launch(true);
                     }
                     w.invoke_card_secret_copy_finished(id.0.into(), error.unwrap_or_default().into());
                 }
@@ -3428,8 +3425,7 @@ impl ShelfController {
     /// Apply a drop of `ids` (from [`Self::dragged_items`]) on `target`, a value from
     /// [`Self::card_drop_tab_at`]: `"quick-send"` sends them to the selected phone (prompting at
     /// drop time for any locked concealed secret, then using the protected memory-only route); a
-    /// tab pill validates first, prompts at drop time if any concealed secret lacks a 60 s grant,
-    /// and moves sealed items by ID only.
+    /// tab pill moves/stars sealed items by ID without prompting (the secret stays sealed).
     pub fn drop_cards_on_target(&self, ids: &[ItemId], target: &str) {
         if ids.is_empty() {
             return;
@@ -3438,41 +3434,25 @@ impl ShelfController {
             ControllerState::drop_on_quick_send(&self.state, &self.window, ids.to_vec());
             return;
         }
-        let (actionable_ids, locked_ids) = {
+        let actionable_ids: Vec<ItemId> = {
             let state = self.state.borrow();
             let categories: Vec<CategoryId> =
                 state.categories.iter().map(|c| c.id.clone()).collect();
             let store = state.api.store();
-            let mut actionable = Vec::new();
-            let mut locked = Vec::new();
-            for id in ids {
-                let Some(it) = store.get(id) else {
-                    continue;
-                };
-                if tab_drop::resolve(target, &it, &categories).is_some() {
-                    if it.secret_concealed && !state.api.secret_unlocked(id) {
-                        locked.push(id.clone());
-                    }
-                    actionable.push(id.clone());
-                }
-            }
-            (actionable, locked)
+            ids.iter()
+                .filter(|id| {
+                    store
+                        .get(id)
+                        .and_then(|it| tab_drop::resolve(target, &it, &categories))
+                        .is_some()
+                })
+                .cloned()
+                .collect()
         };
         if actionable_ids.is_empty() {
             return;
         }
-        if locked_ids.is_empty() {
-            ControllerState::apply_tab_drop(&self.state, &self.window, &actionable_ids, target);
-        } else {
-            self.state.borrow_mut().spawn_secret_drop_auth(
-                &self.window,
-                locked_ids,
-                PendingSecretDrop::Tab {
-                    ids: actionable_ids,
-                    tab_id: target.to_owned(),
-                },
-            );
-        }
+        ControllerState::apply_tab_drop(&self.state, &self.window, &actionable_ids, target);
     }
 
     /// The card being dragged right now, if any.
@@ -4102,7 +4082,11 @@ impl ShelfController {
                         if item.secret_concealed {
                             if matches!(
                                 item.secret_kind,
-                                Some(SecretKind::ProtectedFile | SecretKind::ProtectedLink)
+                                Some(
+                                    SecretKind::ProtectedFile
+                                        | SecretKind::ProtectedLink
+                                        | SecretKind::SignInLink
+                                )
                             ) {
                                 s.spawn_secret_open(&w, item_id);
                             } else {
@@ -4110,19 +4094,23 @@ impl ShelfController {
                             }
                             return;
                         }
-                        match item.kind {
+                        let external_launch = match item.kind {
                             // The app opening (or the shelf handing focus back) is the feedback.
                             Kind::Image | Kind::Video | Kind::File | Kind::Link => {
                                 s.api.open(&item_id);
+                                true
                             }
                             Kind::Text | Kind::Color => {
                                 if let Err(err) = s.api.copy_to_clipboard(&item_id) {
                                     s.show_error(&w, err.to_string());
                                     return;
                                 }
+                                false
                             }
-                        }
+                        };
+                        w.set_pick_from_keyboard(false);
                         w.set_pick_keep_open(false);
+                        w.set_pick_external_launch(external_launch);
                         w.invoke_item_picked();
                     }
                 }
@@ -4508,12 +4496,43 @@ impl ShelfController {
             });
         }
 
-        // Card menu "Show in folder" -> reveal the backing file in Explorer
+        // Card menu & preview header "Show in folder" -> reveal the backing file in the OS file
+        // manager and close the shelf so the file manager window ends up in front.
         {
             let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_card_reveal(move |id| {
-                st.borrow().api.reveal(&ItemId(id.to_string()));
+                if let Some(w) = weak.upgrade() {
+                    let s = st.borrow();
+                    let item_id = ItemId(id.to_string());
+                    if let Some(item) = s.api.store().get(&item_id) {
+                        if !s.api.can_reveal(&item) {
+                            return;
+                        }
+                        s.api.reveal(&item_id);
+                        drop(s);
+                        w.set_pick_from_keyboard(false);
+                        w.set_pick_keep_open(false);
+                        w.set_pick_external_launch(true);
+                        w.invoke_item_picked();
+                    }
+                }
             });
+        }
+        // Whether "Show in folder" is offered: asked once when a card menu or file preview
+        // opens (holds the API, not the state, so a test hook opening the menu can't re-borrow).
+        {
+            let api = Arc::clone(&state.borrow().api);
+            window.on_card_can_reveal(move |id| {
+                api.store()
+                    .get(&ItemId(id.to_string()))
+                    .is_some_and(|item| api.can_reveal(&item))
+            });
+            let api = Arc::clone(&state.borrow().api);
+            state
+                .borrow()
+                .preview
+                .set_reveal_filter(Rc::new(move |item| api.can_reveal(item)));
         }
 
         // Send card (or selection if card is part of multi-select)
@@ -4574,9 +4593,6 @@ impl ShelfController {
                     s.pending_secret_drop.take()
                 };
                 match pending {
-                    Some(PendingSecretDrop::Tab { ids, tab_id }) => {
-                        ControllerState::apply_tab_drop(&st, &w, &ids, &tab_id);
-                    }
                     Some(PendingSecretDrop::QuickSend {
                         device_id,
                         device_alias,

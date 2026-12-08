@@ -272,6 +272,8 @@ pub struct Detail {
     pub path: Option<String>,
     pub file_exists: bool,
     pub file_provenance: Option<String>,
+    #[serde(default)]
+    pub can_reveal: bool,
 }
 
 #[derive(Deserialize, Debug, Clone)]

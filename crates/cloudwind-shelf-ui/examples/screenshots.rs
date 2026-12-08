@@ -1091,8 +1091,10 @@ fn main() -> anyhow::Result<()> {
             link_with(&store, "https://revone.app/pricing", None, Some(&dusk), 1200)?;
             link_with(&store, "https://linear.app/method", Some("The Linear Method: practices for building software that people love"), None, 600)?;
             link_with(&store, "https://www.dock.cool/", Some("A useful Dock for live widgets."), Some(&bright), 60)?;
-            let _ctrl = showcase(store, CardSize::Default)?;
+            let ctrl = showcase(store, CardSize::Default)?;
             render_window_to_png(&out_dir.join("30_links_previewed_and_plain.png"), false)?;
+            ctrl.set_theme(ThemeMode::Light);
+            render_window_to_png(&out_dir.join("30_links_previewed_and_plain_light.png"), true)?;
         }
 
         // 31. Colour cards: hex where every card starts its text; a favorite on a light swatch.

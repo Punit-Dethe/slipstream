@@ -216,7 +216,10 @@ fn default_config_path() -> Result<PathBuf> {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-        Ok(PathBuf::from(home.context("no home directory")?).join(".config/cloudwind/config.json"))
+        Ok(PathBuf::from(home.context("no home directory")?)
+            .join(".config")
+            .join("cloudwind")
+            .join("config.json"))
     }
 }
 

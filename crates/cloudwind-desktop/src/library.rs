@@ -1916,7 +1916,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
             _ => SharedString::new(),
         },
         can_open: !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
-        can_reveal: file_like,
+        can_reveal: !s.secret_concealed && file_like && d.is_some_and(|d| d.can_reveal),
         can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
         secret_concealed: s.secret_concealed,
         secret_label: s

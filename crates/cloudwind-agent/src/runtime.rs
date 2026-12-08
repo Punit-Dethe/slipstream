@@ -1181,45 +1181,269 @@ pub fn trim_memory() {
     crate::os_memory::trim_working_set();
 }
 
-/// Open a URL, folder, or file in the OS default handler without invoking a shell (`cmd.exe`),
-/// so filenames containing `&`, `%`, `^`, or spaces are never interpreted as shell metacharacters.
-pub fn open_target(target: &str) {
+/// Normalize a Windows filesystem path for Shell APIs (`ShellExecuteW`,
+/// `SHOpenFolderAndSelectItems`, `explorer.exe /select`): strip `\\?\` / `\\?\UNC\` verbatim
+/// prefixes, convert `/` to `\`, collapse duplicate internal separators while keeping a UNC
+/// `\\` prefix, and drop a trailing `\` unless it is a drive root like `C:\`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn normalize_windows_path_str(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let (unc, body) = if let Some(rest) = trimmed
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| trimmed.strip_prefix(r"\\?\unc\"))
+    {
+        (true, rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        (false, rest)
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\").or_else(|| trimmed.strip_prefix("//")) {
+        (true, rest)
+    } else {
+        (false, trimmed)
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    if unc {
+        out.push_str(r"\\");
+    }
+    let mut prev_sep = unc;
+    for ch in body.chars() {
+        let ch = if ch == '/' { '\\' } else { ch };
+        if ch == '\\' {
+            if prev_sep {
+                continue;
+            }
+            prev_sep = true;
+        } else {
+            prev_sep = false;
+        }
+        out.push(ch);
+    }
+    while out.ends_with('\\') {
+        let is_drive_root =
+            out.len() == 3 && out.as_bytes()[0].is_ascii_alphabetic() && out.as_bytes()[1] == b':';
+        if is_drive_root || out == r"\\" {
+            break;
+        }
+        out.pop();
+    }
+    out
+}
+
+/// Resolve and normalize a path for Windows Explorer / `SHOpenFolderAndSelectItems`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn normalize_windows_reveal_path(path: &Path) -> String {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| {
+        if path.is_relative() {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(path))
+                .unwrap_or_else(|_| path.to_path_buf())
+        } else {
+            path.to_path_buf()
+        }
+    });
+    normalize_windows_path_str(&resolved.to_string_lossy())
+}
+
+/// Format the raw argument string passed to `explorer.exe` when falling back from
+/// `SHOpenFolderAndSelectItems`.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_explorer_select_arg(normalized: &str) -> String {
+    let escaped = normalized.replace('"', "");
+    format!("/select,\"{escaped}\"")
+}
+
+/// One OS call made by [`open_target`] / [`reveal_in_folder`]. Built by pure functions (one per
+/// OS) so tests assert the exact verb, program, path and arguments without launching anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) enum OsCall {
+    /// Windows `ShellExecuteW(NULL, "open", file, NULL, NULL, SW_SHOWNORMAL)`.
+    ShellOpen { file: String },
+    /// Windows `SHOpenFolderAndSelectItems(ILCreateFromPathW(path))`, falling back to
+    /// `explorer.exe <explorer_arg>` (`/select,"<path>"`) when the shell call fails.
+    ShellSelect { path: String, explorer_arg: String },
+    /// macOS / Linux: run `program args…` on a worker thread and reap it.
+    Spawn {
+        program: &'static str,
+        args: Vec<std::ffi::OsString>,
+    },
+    /// Linux `org.freedesktop.FileManager1.ShowItems([uri], "")`; when no file manager answers,
+    /// `xdg-open <fallback_dir>` opens the parent folder (without a selection).
+    ShowItems { uri: String, fallback_dir: PathBuf },
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_open_call(target: &str) -> OsCall {
+    let file = if target.contains("://") {
+        target.to_owned()
+    } else {
+        normalize_windows_path_str(target)
+    };
+    OsCall::ShellOpen { file }
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub(crate) fn windows_reveal_call(normalized: String) -> Option<OsCall> {
+    if normalized.is_empty() {
+        return None;
+    }
+    Some(OsCall::ShellSelect {
+        explorer_arg: windows_explorer_select_arg(&normalized),
+        path: normalized,
+    })
+}
+
+#[cfg_attr(not(any(unix, test)), allow(dead_code))]
+pub(crate) fn unix_open_call(program: &'static str, target: &str) -> OsCall {
+    OsCall::Spawn {
+        program,
+        args: vec![target.into()],
+    }
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn macos_reveal_call(canonical: &Path) -> OsCall {
+    OsCall::Spawn {
+        program: "/usr/bin/open",
+        args: vec!["-R".into(), canonical.as_os_str().to_owned()],
+    }
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+pub(crate) fn linux_reveal_call(canonical: &Path) -> OsCall {
+    OsCall::ShowItems {
+        uri: crate::xdg::encode_file_uri_bytes(canonical.as_os_str().as_encoded_bytes()),
+        fallback_dir: canonical
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| canonical.to_path_buf()),
+    }
+}
+
+/// The call [`open_target`] makes on this OS.
+pub(crate) fn open_call(target: &str) -> OsCall {
     #[cfg(windows)]
     {
-        use std::iter::once;
-        use windows_sys::Win32::UI::{
-            Shell::ShellExecuteW,
-            WindowsAndMessaging::SW_SHOWNORMAL,
-        };
-        let op: Vec<u16> = "open".encode_utf16().chain(once(0)).collect();
-        let file: Vec<u16> = target.encode_utf16().chain(once(0)).collect();
-        unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                op.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            );
-        }
+        windows_open_call(target)
     }
     #[cfg(target_os = "macos")]
     {
-        let target = std::ffi::OsString::from(target);
-        let _ = std::thread::Builder::new()
-            .name("open-target".into())
-            .stack_size(128 * 1024)
-            .spawn(move || spawn_and_reap("/usr/bin/open", &[target.as_os_str()]));
+        unix_open_call("/usr/bin/open", target)
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let target = std::ffi::OsString::from(target);
-        let _ = std::thread::Builder::new()
-            .name("open-target".into())
-            .stack_size(128 * 1024)
-            .spawn(move || spawn_and_reap("xdg-open", &[target.as_os_str()]));
+        unix_open_call("xdg-open", target)
     }
+}
+
+/// The call [`reveal_in_folder`] makes on this OS, on a canonical path (symlinks resolved; no
+/// `\\?\` prefix or `/` separators on Windows, which Explorer rejects by opening a default
+/// folder instead of selecting the file). `None` for an empty path.
+pub(crate) fn reveal_call(path: &Path) -> Option<OsCall> {
+    if path.as_os_str().is_empty() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        windows_reveal_call(normalize_windows_reveal_path(path))
+    }
+    #[cfg(unix)]
+    {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        #[cfg(target_os = "macos")]
+        {
+            Some(macos_reveal_call(&canonical))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Some(linux_reveal_call(&canonical))
+        }
+    }
+}
+
+/// Let whatever window the call brings up (the app, Explorer) take the foreground: the shelf is
+/// in front now and hides right after, so Windows would otherwise refuse the switch.
+#[cfg(windows)]
+fn allow_foreground_handoff() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+fn run_os_call(call: OsCall) {
+    match call {
+        #[cfg(windows)]
+        OsCall::ShellOpen { file } => {
+            use std::iter::once;
+            use windows_sys::Win32::UI::{
+                Shell::ShellExecuteW,
+                WindowsAndMessaging::SW_SHOWNORMAL,
+            };
+            allow_foreground_handoff();
+            let op: Vec<u16> = "open".encode_utf16().chain(once(0)).collect();
+            let file: Vec<u16> = file.encode_utf16().chain(once(0)).collect();
+            unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    op.as_ptr(),
+                    file.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                );
+            }
+        }
+        #[cfg(windows)]
+        OsCall::ShellSelect { path, explorer_arg } => {
+            allow_foreground_handoff();
+            let _ = std::thread::Builder::new()
+                .name("reveal-folder".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    if !windows_shell_select_item(&path) {
+                        use std::os::windows::process::CommandExt;
+                        let _ = std::process::Command::new("explorer.exe")
+                            .raw_arg(explorer_arg)
+                            .spawn();
+                    }
+                });
+        }
+        #[cfg(unix)]
+        OsCall::Spawn { program, args } => {
+            let _ = std::thread::Builder::new()
+                .name("open-target".into())
+                .stack_size(128 * 1024)
+                .spawn(move || {
+                    let refs: Vec<&std::ffi::OsStr> = args.iter().map(|a| a.as_os_str()).collect();
+                    spawn_and_reap(program, &refs);
+                });
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        OsCall::ShowItems { uri, fallback_dir } => {
+            let _ = std::thread::Builder::new()
+                .name("reveal-folder".into())
+                .stack_size(256 * 1024)
+                .spawn(move || {
+                    #[cfg(all(target_os = "linux", feature = "shelf"))]
+                    if dbus_show_item(&uri) {
+                        return;
+                    }
+                    let _ = &uri;
+                    spawn_and_reap("xdg-open", &[fallback_dir.as_os_str()]);
+                });
+        }
+        #[allow(unreachable_patterns)]
+        _ => {}
+    }
+}
+
+/// Open a URL, folder, or file in the OS default handler without invoking a shell (`cmd.exe`),
+/// so filenames containing `&`, `%`, `^`, or spaces are never interpreted as shell metacharacters.
+pub fn open_target(target: &str) {
+    run_os_call(open_call(target));
 }
 
 #[cfg(unix)]
@@ -1237,12 +1461,10 @@ fn spawn_and_reap(program: &str, args: &[&std::ffi::OsStr]) {
 }
 
 #[cfg(all(target_os = "linux", feature = "shelf"))]
-fn dbus_show_item(path: &Path) -> bool {
+fn dbus_show_item(uri: &str) -> bool {
     if !crate::xdg::has_session_bus() {
         return false;
     }
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let uri = crate::xdg::path_to_file_uri(&canonical);
     futures_lite::future::block_on(async {
         let conn = zbus::connection::Builder::session()
             .ok()?
@@ -1258,49 +1480,43 @@ fn dbus_show_item(path: &Path) -> bool {
         )
         .await
         .ok()?;
-        let uris = [uri.as_str()];
+        let uris = [uri];
         proxy.call::<_, _, ()>("ShowItems", &(&uris[..], "")).await.ok()?;
         Some(())
     })
     .is_some()
 }
 
-/// Reveal a specific file in the OS file manager (highlights the file in Windows Explorer / macOS Finder / Linux FileManager1).
+/// Reveal a specific file in the OS file manager with it selected (Windows Explorer, macOS
+/// Finder, Linux FileManager1); see [`reveal_call`].
 pub fn reveal_in_folder(path: &Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // Quote the target path via `raw_arg` so paths containing spaces or commas select accurately.
-        let escaped = path.display().to_string().replace('"', "");
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{escaped}\""))
-            .spawn();
+    if let Some(call) = reveal_call(path) {
+        run_os_call(call);
     }
-    #[cfg(target_os = "macos")]
-    {
-        let owned = path.to_path_buf();
-        let _ = std::thread::Builder::new()
-            .name("reveal-folder".into())
-            .stack_size(128 * 1024)
-            .spawn(move || {
-                spawn_and_reap("/usr/bin/open", &[std::ffi::OsStr::new("-R"), owned.as_os_str()]);
-            });
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let owned = path.to_path_buf();
-        let _ = std::thread::Builder::new()
-            .name("reveal-folder".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                #[cfg(all(target_os = "linux", feature = "shelf"))]
-                if dbus_show_item(&owned) {
-                    return;
-                }
-                if let Some(parent) = owned.parent() {
-                    spawn_and_reap("xdg-open", &[parent.as_os_str()]);
-                }
-            });
+}
+
+#[cfg(windows)]
+fn windows_shell_select_item(normalized: &str) -> bool {
+    use std::iter::once;
+    use windows_sys::Win32::{
+        System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
+        UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems},
+    };
+    let wide: Vec<u16> = normalized.encode_utf16().chain(once(0)).collect();
+    unsafe {
+        let co_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let pidl = ILCreateFromPathW(wide.as_ptr());
+        let ok = if !pidl.is_null() {
+            let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+            ILFree(pidl);
+            hr >= 0
+        } else {
+            false
+        };
+        if co_hr >= 0 {
+            CoUninitialize();
+        }
+        ok
     }
 }
 
@@ -1391,6 +1607,116 @@ mod tests {
         let after_settle = Instant::now() + POST_HIDE_SETTLE_QUIET + Duration::from_millis(10);
         assert_eq!(rt.poll_idle_release(after_settle), None);
         assert_eq!(rt.poll_idle_release(after_settle), None);
+    }
+
+    #[test]
+    fn windows_reveal_path_normalization_strips_verbatim_and_fixes_slashes() {
+        assert_eq!(
+            normalize_windows_path_str(
+                r"C:\Users\alice\.config/cloudwind\state\shelf\blob-1\clip.png"
+            ),
+            r"C:\Users\alice\.config\cloudwind\state\shelf\blob-1\clip.png"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\C:\Users\alice\My Videos\demo, clip (1).mp4"),
+            r"C:\Users\alice\My Videos\demo, clip (1).mp4"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\UNC\fileserver\share\dir/photo.jpg"),
+            r"\\fileserver\share\dir\photo.jpg"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\fileserver\share//nested//日本語 — café.png"),
+            r"\\fileserver\share\nested\日本語 — café.png"
+        );
+        assert_eq!(normalize_windows_path_str(r"C:\"), r"C:\");
+        assert_eq!(normalize_windows_path_str(r"C:\Users\alice\"), r"C:\Users\alice");
+        assert_eq!(
+            windows_explorer_select_arg(r"C:\Users\alice\My Videos\demo, clip (1).mp4"),
+            r#"/select,"C:\Users\alice\My Videos\demo, clip (1).mp4""#
+        );
+
+    }
+
+    #[test]
+    fn os_call_builders_pass_exact_paths_and_arguments() {
+        // Windows: ShellExecuteW("open", file) gets a backslash-only path; URLs pass through.
+        assert_eq!(
+            windows_open_call(r"C:\Users\alice\.config/cloudwind\state\shelf\clip.png"),
+            OsCall::ShellOpen {
+                file: r"C:\Users\alice\.config\cloudwind\state\shelf\clip.png".into()
+            }
+        );
+        assert_eq!(
+            windows_open_call("https://example.org/docs/guide"),
+            OsCall::ShellOpen { file: "https://example.org/docs/guide".into() }
+        );
+        // Windows: SHOpenFolderAndSelectItems on the path; explorer.exe /select,"…" fallback.
+        assert_eq!(
+            windows_reveal_call(r"C:\Users\alice\My Videos\demo, clip (1).mp4".into()),
+            Some(OsCall::ShellSelect {
+                path: r"C:\Users\alice\My Videos\demo, clip (1).mp4".into(),
+                explorer_arg: r#"/select,"C:\Users\alice\My Videos\demo, clip (1).mp4""#.into(),
+            })
+        );
+        assert_eq!(windows_reveal_call(String::new()), None);
+        // macOS: /usr/bin/open <target> and /usr/bin/open -R <file>.
+        assert_eq!(
+            unix_open_call("/usr/bin/open", "/Users/alice/My Videos/clip.mp4"),
+            OsCall::Spawn {
+                program: "/usr/bin/open",
+                args: vec!["/Users/alice/My Videos/clip.mp4".into()],
+            }
+        );
+        assert_eq!(
+            macos_reveal_call(Path::new("/Users/alice/My Videos/clip.mp4")),
+            OsCall::Spawn {
+                program: "/usr/bin/open",
+                args: vec!["-R".into(), "/Users/alice/My Videos/clip.mp4".into()],
+            }
+        );
+        // Linux: FileManager1.ShowItems(["file://…"]) with xdg-open <parent> as the fallback.
+        assert_eq!(
+            linux_reveal_call(Path::new("/home/alice/My File #1.png")),
+            OsCall::ShowItems {
+                uri: "file:///home/alice/My%20File%20%231.png".into(),
+                fallback_dir: PathBuf::from("/home/alice"),
+            }
+        );
+        assert_eq!(reveal_call(Path::new("")), None);
+
+        // This OS, on a real file: the platform call gets the canonical path.
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("My Folder").join("café, shot (1).png");
+        std::fs::create_dir_all(nested.parent().unwrap()).unwrap();
+        std::fs::write(&nested, b"png").unwrap();
+        #[cfg(windows)]
+        {
+            // A mixed-slash path like the old default_config_path() produced on Windows.
+            let mixed =
+                PathBuf::from(format!("{}/My Folder\\café, shot (1).png", dir.path().display()));
+            let Some(OsCall::ShellSelect { path, explorer_arg }) = reveal_call(&mixed) else {
+                panic!("expected ShellSelect");
+            };
+            assert!(!path.starts_with(r"\\?\"), "must strip verbatim prefix: {path}");
+            assert!(!path.contains('/'), "must contain no forward slashes: {path}");
+            assert!(path.ends_with(r"\My Folder\café, shot (1).png"), "got {path}");
+            assert_eq!(explorer_arg, format!("/select,\"{path}\""));
+            assert_eq!(
+                open_call(&mixed.to_string_lossy()),
+                OsCall::ShellOpen { file: normalize_windows_path_str(&mixed.to_string_lossy()) }
+            );
+        }
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            reveal_call(&nested),
+            Some(macos_reveal_call(&std::fs::canonicalize(&nested).unwrap()))
+        );
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert_eq!(
+            reveal_call(&nested),
+            Some(linux_reveal_call(&std::fs::canonicalize(&nested).unwrap()))
+        );
     }
 }
 

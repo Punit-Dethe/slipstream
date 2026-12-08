@@ -571,12 +571,14 @@ export component ShelfWindow inherits Window {
     // Right-click on a card inside a multi-selection: Send, Delete, Move and the paste stack
     // act on all of it (0 = just the clicked card).
     private property <int> menu-sel-n: root.menu-card.selected && root.selected-count > 1 ? root.selected-count : 0;
-    private property <bool> menu-can-open: !root.menu-card.secret-concealed && root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color;
-    private property <bool> menu-can-reveal: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video);
+    private property <bool> menu-can-open: (!root.menu-card.secret-concealed && root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color) || root.menu-card.protected-file;
+    // Set from `card-can-reveal` when the menu opens (hidden for files in Slipstream's storage).
+    private property <bool> menu-reveal-ok;
+    private property <bool> menu-can-reveal: root.menu-reveal-ok && !root.menu-card.secret-concealed;
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(7)
+        ? MenuMetrics.page-height(8 + (root.menu-can-open ? 1 : 0))
         : MenuMetrics.page-height(8
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
@@ -973,6 +975,9 @@ export component ShelfWindow inherits Window {
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
+    // Whether "Show in folder" applies to the card (a plain file with a user-visible location;
+    // asked once when its menu opens). Default false keeps it hidden without a host.
+    pure callback card-can-reveal(id: string) -> bool;
     callback card-drag-started(id: string);
     callback protected-drag-auth-finished(error: string);
     callback secret-drop-auth-finished(error: string);
@@ -1001,6 +1006,9 @@ export component ShelfWindow inherits Window {
     // Set just before `item-picked` when Alt+Enter picked (paste into the previous app without
     // closing the shelf). The host clears it.
     in-out property <bool> pick-keep-open: false;
+    // Set just before `item-picked` when Open or Show in folder launched an external app/file
+    // manager so the host hides the shelf without restoring focus back to the previous app.
+    in-out property <bool> pick-external-launch: false;
     callback drop-on-history();
     callback drop-on-category(category-id: string);
     callback select-device(device-id: string);
@@ -1286,6 +1294,7 @@ export component ShelfWindow inherits Window {
         root.cancel-add-category();
         root.close-pill-menu();
         root.menu-card = card;
+        root.menu-reveal-ok = root.card-can-reveal(card.id);
         root.category-menu-item-id = card.id;
         root.category-menu-current-cat = card.category-id;
         root.category-menu-page = "main";
@@ -3404,8 +3413,9 @@ export component ShelfWindow inherits Window {
                         if root.menu-can-open : MenuRow {
                             text: "Open";
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-open(root.menu-card.id);
+                                root.card-open(id);
                             }
                             OpenIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
@@ -3413,8 +3423,9 @@ export component ShelfWindow inherits Window {
                         if root.menu-can-reveal : MenuRow {
                             text: "Show in folder";
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-reveal(root.menu-card.id);
+                                root.card-reveal(id);
                             }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
@@ -3442,8 +3453,9 @@ export component ShelfWindow inherits Window {
                             enabled: root.has-sendable-device;
                             detail: root.has-sendable-device ? root.selected-device-alias : "Offline";
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-send(root.menu-card.id);
+                                root.card-send(id);
                             }
                             SendIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
                         }
@@ -3452,8 +3464,9 @@ export component ShelfWindow inherits Window {
                             text: root.menu-card.save-state == "saved" ? "Saved to device" : root.menu-card.save-state == "saving" ? "Saving" : "Save to device";
                             enabled: root.menu-card.save-state == "";
                             clicked => {
+                                let id = root.menu-card.id;
                                 root.close-card-menu();
-                                root.card-save(root.menu-card.id);
+                                root.card-save(id);
                             }
                             ExportIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; state: root.menu-card.save-state; }
                         }
@@ -3493,7 +3506,7 @@ export component ShelfWindow inherits Window {
                             StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
                         }
 
-                        if !root.menu-card.secret-concealed : MenuRow {
+                        MenuRow {
                             text: root.menu-sel-n > 0 ? "Move " + root.menu-sel-n + " to category"
                                 : root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
                             submenu: true;
@@ -3653,8 +3666,9 @@ export component ShelfWindow inherits Window {
                             text: "None (All)";
                             checked: root.category-menu-current-cat == "";
                             clicked => {
-                                root.card-move-to-category(root.category-menu-item-id, "");
+                                let id = root.category-menu-item-id;
                                 root.close-card-menu();
+                                root.card-move-to-category(id, "");
                             }
                         }
 
@@ -3663,8 +3677,9 @@ export component ShelfWindow inherits Window {
                             detail: cat.count;
                             checked: root.category-menu-current-cat == cat.id;
                             clicked => {
-                                root.card-move-to-category(root.category-menu-item-id, cat.id);
+                                let id = root.category-menu-item-id;
                                 root.close-card-menu();
+                                root.card-move-to-category(id, cat.id);
                             }
                         }
                     }

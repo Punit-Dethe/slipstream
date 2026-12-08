@@ -471,7 +471,7 @@ impl Host {
         });
         ui.on_item_picked(|| {
             let picked = with_host(|host| {
-                let (keyboard, keep_open) = host
+                let (keyboard, keep_open, external_launch) = host
                     .controller
                     .borrow()
                     .as_ref()
@@ -479,12 +479,19 @@ impl Host {
                         let ui = c.window();
                         let kb = ui.get_pick_from_keyboard();
                         let keep = ui.get_pick_keep_open();
+                        let ext = ui.get_pick_external_launch();
                         ui.set_pick_from_keyboard(false);
                         ui.set_pick_keep_open(false);
-                        (kb, keep)
+                        ui.set_pick_external_launch(false);
+                        (kb, keep, ext)
                     })
-                    .unwrap_or((false, false));
-                let app = host.previous_app.borrow().clone();
+                    .unwrap_or((false, false, false));
+                let app = if external_launch {
+                    host.previous_app.borrow_mut().take();
+                    None
+                } else {
+                    host.previous_app.borrow().clone()
+                };
                 (keyboard, keep_open, app)
             });
             let Some((keyboard, keep_open, app)) = picked else {
