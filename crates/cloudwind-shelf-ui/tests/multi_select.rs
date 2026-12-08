@@ -189,7 +189,7 @@ fn multi_select_copy_and_drag_to_send() {
     assert_eq!(ctrl.dragged_items(), selected);
     ctrl.set_dragged_card_for_test(None);
 
-    // Shift+Enter ("Paste, Keep Shelf Open") vs plain Enter ("Paste & Close"):
+    // Alt+Enter ("Paste, Keep Shelf Open") vs plain Enter ("Paste & Close"):
     let picks: Rc<std::cell::RefCell<Vec<(bool, bool)>>> = Rc::default();
     {
         let picks = Rc::clone(&picks);
@@ -216,7 +216,7 @@ fn multi_select_copy_and_drag_to_send() {
         Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0)))
     );
 
-    // Shift+Enter callback: keyboard pick, keep shelf open (`pick_keep_open == true`).
+    // Alt+Enter callback: keyboard pick, keep shelf open (`pick_keep_open == true`).
     w.invoke_key_enter_keep_open();
     assert_eq!(*picks.borrow(), vec![(true, false), (true, true)]);
     assert_eq!(
@@ -224,11 +224,11 @@ fn multi_select_copy_and_drag_to_send() {
         Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0)))
     );
 
-    // Real Slint Shift+Return key event routes to keep-open as well.
+    // Real Slint Alt+Return key event routes to keep-open as well.
     use cloudwind_shelf_ui::slint::platform::{Key, WindowEvent};
     w.invoke_focus_cards();
     w.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Shift.into(),
+        text: Key::Alt.into(),
     });
     w.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Return.into(),
@@ -237,7 +237,7 @@ fn multi_select_copy_and_drag_to_send() {
         text: Key::Return.into(),
     });
     w.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Shift.into(),
+        text: Key::Alt.into(),
     });
     assert_eq!(
         *picks.borrow(),

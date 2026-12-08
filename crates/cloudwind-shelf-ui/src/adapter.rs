@@ -14,7 +14,7 @@ use crate::{
     format::{
         elide_one_line, extract_domain, file_extension_badge, file_family, format_relative_time,
         format_size, format_ttl_countdown, item_primary_text,
-        link_path_display, parse_hex_rgba, source_badge_info, source_glyph,
+        link_path_display, parse_hex_rgba, rgb_label, source_badge_info, source_glyph,
         use_dark_text_on_color,
     },
     placeholder::ThumbnailCache,
@@ -662,13 +662,28 @@ pub fn item_to_card_data(
         )
     } else {
         match (&item.kind, &item.payload) {
-            (Kind::Image | Kind::Video, Payload::File { name, size, .. }) => (
-                name.clone(),
-                String::new(),
-                String::new(),
-                format_size(*size),
-                String::new(),
-            ),
+            (Kind::Image, Payload::File { name, size, .. }) => {
+                let ext = file_extension_badge(name);
+                let ext = if ext == "FILE" { "IMAGE".to_owned() } else { ext };
+                (
+                    name.clone(),
+                    String::new(),
+                    String::new(),
+                    format_size(*size),
+                    ext,
+                )
+            }
+            (Kind::Video, Payload::File { name, size, .. }) => {
+                let ext = file_extension_badge(name);
+                let ext = if ext == "FILE" { "VIDEO".to_owned() } else { ext };
+                (
+                    name.clone(),
+                    String::new(),
+                    String::new(),
+                    format_size(*size),
+                    ext,
+                )
+            }
             (Kind::File, Payload::File { name, size, .. }) => {
                 let ext = file_extension_badge(name);
                 file_family_id = file_family(&ext);
@@ -693,24 +708,25 @@ pub fn item_to_card_data(
                     .and_then(|m| m.title.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
-                // Preview cards: the page title over the artwork. Favicon/globe cards: the site
-                // beside its icon on top, and the page title (else the path) as the main line.
-                let (title, subtitle) = match (link_artwork, meta_title) {
-                    (LinkArtwork::Preview, title) => {
-                        (title.map_or(domain, str::to_owned), String::new())
-                    }
-                    (_, Some(title)) => (domain, title.to_owned()),
-                    (_, None) => (domain, link_path_display(url)),
+                // Every link (with or without preview artwork) puts the domain in `title`
+                // (meta line directly above the title) and the page title or readable path in
+                // `subtitle` (bottom title, replaced by `custom_title` when renamed).
+                let page_title = match meta_title {
+                    Some(title) => title.to_owned(),
+                    None => link_path_display(url),
                 };
-                (title, subtitle, String::new(), String::new(), String::new())
+                (domain, page_title, String::new(), String::new(), String::new())
             }
-            (Kind::Color, Payload::Hex(hex)) => (
-                hex.clone(),
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ),
+            (Kind::Color, Payload::Hex(hex)) => {
+                let rgb = parse_hex_rgba(hex).map(rgb_label).unwrap_or_default();
+                (
+                    hex.clone(),
+                    rgb,
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                )
+            }
             _ => (
                 item_primary_text(item),
                 String::new(),
@@ -1077,7 +1093,7 @@ mod link_card_tests {
 
         for (kind, image, artwork, title, subtitle) in [
             (LinkImageKind::Favicon, Some(image_path.clone()), LinkArtwork::Favicon, "example.org", "Page title"),
-            (LinkImageKind::Preview, Some(image_path), LinkArtwork::Preview, "Page title", ""),
+            (LinkImageKind::Preview, Some(image_path), LinkArtwork::Preview, "example.org", "Page title"),
             (LinkImageKind::Preview, None, LinkArtwork::Globe, "example.org", "Page title"),
             (
                 LinkImageKind::Favicon,

@@ -31,7 +31,7 @@ use cloudwind_shelf_ui::{
         winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
     },
-    ShelfController, ShelfMode, ShelfWindow, ThemeMode,
+    PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode,
 };
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
@@ -176,6 +176,8 @@ impl DesktopShelf {
             hover_open: Cell::new(false),
             hover_timer: Timer::default(),
             arrival_timer: Timer::default(),
+            pick_timer: Timer::default(),
+            pick_keys: Cell::new(PickKeySample::default()),
             started: Instant::now(),
             dropped_files: RefCell::new(Vec::new()),
             pending_window: RefCell::new(None),
@@ -243,6 +245,8 @@ struct Host {
     hover_open: Cell<bool>,
     hover_timer: Timer,
     arrival_timer: Timer,
+    pick_timer: Timer,
+    pick_keys: Cell<PickKeySample>,
     started: Instant,
     dropped_files: RefCell<Vec<PathBuf>>,
     pending_window: RefCell<Option<slint::JoinHandle<()>>>,
@@ -437,6 +441,7 @@ impl Host {
         });
         let now = self.started.elapsed();
         let (trigger, close, deadline) = if self.visibility.is_open() {
+            self.sync_pick_keys();
             let Some((_, edge)) = self.placement.get() else {
                 return;
             };
@@ -548,6 +553,7 @@ impl Host {
     fn create_controller(&self) -> Result<Rc<ShelfController>> {
         let ui = ShelfWindow::new()?;
         ui.set_native_host(true);
+        ui.set_os_pick_modifier_tracked(!linux::is_wayland());
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
@@ -557,8 +563,9 @@ impl Host {
             super::open_shortcut_settings(&runtime, &id);
         });
         ui.on_item_picked(|| {
-            // Enter or Ctrl+1..9 pastes into the previous X11 window (terminals and Wayland stay
-            // safely copy-only); Shift+Enter pastes without closing the shelf; mouse picks copy.
+            // Enter, Shift+Enter, double-click, or Ctrl+1..9 pastes into the previous X11 window
+            // (terminals and Wayland stay safely copy-only); Alt+Enter pastes without closing the
+            // shelf; right-click menu / preview mouse picks copy.
             let mut picked = None;
             with_host(|host| {
                 let (keyboard, keep_open) = host
@@ -703,10 +710,27 @@ impl Host {
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
             match event {
-                WindowEvent::HoveredFile(_) => with_host(|host| host.set_drop_mode(true)),
+                WindowEvent::HoveredFile(_) => with_host(|host| {
+                    host.sync_pick_keys();
+                    host.set_drop_mode(true);
+                }),
                 WindowEvent::HoveredFileCancelled => with_host(|host| host.set_drop_mode(false)),
                 WindowEvent::DroppedFile(path) => {
                     with_host(|host| host.queue_dropped_file(path.clone()))
+                }
+                WindowEvent::ModifiersChanged(mods) => {
+                    if linux::is_wayland() {
+                        let ctrl = mods.state().control_key()
+                            && !mods.state().super_key()
+                            && !mods.state().alt_key();
+                        with_host(|host| {
+                            if let Some(controller) = host.controller.borrow().as_ref() {
+                                controller.window().set_slint_pick_modifier_held(ctrl);
+                            }
+                        });
+                    } else {
+                        with_host(Host::sync_pick_keys);
+                    }
                 }
                 WindowEvent::ScaleFactorChanged { .. } => relayout(),
                 WindowEvent::ThemeChanged(theme) => {
@@ -830,6 +854,16 @@ impl Host {
         self.visibility.open();
         self.hover_open.set(matches!(reason, ShowReason::Hover(_)));
         *self.auto_close.borrow_mut() = HoverAutoCloseMachine::new(24);
+        if !linux::is_wayland() {
+            let initial = linux::sample_pick_keys(None)
+                .map(|(modifier, digits, _)| PickKeySample { modifier, digits })
+                .unwrap_or_default();
+            self.pick_keys.set(initial);
+            ui.set_os_pick_modifier_held(initial.modifier);
+            self.pick_timer.start(TimerMode::Repeated, Duration::from_millis(32), || {
+                with_host(Host::sync_pick_keys);
+            });
+        }
         self.runtime.set_shelf_open(true);
         let result = (|| {
             self.fit_canvas()?;
@@ -1065,12 +1099,37 @@ impl Host {
         self.report(result.map(|_| ()).map_err(Into::into));
     }
 
+    fn sync_pick_keys(&self) {
+        if !self.visibility.is_open() || linux::is_wayland() {
+            return;
+        }
+        let Some(controller) = self.controller.borrow().clone() else {
+            return;
+        };
+        let ui = controller.window();
+        let Ok((modifier, digits, focused)) = linux::sample_pick_keys(window_id(ui)) else {
+            return;
+        };
+        let sample = PickKeySample { modifier, digits };
+        let previous = self.pick_keys.replace(sample);
+        if ui.get_os_pick_modifier_held() != sample.modifier {
+            ui.set_os_pick_modifier_held(sample.modifier);
+        }
+        if !focused && !controller.is_dragging() && !ui.get_secret_auth_in_flight() {
+            if let Some(digit) = sample.newly_pressed_digit(previous) {
+                ui.invoke_pick_visible_slot(i32::from(digit));
+            }
+        }
+    }
+
     fn hide(&self) -> Result<()> {
         if !self.visibility.begin_hide() {
             return Ok(());
         }
         self.hover_timer.stop();
         self.arrival_timer.stop();
+        self.pick_timer.stop();
+        self.pick_keys.set(PickKeySample::default());
         self.paste_in_flight.set(0);
         self.previous_app.borrow_mut().take();
         self.hover_open.set(false);

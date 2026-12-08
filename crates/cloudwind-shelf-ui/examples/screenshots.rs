@@ -1264,10 +1264,11 @@ fn main() -> anyhow::Result<()> {
             render_window_to_png(&out_dir.join("34c_toast_error.png"), false)?;
         }
 
-        // 35. Keyboard: hints while the shelf has focus, and the focus ring.
+        // 35. Keyboard: Ctrl held shows the 1..9 badges, plus the focus ring.
         {
             let ctrl = showcase(mixed()?, CardSize::Default)?;
             ctrl.window().set_keyboard_active(true);
+            ctrl.window().set_slint_pick_modifier_held(true);
             ctrl.window().set_keyboard_nav(true);
             ctrl.window().invoke_key_navigate(1);
             render_window_to_png(&out_dir.join("35_keyboard_hints_focus.png"), false)?;
@@ -2546,6 +2547,7 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     secret_shots(&out_dir)?;
     preview_edit_shots(&out_dir)?;
+    card_redesign_shots(&out_dir)?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
@@ -2901,5 +2903,186 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.set_force_hover_index(None);
 
     let _ = fs::remove_dir_all(&media);
+    Ok(())
+}
+
+/// 98. Card redesign showcase: every card type at rest & on hover (flat non-image hover, Eye+Star
+/// top-right), renamed text/link/file/colour/secret, border-only selection, Ctrl-held badges,
+/// dark & light themes, Small & Large card sizes.
+fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
+    let tmp = std::env::temp_dir().join(format!("cloudwind-card-redesign-{}", std::process::id()));
+    fs::create_dir_all(&tmp)?;
+    let photo = write_photo(&tmp, "alpine-dawn.png", [72, 118, 176], [234, 186, 138])?;
+    let video = write_photo(&tmp, "demo-walkthrough.mp4", [44, 58, 92], [18, 22, 34])?;
+    let link_og = write_photo(&tmp, "design-system-og.png", [228, 236, 248], [188, 206, 232])?;
+    let app = |name: &str| {
+        Origin::pc(Some(SourceApp {
+            name: name.into(),
+            key: None,
+            icon_png: None,
+        }))
+    };
+
+    // Renamed cards across text, rich text, link with preview, link without preview, file, colour, secret.
+    let renamed_store = Arc::new(FakeStore::new());
+    let mut sec = NewItem::from_text(Lane::Clipboard, "sk-test-XXXX-0000-FAKE", app("Chrome"), FIXED_NOW - 700)
+        .with_custom_title(Some("Google Maps API key".into()));
+    sec.secret_kind = Some(SecretKind::ApiKey);
+    sec.secret_concealed = true;
+    renamed_store.insert(sec)?;
+    renamed_store.insert(
+        NewItem::from_text(Lane::Clipboard, "#0A84FF", app("Figma"), FIXED_NOW - 600)
+            .with_custom_title(Some("Primary Accent Blue".into())),
+    )?;
+    renamed_store.insert(
+        NewItem::from_file(
+            Lane::Clipboard,
+            PathBuf::from("Q4-quarterly-financial-report-final-v3.pdf"),
+            1_153_434,
+            "application/pdf",
+            None,
+            app("File Explorer"),
+            FIXED_NOW - 500,
+        )
+        .with_custom_title(Some("Q4 Board Pack".into())),
+    )?;
+    let renamed_link_plain = renamed_store.insert(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "https://docs.rs/slint/latest/slint/struct.Timer.html",
+            app("Firefox"),
+            FIXED_NOW - 400,
+        )
+        .with_custom_title(Some("Slint Timer Docs".into())),
+    )?;
+    renamed_store.set_link_meta(
+        &renamed_link_plain.id,
+        Some(LinkMeta {
+            title: Some("Timer in slint - Rust".into()),
+            image: None,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    let renamed_link_thumb = renamed_store.insert(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "https://linear.app/method",
+            app("Firefox"),
+            FIXED_NOW - 300,
+        )
+        .with_custom_title(Some("Team Product Playbook".into())),
+    )?;
+    renamed_store.set_link_meta(
+        &renamed_link_thumb.id,
+        Some(LinkMeta {
+            title: Some("The Linear Method: practices for building software".into()),
+            image: Some(link_og.clone()),
+            image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    let rich_renamed = renamed_store.insert(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "This entire body paragraph must be hidden because the card has a custom title.",
+            app("Word"),
+            FIXED_NOW - 200,
+        )
+        .with_custom_title(Some("Q1 Kickoff Summary".into())),
+    )?;
+    renamed_store.set_rich_formats(&rich_renamed.id, Some(b"<b>Q1</b>"), None)?;
+    renamed_store.insert(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "ssh -i ~/.ssh/prod.pem deploy@10.0.14.8 -- hidden body text when renamed",
+            app("Windows Terminal"),
+            FIXED_NOW - 100,
+        )
+        .with_custom_title(Some("Prod Bastion SSH".into())),
+    )?;
+
+    let ctrl = showcase(renamed_store, CardSize::Default)?;
+    ctrl.set_shelf_size(ShelfSize::ExtraLarge);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl.set_theme(theme);
+        render_edge_to_png(&out_dir.join(format!("98a_renamed_cards_{suffix}.png")), light_bg, ShelfEdge::Top)?;
+    }
+
+    // All-types strip: text, rich, link+thumb, link-plain, image, video, audio, json, zip, colour, secret.
+    let all_store = Arc::new(FakeStore::new());
+    let mut s_pw = NewItem::from_text(Lane::Clipboard, "FakeTestPw!0000", app("Browser"), FIXED_NOW - 1100);
+    s_pw.secret_kind = Some(SecretKind::Password);
+    s_pw.secret_concealed = true;
+    s_pw.expires_at = Some(FIXED_NOW + 3000);
+    all_store.insert(s_pw)?;
+    all_store.insert(NewItem::from_text(Lane::Clipboard, "#F5A353", app("Figma"), FIXED_NOW - 1000))?;
+    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("release-bundle.zip"), 18_874_368, "application/zip", None, app("File Explorer"), FIXED_NOW - 900))?;
+    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("settings-schema.json"), 14_336, "application/json", None, app("Visual Studio Code"), FIXED_NOW - 800))?;
+    all_store.insert(NewItem::from_file(Lane::Clipboard, PathBuf::from("podcast-intro.mp3"), 4_404_019, "audio/mpeg", None, app("File Explorer"), FIXED_NOW - 700))?;
+    all_store.insert(NewItem::from_file(Lane::Clipboard, video.clone(), 13_002_342, "video/mp4", None, app("Photos"), FIXED_NOW - 600))?;
+    all_store.insert(NewItem::from_file(Lane::Clipboard, photo.clone(), 295_000, "image/png", None, app("Photos"), FIXED_NOW - 500))?;
+    let l_plain = all_store.insert(NewItem::from_text(Lane::Clipboard, "https://github.com/slint-ui/slint/releases", app("Firefox"), FIXED_NOW - 400))?;
+    all_store.set_link_meta(&l_plain.id, Some(LinkMeta {
+        title: Some("Releases · slint-ui/slint".into()),
+        image: None,
+        fetched_at: FIXED_NOW,
+        ..Default::default()
+    }))?;
+    let l_thumb = all_store.insert(NewItem::from_text(Lane::Clipboard, "https://slint.dev/docs", app("Firefox"), FIXED_NOW - 300))?;
+    all_store.set_link_meta(&l_thumb.id, Some(LinkMeta {
+        title: Some("Slint 1.19 Documentation and UI Reference".into()),
+        image: Some(link_og),
+        image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+        fetched_at: FIXED_NOW,
+        ..Default::default()
+    }))?;
+    let rich_plain = all_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Formatted meeting summary with bold headings and bullet points copied from docs.",
+        app("Chrome"),
+        FIXED_NOW - 200,
+    ))?;
+    all_store.set_rich_formats(&rich_plain.id, Some(b"<b>Formatted</b>"), None)?;
+    all_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Plain clipboard note that wraps cleanly to at most two lines with an ellipsis at the bottom.",
+        app("Notepad"),
+        FIXED_NOW - 100,
+    ))?;
+
+    let ctrl2 = showcase(all_store, CardSize::Default)?;
+    ctrl2.set_shelf_size(ShelfSize::ExtraLarge);
+    mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
+    // Hover on non-image (rich text card 1) + border-only selection on card 0 + Ctrl held badges!
+    ctrl2.select_indices(&[0]);
+    ctrl2.set_force_hover_index(Some(1));
+    ctrl2.window().set_slint_pick_modifier_held(true);
+    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl2.set_theme(theme);
+        render_edge_to_png(&out_dir.join(format!("98b_all_types_hover_ctrl_{suffix}.png")), light_bg, ShelfEdge::Top)?;
+    }
+
+    // Scrolled right to show video, audio, json, zip, colour, secret — hover on colour swatch (no charcoal gradient!).
+    ctrl2.set_theme(ThemeMode::Dark);
+    ctrl2.window().set_slint_pick_modifier_held(false);
+    ctrl2.select_indices(&[]);
+    ctrl2.window().invoke_ensure_card_visible(10);
+    ctrl2.set_force_hover_index(Some(9));
+    render_edge_to_png(&out_dir.join("98c_media_file_color_secret_hover.png"), false, ShelfEdge::Top)?;
+    ctrl2.set_force_hover_index(None);
+
+    // Small and Large card sizes with the new layout.
+    ctrl2.window().invoke_reset_scroll();
+    ctrl2.set_card_size(CardSize::Small);
+    mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("98d_all_types_small.png"), false, ShelfEdge::Top)?;
+    ctrl2.set_card_size(CardSize::Large);
+    mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
+    render_edge_to_png(&out_dir.join("98e_all_types_large.png"), false, ShelfEdge::Top)?;
+
+    let _ = fs::remove_dir_all(&tmp);
     Ok(())
 }

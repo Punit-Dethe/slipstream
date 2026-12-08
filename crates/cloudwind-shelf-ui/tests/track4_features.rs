@@ -227,8 +227,8 @@ fn track4_alt_digits_removed_tab_and_search_jump_work_editor_and_paste_stack() {
         }
     }
 
-    // Verify clicking top-left of the Quick Send card triggers Copy (not Delete)
-    // and top-right triggers Save to PC.
+    // Verify Quick Send card hover bar drops Copy & Delete and keeps Save to PC (top-right)
+    // with Eye (preview) right beside it.
     ctrl.set_shelf_size(ShelfSize::Medium);
     ui.window().set_size(LogicalSize::new(
         ui.get_shelf_canvas_width(),
@@ -246,28 +246,46 @@ fn track4_alt_digits_removed_tab_and_search_jump_work_editor_and_paste_stack() {
     let card_w = ui.get_card_width();
     let card_y = 84.0;
 
-    // Top-left hit (6px + half button 15px = 21px) -> Copy
-    let copy_pt = LogicalPosition::new(card_x + 21.0, card_y + 21.0);
+    // Top-left click only selects the card (no hover Copy or Delete button there).
+    let calls_before = api.calls().len();
+    let top_left_pt = LogicalPosition::new(card_x + 21.0, card_y + 21.0);
     ui.window().dispatch_event(WindowEvent::PointerMoved {
-        position: copy_pt,
+        position: top_left_pt,
     });
     ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position: copy_pt,
+        position: top_left_pt,
         button: PointerEventButton::Left,
     });
     ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position: copy_pt,
+        position: top_left_pt,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(
+        api.calls().len(),
+        calls_before,
+        "Top-left of Quick Send card must not copy or delete on single click"
+    );
+    assert_eq!(ui.get_visible_cards().row_count(), 1);
+    assert_eq!(ui.get_selected_count(), 1);
+
+    // Eye button sits right beside Save (card_w - 6 - 30 - 2 - 15 = card_w - 53).
+    let eye_pt = LogicalPosition::new(card_x + card_w - 53.0, card_y + 21.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: eye_pt,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: eye_pt,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: eye_pt,
         button: PointerEventButton::Left,
     });
     assert!(
-        matches!(
-            api.calls().last(),
-            Some(FakeCall::CopyToClipboard(id)) if id.0 == card_id
-        ),
-        "Top-left button on Quick Send card must copy the card"
+        ctrl.preview_open(),
+        "Eye button beside Save on Quick Send card must open preview"
     );
-    // Card was NOT deleted!
-    assert_eq!(ui.get_visible_cards().row_count(), 1);
+    ctrl.close_preview();
 
     // Top-right hit (card_w - 6px - 15px) -> Save to PC
     let save_pt = LogicalPosition::new(card_x + card_w - 21.0, card_y + 21.0);

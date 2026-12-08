@@ -560,7 +560,7 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
         ? MenuMetrics.page-height(4)
-        : MenuMetrics.page-height(5
+        : MenuMetrics.page-height(6
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
             + (root.menu-card.can-save ? 1 : 0));
@@ -617,7 +617,7 @@ export component ShelfWindow inherits Window {
     in-out property <string> preview-edit-initial-title: "";
     in-out property <string> preview-edit-initial-body: "";
     in-out property <bool> preview-edit-confirm-discard: false;
-    private property <bool> preview-edit-focus-title: false;
+    in-out property <bool> preview-edit-focus-title: false;
     private property <int> preview-edit-focus-seq: 0;
     callback preview-copy();
     callback preview-copy-plain();
@@ -772,6 +772,8 @@ export component ShelfWindow inherits Window {
     // Selected cards (Ctrl/Shift+click). Two or more show order badges and the "Copy N" pill.
     in property <int> selected-count: 0;
     in-out property <string> force-hover-card-id: "";
+    // Brief "Copied" pill on the card that was just copied.
+    in-out property <string> copied-card-id: "";
     // True after arrow-key navigation (shows the focus ring); cleared by pointer clicks.
     in-out property <bool> keyboard-nav: false;
 
@@ -845,10 +847,23 @@ export component ShelfWindow inherits Window {
 
     changed card-scroll-x => { root.emit-visible-range(); }
     changed card-stride => { root.emit-visible-range(); }
-    // Ctrl+1..9 pick the cards counted from the first fully visible one; the footer hints
-    // show only while the shelf has keyboard focus (the only time the shortcut can arrive).
+    // Ctrl+1..9 (⌘1..9 on macOS) pick the cards counted from the first fully visible one.
+    // Badges stay hidden by default and appear while Ctrl/Cmd is held (controlled by
+    // `pick-hints-require-modifier`, initialized from `HIDE_PICK_HINTS_UNTIL_MODIFIER`).
+    // Never coupled to search focus or `keyboard-active`.
+    in-out property <bool> pick-hints-require-modifier: true;
+    in-out property <bool> os-pick-modifier-tracked: false;
+    in-out property <bool> os-pick-modifier-held: false;
+    in-out property <bool> slint-pick-modifier-held: false;
+    private property <bool> pick-modifier-down:
+        root.os-pick-modifier-tracked ? root.os-pick-modifier-held : root.slint-pick-modifier-held;
     private property <int> first-pick-index: max(0, ceil(root.card-scroll-target / root.card-stride - 0.02));
-    private property <bool> show-pick-hints: root.keyboard-active && root.mode == UiShelfMode.normal && !root.show-about && !root.preview.editing;
+    out property <bool> show-pick-hints:
+        (!root.pick-hints-require-modifier || root.pick-modifier-down)
+        && root.mode == UiShelfMode.normal
+        && !root.show-about
+        && !root.preview.editing
+        && !root.adding-category;
     changed card-max-scroll => {
         if root.card-scroll-target > root.card-max-scroll {
             root.card-scroll-target = root.card-max-scroll;
@@ -882,6 +897,8 @@ export component ShelfWindow inherits Window {
     callback card-preview-clicked(id: string, index: int);
     callback card-open(id: string);
     callback card-copy(id: string);
+    // Right-click Copy: the whole selection when the card is part of it.
+    callback menu-copy(id: string);
     callback card-copy-plain(id: string);
     callback card-transform(id: string, transform-id: string);
     callback card-favorite(id: string);
@@ -910,13 +927,16 @@ export component ShelfWindow inherits Window {
     callback key-delete();
     // Copy the card at this model index and hand focus back (Ctrl+1..9).
     callback key-pick(index: int);
+    // Open the focused/selected (or previewed) item in the preview editor (`focus-title` = Ctrl+R rename).
+    callback key-edit-focused(focus-title: bool);
     callback request-close();
     callback request-text-focus();
     callback item-picked();
-    // Set just before `item-picked` when Enter, Shift+Enter or Ctrl+1..9 picked (the host may
-    // paste into the previous app); mouse picks leave it false. The host clears it.
+    // Set just before `item-picked` when Enter, Shift+Enter, Alt+Enter, double-click, or Ctrl+1..9
+    // picked (the host may paste into the previous app); menu/preview mouse picks leave it false.
+    // The host clears it.
     in-out property <bool> pick-from-keyboard: false;
-    // Set just before `item-picked` when Shift+Enter picked (paste into the previous app without
+    // Set just before `item-picked` when Alt+Enter picked (paste into the previous app without
     // closing the shelf). The host clears it.
     in-out property <bool> pick-keep-open: false;
     callback drop-on-history();
@@ -1240,6 +1260,13 @@ export component ShelfWindow inherits Window {
         root.pill-menu-page = "main";
     }
 
+    // Pick the 1-based visible card slot (1..=9) counted from the first fully visible card.
+    public function pick-visible-slot(slot: int) {
+        if slot >= 1 && slot <= 9 && !root.show-about && !root.preview.editing && !root.adding-category {
+            root.key-pick(root.first-pick-index + slot - 1);
+        }
+    }
+
     // Alt+S (Option+S on macOS), no other modifiers.
     function is-stack-shortcut(ev: KeyEvent) -> bool {
         return ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift
@@ -1251,11 +1278,53 @@ export component ShelfWindow inherits Window {
         width: 100%;
         height: 100%;
 
-        // Runs before the search field sees the key. A TextInput only refuses Ctrl+letter, so
-        // Alt+letter would otherwise type into search: Alt+S still arms the stack, and other
-        // Alt+letter chords are swallowed (except on macOS, where Option+letter types accents,
-        // and AltGr, which arrives as Ctrl+Alt). Everything else reaches the field as before.
+        // Runs before any focused child (including `search-input`) sees the key.
+        // - Tracks Ctrl (⌘ on macOS, where Slint reports Cmd as `control` and Ctrl as `meta`)
+        //   for showing the 1..9 badges while focused.
+        // - Handles Ctrl+1..9 / ⌘1..9 regardless of search focus or drag mode.
+        // - Handles Ctrl+E / ⌘E (edit) and Ctrl+R / ⌘R (rename) even while search has focus.
+        // - Handles Alt+S and swallows non-macOS Alt+letter chords while typing in search.
         capture-key-pressed(ev) => {
+            if ev.text == Key.Control {
+                root.slint-pick-modifier-held = !ev.modifiers.meta && !ev.modifiers.alt;
+            } else if ev.text == Key.Meta || ev.text == Key.Alt {
+                root.slint-pick-modifier-held = false;
+            } else if ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+                root.slint-pick-modifier-held = true;
+            } else {
+                root.slint-pick-modifier-held = false;
+            }
+
+            // Ctrl+1..9 (⌘1..9 on macOS): pick the Nth visible card regardless of search focus.
+            if !root.show-about && !root.preview.editing && !root.adding-category
+                && ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                && ev.text.character-count == 1 && ev.text.is-float()
+                && ev.text.to-float() >= 1 && ev.text.to-float() <= 9 {
+                root.pick-visible-slot(ev.text.to-float());
+                return accept;
+            }
+
+            // Ctrl+E (⌘E on macOS): open focused/selected item in the preview editor.
+            // Ctrl+R (⌘R on macOS): open focused/selected item in rename mode (title focused).
+            // Works even while the search field has focus; secrets use their guarded title-only path.
+            if !root.show-about && !root.preview.editing && !root.adding-category
+                && root.mode == UiShelfMode.normal
+                && ev.modifiers.control && !ev.modifiers.meta
+                && !ev.modifiers.alt && !ev.modifiers.shift {
+                if ev.text == "e" || ev.text == "E" {
+                    root.close-card-menu();
+                    root.close-pill-menu();
+                    root.key-edit-focused(false);
+                    return accept;
+                }
+                if ev.text == "r" || ev.text == "R" {
+                    root.close-card-menu();
+                    root.close-pill-menu();
+                    root.key-edit-focused(true);
+                    return accept;
+                }
+            }
+
             if !search-input.has-focus || root.show-about || root.preview.editing || root.adding-category
                 || root.mode == UiShelfMode.drag {
                 return reject;
@@ -1267,6 +1336,18 @@ export component ShelfWindow inherits Window {
             if !root.mac-keys && ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta
                 && root.is-search-text(ev.text) {
                 return accept;
+            }
+            reject
+        }
+
+        capture-key-released(ev) => {
+            if ev.text == Key.Control {
+                root.slint-pick-modifier-held = false;
+            } else if (ev.text == Key.Meta || ev.text == Key.Alt)
+                && ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+                root.slint-pick-modifier-held = true;
+            } else if !ev.modifiers.control {
+                root.slint-pick-modifier-held = false;
             }
             reject
         }
@@ -1324,8 +1405,8 @@ export component ShelfWindow inherits Window {
                 return reject;
             }
 
-            // Ctrl+N (Cmd+N on macOS): create a new manual text clip.
-            if (root.mac-keys ? ev.modifiers.meta && !ev.modifiers.control : ev.modifiers.control && !ev.modifiers.meta)
+            // Ctrl+N (⌘N on macOS: Slint reports Cmd as `control` and Ctrl as `meta`).
+            if ev.modifiers.control && !ev.modifiers.meta
                 && !ev.modifiers.alt && !ev.modifiers.shift
                 && (ev.text == "n" || ev.text == "N") {
                 root.close-card-menu();
@@ -1356,14 +1437,6 @@ export component ShelfWindow inherits Window {
 
             if (ev.modifiers.control || ev.modifiers.meta) && (ev.text == "f" || ev.text == "F") {
                 root.focus-search();
-                return accept;
-            }
-
-            // Ctrl+1..9 (Cmd on macOS; also while typing in search): pick the Nth visible card.
-            if (root.mac-keys ? ev.modifiers.meta && !ev.modifiers.control : ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt
-                && ev.text.character-count == 1 && ev.text.is-float()
-                && ev.text.to-float() >= 1 && ev.text.to-float() <= 9 {
-                root.key-pick(root.first-pick-index + ev.text.to-float() - 1);
                 return accept;
             }
 
@@ -1412,9 +1485,9 @@ export component ShelfWindow inherits Window {
             }
             if ev.text == Key.Return {
                 if ev.modifiers.shift && !ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta {
-                    root.key-enter-keep-open();
-                } else if ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift {
                     root.key-enter-plain();
+                } else if ev.modifiers.alt && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.shift {
+                    root.key-enter-keep-open();
                 } else {
                     root.key-enter();
                 }
@@ -2469,6 +2542,7 @@ export component ShelfWindow inherits Window {
                                     && card.model-index < root.first-pick-index + 9
                                     ? (root.mac-keys ? "⌘" : "Ctrl ") + (card.model-index - root.first-pick-index + 1) : "";
                                 force-hover: root.force-hover-card-id != "" && root.force-hover-card-id == card.id;
+                                copied: root.copied-card-id != "" && root.copied-card-id == card.id;
                                 menu-open: root.category-menu-open && root.category-menu-item-id == card.id;
                                 focus-visible: root.keyboard-nav && card.focused;
 
@@ -2481,12 +2555,6 @@ export component ShelfWindow inherits Window {
                                     root.keyboard-nav = false;
                                     key-scope.focus();
                                     root.card-preview-clicked(id, idx);
-                                }
-                                copy-clicked(id) => {
-                                    root.card-copy(id);
-                                }
-                                delete-clicked(id) => {
-                                    root.card-delete(id);
                                 }
                                 save-clicked(id) => { root.card-save(id); }
                                 favorite-clicked(id) => {
@@ -3068,6 +3136,16 @@ export component ShelfWindow inherits Window {
                             CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
+                        if !root.menu-card.secret-concealed : MenuRow {
+                            text: root.menu-sel-n > 0 ? "Copy " + root.menu-sel-n + " items" : "Copy";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.menu-copy(id);
+                            }
+                            CopyIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
                         if root.menu-card.secret-concealed : MenuRow {
                             text: "Rename title";
                             clicked => {
@@ -3111,7 +3189,7 @@ export component ShelfWindow inherits Window {
 
                         if root.menu-can-copy-plain : MenuRow {
                             text: "Copy as plain text";
-                            detail: root.mac-keys ? "⌥↵" : "Alt+↵";
+                            detail: root.mac-keys ? "⇧↵" : "Shift+Enter";
                             clicked => {
                                 let id = root.menu-card.id;
                                 root.close-card-menu();
@@ -3150,6 +3228,9 @@ export component ShelfWindow inherits Window {
 
                         if !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link ? "Edit clip" : "Rename";
+                            detail: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link
+                                ? (root.mac-keys ? "⌘E" : "Ctrl+E")
+                                : (root.mac-keys ? "⌘R" : "Ctrl+R");
                             clicked => {
                                 let id = root.menu-card.id;
                                 root.close-card-menu();

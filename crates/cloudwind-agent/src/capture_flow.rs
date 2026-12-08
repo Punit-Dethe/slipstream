@@ -39,7 +39,7 @@ const MODIFIER_WAIT: Duration = Duration::from_millis(150);
 /// Wait after synthesizing paste before restoring the previous clipboard (so the target app
 /// finishes reading the clipboard before we put the old clipboard back).
 const PASTE_DELIVERY_WAIT: Duration = Duration::from_millis(200);
-/// Brief settle after synthesizing paste during Shift+Enter keep-open before re-focusing the
+/// Brief settle after synthesizing paste during Alt+Enter keep-open before re-focusing the
 /// shelf window.
 const KEEP_OPEN_SETTLE_WAIT: Duration = Duration::from_millis(120);
 
@@ -295,7 +295,7 @@ pub(crate) fn paste_back(app: ForegroundWindow, watch: ClipboardChangeWatch) {
 }
 
 /// Like [`paste_back`], optionally running `after(pasted)` once paste delivery settles (used by
-/// `Shift+Enter` to keep the shelf open and reclaim keyboard focus after pasting).
+/// `Alt+Enter` to keep the shelf open and reclaim keyboard focus after pasting).
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn paste_back_then(
     app: ForegroundWindow,

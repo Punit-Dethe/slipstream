@@ -9,7 +9,7 @@ use std::{rc::Rc, sync::Arc};
 use cloudwind_platform::ShelfWindowHandle;
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi},
-    ItemId, ShelfApi,
+    ItemId, Lane, NewItem, Origin, SecretKind, ShelfApi,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -175,4 +175,171 @@ fn click_selects_space_previews_alt_s_arms() {
     assert_eq!(w.get_search_query().as_str(), "a", "Alt+S types nothing");
     assert_eq!(w.get_stack_count(), 1);
     assert!(w.get_stack_armed());
+
+    // Reset search/stack for Ctrl+1..9, macOS Cmd mapping, menu Copy, and double-click checks.
+    w.invoke_stack_clear();
+    w.set_search_query("".into());
+    w.invoke_search_changed("".into());
+    w.invoke_focus_cards();
+
+    // Ctrl+1..9 badges are hidden by default even when keyboard-active is true, and show only
+    // while Ctrl is held — completely decoupled from keyboard-active and search focus.
+    assert!(w.get_pick_hints_require_modifier());
+    assert!(!w.get_show_pick_hints(), "badges hidden at rest by default");
+    w.set_keyboard_active(false);
+    w.window().dispatch_event(WindowEvent::KeyPressed { text: Key::Control.into() });
+    assert!(w.get_show_pick_hints(), "holding Ctrl shows badges even with keyboard_active=false");
+    w.window().dispatch_event(WindowEvent::KeyReleased { text: Key::Control.into() });
+    assert!(!w.get_show_pick_hints(), "releasing Ctrl hides badges");
+
+    // OS-tracked modifier (used during drag-in / unfocused shelf) drives badges directly.
+    w.set_os_pick_modifier_tracked(true);
+    w.set_os_pick_modifier_held(true);
+    assert!(w.get_show_pick_hints(), "OS-polled Ctrl shows badges during drag/unfocused shelf");
+    w.set_os_pick_modifier_held(false);
+    assert!(!w.get_show_pick_hints());
+    w.set_os_pick_modifier_tracked(false);
+
+    // Flipping the single flag reverts to always-shown badges.
+    w.set_pick_hints_require_modifier(false);
+    assert!(w.get_show_pick_hints(), "single flag restores always-visible badges");
+    w.set_pick_hints_require_modifier(true);
+
+    // Ctrl+2 picks the second visible card even while typing in search and even when
+    // keyboard_active is false.
+    w.invoke_focus_search();
+    chord(&w, &[Key::Control], "2");
+    assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 1))));
+    assert_eq!(w.get_search_query().as_str(), "", "Ctrl+2 must not type into search");
+
+    // macOS mode: Slint reports Cmd as Key::Control (modifiers.control) and Ctrl as Key::Meta
+    // (modifiers.meta). Cmd+1..9 and Cmd+N must trigger on Control, never on Meta.
+    w.set_mac_keys(true);
+    w.invoke_focus_cards();
+    let calls_before_meta = api.calls().len();
+    chord(&w, &[Key::Meta], "1");
+    assert_eq!(api.calls().len(), calls_before_meta, "macOS Ctrl (Key::Meta)+1 must not pick");
+    chord(&w, &[Key::Control], "1");
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0))),
+        "macOS Cmd (Key::Control)+1 must pick card 0"
+    );
+    chord(&w, &[Key::Meta], "n");
+    assert!(!w.get_preview().editing, "macOS Ctrl (Key::Meta)+N must not open new clip");
+    chord(&w, &[Key::Control], "n");
+    assert!(w.get_preview().editing && w.get_preview().edit_is_new, "macOS Cmd (Key::Control)+N opens new clip");
+    w.invoke_request_preview_edit_cancel();
+    w.set_mac_keys(false);
+
+    // Rapid Ctrl+click toggles multi-select and must NEVER trigger double-click copy.
+    ctrl.set_card_double_click_interval(std::time::Duration::from_secs(5));
+    let calls_before_ctrl = api.calls().len();
+    click(&ctrl, 1, true, false);
+    click(&ctrl, 1, true, false);
+    assert_eq!(api.calls().len(), calls_before_ctrl, "rapid Ctrl+click must not double-click copy");
+
+    // Plain double-click selects on click 1 and copies via Enter path on click 2 (no preview).
+    let calls_before_dbl = api.calls().len();
+    click(&ctrl, 2, false, false);
+    assert_eq!(api.calls().len(), calls_before_dbl, "first click only selects");
+    assert!(!ctrl.preview_open());
+    click(&ctrl, 2, false, false);
+    assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 2))));
+    assert!(!ctrl.preview_open(), "double-click never opens preview");
+    assert_eq!(w.get_copied_card_id().as_str(), card_id(&ctrl, 2).0.as_str());
+
+    // Right-click menu Copy works for both single card and multi-selection.
+    w.invoke_clear_selection_clicked();
+    w.invoke_menu_copy(card_id(&ctrl, 0).0.into());
+    assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0))));
+    click(&ctrl, 0, true, false);
+    click(&ctrl, 2, true, false);
+    w.invoke_menu_copy(card_id(&ctrl, 2).0.into());
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::CopyItemsToClipboard(vec![card_id(&ctrl, 0), card_id(&ctrl, 2)]))
+    );
+
+    // Ctrl+E opens focused/selected item in the preview editor; Ctrl+R opens rename mode with the
+    // title field focused. Both also work while search has focus (and leave search untouched).
+    let mut editable_new = NewItem::from_text(
+        Lane::Clipboard,
+        "Editable text clip body line 1\nLine 2 with extra details so it opens in preview\nLine 3\nLine 4",
+        Origin::pc(None),
+        NOW + 5,
+    );
+    editable_new.custom_title = Some("Editable clip".to_owned());
+    let editable = api.store().insert(editable_new).expect("insert editable text");
+    ctrl.refresh();
+    w.invoke_clear_selection_clicked();
+    ctrl.set_card_double_click_interval(std::time::Duration::ZERO);
+    click(&ctrl, 0, false, false);
+    assert_eq!(card_id(&ctrl, 0), editable.id);
+    w.invoke_focus_cards();
+    chord(&w, &[Key::Control], "e");
+    assert!(w.get_preview().editing, "Ctrl+E opens preview editor");
+    assert_eq!(w.get_preview().id.as_str(), editable.id.0.as_str());
+    assert!(w.get_preview().edit_body_editable);
+    assert!(!w.get_preview_edit_focus_title(), "Ctrl+E focuses body for editable clip");
+    w.invoke_request_preview_edit_cancel();
+    assert!(!w.get_preview().editing);
+
+    // Ctrl+R while search has focus opens rename mode with title focused and types nothing into search.
+    w.invoke_focus_search();
+    chord(&w, &[Key::Control], "r");
+    assert!(w.get_preview().editing, "Ctrl+R works while search has focus");
+    assert_eq!(w.get_preview().id.as_str(), editable.id.0.as_str());
+    assert!(w.get_preview_edit_focus_title(), "Ctrl+R focuses title field");
+    assert_eq!(w.get_search_query().as_str(), "", "Ctrl+R types nothing into search");
+    w.invoke_request_preview_edit_cancel();
+
+    // Ctrl+E while search has focus also works and types nothing into search.
+    w.invoke_focus_search();
+    chord(&w, &[Key::Control], "e");
+    assert!(w.get_preview().editing, "Ctrl+E works while search has focus");
+    assert!(!w.get_preview_edit_focus_title());
+    assert_eq!(w.get_search_query().as_str(), "", "Ctrl+E types nothing into search");
+    w.invoke_request_preview_edit_cancel();
+
+    // macOS mode: Cmd+E / Cmd+R route through Slint's Key::Control (never Key::Meta).
+    w.set_mac_keys(true);
+    w.invoke_focus_cards();
+    chord(&w, &[Key::Meta], "e");
+    assert!(!w.get_preview().editing, "macOS Ctrl (Key::Meta)+E must not open editor");
+    chord(&w, &[Key::Meta], "r");
+    assert!(!w.get_preview().editing, "macOS Ctrl (Key::Meta)+R must not open rename");
+    w.invoke_focus_search();
+    chord(&w, &[Key::Control], "r");
+    assert!(w.get_preview().editing && w.get_preview_edit_focus_title(), "macOS Cmd+R opens rename");
+    assert_eq!(w.get_search_query().as_str(), "", "macOS Cmd+R types nothing into search");
+    w.invoke_request_preview_edit_cancel();
+    w.set_mac_keys(false);
+
+    // Clicking the title in preview view mode enters rename mode with title focused.
+    w.invoke_card_preview_clicked(editable.id.0.as_str().into(), 0);
+    assert!(ctrl.preview_open() && !w.get_preview().editing);
+    w.invoke_preview_edit(true);
+    assert!(w.get_preview().editing && w.get_preview_edit_focus_title());
+    w.invoke_request_preview_edit_cancel();
+    w.invoke_preview_close();
+
+    // Ctrl+E / Ctrl+R on a concealed secret use the guarded title-only path (never load value).
+    let mut secret_new = NewItem::from_text(Lane::Clipboard, "sk_live_hidden_secret", Origin::pc(None), NOW + 10);
+    secret_new.secret_concealed = true;
+    secret_new.secret_kind = Some(SecretKind::ApiKey);
+    let secret = api.store().insert(secret_new).expect("insert secret");
+    ctrl.refresh();
+    click(&ctrl, 0, false, false);
+    assert_eq!(card_id(&ctrl, 0), secret.id);
+    w.invoke_focus_search();
+    let calls_before_secret_edit = api.calls().len();
+    chord(&w, &[Key::Control], "e");
+    assert!(w.get_preview().editing, "Ctrl+E opens title-only rename on concealed secret");
+    assert_eq!(w.get_preview().id.as_str(), secret.id.0.as_str());
+    assert!(!w.get_preview().edit_body_editable, "secret value stays non-editable");
+    assert_eq!(w.get_preview_edit_body().as_str(), "", "secret value never enters editor");
+    assert!(w.get_preview_edit_focus_title(), "title field is focused for secret");
+    assert_eq!(api.calls().len(), calls_before_secret_edit, "no secret copy/auth triggered");
+    w.invoke_request_preview_edit_cancel();
 }

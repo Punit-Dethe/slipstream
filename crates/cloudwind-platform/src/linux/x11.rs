@@ -106,23 +106,112 @@ pub struct PointerSample {
     pub button_down: bool,
 }
 
+struct DisplayState {
+    conn: RustConnection,
+    index: usize,
+    atoms: Atoms,
+    /// Cached X11 keycodes for `[main_row, keypad]` of digits `'1'..='9'`.
+    digit_keycodes: [[u8; 2]; 9],
+}
+
 thread_local! {
-    static DISPLAY: RefCell<Option<(RustConnection, usize, Atoms)>> = const { RefCell::new(None) };
+    static DISPLAY: RefCell<Option<DisplayState>> = const { RefCell::new(None) };
+}
+
+fn resolve_digit_keycodes(conn: &RustConnection) -> [[u8; 2]; 9] {
+    let mut codes = [[0u8; 2]; 9];
+    let setup = conn.setup();
+    let min = setup.min_keycode;
+    let count = setup.max_keycode.saturating_sub(min).saturating_add(1);
+    let Ok(cookie) = conn.get_keyboard_mapping(min, count) else {
+        return codes;
+    };
+    let Ok(mapping) = cookie.reply() else {
+        return codes;
+    };
+    let width = usize::from(mapping.keysyms_per_keycode);
+    if width == 0 {
+        return codes;
+    }
+    let code_for = |symbol: u32| -> u8 {
+        mapping
+            .keysyms
+            .chunks(width)
+            .position(|symbols| symbols.contains(&symbol))
+            .map_or(0, |offset| min.saturating_add(offset as u8))
+    };
+    for (i, pair) in codes.iter_mut().enumerate() {
+        pair[0] = code_for(u32::from(b'1' + i as u8));
+        pair[1] = code_for(key::KP_1 + i as u32);
+    }
+    codes
 }
 
 fn with_display<T>(f: impl FnOnce(&RustConnection, usize, &Atoms) -> Result<T>) -> Result<T> {
+    with_display_state(|state| f(&state.conn, state.index, &state.atoms))
+}
+
+fn with_display_state<T>(f: impl FnOnce(&DisplayState) -> Result<T>) -> Result<T> {
     DISPLAY.with_borrow_mut(|display| {
         if display.is_none() {
             let (conn, index) = x11rb::connect(None).map_err(error)?;
             let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
-            *display = Some((conn, index, atoms));
+            let digit_keycodes = resolve_digit_keycodes(&conn);
+            *display = Some(DisplayState {
+                conn,
+                index,
+                atoms,
+                digit_keycodes,
+            });
         }
-        let (conn, index, atoms) = display.as_ref().expect("display initialized");
-        let result = f(conn, *index, atoms);
+        let state = display.as_ref().expect("display initialized");
+        let result = f(state);
         if result.is_err() {
             display.take();
         }
         result
+    })
+}
+
+/// Sample X11 Ctrl modifier state, pressed `1..=9` digit mask, and whether `window` currently
+/// owns X11 input focus. Works even while unfocused or during an XDND drag.
+pub fn sample_pick_keys(window: Option<u32>) -> Result<(bool, u16, bool)> {
+    with_display_state(|state| {
+        let root = state.conn.setup().roots[state.index].root;
+        let pointer = state
+            .conn
+            .query_pointer(root)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        let ctrl = u16::from(pointer.mask & KeyButMask::CONTROL) != 0;
+        let other = u16::from(pointer.mask & (KeyButMask::MOD1 | KeyButMask::MOD4)) != 0;
+        let ctrl_only = ctrl && !other;
+        let keymap = state
+            .conn
+            .query_keymap()
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        let key_down = |kc: u8| -> bool {
+            kc != 0 && (keymap.keys[(kc / 8) as usize] & (1u8 << (kc % 8))) != 0
+        };
+        let mut digits = 0u16;
+        for (i, &[main, pad]) in state.digit_keycodes.iter().enumerate() {
+            if key_down(main) || key_down(pad) {
+                digits |= 1 << i;
+            }
+        }
+        let focused = match window {
+            Some(win) => state
+                .conn
+                .get_input_focus()
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_some_and(|r| r.focus == win),
+            None => false,
+        };
+        Ok((ctrl_only, digits, focused))
     })
 }
 

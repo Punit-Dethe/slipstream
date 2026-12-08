@@ -128,6 +128,39 @@ impl ToastKind {
 /// How long a delete can be undone. The items stay in the store (hidden) until then.
 pub const UNDO_WINDOW: Duration = Duration::from_secs(5);
 
+/// Hide Ctrl+1..9 (`⌘1..9` on macOS) card number badges until the shortcut modifier is held.
+/// Set to `false` to revert to always showing the badges while the shelf is open.
+pub const HIDE_PICK_HINTS_UNTIL_MODIFIER: bool = true;
+
+/// How long the brief "Copied" confirmation pill stays on a card after copying.
+const COPIED_FLASH_DURATION: Duration = Duration::from_millis(650);
+
+/// Snapshot of the primary shortcut modifier (`Ctrl` on Windows/Linux, `Cmd` on macOS) and digits
+/// `1..=9` sampled from the OS while the shelf is open or drag-hovered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PickKeySample {
+    /// True when the primary shortcut modifier is held alone (without Alt/Option or secondary mod).
+    pub modifier: bool,
+    /// Bitmask of currently pressed digits `1..=9` (bit 0 = '1', ..., bit 8 = '9').
+    pub digits: u16,
+}
+
+impl PickKeySample {
+    /// Returns the first 1-based digit (`1..=9`) that transitioned from up to down while
+    /// `self.modifier` is held.
+    pub fn newly_pressed_digit(self, previous: Self) -> Option<u8> {
+        if !self.modifier {
+            return None;
+        }
+        let rising = self.digits & !previous.digits;
+        if rising == 0 {
+            return None;
+        }
+        let bit = rising.trailing_zeros() as u8;
+        (bit < 9).then_some(bit + 1)
+    }
+}
+
 /// Number of card rows kept in Rust RAM around the visible viewport.
 const CARD_WINDOW_SIZE: usize = 48;
 /// Margin kept ahead of/behind the viewport before fetching a new SQLite page.
@@ -427,6 +460,11 @@ struct ControllerState {
     preview: Rc<preview_view::PreviewView>,
     // Shared Paste Stack state machine (also read/mutated by the native host when armed).
     paste_stack: Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>>,
+    // Double-click detection on cards: plain click records (id, when); a second plain click on
+    // the same card within `double_click_interval` copies it via the Enter path.
+    last_card_click: Option<(ItemId, Instant)>,
+    double_click_interval: Duration,
+    copied_flash_timer: Timer,
 }
 
 impl ControllerState {
@@ -1705,6 +1743,27 @@ impl ControllerState {
         window.set_toast_action("".into());
     }
 
+    fn flash_copied_card(&self, window: &ShelfWindow, id: &ItemId) {
+        window.set_copied_card_id(id.0.as_str().into());
+        let weak = window.as_weak();
+        let flashed = id.0.clone();
+        self.copied_flash_timer
+            .start(TimerMode::SingleShot, COPIED_FLASH_DURATION, move || {
+                if let Some(w) = weak.upgrade() {
+                    if w.get_copied_card_id().as_str() == flashed.as_str() {
+                        w.set_copied_card_id("".into());
+                    }
+                }
+            });
+    }
+
+    fn clear_copied_flash(&self, window: &ShelfWindow) {
+        self.copied_flash_timer.stop();
+        if !window.get_copied_card_id().is_empty() {
+            window.set_copied_card_id("".into());
+        }
+    }
+
     /// Hide `ids` now and delete them from the store when the Undo window ends.
     fn soft_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, ids: Vec<ItemId>) {
         let mut st = state_rc.borrow_mut();
@@ -1771,9 +1830,9 @@ impl ControllerState {
         true
     }
 
-    /// Copy the focused (or selected) card and hand focus back, as Enter does (or keep the shelf
-    /// open when `keep_open` is true, as Shift+Enter does). A multi-selection goes on the
-    /// clipboard as one entry, in on-screen order.
+    /// Copy the focused (or selected) card and hand focus back, as Enter / double-click does (or
+    /// keep the shelf open when `keep_open` is true, as Alt+Enter does). A multi-selection goes on
+    /// the clipboard as one entry, in on-screen order.
     fn pick_focused(&mut self, window: &ShelfWindow, keep_open: bool) {
         if let Some(ids) = self.multi_selected_ids() {
             match self.api.copy_items_to_clipboard(&ids) {
@@ -1794,6 +1853,7 @@ impl ControllerState {
             }
             match self.api.copy_to_clipboard(first) {
                 Ok(()) => {
+                    self.flash_copied_card(window, first);
                     window.set_pick_from_keyboard(true);
                     window.set_pick_keep_open(keep_open);
                     window.invoke_item_picked();
@@ -1804,12 +1864,13 @@ impl ControllerState {
     }
 
     /// Copy the focused (or selected) card as plain text only (never writing HTML/RTF) and hand
-    /// focus back, as Alt+Enter does.
+    /// focus back, as Shift+Enter / Shift+double-click does.
     fn pick_focused_plain(&mut self, window: &ShelfWindow) {
         if let Some(ids) = self.multi_selected_ids() {
             match self.api.copy_items_to_clipboard(&ids) {
                 Ok(()) => {
                     window.set_pick_from_keyboard(true);
+                    window.set_pick_keep_open(false);
                     window.invoke_item_picked();
                 }
                 Err(err) => self.show_error(window, err.to_string()),
@@ -1824,7 +1885,9 @@ impl ControllerState {
             }
             match self.api.copy_as_plain_text(first) {
                 Ok(()) => {
+                    self.flash_copied_card(window, first);
                     window.set_pick_from_keyboard(true);
+                    window.set_pick_keep_open(false);
                     window.invoke_item_picked();
                 }
                 Err(err) => self.show_error(window, err.to_string()),
@@ -2453,6 +2516,9 @@ impl ShelfController {
             // Tests and screenshots load previews inline; the agent decodes on a worker.
             preview: preview_view::PreviewView::new(&window, !subscribe_live),
             paste_stack: Arc::new(std::sync::Mutex::new(cloudwind_shelf_core::PasteStack::new())),
+            last_card_click: None,
+            double_click_interval: cloudwind_platform::double_click_time(),
+            copied_flash_timer: Timer::default(),
         }));
 
         Self::wire_callbacks(&window, &state);
@@ -2548,6 +2614,13 @@ impl ShelfController {
     /// Freeze the preview's canvas and stop loading while the shelf fades.
     /// Returns whether the shelf needs the shared fade.
     pub fn begin_hide(&self) -> bool {
+        {
+            let mut state = self.state.borrow_mut();
+            state.last_card_click = None;
+            state.copied_flash_timer.stop();
+        }
+        self.window.set_slint_pick_modifier_held(false);
+        self.window.set_os_pick_modifier_held(false);
         self.preview().begin_shelf_hide()
     }
 
@@ -2556,6 +2629,10 @@ impl ShelfController {
         self.window.set_reorder_source(-1);
         self.window.set_reorder_target(-1);
         let mut state = self.state.borrow_mut();
+        state.last_card_click = None;
+        state.clear_copied_flash(&self.window);
+        self.window.set_slint_pick_modifier_held(false);
+        self.window.set_os_pick_modifier_held(false);
         // A hidden shelf can't offer Undo any more.
         state.commit_pending_delete(&self.window);
         state.hide_toast(&self.window);
@@ -2976,6 +3053,7 @@ impl ShelfController {
 
         // Lane cycling: Tab / Shift+Tab cycle the lanes; Cmd+digits pick cards on macOS.
         window.set_mac_keys(cfg!(target_os = "macos"));
+        window.set_pick_hints_require_modifier(HIDE_PICK_HINTS_UNTIL_MODIFIER);
         {
             let weak = window.as_weak();
             window.on_cycle_tab(move |step| {
@@ -3003,6 +3081,7 @@ impl ShelfController {
                         }
                         s.search_query.clear();
                         s.first_visible = 0;
+                        s.last_card_click = None;
                         w.set_search_query("".into());
                         s.reload_items_only(&w);
                     }
@@ -3212,7 +3291,7 @@ impl ShelfController {
             });
         }
 
-        // Card click (single, Ctrl-toggle, Shift-range)
+        // Card click (single select, double-click copy, Ctrl-toggle, Shift-range)
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
@@ -3222,6 +3301,35 @@ impl ShelfController {
                     if index >= 0 {
                         let idx = index as usize;
                         if let Some(clicked_id) = s.item_at_loaded(idx).map(|it| it.id) {
+                            let now = Instant::now();
+                            let is_double_click = !ctrl
+                                && !s.double_click_interval.is_zero()
+                                && s.last_card_click.as_ref().is_some_and(|(prev_id, prev_at)| {
+                                    prev_id == &clicked_id
+                                        && now.saturating_duration_since(*prev_at)
+                                            <= s.double_click_interval
+                                });
+                            if is_double_click {
+                                // Double-click copies via the exact same path as Enter (auto-paste
+                                // where applicable, shelf-close behaviour, and secret auth rules).
+                                // Shift+double-click copies as plain text (matching Shift+Enter).
+                                // Never opens the preview.
+                                s.last_card_click = None;
+                                s.selection.select_only(idx, clicked_id);
+                                s.invalidate_selection_order();
+                                s.sync_visible_cards(&w);
+                                if shift {
+                                    s.pick_focused_plain(&w);
+                                } else {
+                                    s.pick_focused(&w, false);
+                                }
+                                return;
+                            }
+                            if ctrl {
+                                s.last_card_click = None;
+                            } else {
+                                s.last_card_click = Some((clicked_id.clone(), now));
+                            }
                             let total = s.total_items;
                             // Compute range IDs before mutating selection if Shift is held.
                             let shift_ids = if shift {
@@ -3272,6 +3380,7 @@ impl ShelfController {
                 let Some(w) = weak.upgrade() else { return };
                 let Ok(idx) = usize::try_from(index) else { return };
                 let mut s = st.borrow_mut();
+                s.last_card_click = None;
                 let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) else { return };
                 s.selection.focused_index = idx;
                 s.sync_visible_cards(&w);
@@ -3337,6 +3446,46 @@ impl ShelfController {
                     match s.api.copy_to_clipboard(&item_id) {
                         // The shelf closes and focus returns to the app: no toast.
                         Ok(()) => {
+                            s.flash_copied_card(&w, &item_id);
+                            w.set_pick_keep_open(false);
+                            w.invoke_item_picked();
+                        }
+                        Err(err) => s.show_error(&w, err.to_string()),
+                    }
+                }
+            });
+        }
+
+        // Right-click Copy: copies the whole multi-selection if the card is part of it,
+        // otherwise copies just that card (mouse copy: no auto-paste).
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_menu_copy(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let item_id = ItemId(id.to_string());
+                    let ids = s.menu_ids_for(&item_id);
+                    if ids.len() > 1 {
+                        match s.api.copy_items_to_clipboard(&ids) {
+                            Ok(()) => {
+                                w.set_pick_keep_open(false);
+                                w.invoke_item_picked();
+                            }
+                            Err(err) => s.show_error(&w, err.to_string()),
+                        }
+                        return;
+                    }
+                    if s.item_by_id(&item_id)
+                        .or_else(|| s.api.store().get(&item_id))
+                        .is_some_and(|it| it.secret_concealed)
+                    {
+                        s.spawn_secret_copy(&w, item_id, false);
+                        return;
+                    }
+                    match s.api.copy_to_clipboard(&item_id) {
+                        Ok(()) => {
+                            s.flash_copied_card(&w, &item_id);
                             w.set_pick_keep_open(false);
                             w.invoke_item_picked();
                         }
@@ -3387,11 +3536,12 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_card_secret_copy_finished(move |_id, error| {
+            window.on_card_secret_copy_finished(move |id, error| {
                 let Some(w) = weak.upgrade() else { return };
                 st.borrow_mut().secret_in_flight = false;
                 w.set_secret_auth_in_flight(false);
                 if error.is_empty() {
+                    st.borrow().flash_copied_card(&w, &ItemId(id.to_string()));
                     w.invoke_secret_auth_finished(false);
                     w.invoke_item_picked();
                 } else {
@@ -3659,6 +3809,7 @@ impl ShelfController {
                     if st.borrow().dragging {
                         return;
                     }
+                    st.borrow_mut().last_card_click = None;
                     ControllerState::begin_card_drag(&st, &w, &item_id, ids);
                     let preview = Rc::clone(&st.borrow().preview);
                     preview.close_now();
@@ -3736,6 +3887,7 @@ impl ShelfController {
             window.on_clear_selection_clicked(move || {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
+                    s.last_card_click = None;
                     s.selection.clear();
                     s.invalidate_selection_order();
                     s.sync_visible_cards(&w);
@@ -4158,6 +4310,43 @@ impl ShelfController {
                     w.set_category_menu_open(false);
                     w.set_pill_menu_open(false);
                     preview.open_edit(&item, rich_kinds, false, was_previewing_same);
+                    w.invoke_request_text_focus();
+                }
+            });
+        }
+        // Ctrl+E (Cmd+E on macOS): open focused/selected (or previewed) item in preview editor.
+        // Ctrl+R (Cmd+R on macOS): open in rename mode with the title field focused.
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_key_edit_focused(move |focus_title| {
+                if let Some(w) = weak.upgrade() {
+                    let (preview, found) = {
+                        let mut s = st.borrow_mut();
+                        let preview = Rc::clone(&s.preview);
+                        if preview.is_editing() {
+                            return;
+                        }
+                        let target_id = if preview.is_open() {
+                            preview.target_id()
+                        } else {
+                            None
+                        }
+                        .or_else(|| s.ordered_selected_ids().into_iter().next());
+                        let found = target_id.and_then(|id| s.full_item_for_preview(&id));
+                        (preview, found)
+                    };
+                    let Some((item, rich_kinds)) = found else {
+                        return;
+                    };
+                    // Concealed secrets use `open_edit`'s existing guarded title-only path.
+                    let was_previewing_same = preview.is_open()
+                        && !preview.is_editing()
+                        && preview.target_id().as_ref() == Some(&item.id);
+                    w.set_show_about(false);
+                    w.set_category_menu_open(false);
+                    w.set_pill_menu_open(false);
+                    preview.open_edit(&item, rich_kinds, focus_title, was_previewing_same);
                     w.invoke_request_text_focus();
                 }
             });
@@ -4680,6 +4869,12 @@ impl ShelfController {
         self.preview().set_double_click_interval(interval);
     }
 
+    /// Test hook: override the OS double-click interval used for card double-click-to-copy.
+    #[doc(hidden)]
+    pub fn set_card_double_click_interval(&self, interval: Duration) {
+        self.state.borrow_mut().double_click_interval = interval;
+    }
+
     /// Advance the preview motion by `dt` (tests, mid-animation screenshots). Returns whether
     /// it is still animating.
     pub fn step_preview(&self, dt: Duration) -> bool {
@@ -4790,6 +4985,7 @@ impl ShelfController {
             }
             s.search_query.clear();
             s.first_visible = 0;
+            s.last_card_click = None;
             self.window.set_search_query("".into());
             s.reload_items_only(&self.window);
         }
@@ -5703,5 +5899,27 @@ mod tests {
         }
         let img = placeholder::decode_png_image(&png_bytes).expect("decode png");
         assert_eq!((img.size().width, img.size().height), (2, 2));
+    }
+
+    #[test]
+    fn pick_key_sample_detects_rising_digits_only_with_modifier() {
+        let idle = PickKeySample::default();
+        let ctrl_only = PickKeySample { modifier: true, digits: 0 };
+        let digit1_no_ctrl = PickKeySample { modifier: false, digits: 1 << 0 };
+        let ctrl_digit1 = PickKeySample { modifier: true, digits: 1 << 0 };
+        let ctrl_digit5 = PickKeySample { modifier: true, digits: 1 << 4 };
+        let ctrl_digits_1_and_9 = PickKeySample { modifier: true, digits: (1 << 0) | (1 << 8) };
+
+        assert_eq!(digit1_no_ctrl.newly_pressed_digit(idle), None);
+        assert_eq!(ctrl_only.newly_pressed_digit(idle), None);
+        // Pressing digit after Ctrl fires on the rising edge, not while held.
+        assert_eq!(ctrl_digit1.newly_pressed_digit(ctrl_only), Some(1));
+        assert_eq!(ctrl_digit1.newly_pressed_digit(ctrl_digit1), None);
+        // Fast Ctrl+5 inside one poll tick still fires.
+        assert_eq!(ctrl_digit5.newly_pressed_digit(idle), Some(5));
+        // Holding '1' BEFORE pressing Ctrl must not spuriously fire.
+        assert_eq!(ctrl_digit1.newly_pressed_digit(digit1_no_ctrl), None);
+        // Pressing '9' while '1' stays held fires 9.
+        assert_eq!(ctrl_digits_1_and_9.newly_pressed_digit(ctrl_digit1), Some(9));
     }
 }

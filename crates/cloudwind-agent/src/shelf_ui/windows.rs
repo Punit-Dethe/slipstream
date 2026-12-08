@@ -25,8 +25,8 @@ use cloudwind_shelf_ui::{
     configure_status_notch, configure_status_notch_theme,
     slint::{self, platform::WindowEvent, ComponentHandle, LogicalPosition, Timer, TimerMode},
     windows::{select_notch_backend, NotchSurface},
-    NotchAction, NotchEvent, NotchMotion, ShelfController, ShelfMode, ShelfWindow, StatusNotch,
-    StatusNotchMotion, StatusNotchScheduler, StatusNotice, UiShelfMode,
+    NotchAction, NotchEvent, NotchMotion, PickKeySample, ShelfController, ShelfMode, ShelfWindow,
+    StatusNotch, StatusNotchMotion, StatusNotchScheduler, StatusNotice, UiShelfMode,
 };
 use windows_sys::Win32::{
     Foundation::{HWND, POINT},
@@ -34,7 +34,8 @@ use windows_sys::Win32::{
     UI::{
         HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+            GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_LWIN, VK_MBUTTON, VK_MENU,
+            VK_NUMPAD1, VK_RBUTTON, VK_RWIN,
         },
         WindowsAndMessaging::{
             GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
@@ -758,6 +759,7 @@ struct DesktopWindow {
     native: ShelfWindowHandle,
     visibility: Visibility,
     input: Cell<Input>,
+    pick_keys: Cell<PickKeySample>,
     outside_press: Cell<bool>,
     input_timer: Timer,
     search_hotkey: RefCell<Option<HotkeyGuard>>,
@@ -775,7 +777,7 @@ struct DesktopWindow {
     placed_metrics: Cell<Option<MonitorMetrics>>,
     /// The app in front when the shelf opened: a keyboard pick pastes back into it.
     previous_app: RefCell<Option<ForegroundWindow>>,
-    /// Number of Shift+Enter keep-open pastes currently in flight (suppresses blur-to-hide).
+    /// Number of Alt+Enter keep-open pastes currently in flight (suppresses blur-to-hide).
     paste_in_flight: Cell<u32>,
     /// Short post-OS-auth grace window so Windows foreground restoration never triggers blur-to-hide.
     auth_grace_until: Cell<Option<Instant>>,
@@ -788,6 +790,7 @@ impl DesktopWindow {
         ui.window()
             .set_size(slint::LogicalSize::new(ui.get_shelf_canvas_width(), height));
         ui.set_native_host(true);
+        ui.set_os_pick_modifier_tracked(true);
         let native = ShelfWindowHandle::from_window(&ui.window().window_handle())?;
         let surface = NotchSurface::attach(&ui, &native, |error| {
             with_host(|host| {
@@ -815,6 +818,7 @@ impl DesktopWindow {
             native,
             visibility: Visibility::default(),
             input: Cell::new(Input::default()),
+            pick_keys: Cell::new(PickKeySample::default()),
             outside_press: Cell::new(false),
             input_timer: Timer::default(),
             search_hotkey: RefCell::new(None),
@@ -874,9 +878,9 @@ impl DesktopWindow {
             }
         });
         ui.on_item_picked(|| {
-            // Enter or Ctrl+1..9 also pastes into the app that was in front (copy-only for
-            // terminals and elevated apps); Shift+Enter pastes without closing the shelf; a mouse
-            // pick only copies.
+            // Enter, Shift+Enter, double-click, or Ctrl+1..9 also pastes into the app that was in
+            // front (copy-only for terminals and elevated apps); Alt+Enter pastes without closing
+            // the shelf; right-click menu / preview mouse picks only copy.
             let Some((keep_open, paste)) = with_window(|window| {
                 let keyboard = window.ui().get_pick_from_keyboard();
                 let keep_open = window.ui().get_pick_keep_open();
@@ -1138,6 +1142,9 @@ impl DesktopWindow {
         self.ui().window().request_redraw();
         if !was_shown {
             self.input.set(Input::read());
+            let pick = read_pick_keys();
+            self.pick_keys.set(pick);
+            self.ui().set_os_pick_modifier_held(pick.modifier);
             self.outside_press.set(false);
             self.ui().invoke_focus_cards();
             let weak = Rc::downgrade(self);
@@ -1364,6 +1371,8 @@ impl DesktopWindow {
         self.clear_drop_hover();
         self.drag_over_open.set(false);
         self.ui().set_keyboard_active(false);
+        self.ui().set_os_pick_modifier_held(false);
+        self.pick_keys.set(PickKeySample::default());
         self.ui().set_arrival_pending(false);
         self.ui().set_arriving_item("".into());
         self.ui().set_category_menu_open(false);
@@ -1419,7 +1428,7 @@ impl DesktopWindow {
         let current = foreground();
         if current != self.hwnd() {
             // Use the AttachThreadInput fallback so the shelf can reclaim focus from the app we
-            // just pasted into after Shift+Enter.
+            // just pasted into after Alt+Enter.
             let _ = activate_foreground(self.hwnd(), current, true);
         }
         self.arrival_idle.set(None);
@@ -1492,11 +1501,39 @@ impl DesktopWindow {
         });
     }
 
+    /// Sync Ctrl-held badge visibility from `GetAsyncKeyState` and, when the shelf does not have
+    /// OS keyboard focus (e.g. during an OS drag or hover/tray open), dispatch Ctrl+1..9 card
+    /// picks on rising digit edges. Returns `true` if a card pick was dispatched.
+    fn sync_pick_keys(&self) -> bool {
+        let sample = read_pick_keys();
+        let previous = self.pick_keys.replace(sample);
+        let ui = self.ui();
+        if ui.get_os_pick_modifier_held() != sample.modifier {
+            ui.set_os_pick_modifier_held(sample.modifier);
+            if self.controller.is_dragging() {
+                self.present_now();
+            }
+        }
+        if self.controller.is_dragging() || ui.get_secret_auth_in_flight() {
+            return false;
+        }
+        if foreground() != self.hwnd() {
+            if let Some(digit) = sample.newly_pressed_digit(previous) {
+                ui.invoke_pick_visible_slot(i32::from(digit));
+                return true;
+            }
+        }
+        false
+    }
+
     fn poll_input(&self) {
         self.publish_notch_size();
         HOVER_STATE.set_engaged(self.is_engaged());
         let input = Input::read();
         let previous = self.input.replace(input);
+        if self.sync_pick_keys() {
+            return;
+        }
         if self.controller.is_dragging() {
             return;
         }
@@ -1631,6 +1668,9 @@ impl DesktopWindow {
         if self.ui().get_mode() != UiShelfMode::Drag {
             return;
         }
+        if self.sync_pick_keys() {
+            return;
+        }
         self.drag_position.set(Some(point));
         let pos = self.logical_point(point);
         let target = self.controller.drop_target_at(pos.x, pos.y);
@@ -1653,6 +1693,7 @@ impl DesktopWindow {
     /// its own message loop during the drag, so the shelf event loop does not render; present
     /// the frame directly when the highlight changes.
     fn card_drag_over(&self, point: Point) {
+        let _ = self.sync_pick_keys();
         let pos = self.logical_point(point);
         if self.controller.card_drag_over(pos.x, pos.y) {
             self.present_now();
@@ -1807,6 +1848,21 @@ impl Input {
                 | (u8::from(pressed(VK_RBUTTON)) << 1)
                 | (u8::from(pressed(VK_MBUTTON)) << 2),
         }
+    }
+}
+
+fn read_pick_keys() -> PickKeySample {
+    let pressed = |key: u16| unsafe { GetAsyncKeyState(i32::from(key)) < 0 };
+    let ctrl = pressed(VK_CONTROL) && !pressed(VK_MENU) && !pressed(VK_LWIN) && !pressed(VK_RWIN);
+    let mut digits = 0u16;
+    for i in 0..9u16 {
+        if pressed(0x31 + i) || pressed(VK_NUMPAD1 + i) {
+            digits |= 1 << i;
+        }
+    }
+    PickKeySample {
+        modifier: ctrl,
+        digits,
     }
 }
 

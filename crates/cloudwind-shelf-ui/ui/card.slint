@@ -1,16 +1,17 @@
-// Shelf card: one component for every kind (text, link, image, video, file, colour).
+// Shelf card: one component for every kind (text, rich text, link, image, video, audio/file,
+// colour, secret).
 //
 // Layout is relative to the card's own width and height, with the type scale taken from
-// `CardMetrics` (Small / Medium / Default / Large), so the same card works in a horizontal row and in a
-// vertical column. Every kind shares one anatomy:
-//   - content bottom-aligns above the footer across every kind (text up to 3 lines, file name,
-//     link title/path, colour hex), leaving calm breathing room at the top for the hover controls
-//     and favorite star;
-//   - the footer is always source glyph + time on the left and the Ctrl+N hint (or the size)
-//     on the right;
-//   - the star lives in the top-right corner: an outline on hover, filled in place when the
-//     card is a favorite, over a soft corner shade on artwork;
-//   - hover adds Delete (top-left) and Copy (next to the star).
+// `CardMetrics` (Small / Medium / Default / Large), so the same card works in a horizontal row and
+// in a vertical column. Every kind shares one anatomy:
+//   - the title is always at the bottom of the content area (directly above the footer), at most
+//     2 lines with ellipsis; when renamed, `custom-title` replaces the default title/body;
+//   - the meta line (type/extension + size, link domain, colour RGB/hex, or secret lock + type)
+//     sits directly above the title;
+//   - the footer holds the source app badge and relative time / TTL on the left, and the Ctrl+N
+//     hint (only while Ctrl/Cmd is held) or "Kept" badge on the right;
+//   - hover shows only the Star (or Quick Send Save) at top-right with the Eye (preview) right
+//     beside it; Copy and Delete live in the right-click menu and keyboard shortcuts.
 //
 // Hover model: every interactive child is nested INSIDE the card's TouchArea. Slint keeps
 // `has-hover` on ancestor TouchAreas while the pointer is over a nested one, so moving from the
@@ -19,11 +20,10 @@
 import { CardData, CardKind, LinkArtwork } from "types.slint";
 import { Theme, CardMetrics } from "theme.slint";
 import {
-    CopyIcon,
+    CheckIcon,
     ExportIcon,
     StarIcon,
     PlayIcon,
-    TrashIcon,
     ClipboardIcon,
     PhoneIcon,
     FileGlyph,
@@ -36,8 +36,10 @@ component OverlayButton inherits Rectangle {
     in property <string> label;
     // Draw the hover/press plate (off for the resting favorite star).
     in property <bool> plate: true;
-    // True over dark media scrims / colour-swatch hover bands so hover plates stay bright.
+    // True over dark media scrims / dark colour swatches so hover plates stay bright.
     in property <bool> on-media: false;
+    // True over light colour swatches so hover plates stay legible even in dark theme.
+    in property <bool> on-light-swatch: false;
     callback clicked();
     callback right-clicked(x: length, y: length);
 
@@ -45,8 +47,16 @@ component OverlayButton inherits Rectangle {
     height: CardMetrics.button;
     border-radius: self.width / 2;
     background: !root.plate ? transparent :
-        ta.pressed ? (root.on-media ? Theme.overlay-button-active-media : Theme.overlay-button-active) :
-        ta.has-hover ? (root.on-media ? Theme.overlay-button-hover-media : Theme.overlay-button-hover) :
+        ta.pressed ? (
+            root.on-light-swatch ? Theme.overlay-button-active-light-swatch :
+            root.on-media ? Theme.overlay-button-active-media :
+            Theme.overlay-button-active
+        ) :
+        ta.has-hover ? (
+            root.on-light-swatch ? Theme.overlay-button-hover-light-swatch :
+            root.on-media ? Theme.overlay-button-hover-media :
+            Theme.overlay-button-hover
+        ) :
         transparent;
     accessible-role: button;
     accessible-label: root.label;
@@ -76,18 +86,18 @@ export component ShelfCard inherits Rectangle {
     in property <bool> menu-open: false;
     // Draw the keyboard focus ring (only after arrow-key navigation).
     in property <bool> focus-visible: false;
-    // Quick-pick shortcut shown in the footer ("Ctrl 1"); empty hides it.
+    // Quick-pick shortcut shown in the footer ("Ctrl 1" / "⌘1"); empty hides it.
     in property <string> shortcut-hint: "";
+    // Brief "Copied" confirmation pill shown right after copying this card.
+    in property <bool> copied: false;
 
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
-    // Hover eye icon: open (or close) this card's preview. A plain click only selects.
+    // Hover eye icon: open (or close) this card's preview. A plain click selects; double-click copies.
     callback preview-clicked(id: string, index: int);
-    callback copy-clicked(id: string);
     callback favorite-clicked(id: string);
     callback save-clicked(id: string);
-    callback delete-clicked(id: string);
     // Open the card menu anchored at (x, y) in window coordinates.
-    // `align-right`: the menu's right edge goes at x (the "more" button) instead of its left edge.
+    // `align-right`: the menu's right edge goes at x instead of its left edge.
     callback menu-requested(id: string, x: length, y: length, align-right: bool);
     callback drag-started(id: string);
 
@@ -101,16 +111,17 @@ export component ShelfCard inherits Rectangle {
     private property <float> star-op: root.show-actions || data.favorite ? 1 : 0;
     animate star-op { duration: Theme.anim-fast; easing: ease-out; }
     private property <length> action-step: CardMetrics.button + 2px;
-    // Regular cards: Delete top-left, Copy next to Star, Star top-right.
-    // Quick Send cards: Copy top-left, Save to PC top-right (same corner as Star; or Delete
-    // top-right for non-file Quick Send items).
+
+    // Hover bar (top-right):
+    // - Regular cards: Eye right beside Star at top-right.
+    // - Quick Send file cards: Eye right beside Save at top-right.
+    // - Quick Send non-file cards: Eye at top-right.
     private property <length> star-x: root.width - 6px - CardMetrics.button;
-    private property <length> copy-x: root.star-x - root.action-step;
-    out property <length> copy-button-x: data.is-quick-send ? 6px : root.copy-x;
-    out property <length> save-button-x: data.is-quick-send ? root.star-x : root.copy-x - root.action-step;
-    out property <length> delete-button-x: data.is-quick-send ? root.star-x : 6px;
-    // Eye (Preview) sits next to the top-left button: Delete on regular cards, Copy on Quick Send.
-    out property <length> preview-button-x: 6px + root.action-step;
+    out property <length> save-button-x: root.star-x;
+    out property <length> preview-button-x:
+        (!data.is-quick-send || data.show-save-button)
+            ? root.star-x - root.action-step
+            : root.star-x;
 
     private property <bool> is-media-bg:
         data.kind == CardKind.image
@@ -120,28 +131,33 @@ export component ShelfCard inherits Rectangle {
     private property <bool> is-color: data.kind == CardKind.color;
     private property <bool> light-swatch: root.is-color && data.swatch-dark-text;
 
-    // Geometry. The footer sits on the bottom padding; content stops a small gap above it.
+    // Geometry. The footer sits on the bottom padding; content bottom-aligns above it.
     private property <length> pad: CardMetrics.pad;
     private property <length> footer-h: CardMetrics.footer-h;
     private property <length> footer-y: root.height - root.pad - root.footer-h;
     private property <length> content-bottom: root.footer-y - (CardMetrics.size == 0 ? 6px : CardMetrics.size == 1 ? 7px : 8px);
     private property <length> content-w: root.width - root.pad * 2;
     private property <length> line: CardMetrics.body-line;
-    // Content bottom-aligns, so Large keeps the full area and still fits three lines.
     private property <length> content-top: root.pad;
     private property <length> content-h: root.content-bottom - root.content-top;
+    private property <length> meta-spacing: CardMetrics.size == 0 ? 2px : 3px;
+    // Reserved height for the single meta line + gap above the 2-line title.
+    private property <length> meta-h: CardMetrics.label-size + 5px;
+    private property <length> title-avail: max(root.line, root.content-h - root.meta-h - root.meta-spacing);
 
-    private property <length> link-logo: CardMetrics.size == 0 ? 17px : CardMetrics.size == 1 ? 18px : CardMetrics.size == 3 ? 24px : 20px;
+    private property <length> link-logo: CardMetrics.size == 0 ? 13px : CardMetrics.size == 1 ? 14px : CardMetrics.size == 3 ? 16px : 15px;
 
-    // At Large, keep complete lines beneath the action buttons on shorter cards.
+    // Clamp titles to at most 2 complete lines (at least 1 line on the smallest size tiers).
     pure function line-budget(available: length, limit: int) -> length {
-        return root.line * (CardMetrics.text-scale > 0
-            ? clamp(floor(available / root.line), 1, limit) : limit);
+        return root.line * clamp(floor(available / root.line), 1, limit);
     }
 
-    // Surface colours
-    private property <bool> dark-hover-band: root.is-media-bg || root.is-color;
-    private property <color> hover-icon-ink: root.dark-hover-band ? Theme.on-media : Theme.ink;
+    // Surface colours. Non-image cards keep a flat hover background (no dark charcoal gradient).
+    private property <bool> dark-hover-band: root.is-media-bg || (root.is-color && !root.light-swatch);
+    private property <color> hover-icon-ink:
+        root.is-media-bg ? Theme.on-media :
+        root.is-color ? (root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark) :
+        Theme.ink;
     private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
     private property <color> meta-ink:
         root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
@@ -171,21 +187,27 @@ export component ShelfCard inherits Rectangle {
         image-fit: cover;
     }
 
-    // Bottom scrim: just enough for the footer on photos; deeper behind a link's one-line
-    // title so white text stays legible on bright previews.
+    // Bottom scrim on media cards so white meta + 2-line title + footer stay legible on any image.
     if root.is-media-bg : Rectangle {
         width: 100%;
         height: 100%;
-        background: root.is-link-preview
-            ? @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.media-scrim-0 30%, Theme.media-scrim-link-1 44%, Theme.media-scrim-link-2 60%, Theme.media-scrim-link-3 76%, Theme.media-scrim-link-4 100%)
-            : @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.media-scrim-0 52%, Theme.media-scrim-photo-1 74%, Theme.media-scrim-photo-2 100%);
+        background: @linear-gradient(
+            180deg,
+            Theme.media-scrim-0 0%,
+            Theme.media-scrim-0 24%,
+            Theme.media-scrim-link-1 40%,
+            Theme.media-scrim-link-2 58%,
+            Theme.media-scrim-link-3 76%,
+            Theme.media-scrim-link-4 100%
+        );
     }
 
-    // Video: centred translucent play badge
+    // Video: translucent play badge centred in the upper artwork area above the text block.
     if data.kind == CardKind.video : Rectangle {
-        private property <length> d: CardMetrics.size == 0 ? 26px : CardMetrics.size == 1 ? 28px : CardMetrics.size == 3 ? 36px : 30px;
+        private property <length> d: CardMetrics.size == 0 ? 24px : CardMetrics.size == 1 ? 26px : CardMetrics.size == 3 ? 34px : 28px;
+        private property <length> text-reserve: CardMetrics.size == 0 ? 40px : CardMetrics.size == 3 ? 52px : 44px;
         x: (parent.width - self.width) / 2;
-        y: (root.footer-y - self.height) / 2 + 2px;
+        y: max(root.pad, (root.content-bottom - self.text-reserve - self.height) / 2);
         width: self.d;
         height: self.d;
         border-radius: self.d / 2;
@@ -202,81 +224,85 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Image / video custom title over the bottom scrim, above the footer.
-    if (data.kind == CardKind.image || data.kind == CardKind.video) && data.custom-title != "" : VerticalLayout {
+    // ── Image / Video: EXT · size directly above 2-line title (or custom title) ──────────
+    if data.kind == CardKind.image || data.kind == CardKind.video : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
+        spacing: root.meta-spacing;
+
+        if data.file-ext != "" || data.size-text != "" : Text {
+            text: data.file-ext != "" && data.size-text != ""
+                ? data.file-ext + " · " + data.size-text
+                : (data.file-ext != "" ? data.file-ext : data.size-text);
+            color: Theme.on-media-muted;
+            font-family: Theme.font-sans;
+            font-size: CardMetrics.label-size;
+            font-weight: CardMetrics.weight(600);
+            letter-spacing: 0.2px;
+            wrap: no-wrap;
+            overflow: elide;
+        }
 
         Text {
-            text: data.custom-title;
+            text: data.custom-title != "" ? data.custom-title : data.title;
             color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.weight(600);
-            wrap: no-wrap;
+            wrap: word-wrap;
             overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
             vertical-alignment: top;
         }
     }
 
-    // Link with a preview: optional custom title + link title above the footer.
+    // ── Link with preview: domain directly above 2-line title (or custom title) ──────────
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: 2px;
+        spacing: root.meta-spacing;
 
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.on-media;
+        if data.title != "" : Text {
+            text: data.has-rich ? data.title + " · Rich" : data.title;
+            color: Theme.on-media-muted;
             font-family: Theme.font-sans;
-            font-size: CardMetrics.label-size + 0.5px;
-            font-weight: CardMetrics.weight(700);
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
-
-        Text {
-            text: data.title;
-            color: data.custom-title != "" ? Theme.on-media-muted : Theme.on-media;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
+            font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
             wrap: no-wrap;
             overflow: elide;
-            vertical-alignment: top;
         }
 
+        Text {
+            text: data.custom-title != "" ? data.custom-title
+                : (data.subtitle != "" ? data.subtitle : "Home page");
+            color: Theme.on-media;
+            font-family: Theme.font-sans;
+            font-size: CardMetrics.body-size;
+            font-weight: CardMetrics.weight(600);
+            wrap: word-wrap;
+            overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
+        }
     }
 
-    // Compact link: optional custom title, then favicon or globe beside the site, with the page title below.
+    // ── Link without preview: favicon/globe + domain directly above 2-line title ─────────
     if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: CardMetrics.size == 0 ? 3px : CardMetrics.size == 1 ? 4px : 5px;
-
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.card-ink;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(600);
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
+        spacing: root.meta-spacing;
 
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 5px;
             alignment: start;
 
             Rectangle {
@@ -298,31 +324,32 @@ export component ShelfCard inherits Rectangle {
 
             Text {
                 horizontal-stretch: 1;
-                text: data.title;
-                color: Theme.card-ink-2;
+                text: data.has-rich ? data.title + " · Rich" : data.title;
+                color: Theme.card-meta;
                 font-family: Theme.font-sans;
-                font-size: CardMetrics.label-size + 0.5px;
+                font-size: CardMetrics.label-size;
                 font-weight: CardMetrics.weight(600);
                 vertical-alignment: center;
                 overflow: elide;
             }
         }
 
-        // The page title, else the path as breadcrumbs, on one line; a bare host reads "Home page".
+        // Custom title replaces page title / URL path; bare host falls back to "Home page".
         Text {
-            text: data.subtitle != "" ? data.subtitle : "Home page";
-            color: data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
+            text: data.custom-title != "" ? data.custom-title
+                : (data.subtitle != "" ? data.subtitle : "Home page");
+            color: data.custom-title != "" || data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            // Same weight as a preview card's title.
-            font-weight: data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
-            wrap: no-wrap;
+            font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
+            wrap: word-wrap;
             overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
             vertical-alignment: top;
         }
     }
 
-    // ── File: large faint family glyph in the top-right, fading out toward the name ──────
+    // ── File / Audio: faint family glyph + EXT · size directly above 2-line title ────────
     if data.kind == CardKind.file : Rectangle {
         width: 100%;
         height: 100%;
@@ -348,8 +375,7 @@ export component ShelfCard inherits Rectangle {
             stroke-w: CardMetrics.size == 0 ? 1.5px : CardMetrics.size == 1 ? 1.65px : CardMetrics.size == 3 ? 2px : 1.75px;
         }
 
-        // Unknown formats: the extension sits inside the page outline, so the fallback is
-        // as deliberate as the named families.
+        // Unknown formats: the extension sits inside the page outline.
         if data.file-family == "" : Text {
             x: glyph.x + glyph.width * 0.24;
             y: glyph.y + glyph.height * 0.42;
@@ -365,7 +391,7 @@ export component ShelfCard inherits Rectangle {
             overflow: clip;
         }
 
-        // Fade the glyph into the card toward the bottom-left, where the name sits.
+        // Fade the glyph into the card surface toward the bottom-left, where the title sits.
         Rectangle {
             width: 100%;
             height: 100%;
@@ -378,30 +404,7 @@ export component ShelfCard inherits Rectangle {
             width: root.content-w;
             height: root.content-h;
             alignment: end;
-            spacing: CardMetrics.size == 0 ? 2px : 3px;
-
-            if data.custom-title != "" : Text {
-                text: data.custom-title;
-                color: Theme.card-ink;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.body-size;
-                font-weight: CardMetrics.weight(600);
-                wrap: no-wrap;
-                overflow: elide;
-                vertical-alignment: top;
-            }
-
-            Text {
-                text: data.title;
-                color: data.custom-title != "" ? Theme.card-ink-2 : Theme.card-ink;
-                font-family: Theme.font-sans;
-                font-size: data.custom-title != "" ? CardMetrics.label-size + 0.5px : CardMetrics.body-size;
-                font-weight: CardMetrics.weight(500);
-                wrap: word-wrap;
-                overflow: elide;
-                height: min(self.preferred-height, root.line-budget(root.content-h - root.footer-h - parent.spacing, data.custom-title != "" ? 1 : 2));
-                vertical-alignment: top;
-            }
+            spacing: root.meta-spacing;
 
             HorizontalLayout {
                 spacing: 0px;
@@ -417,7 +420,7 @@ export component ShelfCard inherits Rectangle {
                 }
 
                 if data.size-text != "" : Text {
-                    text: "  ·  " + data.size-text;
+                    text: " · " + data.size-text;
                     color: Theme.card-meta;
                     font-family: Theme.font-sans;
                     font-size: CardMetrics.label-size;
@@ -425,147 +428,136 @@ export component ShelfCard inherits Rectangle {
                     overflow: elide;
                 }
             }
+
+            // Custom title replaces filename.
+            Text {
+                text: data.custom-title != "" ? data.custom-title : data.title;
+                color: Theme.card-ink;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.body-size;
+                font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(500);
+                wrap: word-wrap;
+                overflow: elide;
+                height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+                vertical-alignment: top;
+            }
         }
     }
 
-    // ── Text: optional custom title + body bottom-aligned above the footer ─────────────
+    // ── Text / Rich Text: type meta directly above 2-line title (custom title hides body) ─
     if data.kind == CardKind.text && !data.secret-concealed : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: data.custom-title != "" ? 3px : 0px;
-
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.card-ink;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(650);
-            wrap: no-wrap;
-            overflow: elide;
-            vertical-alignment: top;
-        }
+        spacing: root.meta-spacing;
 
         Text {
-            text: data.body-text;
-            color: data.custom-title != "" ? Theme.card-ink-2 : Theme.card-ink;
+            text: data.has-rich ? "Rich text" : "Text";
+            color: data.has-rich ? Theme.accent : Theme.card-meta;
             font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(400);
-            wrap: word-wrap;
-            overflow: elide;
-            height: min(self.preferred-height, min(root.content-h, root.line-budget(root.content-h, data.custom-title != "" ? 2 : 3)));
-            vertical-alignment: top;
-        }
-    }
-
-    // ── Concealed secret: top-right type label above lock badge, title bottom-aligned ──
-    if data.secret-concealed : Rectangle {
-        width: 100%;
-        height: 100%;
-
-        // Top-right: small type label directly above the lock badge (fades while hover controls show).
-        VerticalLayout {
-            private property <length> right-reserve: data.favorite ? CardMetrics.button + 6px : 0px;
-            x: root.width - root.pad - self.width - self.right-reserve;
-            y: root.pad - 2px;
-            width: min(self.preferred-width, root.content-w - self.right-reserve);
-            spacing: 3px;
-            alignment: start;
-            opacity: root.show-actions ? 0 : 1;
-            animate opacity { duration: Theme.anim-fast; }
-
-            Text {
-                text: data.secret-label != "" ? data.secret-label : "Secret";
-                color: Theme.card-meta;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.label-size;
-                font-weight: CardMetrics.weight(600);
-                horizontal-alignment: right;
-                overflow: elide;
-            }
-
-            HorizontalLayout {
-                alignment: end;
-
-                Rectangle {
-                    private property <length> d: CardMetrics.size == 0 ? 22px : CardMetrics.size == 3 ? 28px : 24px;
-                    width: self.d;
-                    height: self.d;
-                    border-radius: self.d / 2;
-                    background: Theme.card-hint-bg;
-                    border-width: 1px;
-                    border-color: Theme.card-border;
-
-                    LockIcon {
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
-                        width: CardMetrics.size == 0 ? 11px : CardMetrics.size == 3 ? 14px : 12px;
-                        height: self.width;
-                        icon-color: Theme.orange;
-                    }
-                }
-            }
-        }
-
-        // Card title: user's renamed title if set, otherwise the detected secret type.
-        // Never shows the secret value or a masked bullet rendering on shelf cards.
-        VerticalLayout {
-            x: root.pad;
-            y: root.content-top;
-            width: root.content-w;
-            height: root.content-h;
-            alignment: end;
-
-            Text {
-                text: data.custom-title != "" ? data.custom-title
-                    : (data.title != "" ? data.title
-                    : (data.secret-label != "" ? data.secret-label : "Secret"));
-                color: Theme.card-ink;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.body-size + 1px;
-                font-weight: CardMetrics.weight(650);
-                wrap: word-wrap;
-                overflow: elide;
-                height: min(self.preferred-height, root.line-budget(root.content-h, 2));
-                vertical-alignment: top;
-            }
-        }
-    }
-
-    // ── Colour: optional custom title + hex bottom-aligned above the footer ───────────
-    if root.is-color : VerticalLayout {
-        x: root.pad;
-        y: root.content-top;
-        width: root.content-w;
-        height: root.content-h;
-        alignment: end;
-        spacing: 2px;
-
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
+            font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
             wrap: no-wrap;
             overflow: elide;
         }
 
         Text {
-            text: data.title;
-            color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
-            font-family: Theme.font-mono;
-            font-size: CardMetrics.body-size + 1px;
-            font-weight: CardMetrics.weight(700);
+            text: data.custom-title != "" ? data.custom-title : data.body-text;
+            color: Theme.card-ink;
+            font-family: Theme.font-sans;
+            font-size: CardMetrics.body-size;
+            font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
+            wrap: word-wrap;
+            overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
+        }
+    }
+
+    // ── Concealed secret: lock + type label directly above 2-line title (never top-right) ─
+    if data.secret-concealed : VerticalLayout {
+        x: root.pad;
+        y: root.content-top;
+        width: root.content-w;
+        height: root.content-h;
+        alignment: end;
+        spacing: root.meta-spacing;
+
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: start;
+
+            LockIcon {
+                y: (parent.height - self.height) / 2;
+                width: CardMetrics.size == 0 ? 11px : CardMetrics.size == 3 ? 13px : 12px;
+                height: self.width;
+                icon-color: Theme.orange;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: data.secret-label != "" ? data.secret-label : "Secret";
+                color: Theme.card-meta;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.label-size;
+                font-weight: CardMetrics.weight(600);
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        // Card title: user's renamed title if set, otherwise the detected secret type.
+        // Never shows the secret value or a masked bullet rendering on shelf cards.
+        Text {
+            text: data.custom-title != "" ? data.custom-title
+                : (data.title != "" ? data.title
+                : (data.secret-label != "" ? data.secret-label : "Secret"));
+            color: Theme.card-ink;
+            font-family: Theme.font-sans;
+            font-size: CardMetrics.body-size;
+            font-weight: CardMetrics.weight(650);
+            wrap: word-wrap;
+            overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
+        }
+    }
+
+    // ── Colour: RGB (or hex when renamed) directly above 2-line title (hex or custom) ────
+    if root.is-color : VerticalLayout {
+        x: root.pad;
+        y: root.content-top;
+        width: root.content-w;
+        height: root.content-h;
+        alignment: end;
+        spacing: root.meta-spacing;
+
+        if data.custom-title != "" || data.subtitle != "" : Text {
+            text: data.custom-title != "" ? data.title : data.subtitle;
+            color: root.meta-ink;
+            font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans;
+            font-size: CardMetrics.label-size;
+            font-weight: CardMetrics.weight(600);
+            wrap: no-wrap;
             overflow: elide;
         }
 
+        Text {
+            text: data.custom-title != "" ? data.custom-title : data.title;
+            color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
+            font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
+            font-size: data.custom-title != "" ? CardMetrics.body-size : CardMetrics.body-size + 1px;
+            font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(700);
+            wrap: word-wrap;
+            overflow: elide;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
+        }
     }
 
-    // ── Footer: source + time on the left, shortcut hint (or size) on the right ──────────
+    // ── Footer: source + time on the left, shortcut hint (when Ctrl/Cmd held) or Kept ────
     HorizontalLayout {
         x: root.pad;
         y: root.footer-y;
@@ -653,29 +645,6 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        if root.shortcut-hint == "" && data.has-rich && (data.kind == CardKind.text || data.kind == CardKind.link) : Rectangle {
-            horizontal-stretch: 0;
-            y: (root.footer-h - self.height) / 2;
-            width: rich-text.preferred-width + 8px;
-            height: min(root.footer-h, CardMetrics.hint-size + 7px);
-            border-radius: 4px;
-            background: root.is-media-bg
-                ? Theme.hint-bg-on-dark-media
-                : Theme.card-hint-bg;
-
-            rich-text := Text {
-                width: 100%;
-                height: 100%;
-                text: "Rich";
-                color: root.is-media-bg ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.hint-size;
-                font-weight: CardMetrics.weight(600);
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
         if root.shortcut-hint == "" && data.secret-concealed && data.secret-kept : Rectangle {
             horizontal-stretch: 0;
             y: (root.footer-h - self.height) / 2;
@@ -696,42 +665,20 @@ export component ShelfCard inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-
-        if root.shortcut-hint == "" && data.size-text != "" && data.kind != CardKind.file : Text {
-            horizontal-stretch: 0;
-            height: root.footer-h;
-            text: data.size-text;
-            color: root.meta-ink;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.meta-size;
-            font-weight: CardMetrics.weight(500);
-            vertical-alignment: center;
-            horizontal-alignment: right;
-        }
     }
 
-    // Corner shade behind a resting favorite star or resting Saved/Saving badge on artwork and swatches.
+    // Corner shade behind a resting favorite star or resting Saved/Saving badge on artwork.
     if ((data.favorite && !data.is-quick-send) || (data.is-quick-send && data.show-save-button && data.save-state != ""))
-        && !root.show-actions && (root.is-media-bg || root.is-color) : Rectangle {
+        && !root.show-actions && root.is-media-bg : Rectangle {
         private property <length> r: CardMetrics.button * 2.1;
         x: root.width - self.r;
         y: -self.r;
         width: self.r * 2;
         height: self.r * 2;
-        // Lighter on pale swatches, where a full shade reads as a smudge.
-        background: root.light-swatch
-            ? @radial-gradient(circle, Theme.corner-shade-light 0%, Theme.corner-shade-light-mid 45%, Theme.corner-shade-clear 70%)
-            : @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
+        background: @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
     }
 
-    // Selected: a faint accent wash under the ring.
-    if root.selected : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: Theme.accent-tint;
-    }
-
-    // Hairline edge + keyboard focus ring (drawn above content so artwork doesn't hide it)
+    // Hairline edge + selection / keyboard focus border (border only, no fill overlay).
     Rectangle {
         width: 100%;
         height: 100%;
@@ -745,8 +692,7 @@ export component ShelfCard inherits Rectangle {
         animate border-color { duration: Theme.anim-fast; }
     }
 
-    // Paste order (1, 2, 3…, on-screen order) in the top-left corner. The Ctrl+N hint keeps its
-    // footer spot. The hover band covers the badge while it shows Delete.
+    // Multi-select paste order (1, 2, 3…, on-screen order) in the top-left corner.
     if root.has-order : Rectangle {
         x: 7px;
         y: 7px;
@@ -795,6 +741,39 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
+    // Brief "Copied" confirmation pill (only instantiated on the just-copied card).
+    if root.copied : Rectangle {
+        x: 7px;
+        y: 7px;
+        width: copied-row.preferred-width;
+        height: root.footer-h + 6px;
+        border-radius: self.height / 2;
+        background: Theme.green;
+
+        copied-row := HorizontalLayout {
+            padding-left: 6px;
+            padding-right: 7px;
+            spacing: 3px;
+            alignment: center;
+
+            CheckIcon {
+                y: (parent.height - 10px) / 2;
+                width: 10px;
+                height: 10px;
+                icon-color: #ffffff;
+            }
+
+            Text {
+                text: "Copied";
+                color: #ffffff;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.hint-size + 0.5px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+    }
+
     if root.focus-visible || root.selected : Rectangle {
         x: 2px;
         y: 2px;
@@ -826,9 +805,8 @@ export component ShelfCard inherits Rectangle {
                 }
             } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
                 if root.pointer-down && !root.drag-fired {
-                    // Plain click: select just this card (never previews; that is the eye
-                    // icon or Space). Ctrl/Cmd+click toggles it, Shift+click selects a range.
-                    // No double-click action.
+                    // First plain click selects; second rapid click (double-click) copies via the
+                    // controller. Ctrl/Cmd+click toggles, Shift+click selects a range.
                     root.card-clicked(data.id, data.model-index,
                         ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift);
                 }
@@ -847,11 +825,8 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // Hover band: a soft shade across the top.
-        // - Regular cards: Delete (top-left), Preview eye (beside it), Copy (left of Star),
-        //   Star (top-right).
-        // - Quick Send cards: Copy (top-left), Preview eye (beside it) and Save to PC (top-right, same corner as Star;
-        //   or Delete top-right for non-file Quick Send items). Full menu stays on right-click.
+        // Hover band: soft scrim ONLY on image/video/link-thumbnail cards; non-image cards stay flat.
+        // Shows only Eye right beside Star (or Quick Send Save) at top-right.
         // Instantiated on demand while hovered or fading out so resting cards carry zero extra buttons.
         if root.show-actions || root.overlay-op > 0 : Rectangle {
             x: 0px;
@@ -859,50 +834,19 @@ export component ShelfCard inherits Rectangle {
             width: root.width;
             height: CardMetrics.button + 20px;
             opacity: root.overlay-op;
-            background: root.is-media-bg || root.is-color
+            background: root.is-media-bg
                 ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
-                : @linear-gradient(180deg, root.surface 0%, root.surface 70%, root.surface.with-alpha(0) 100%);
-
-            if !data.is-quick-send || !data.show-save-button : OverlayButton {
-                x: root.delete-button-x;
-                y: 6px;
-                on-media: root.dark-hover-band;
-                label: data.secret-concealed ? "Delete secret" : "Delete";
-                clicked => { root.delete-clicked(data.id); }
-                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-                TrashIcon {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: CardMetrics.button-icon;
-                    height: CardMetrics.button-icon;
-                    icon-color: root.hover-icon-ink;
-                }
-            }
+                : transparent;
 
             OverlayButton {
                 x: root.preview-button-x;
                 y: 6px;
                 on-media: root.dark-hover-band;
+                on-light-swatch: root.light-swatch;
                 label: data.secret-concealed ? "Reveal secret (Space)" : "Preview (Space)";
                 clicked => { root.preview-clicked(data.id, data.model-index); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 EyeIcon {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    width: CardMetrics.button-icon;
-                    height: CardMetrics.button-icon;
-                    icon-color: root.hover-icon-ink;
-                }
-            }
-
-            OverlayButton {
-                x: root.copy-button-x;
-                y: 6px;
-                on-media: root.dark-hover-band;
-                label: data.secret-concealed ? "Reveal / Copy secret" : "Copy";
-                clicked => { root.copy-clicked(data.id); }
-                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-                CopyIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
@@ -917,6 +861,7 @@ export component ShelfCard inherits Rectangle {
             y: 6px;
             plate: root.show-actions;
             on-media: root.dark-hover-band;
+            on-light-swatch: root.light-swatch;
             label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to PC" : "Save to PC";
             clicked => { if data.save-state == "" { root.save-clicked(data.id); } }
             right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
@@ -930,7 +875,7 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // The star keeps one spot: an outline on hover, filled in place once favorited.
+        // The star keeps one spot at top-right: outline on hover, filled in place when favorited.
         if !data.is-quick-send && (root.show-actions || data.favorite || root.star-op > 0) : Rectangle {
             x: root.star-x;
             y: 6px;
@@ -942,6 +887,7 @@ export component ShelfCard inherits Rectangle {
                 y: 0px;
                 plate: root.show-actions;
                 on-media: root.dark-hover-band;
+                on-light-swatch: root.light-swatch;
                 opacity: root.star-op;
                 label: data.favorite ? "Remove from favorites" : "Add to favorites";
                 clicked => { root.favorite-clicked(data.id); }
@@ -954,8 +900,8 @@ export component ShelfCard inherits Rectangle {
                     height: CardMetrics.button-icon + 1px;
                     filled: data.favorite;
                     icon-color: data.favorite
-                        ? (root.dark-hover-band ? Theme.star-on-media : Theme.star-on)
-                        : (root.dark-hover-band ? Theme.star-off-media : Theme.star-off);
+                        ? (root.is-media-bg ? Theme.star-on-media : root.light-swatch ? Theme.star-on-light-swatch : root.is-color ? Theme.star-on-media : Theme.star-on)
+                        : (root.is-media-bg ? Theme.star-off-media : root.light-swatch ? Theme.star-off-light-swatch : root.is-color ? Theme.star-off-media : Theme.star-off);
                     animate icon-color { duration: Theme.anim-fast; }
                 }
             }

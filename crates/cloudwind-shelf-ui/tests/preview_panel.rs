@@ -406,29 +406,49 @@ fn preview_panel_state_machine() {
     assert_eq!(api.calls().len(), calls_before, "double-click must not copy or open");
     assert_eq!(picked.get(), 0, "double-click must not pick/hide");
 
-    // A real pointer double-click on the first card (4K image) only selects it: no preview,
-    // no api.open(), no item_picked.
+    // A real pointer double-click on the first card (4K image) selects on click 1 and copies
+    // on click 2 via the Enter path (pick_from_keyboard = true), never opening preview or external app.
     ctrl.close_preview();
+    ctrl.set_card_double_click_interval(Duration::from_secs(5));
     fit(&ctrl);
     let card0_point = slint::LogicalPosition::new(
         w.get_list_pad() + w.get_card_width() / 2.0,
         w.get_tab_row_y() + w.get_tab_row_height() + 20.0 + w.get_card_height() / 2.0,
     );
-    for _ in 0..2 {
-        w.window().dispatch_event(WindowEvent::PointerPressed {
-            position: card0_point,
-            button: slint::platform::PointerEventButton::Left,
-        });
-        w.window().dispatch_event(WindowEvent::PointerReleased {
-            position: card0_point,
-            button: slint::platform::PointerEventButton::Left,
-        });
-    }
-    assert!(!ctrl.preview_open(), "pointer clicks never open the preview");
+    w.window().dispatch_event(WindowEvent::PointerPressed {
+        position: card0_point,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    w.window().dispatch_event(WindowEvent::PointerReleased {
+        position: card0_point,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    assert!(!ctrl.preview_open(), "first click never opens the preview");
     assert_eq!(w.get_focused_card_index(), 0);
     assert_eq!(w.get_selected_count(), 1);
-    assert_eq!(api.calls().len(), calls_before, "pointer double-click must not open externally");
-    assert_eq!(picked.get(), 0, "pointer double-click must not pick/hide");
+    assert_eq!(api.calls().len(), calls_before, "single click must not copy or open");
+    assert_eq!(picked.get(), 0);
+
+    w.window().dispatch_event(WindowEvent::PointerPressed {
+        position: card0_point,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    w.window().dispatch_event(WindowEvent::PointerReleased {
+        position: card0_point,
+        button: slint::platform::PointerEventButton::Left,
+    });
+    assert!(!ctrl.preview_open(), "double-click never opens the preview");
+    assert!(
+        matches!(
+            api.calls().last(),
+            Some(cloudwind_shelf_core::fake::FakeCall::CopyToClipboard(_))
+        ),
+        "double-click copies the card rather than opening externally"
+    );
+    assert!(w.get_pick_from_keyboard(), "double-click uses the Enter auto-paste path");
+    assert!(!w.get_pick_keep_open(), "double-click uses the Enter close path");
+    assert_eq!(picked.get(), 1, "double-click picks once");
+    assert!(!w.get_copied_card_id().is_empty(), "double-click flashes Copied feedback");
     ctrl.preview_card(0);
     assert!(ctrl.preview_open(), "the eye icon opens it");
 
@@ -438,13 +458,13 @@ fn preview_panel_state_machine() {
         api.calls().last(),
         Some(cloudwind_shelf_core::fake::FakeCall::Open(_))
     ));
-    assert_eq!(picked.get(), 1);
+    assert_eq!(picked.get(), 2);
     w.invoke_key_enter();
     assert!(matches!(
         api.calls().last(),
         Some(cloudwind_shelf_core::fake::FakeCall::CopyToClipboard(_))
     ));
-    assert_eq!(picked.get(), 2);
+    assert_eq!(picked.get(), 3);
 
     // Hover and hotkey reveals use the same deferred search focus. Printable
     // keys reach the search query even before the notch exposes the input.

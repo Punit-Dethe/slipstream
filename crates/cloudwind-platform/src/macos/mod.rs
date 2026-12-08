@@ -282,6 +282,44 @@ unsafe extern "C" {
     static kCGWindowLayer: *const c_void;
     static kCGWindowOwnerPID: *const c_void;
     fn CGWindowListCopyWindowInfo(option: u32, relative_to_window: u32) -> *const c_void;
+    fn CGEventSourceKeyState(state_id: i32, key: u16) -> bool;
+}
+
+/// Whether Command (⌘) is held alone (without Control or Option), queried globally via
+/// `+[NSEvent modifierFlags]` so it works even without window focus or during an OS drag.
+pub fn command_modifier_down() -> bool {
+    use objc2::{msg_send, ClassType};
+    const FLAG_CONTROL: usize = 1 << 18;
+    const FLAG_OPTION: usize = 1 << 19;
+    const FLAG_COMMAND: usize = 1 << 20;
+    let flags: usize = unsafe { msg_send![NSEvent::class(), modifierFlags] };
+    (flags & FLAG_COMMAND) != 0 && (flags & (FLAG_CONTROL | FLAG_OPTION)) == 0
+}
+
+/// Bitmask of currently pressed digits `1..=9` (bit 0 = '1' .. bit 8 = '9', main row or keypad)
+/// sampled from CoreGraphics combined session HID state.
+pub fn pressed_digit_mask() -> u16 {
+    const K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION: i32 = 0;
+    // HIToolbox virtual keycodes for ANSI 1..=9 and Keypad 1..=9.
+    const MAIN: [u16; 9] = [18, 19, 20, 21, 23, 22, 26, 28, 25];
+    const PAD: [u16; 9] = [83, 84, 85, 86, 87, 88, 89, 91, 92];
+    let mut mask = 0u16;
+    for i in 0..9 {
+        let down = unsafe {
+            CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, MAIN[i])
+                || CGEventSourceKeyState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION, PAD[i])
+        };
+        if down {
+            mask |= 1 << i;
+        }
+    }
+    mask
+}
+
+/// Whether the AppKit window backing `handle` currently has keyboard focus (`isKeyWindow`).
+pub fn is_key_window(handle: &ShelfWindowHandle) -> bool {
+    use objc2::msg_send;
+    window(handle).is_ok_and(|win| unsafe { msg_send![&*win, isKeyWindow] })
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]

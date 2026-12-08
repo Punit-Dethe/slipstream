@@ -258,8 +258,8 @@ fn video_player_lifecycle() {
     assert_eq!(log.borrow().dropped, 5);
     assert_eq!(ctrl.preview_video_state(), "");
 
-    // Double-clicking a video thumbnail never opens the external player or hides the shelf;
-    // it opens the inline preview once and ignores the rapid second click. The preview's own
+    // Double-clicking a video card copies it via the Enter path (never opening the external
+    // player or the inline preview); the eye icon opens the inline preview, and the preview's
     // Open button still opens the external player.
     ctrl.resume();
     w.window().set_size(LogicalSize::new(
@@ -272,7 +272,7 @@ fn video_player_lifecycle() {
         w.on_item_picked(move || picked.set(picked.get() + 1));
     }
     ctrl.set_preview_double_click_interval(Duration::from_secs(5));
-    let calls_before = api.calls().len();
+    ctrl.set_card_double_click_interval(Duration::from_secs(5));
     let card0_point = slint::LogicalPosition::new(
         (w.get_shelf_canvas_width() - w.get_shelf_along()) / 2.0 + 12.0 + w.get_card_width() / 2.0,
         w.get_tab_row_y() + w.get_tab_row_height() + 20.0 + w.get_card_height() / 2.0,
@@ -287,19 +287,25 @@ fn video_player_lifecycle() {
             button: slint::platform::PointerEventButton::Left,
         });
     }
-    assert!(!ctrl.preview_open(), "pointer clicks only select; no click or double-click preview");
+    assert!(!ctrl.preview_open(), "double-click must never open the preview");
     assert_eq!(w.get_selected_count(), 1);
+    assert!(
+        matches!(
+            api.calls().last(),
+            Some(cloudwind_shelf_core::fake::FakeCall::CopyToClipboard(_))
+        ),
+        "double-click copies the video clip rather than opening an external player"
+    );
+    assert_eq!(picked.get(), 1, "double-click copies and picks once");
     ctrl.preview_card(0);
     assert!(ctrl.preview_open(), "the eye icon opens the inline video preview cleanly");
     assert_eq!(log.borrow().opened.len(), 6, "inline player prepared once");
-    assert_eq!(api.calls().len(), calls_before, "double-click must not open external video player");
-    assert_eq!(picked.get(), 0, "double-click must not pick/hide");
     w.invoke_preview_open();
     assert!(matches!(
         api.calls().last(),
         Some(cloudwind_shelf_core::fake::FakeCall::Open(_))
     ));
-    assert_eq!(picked.get(), 1);
+    assert_eq!(picked.get(), 2);
 
     cloudwind_shelf_ui::set_player_factory(None);
     let _ = std::fs::remove_dir_all(&dir);

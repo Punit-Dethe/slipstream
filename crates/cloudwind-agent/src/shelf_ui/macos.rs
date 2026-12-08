@@ -25,9 +25,9 @@ use cloudwind_shelf_ui::{
     slint::{
         self,
         winit_030::{winit, EventResult, WinitWindowAccessor},
-        ComponentHandle, LogicalSize, Timer,
+        ComponentHandle, LogicalSize, Timer, TimerMode,
     },
-    ShelfController, ShelfMode, ShelfWindow,
+    PickKeySample, ShelfController, ShelfMode, ShelfWindow,
 };
 use objc2::MainThreadMarker;
 use winit::event::WindowEvent;
@@ -143,6 +143,8 @@ impl DesktopShelf {
             timer: Timer::default(),
             close_timer: Timer::default(),
             arrival_timer: Timer::default(),
+            pick_timer: Timer::default(),
+            pick_keys: Cell::new(PickKeySample::default()),
             previous_app: RefCell::new(None),
             paste_in_flight: Cell::new(0),
             started: Instant::now(),
@@ -200,6 +202,8 @@ struct Host {
     timer: Timer,
     close_timer: Timer,
     arrival_timer: Timer,
+    pick_timer: Timer,
+    pick_keys: Cell<PickKeySample>,
     previous_app: RefCell<Option<ForegroundWindow>>,
     paste_in_flight: Cell<u32>,
     started: Instant,
@@ -299,6 +303,7 @@ impl Host {
     fn pointer_changed_inner(&self) {
         let point = macos::pointer();
         if self.visibility.is_open() {
+            self.sync_pick_keys();
             if self.hover_open.get() {
                 self.update_hover_close(point);
             }
@@ -443,6 +448,7 @@ impl Host {
     fn create_controller(&self) -> Result<Rc<ShelfController>> {
         let ui = ShelfWindow::new()?;
         ui.set_native_host(true);
+        ui.set_os_pick_modifier_tracked(true);
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
@@ -615,6 +621,9 @@ impl Host {
                         with_host(|host| host.report(host.relayout_current_screen()));
                     });
                 }
+                WindowEvent::ModifiersChanged(_) => {
+                    with_host(Host::sync_pick_keys);
+                }
                 _ => {}
             }
             EventResult::Propagate
@@ -764,6 +773,12 @@ impl Host {
         }
         self.hover_open.set(hover);
         *self.auto_close.borrow_mut() = HoverAutoCloseMachine::new(24);
+        let initial_pick = read_pick_keys();
+        self.pick_keys.set(initial_pick);
+        ui.set_os_pick_modifier_held(initial_pick.modifier);
+        self.pick_timer.start(TimerMode::Repeated, Duration::from_millis(25), || {
+            with_host(Host::sync_pick_keys);
+        });
         ui.invoke_focus_cards();
         *self.search_hotkey.borrow_mut() = register_global_hotkey(
             "Cmd+F",
@@ -938,12 +953,38 @@ impl Host {
         self.report(spawned.map(|_| ()).map_err(Into::into));
     }
 
+    fn sync_pick_keys(&self) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        let sample = read_pick_keys();
+        let previous = self.pick_keys.replace(sample);
+        let Some(controller) = self.controller.borrow().clone() else {
+            return;
+        };
+        let ui = controller.window();
+        if ui.get_os_pick_modifier_held() != sample.modifier {
+            ui.set_os_pick_modifier_held(sample.modifier);
+        }
+        if controller.is_dragging() || ui.get_secret_auth_in_flight() {
+            return;
+        }
+        let focused = native_handle(ui).is_ok_and(|h| macos::is_key_window(&h));
+        if !focused {
+            if let Some(digit) = sample.newly_pressed_digit(previous) {
+                ui.invoke_pick_visible_slot(i32::from(digit));
+            }
+        }
+    }
+
     fn hide(&self) -> Result<()> {
         if !self.visibility.begin_hide() {
             return Ok(());
         }
         self.close_timer.stop();
         self.arrival_timer.stop();
+        self.pick_timer.stop();
+        self.pick_keys.set(PickKeySample::default());
         self.paste_in_flight.set(0);
         if let Some(task) = self.pending_window.borrow_mut().take() {
             task.abort();
@@ -989,6 +1030,13 @@ impl Host {
     }
 }
 
+fn read_pick_keys() -> PickKeySample {
+    PickKeySample {
+        modifier: macos::command_modifier_down(),
+        digits: macos::pressed_digit_mask(),
+    }
+}
+
 fn native_handle(ui: &ShelfWindow) -> Result<ShelfWindowHandle> {
     ShelfWindowHandle::from_window(&ui.window().window_handle()).context("AppKit window handle")
 }
@@ -998,6 +1046,7 @@ struct NativeDropTarget;
 impl DropSink for NativeDropTarget {
     fn on_enter(&self, _: IncomingDrag) {
         with_host(|host| {
+            host.sync_pick_keys();
             if let Some(controller) = host.controller.borrow().as_ref() {
                 controller.set_mode(ShelfMode::Drag);
                 host.close_timer.stop();
@@ -1008,6 +1057,7 @@ impl DropSink for NativeDropTarget {
 
     fn on_over(&self, point: Point) {
         with_host(|host| {
+            host.sync_pick_keys();
             if let Some(controller) = host.controller.borrow().as_ref() {
                 let ui = controller.window();
                 let scale = ui.window().scale_factor();

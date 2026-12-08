@@ -102,22 +102,45 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
     assert_eq!(picked.get(), 1);
     ui.set_pick_from_keyboard(false);
 
-    // 3. Alt+Enter triggers copy_as_plain_text (never writes HTML/RTF) with pick_from_keyboard = true.
+    // 3. Shift+Enter triggers copy_as_plain_text (never writes HTML/RTF) with pick_from_keyboard = true.
     ui.window().dispatch_event(WindowEvent::KeyPressed {
-        text: Key::Alt.into(),
+        text: Key::Shift.into(),
     });
     ui.window().dispatch_event(WindowEvent::KeyPressed {
         text: Key::Return.into(),
     });
     ui.window().dispatch_event(WindowEvent::KeyReleased {
-        text: Key::Alt.into(),
+        text: Key::Return.into(),
+    });
+    ui.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
     });
     assert_eq!(
         api.calls().last(),
         Some(&FakeCall::CopyAsPlainText(rich_text.id.clone()))
     );
     assert!(ui.get_pick_from_keyboard());
+    assert!(!ui.get_pick_keep_open());
     assert_eq!(picked.get(), 2);
+    ui.set_pick_from_keyboard(false);
+
+    // 3b. Shift+double-click triggers copy_as_plain_text (matching Shift+Enter).
+    ctrl.set_card_double_click_interval(std::time::Duration::from_secs(5));
+    let calls_before_shift_dbl = api.calls().len();
+    ui.invoke_card_clicked(rich_text.id.as_str().into(), 0, false, true);
+    assert_eq!(
+        api.calls().len(),
+        calls_before_shift_dbl,
+        "first Shift+click does not copy"
+    );
+    ui.invoke_card_clicked(rich_text.id.as_str().into(), 0, false, true);
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::CopyAsPlainText(rich_text.id.clone()))
+    );
+    assert!(ui.get_pick_from_keyboard());
+    assert!(!ui.get_pick_keep_open());
+    assert_eq!(picked.get(), 3);
     ui.set_pick_from_keyboard(false);
 
     // 4. Context menu "Copy as plain text" invokes copy_as_plain_text + toast + item_picked.
@@ -127,7 +150,7 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
         Some(&FakeCall::CopyAsPlainText(rich_text.id.clone()))
     );
     assert_eq!(ui.get_toast_text().as_str(), "Copied as plain text");
-    assert_eq!(picked.get(), 3);
+    assert_eq!(picked.get(), 4);
 
     // 5. Context menu "Transform & copy" page expands height cleanly and triggers text/link/color transforms.
     ui.invoke_open_menu_for_slot(0, 200.0, 140.0);
@@ -143,7 +166,7 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
         ))
     );
     assert_eq!(ui.get_toast_text().as_str(), "Copied UPPERCASE");
-    assert_eq!(picked.get(), 4);
+    assert_eq!(picked.get(), 5);
 
     // Link transform: Strip tracking parameters.
     ui.invoke_card_transform(link.id.as_str().into(), "strip_tracking".into());
@@ -155,7 +178,7 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
         ))
     );
     assert_eq!(ui.get_toast_text().as_str(), "Copied clean link");
-    assert_eq!(picked.get(), 5);
+    assert_eq!(picked.get(), 6);
 
     // Color transform: Copy as RGB.
     ui.invoke_card_transform(color.id.as_str().into(), "color_rgb".into());
@@ -167,5 +190,5 @@ fn alt_enter_plain_text_rich_badge_and_quick_transforms() {
         ))
     );
     assert_eq!(ui.get_toast_text().as_str(), "Copied as RGB");
-    assert_eq!(picked.get(), 6);
+    assert_eq!(picked.get(), 7);
 }

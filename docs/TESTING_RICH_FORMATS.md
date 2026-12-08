@@ -32,8 +32,8 @@ This guide walks through testing Slipstream's rich clipboard capture (HTML and R
 Slipstream lets you strip rich formatting on demand without changing the stored clip:
 
 - **From the preview header:** Open the rich clip in the preview panel and click **Paste as plain text**.
-- **From the right-click menu:** Right-click the rich card and choose **Paste as plain text**.
-- **From the keyboard:** Focus the rich card and press **Alt+Enter**.
+- **From the right-click menu:** Right-click the rich card and choose **Copy as plain text**.
+- **From the keyboard:** Focus the rich card and press **Shift+Enter** (or **Shift+double-click** the card).
 
 **Verify:**
 1. Paste into **Word** or **Google Docs**.
@@ -44,8 +44,8 @@ Slipstream lets you strip rich formatting on demand without changing the stored 
 
 ## 3. Rename vs. edit a rich clip
 
-- **Renaming preserves rich formatting:** Open a rich clip's preview, click **Edit**, change only the **title** field at the top, and save (**Ctrl+S** / **Ctrl+Enter**). Re-open the preview: the **HTML / RTF / Rich text** badge is still there and pasting into Word still preserves formatting.
-- **Editing the body replaces rich formatting:** Click **Edit** again, modify the body text (the footer notes *"Saving text replaces rich formatting"*), and save. The clip becomes a clean plain-text clip reflecting your edits.
+- **Renaming preserves rich formatting:** Focus a rich clip and press **Ctrl+R** (**Cmd+R** on macOS), or open its preview and click **Edit** (or click the title), change only the **title** field at the top, and save (**Ctrl+S** / **Ctrl+Enter**). Re-open the preview: the **HTML / RTF / Rich text** badge is still there and pasting into Word still preserves formatting.
+- **Editing the body replaces rich formatting:** Press **Ctrl+E** (**Cmd+E** on macOS) or click **Edit** again, modify the body text (the footer notes *"Saving text replaces rich formatting"*), and save. The clip becomes a clean plain-text clip reflecting your edits.
 
 ---
 
