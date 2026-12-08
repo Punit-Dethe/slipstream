@@ -106,7 +106,7 @@ fn is_unix_absolute(path: &str) -> bool {
 }
 
 /// Encode raw path bytes as an RFC 8089 `file://` URI suitable for D-Bus `FileManager1.ShowItems`.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 pub(crate) fn encode_file_uri_bytes(path: &[u8]) -> String {
     let mut uri = String::from("file://");
     for &byte in path {

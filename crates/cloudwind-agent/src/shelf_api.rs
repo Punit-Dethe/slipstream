@@ -338,6 +338,24 @@ impl AgentShelfApi {
         };
         path.exists().then_some(path)
     }
+    /// The user-visible file "Show in folder" selects: a received drop (receive folder or its
+    /// Temp) or a referenced file the user copied in place. `None` for concealed/expired items,
+    /// missing files and files held in Slipstream's own storage (pasted images, screenshots):
+    /// revealing an internal blob folder would mislead, so the entry is hidden there.
+    fn reveal_path(&self, item: &cloudwind_shelf_core::Item) -> Option<PathBuf> {
+        let Payload::File { path, .. } = &item.payload else {
+            return None;
+        };
+        let is_drop = self.bridge.drop_id_for(&item.id).is_some();
+        let path = self.file_path(&item.id, path.clone())?;
+        if !is_drop
+            && self.bridge.store().file_provenance(&path) == cloudwind_shelf_core::FileProvenance::Owned
+        {
+            return None;
+        }
+        Some(path)
+    }
+
     pub(crate) fn file_provenance(
         &self,
         id: &ItemId,
@@ -755,21 +773,13 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn reveal(&self, id: &ItemId) {
-        let Some(item) = self.store().get(id) else {
-            return;
-        };
-        if item.secret_concealed
-            || item
-                .effective_expires_at()
-                .is_some_and(|at| at <= cloudwind_shelf_core::now_secs())
-        {
-            return;
+        if let Some(path) = self.store().get(id).and_then(|item| self.reveal_path(&item)) {
+            (self.io.reveal)(&path);
         }
-        if let Payload::File { path, .. } = item.payload {
-            if let Some(path) = self.file_path(id, path) {
-                (self.io.reveal)(&path);
-            }
-        }
+    }
+
+    fn can_reveal(&self, item: &cloudwind_shelf_core::Item) -> bool {
+        self.reveal_path(item).is_some()
     }
 
     fn copy_to_clipboard(&self, id: &ItemId) -> Result<()> {
@@ -1773,71 +1783,75 @@ mod tests {
                 ))
                 .unwrap()
                 .id;
+            // Pasted image and voice note held in Slipstream's own storage: Open works, Show in
+            // folder is hidden (an internal blob folder would mislead).
             let owned_img = store
                 .write_owned_file("clip-1.png", b"\x89PNG\r\n\x1a\n", false)
                 .unwrap();
-            let img_id = store
-                .insert(NewItem::from_file(
-                    Lane::Clipboard,
-                    &owned_img,
-                    8,
-                    "image/png",
-                    None,
-                    Origin::pc(None),
-                    now,
-                ))
-                .unwrap()
-                .id;
-            let ref_video = dir.path().join("My Videos").join("demo, take (1).mp4");
-            std::fs::create_dir_all(ref_video.parent().unwrap()).unwrap();
-            std::fs::write(&ref_video, b"fake mp4").unwrap();
-            let video_id = store
-                .insert(NewItem::from_file(
-                    Lane::Clipboard,
-                    &ref_video,
-                    8,
-                    "video/mp4",
-                    None,
-                    Origin::pc(None),
-                    now,
-                ))
-                .unwrap()
-                .id;
-            let audio_file = store
+            let owned_audio = store
                 .write_owned_file("voice note.mp3", b"ID3", false)
                 .unwrap();
-            let audio_id = store
-                .insert(NewItem::from_file(
-                    Lane::Clipboard,
-                    &audio_file,
-                    3,
-                    "audio/mpeg",
-                    None,
-                    Origin::pc(None),
-                    now,
-                ))
-                .unwrap()
-                .id;
+            let insert_file = |path: &Path, mime: &str| {
+                store
+                    .insert(NewItem::from_file(
+                        Lane::Clipboard,
+                        path,
+                        3,
+                        mime,
+                        None,
+                        Origin::pc(None),
+                        now,
+                    ))
+                    .unwrap()
+                    .id
+            };
+            let owned_img_id = insert_file(&owned_img, "image/png");
+            let owned_audio_id = insert_file(&owned_audio, "audio/mpeg");
+            // Files the user copied in place (referenced where they live) reveal with selection.
+            let user_dir = dir.path().join("My Files");
+            std::fs::create_dir_all(&user_dir).unwrap();
+            let ref_img = user_dir.join("holiday photo.png");
+            let ref_video = user_dir.join("demo, take (1).mp4");
+            let ref_audio = user_dir.join("song & more.mp3");
+            let ref_file = user_dir.join("report 100%.pdf");
+            for path in [&ref_img, &ref_video, &ref_audio, &ref_file] {
+                std::fs::write(path, b"bytes").unwrap();
+            }
+            let ref_img_id = insert_file(&ref_img, "image/png");
+            let ref_video_id = insert_file(&ref_video, "video/mp4");
+            let ref_audio_id = insert_file(&ref_audio, "audio/mpeg");
+            let ref_file_id = insert_file(&ref_file, "application/pdf");
+            // A file received from the phone lives in the receive folder: real, user-visible.
             let qs_src = dir.path().join("from-phone.jpg");
             std::fs::write(&qs_src, b"jpg").unwrap();
             let qs_drop = drops
                 .place(&recv, &qs_src, "from-phone.jpg", DropMode::Quick, "direct", None, "")
                 .unwrap();
             let qs_id = bridge.item_for_drop(&qs_drop.id).unwrap().id;
-            let missing_id = store
-                .insert(NewItem::from_file(
-                    Lane::Clipboard,
-                    dir.path().join("gone.mp4"),
-                    4,
-                    "video/mp4",
-                    None,
-                    Origin::pc(None),
-                    now,
-                ))
-                .unwrap()
-                .id;
+            let missing_id = insert_file(&dir.path().join("gone.mp4"), "video/mp4");
 
-            for id in [&link_id, &img_id, &video_id, &audio_id, &qs_id, &missing_id] {
+            let can_reveal = |id: &ItemId| api.can_reveal(&store.get(id).unwrap());
+            assert!(!can_reveal(&link_id));
+            assert!(!can_reveal(&owned_img_id));
+            assert!(!can_reveal(&owned_audio_id));
+            assert!(!can_reveal(&missing_id));
+            assert!(!can_reveal(&protected_file_id));
+            assert!(!can_reveal(&key_id));
+            for id in [&ref_img_id, &ref_video_id, &ref_audio_id, &ref_file_id, &qs_id] {
+                assert!(can_reveal(id), "{id:?} should offer Show in folder");
+            }
+
+            for id in [
+                &link_id,
+                &owned_img_id,
+                &owned_audio_id,
+                &ref_img_id,
+                &ref_video_id,
+                &ref_audio_id,
+                &ref_file_id,
+                &qs_id,
+                &missing_id,
+            ] {
                 api.open(id);
                 api.reveal(id);
             }
@@ -1848,8 +1862,11 @@ mod tests {
                 vec![
                     "https://example.org/docs/guide".to_string(),
                     owned_img.to_string_lossy().into_owned(),
+                    owned_audio.to_string_lossy().into_owned(),
+                    ref_img.to_string_lossy().into_owned(),
                     ref_video.to_string_lossy().into_owned(),
-                    audio_file.to_string_lossy().into_owned(),
+                    ref_audio.to_string_lossy().into_owned(),
+                    ref_file.to_string_lossy().into_owned(),
                     qs_drop.path.to_string_lossy().into_owned(),
                 ]
             );
@@ -1858,18 +1875,33 @@ mod tests {
             assert_eq!(
                 revealed,
                 vec![
-                    owned_img.clone(),
+                    ref_img.clone(),
                     ref_video.clone(),
-                    audio_file.clone(),
+                    ref_audio.clone(),
+                    ref_file.clone(),
                     qs_drop.path.clone(),
                 ]
             );
+            // The exact OS call each reveal makes: on Windows SHOpenFolderAndSelectItems on the
+            // canonical backslash path, with `explorer.exe /select,"<path>"` as the fallback.
+            #[cfg(windows)]
             for path in &revealed {
-                let norm = crate::runtime::normalize_windows_reveal_path(path);
-                let arg = crate::runtime::windows_explorer_select_arg(&norm);
-                assert!(!norm.starts_with(r"\\?\"));
-                assert!(!norm.contains('/'));
-                assert!(arg.starts_with("/select,\"") && arg.ends_with('"'));
+                let canonical = std::fs::canonicalize(path).unwrap();
+                let expected = canonical
+                    .to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .to_string();
+                assert_eq!(
+                    crate::runtime::reveal_call(path),
+                    Some(crate::runtime::OsCall::ShellSelect {
+                        explorer_arg: format!("/select,\"{expected}\""),
+                        path: expected,
+                    })
+                );
+            }
+            #[cfg(unix)]
+            for path in &revealed {
+                assert!(crate::runtime::reveal_call(path).is_some());
             }
         }
     }

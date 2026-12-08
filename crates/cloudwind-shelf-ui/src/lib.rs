@@ -4506,7 +4506,7 @@ impl ShelfController {
                     let s = st.borrow();
                     let item_id = ItemId(id.to_string());
                     if let Some(item) = s.api.store().get(&item_id) {
-                        if item.secret_concealed || !item.kind.is_file_backed() {
+                        if !s.api.can_reveal(&item) {
                             return;
                         }
                         s.api.reveal(&item_id);
@@ -4518,6 +4518,21 @@ impl ShelfController {
                     }
                 }
             });
+        }
+        // Whether "Show in folder" is offered: asked once when a card menu or file preview
+        // opens (holds the API, not the state, so a test hook opening the menu can't re-borrow).
+        {
+            let api = Arc::clone(&state.borrow().api);
+            window.on_card_can_reveal(move |id| {
+                api.store()
+                    .get(&ItemId(id.to_string()))
+                    .is_some_and(|item| api.can_reveal(&item))
+            });
+            let api = Arc::clone(&state.borrow().api);
+            state
+                .borrow()
+                .preview
+                .set_reveal_filter(Rc::new(move |item| api.can_reveal(item)));
         }
 
         // Send card (or selection if card is part of multi-select)

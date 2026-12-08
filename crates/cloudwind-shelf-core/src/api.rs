@@ -615,6 +615,13 @@ pub trait ShelfApi: Send + Sync {
     fn open(&self, id: &ItemId);
     /// Show the item's file in Explorer.
     fn reveal(&self, id: &ItemId);
+    /// Whether "Show in folder" makes sense for `item`: a plain (not concealed) file with a
+    /// user-visible location. Implementations hide it for files held in the app's own storage
+    /// (pasted images, screenshots) and for missing files. Called when a menu or preview opens,
+    /// never per card.
+    fn can_reveal(&self, item: &crate::Item) -> bool {
+        !item.secret_concealed && matches!(item.payload, crate::Payload::File { .. })
+    }
     /// Text / URL / hex as text (including rich HTML/RTF when stored); files as a file list.
     /// For concealed secrets, implementations authenticate via the OS and write using sensitive
     /// clipboard markers so clipboard managers do not re-capture the value.

@@ -160,6 +160,8 @@ pub(crate) struct PreviewView {
     reveal_tick_timer: Timer,
     compositor_backed: Cell<Option<bool>>,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
+    /// Decides whether the header offers "Show in folder" (see `ShelfApi::can_reveal`).
+    reveal_filter: RefCell<Option<Rc<dyn Fn(&Item) -> bool>>>,
     /// Inline playback for video previews (src/video_view.rs).
     video: Rc<VideoView>,
     this: Weak<PreviewView>,
@@ -207,6 +209,7 @@ impl PreviewView {
             reveal_tick_timer: Timer::default(),
             compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
+            reveal_filter: RefCell::new(None),
             this: this.clone(),
         })
     }
@@ -218,6 +221,11 @@ impl PreviewView {
     /// Run `hook` whenever the canvas the window needs changes (the host resizes the window).
     pub(crate) fn on_canvas_changed(&self, hook: Rc<dyn Fn()>) {
         self.canvas_hook.replace(Some(hook));
+    }
+
+    /// Ask `filter` whether a file preview offers "Show in folder".
+    pub(crate) fn set_reveal_filter(&self, filter: Rc<dyn Fn(&Item) -> bool>) {
+        self.reveal_filter.replace(Some(filter));
     }
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
@@ -983,6 +991,12 @@ impl PreviewView {
             };
             build_request(item, kind, rich_kinds, can_edit, &layout, scale, revealed, now_secs)
         };
+        if info.can_reveal {
+            let filter = self.reveal_filter.borrow().clone();
+            if let Some(filter) = filter {
+                info.can_reveal = filter(item);
+            }
+        }
         {
             let mut inner = self.inner.borrow_mut();
             if (!inner.enabled && !inner.editing) || inner.shelf_hiding {

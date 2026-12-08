@@ -171,6 +171,8 @@ struct ItemDetail {
     path: Option<String>,
     file_exists: bool,
     file_provenance: Option<cloudwind_shelf_core::FileProvenance>,
+    /// Whether "Show in folder" applies (a user-visible file; see `ShelfApi::can_reveal`).
+    can_reveal: bool,
 }
 
 fn kind_name(item: &Item) -> &'static str {
@@ -261,6 +263,7 @@ fn detail_of(item: &Item, api: &AgentShelfApi) -> ItemDetail {
             _ => None,
         },
         path: path.map(|p| p.to_string_lossy().into_owned()),
+        can_reveal: api.can_reveal(item),
     }
 }
 

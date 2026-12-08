@@ -572,7 +572,9 @@ export component ShelfWindow inherits Window {
     // act on all of it (0 = just the clicked card).
     private property <int> menu-sel-n: root.menu-card.selected && root.selected-count > 1 ? root.selected-count : 0;
     private property <bool> menu-can-open: (!root.menu-card.secret-concealed && root.menu-card.kind != CardKind.text && root.menu-card.kind != CardKind.color) || root.menu-card.protected-file;
-    private property <bool> menu-can-reveal: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.file || root.menu-card.kind == CardKind.image || root.menu-card.kind == CardKind.video);
+    // Set from `card-can-reveal` when the menu opens (hidden for files in Slipstream's storage).
+    private property <bool> menu-reveal-ok;
+    private property <bool> menu-can-reveal: root.menu-reveal-ok && !root.menu-card.secret-concealed;
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
@@ -973,6 +975,9 @@ export component ShelfWindow inherits Window {
     callback card-move-to-category(item-id: string, category-id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
+    // Whether "Show in folder" applies to the card (a plain file with a user-visible location;
+    // asked once when its menu opens). Default false keeps it hidden without a host.
+    pure callback card-can-reveal(id: string) -> bool;
     callback card-drag-started(id: string);
     callback protected-drag-auth-finished(error: string);
     callback secret-drop-auth-finished(error: string);
@@ -1289,6 +1294,7 @@ export component ShelfWindow inherits Window {
         root.cancel-add-category();
         root.close-pill-menu();
         root.menu-card = card;
+        root.menu-reveal-ok = root.card-can-reveal(card.id);
         root.category-menu-item-id = card.id;
         root.category-menu-current-cat = card.category-id;
         root.category-menu-page = "main";
