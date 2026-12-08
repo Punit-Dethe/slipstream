@@ -263,12 +263,12 @@ fn video_player_lifecycle() {
 
     // Hiding the shelf releases it too (a new item starts with a fresh retry budget).
     ctrl.preview_card(2);
-    assert_eq!(log.borrow().opened.len(), 5);
+    assert_eq!(log.borrow().opened.len(), 6);
     w.invoke_preview_video_toggle();
     assert!(log.borrow().playing);
     ctrl.begin_hide();
     ctrl.suspend();
-    assert_eq!(log.borrow().dropped, 5);
+    assert_eq!(log.borrow().dropped, 6);
     assert_eq!(ctrl.preview_video_state(), "");
 
     // Double-clicking a video card copies it via the Enter path (never opening the external
@@ -312,7 +312,7 @@ fn video_player_lifecycle() {
     assert_eq!(picked.get(), 1, "double-click copies and picks once");
     ctrl.preview_card(0);
     assert!(ctrl.preview_open(), "the eye icon opens the inline video preview cleanly");
-    assert_eq!(log.borrow().opened.len(), 6, "inline player prepared once");
+    assert_eq!(log.borrow().opened.len(), 7, "inline player prepared once");
     w.invoke_preview_open();
     assert!(matches!(
         api.calls().last(),

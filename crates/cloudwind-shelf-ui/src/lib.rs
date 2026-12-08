@@ -1560,13 +1560,14 @@ impl ControllerState {
             st.selection.clear();
             st.invalidate_selection_order();
             st.first_visible = 0;
-            st.stack_known_ids = st
+            let known_ids = st
                 .paste_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .items()
                 .cloned()
                 .collect();
+            st.stack_known_ids = known_ids;
             st.stack_view_active = true;
             window.set_selected_count(0);
             window.set_mode(UiShelfMode::Stack);
@@ -3636,7 +3637,7 @@ impl ShelfController {
         &self,
         popped_id: &ItemId,
         finished: bool,
-        on_finished: Option<Box<dyn FnOnce()>>,
+        mut on_finished: Option<Box<dyn FnOnce()>>,
     ) {
         let should_animate = {
             let mut st = self.state.borrow_mut();
@@ -3663,7 +3664,7 @@ impl ShelfController {
                             .or_else(|| store.get(popped_id))
                     });
                 st.stack_exiting = exiting;
-                st.stack_exit_finish_cb = if finished { on_finished } else { None };
+                st.stack_exit_finish_cb = if finished { on_finished.take() } else { None };
                 self.window.set_exiting_stack_item(popped_id.0.as_str().into());
                 self.window.set_stack_exit_active(true);
                 st.reload_stack_items(&self.window);

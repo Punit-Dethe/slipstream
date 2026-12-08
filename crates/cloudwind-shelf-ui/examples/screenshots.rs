@@ -23,7 +23,7 @@ use cloudwind_shelf_core::{
     CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize, ShelfTextSize, ShelfTextWeight,
 };
 use cloudwind_shelf_ui::{
-    configure_stack_panel, configure_status_notch, configure_status_notch_theme, stack_panel_view,
+    configure_status_notch, configure_status_notch_theme,
     CardMetrics, ShelfController, ShelfMode, ShelfWindow, StatusNotch, StatusNotchMotion,
     StatusNotice, ThemeMode,
 };
@@ -260,6 +260,9 @@ fn main() -> anyhow::Result<()> {
         }
         if scale == "stack" || scale == "stack-panel" {
             return stack_shots(&out_dir, scale == "stack");
+        }
+        if scale == "cards" {
+            return card_redesign_shots(&out_dir);
         }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
@@ -2592,30 +2595,28 @@ fn stack_shots(out_dir: &Path, include_pill: bool) -> anyhow::Result<()> {
         stack_pill_shots(&ctrl, out_dir)?;
     }
 
-    let notch = StatusNotch::new()?;
-    let ordinary_height = notch.get_canvas_height();
+    let ctrl = showcase(store, CardSize::Default)?;
+    let stack = ctrl.paste_stack();
     let with_secret = [ids[0].clone(), secret, ids[2].clone()];
     for (theme, suffix, light) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
-        configure_status_notch_theme(&notch, theme);
+        ctrl.set_theme(theme);
         for (state, items) in [
             ("empty", &[][..]),
             ("three_items", ids.as_slice()),
             ("concealed_secret", &with_secret[..]),
         ] {
-            configure_stack_panel(&notch, &stack_panel_view(&*store, items, true), true);
-            notch.window().set_size(LogicalSize::new(
-                notch.get_canvas_width(),
-                notch.get_canvas_height(),
-            ));
-            notch.show()?;
-            notch.set_shown(true);
-            render_window_to_png(&out_dir.join(format!("97_stack_panel_{state}_{suffix}.png")), light)?;
+            {
+                let mut stack = stack.lock().unwrap();
+                stack.clear();
+                stack.start_collecting();
+                stack.on_copied(items);
+            }
+            ctrl.set_mode(ShelfMode::Stack);
+            ctrl.sync_paste_stack();
+            mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+            render_window_to_png(&out_dir.join(format!("97_stack_shelf_{state}_{suffix}.png")), light)?;
         }
     }
-    println!(
-        "Stack canvas: {}×{} logical pixels (ordinary notch: {}×{})",
-        notch.get_canvas_width(), notch.get_canvas_height(), notch.get_canvas_width(), ordinary_height,
-    );
     Ok(())
 }
 
@@ -3150,7 +3151,7 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     all_store.insert(NewItem::from_file(Lane::Clipboard, photo.clone(), 295_000, "image/png", None, app("Photos"), FIXED_NOW - 500))?;
     let l_plain = all_store.insert(NewItem::from_text(Lane::Clipboard, "https://github.com/slint-ui/slint/releases", app("Firefox"), FIXED_NOW - 400))?;
     all_store.set_link_meta(&l_plain.id, Some(LinkMeta {
-        title: Some("Releases · slint-ui/slint".into()),
+        title: Some("Slint releases and migration notes".into()),
         image: None,
         fetched_at: FIXED_NOW,
         ..Default::default()
@@ -3172,7 +3173,7 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     all_store.set_rich_formats(&rich_plain.id, Some(b"<b>Formatted</b>"), None)?;
     all_store.insert(NewItem::from_text(
         Lane::Clipboard,
-        "Plain clipboard note that wraps cleanly to at most two lines with an ellipsis at the bottom.",
+        "Plain clipboard note that wraps cleanly to three lines with an ellipsis when more text follows.",
         app("Notepad"),
         FIXED_NOW - 100,
     ))?;
