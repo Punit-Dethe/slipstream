@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cloudwind_shelf_core::{
     detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, EventWake, Item,
-    ItemId, ItemStore, Kind, Lane, Payload, Result, SecretSessions, SendHandle, SendProgress,
-    SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
+    ItemId, ItemStore, Kind, Lane, Payload, ProtectedType, Result, SecretSessions, SendHandle,
+    SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -612,6 +612,70 @@ impl ShelfApi for AgentShelfApi {
             })
             .collect::<Result<Vec<_>>>()?;
         self.send_items(dev, items)
+    }
+
+    fn send_unlocked_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
+        if items.is_empty() {
+            return Err(ShelfError::InvalidInput("Nothing to send".into()));
+        }
+        // Validate the target device and outbox BEFORE unsealing any secret payload or creating
+        // a short-lived unsealed file copy.
+        let _ = self.resolve_target_devices(dev)?;
+        if self.runtime.outbox.get().is_none() {
+            return Err(ShelfError::DeviceNotFound(dev.0.clone()));
+        }
+        let store = self.store();
+        let live_items: Vec<Item> = items
+            .iter()
+            .map(|id| self.live_item(id))
+            .collect::<Result<Vec<_>>>()?;
+        // Reject if ANY concealed item lacks an active unlock grant before unsealing anything.
+        if live_items
+            .iter()
+            .any(|item| item.secret_concealed && !self.secret_unlocked(&item.id))
+        {
+            return Err(ShelfError::InvalidInput(
+                "Unlock this secret before sending it".into(),
+            ));
+        }
+        let mut outgoing = Vec::with_capacity(live_items.len());
+        for item in live_items {
+            if item.secret_concealed {
+                let mut payload = store
+                    .unseal_protected(&item.id)?
+                    .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
+                if payload.is_file() || item.secret_kind == Some(SecretKind::ProtectedFile) {
+                    let path = self.unsealed_copy(&item.id)?;
+                    outgoing.push(Outgoing::File {
+                        path,
+                        name: std::mem::take(&mut payload.file_name),
+                        mime: std::mem::take(&mut payload.mime),
+                    });
+                } else {
+                    let text = std::mem::take(&mut payload.text);
+                    if payload.ptype == ProtectedType::Url || detect_kind(&text) == Kind::Link {
+                        outgoing.push(Outgoing::Link(text));
+                    } else {
+                        outgoing.push(Outgoing::Text(text));
+                    }
+                }
+                continue;
+            }
+            outgoing.push(match item.payload {
+                Payload::File {
+                    path, name, mime, ..
+                } => Outgoing::File {
+                    path: self
+                        .file_path(&item.id, path)
+                        .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?,
+                    name,
+                    mime,
+                },
+                Payload::Url(url) => Outgoing::Link(url),
+                Payload::Text(text) | Payload::Hex(text) => Outgoing::Text(text),
+            });
+        }
+        self.send_items(dev, outgoing)
     }
 
     fn send_progress(&self, handle: &SendHandle) -> SendProgress {
@@ -1343,6 +1407,186 @@ mod tests {
             // Plaintext copies are shredded and removed.
             assert_eq!(cleanup_unsealed_dir(&unsealed, None), 0);
             assert_eq!(std::fs::read_dir(&unsealed).unwrap().count(), 0);
+        }
+
+        #[test]
+        fn reveal_then_copy_prompts_once_and_unlocked_send_respects_boundaries() {
+            OFFSET.with(|o| o.set(Duration::ZERO));
+            CLIPBOARD.with(|c| c.borrow_mut().clear());
+
+            let dir = tempfile::tempdir().unwrap();
+            let recv = dir.path().join("received");
+            let runtime = Arc::new(Runtime::new(
+                None,
+                recv,
+                3600,
+                0,
+                0,
+                String::new(),
+                None,
+                String::new(),
+            ));
+            let outbox = Arc::new(crate::outbox::Outbox::open(dir.path()).unwrap());
+            assert!(runtime.outbox.set(outbox).is_ok());
+            let paired = Arc::new(crate::paired_devices::PairedDevices::load(dir.path(), None).unwrap());
+            let now = now_secs();
+            let offer = paired.create_offer(now).unwrap();
+            let (dev_record, _) = paired
+                .redeem_offer(&offer, Some("Fake Pixel"), now)
+                .unwrap()
+                .unwrap();
+            let dev_id = DeviceId(dev_record.id);
+            runtime.set_paired_devices(paired);
+
+            let store = Arc::new(
+                SqliteStore::open_in_state_dir(dir.path())
+                    .unwrap()
+                    .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default())),
+            );
+            store
+                .upsert_category(cloudwind_shelf_core::Category {
+                    id: CategoryId("vault".into()),
+                    name: "Vault".into(),
+                    position: 0,
+                    color: None,
+                })
+                .unwrap();
+            let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+            let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+            let prompts = Arc::new(AtomicUsize::new(0));
+            let api = AgentShelfApi::new(runtime, drops, bridge).with_fakes(
+                {
+                    let prompts = prompts.clone();
+                    Box::new(move |_reason| {
+                        prompts.fetch_add(1, Ordering::SeqCst);
+                        Ok(true)
+                    })
+                },
+                SecretIo {
+                    clock,
+                    secret_text: fake_text,
+                    files: fake_files,
+                    mixed: fake_mixed,
+                },
+            );
+            let count = || prompts.load(Ordering::SeqCst);
+
+            let mut secret_text = NewItem::from_text(
+                Lane::Clipboard,
+                "sk-test-XXXX-reveal-copy-0001",
+                Origin::pc(None),
+                now,
+            );
+            secret_text.secret_kind = Some(SecretKind::ApiKey);
+            secret_text.secret_concealed = true;
+            let key = store.insert(secret_text).unwrap().id;
+
+            let mut second_secret = NewItem::from_text(
+                Lane::Clipboard,
+                "ghp_test_XXXX_other_secret_0002",
+                Origin::pc(None),
+                now,
+            );
+            second_secret.secret_kind = Some(SecretKind::AuthToken);
+            second_secret.secret_concealed = true;
+            let other = store.insert(second_secret).unwrap().id;
+
+            let url_item = store
+                .insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    "https://example.test/secret-token?k=fake",
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            api.protect_item(&url_item).unwrap();
+
+            let pdf = store
+                .write_owned_file("secret-plan.pdf", b"%PDF fake-secret-file", false)
+                .unwrap();
+            let file_item = store
+                .insert(NewItem::from_file(
+                    Lane::Clipboard,
+                    &pdf,
+                    21,
+                    "application/pdf",
+                    None,
+                    Origin::pc(None),
+                    now,
+                ))
+                .unwrap()
+                .id;
+            api.protect_item(&file_item).unwrap();
+
+            // 1. Reveal -> double-click copy (`copy_items_to_clipboard(&[key])`) prompts once.
+            assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXX-reveal-copy-0001");
+            assert_eq!(count(), 1);
+            assert!(api.secret_unlocked(&key));
+            assert!(!api.secret_unlocked(&other), "unlock is scoped per item");
+            api.copy_items_to_clipboard(&[key.clone()]).unwrap();
+            assert_eq!((count(), last_clip()), (1, "sk-test-XXXX-reveal-copy-0001".to_owned()));
+
+            // 2. Category move keeps the secret sealed and requires only its ID (0 prompts).
+            api.set_category(&other, Some(CategoryId("vault".into()))).unwrap();
+            assert_eq!(count(), 1);
+            let moved = store.get(&other).unwrap();
+            assert_eq!(moved.category, Some(CategoryId("vault".into())));
+            assert!(moved.secret_concealed);
+            assert_eq!(moved.payload, Payload::Text(String::new()));
+
+            // 3. Locked secrets (including protected files) cannot be sent via Quick Send drop,
+            //    and validation fails before prompting or creating unsealed files.
+            assert!(api.send_unlocked_to_device(&dev_id, &[other.clone()]).is_err());
+            assert!(api.send_unlocked_to_device(&dev_id, &[file_item.clone()]).is_err());
+            assert_eq!(count(), 1, "send_unlocked_to_device never prompts on its own");
+            let unsealed = api.unsealed_dir();
+            assert_eq!(
+                std::fs::read_dir(&unsealed).map(|d| d.count()).unwrap_or(0),
+                0,
+                "locked send must not create unsealed copies"
+            );
+
+            // 4. Unknown device rejects before unsealing even for an unlocked secret.
+            assert!(matches!(
+                api.send_unlocked_to_device(&DeviceId("missing-phone".into()), &[key.clone()]),
+                Err(ShelfError::DeviceNotFound(_))
+            ));
+
+            // 5. Generic `send_to_device` (used by LAN/HTTP APIs) MUST keep rejecting even
+            //    unlocked secrets.
+            assert!(
+                api.send_to_device(&dev_id, &[key.clone()]).is_err(),
+                "send_to_device must refuse concealed secrets even when unlocked"
+            );
+
+            // 6. Unlocked text, link, and protected file secrets send through the explicit
+            //    Quick Send drop path.
+            let text_handle = api.send_unlocked_to_device(&dev_id, &[key.clone()]).unwrap();
+            assert!(text_handle.0.starts_with(OUTBOX_HANDLE));
+
+            assert!(api.reveal_secret(&url_item).is_ok());
+            assert_eq!(count(), 2);
+            let link_handle = api.send_unlocked_to_device(&dev_id, &[url_item.clone()]).unwrap();
+            assert!(link_handle.0.starts_with(OUTBOX_HANDLE));
+
+            api.authorize_protected_drag(&[file_item.clone()]).unwrap();
+            assert_eq!(count(), 3);
+            let file_handle = api.send_unlocked_to_device(&dev_id, &[file_item.clone()]).unwrap();
+            assert!(file_handle.0.starts_with(OUTBOX_HANDLE));
+
+            // 7. Expired grants and ended sessions block Quick Send drop again.
+            OFFSET.with(|o| o.set(Duration::from_secs(61)));
+            assert!(!api.secret_unlocked(&key));
+            assert!(api.send_unlocked_to_device(&dev_id, &[key.clone()]).is_err());
+
+            assert!(api.reveal_secret(&key).is_ok());
+            assert_eq!(count(), 4);
+            api.end_secret_sessions();
+            assert!(!api.secret_unlocked(&key));
+            assert!(api.send_unlocked_to_device(&dev_id, &[key.clone()]).is_err());
+
+            assert_eq!(cleanup_unsealed_dir(&unsealed, None), 0);
         }
     }
 }

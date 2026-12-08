@@ -1960,6 +1960,10 @@ impl ControllerState {
             let error = api.open_protected(&id).err().map(|err| err.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
+                    if error.is_none() {
+                        w.set_pick_from_keyboard(false);
+                        w.set_pick_keep_open(false);
+                    }
                     w.invoke_card_secret_copy_finished(id.0.into(), error.unwrap_or_default().into());
                 }
             });
@@ -2127,6 +2131,23 @@ impl ControllerState {
     }
 
     fn start_send(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, item_ids: Vec<ItemId>) {
+        Self::start_send_inner(state_rc, window, item_ids, false);
+    }
+
+    fn start_send_from_drop(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        item_ids: Vec<ItemId>,
+    ) {
+        Self::start_send_inner(state_rc, window, item_ids, true);
+    }
+
+    fn start_send_inner(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        item_ids: Vec<ItemId>,
+        allow_unlocked_secrets: bool,
+    ) {
         let (target_alias, result) = {
             let mut st = state_rc.borrow_mut();
             st.sync_devices(window);
@@ -2135,7 +2156,11 @@ impl ControllerState {
                 return;
             };
             let alias = window.get_selected_device_alias().to_string();
-            let res = st.api.send_to_device(&dev_id, &item_ids);
+            let res = if allow_unlocked_secrets {
+                st.api.send_unlocked_to_device(&dev_id, &item_ids)
+            } else {
+                st.api.send_to_device(&dev_id, &item_ids)
+            };
             (alias, res)
         };
         Self::track_send(
@@ -2848,8 +2873,16 @@ impl ShelfController {
                 return Some(tab.to_owned());
             }
         }
-        (over_send_box && self.window.get_has_sendable_device())
-            .then(|| tab_drop::CARD_SEND_TARGET.to_owned())
+        let can_send_dragged = over_send_box
+            && self.window.get_has_sendable_device()
+            && state.drag_ids.iter().all(|id| {
+                let concealed = state
+                    .item_by_id(id)
+                    .or_else(|| state.api.store().get(id))
+                    .is_some_and(|it| it.secret_concealed);
+                !concealed || state.api.secret_unlocked(id)
+            });
+        can_send_dragged.then(|| tab_drop::CARD_SEND_TARGET.to_owned())
     }
 
     /// Drag mode (something dragged in from another app): the drop target under the window
@@ -3003,7 +3036,7 @@ impl ShelfController {
             return;
         }
         if target == tab_drop::CARD_SEND_TARGET {
-            ControllerState::start_send(&self.state, &self.window, ids.to_vec());
+            ControllerState::start_send_from_drop(&self.state, &self.window, ids.to_vec());
             return;
         }
         for id in ids {
@@ -3668,8 +3701,16 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_card_copy_plain(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    match s.api.copy_as_plain_text(&ItemId(id.to_string())) {
+                    let mut s = st.borrow_mut();
+                    let item_id = ItemId(id.to_string());
+                    if s.item_by_id(&item_id)
+                        .or_else(|| s.api.store().get(&item_id))
+                        .is_some_and(|it| it.secret_concealed)
+                    {
+                        s.spawn_secret_copy(&w, item_id, false);
+                        return;
+                    }
+                    match s.api.copy_as_plain_text(&item_id) {
                         Ok(()) => {
                             s.toast(&w, ToastKind::Success, "Copied as plain text");
                             w.invoke_item_picked();
@@ -3708,11 +3749,13 @@ impl ShelfController {
                 st.borrow_mut().secret_in_flight = false;
                 w.set_secret_auth_in_flight(false);
                 if error.is_empty() {
+                    let keep_open = w.get_pick_keep_open();
                     st.borrow().flash_copied_card(&w, &ItemId(id.to_string()));
-                    w.invoke_secret_auth_finished(false);
+                    w.invoke_secret_auth_finished(keep_open);
                     w.invoke_item_picked();
                 } else {
                     w.set_pick_from_keyboard(false);
+                    w.set_pick_keep_open(false);
                     w.invoke_secret_auth_finished(true);
                     st.borrow().show_error(&w, error.to_string());
                 }
@@ -4031,18 +4074,36 @@ impl ShelfController {
                             })
                             .collect();
                         let Some(mut items) = full_items else { return };
-                        let mut protected = Vec::new();
+                        let mut locked_protected_files = Vec::new();
+                        let mut has_locked_other_secret = false;
                         for item in items.iter().filter(|item| item.secret_concealed) {
-                            if item.secret_kind != Some(SecretKind::ProtectedFile) {
-                                return;
+                            if !s.api.secret_unlocked(&item.id) {
+                                if item.secret_kind == Some(SecretKind::ProtectedFile) {
+                                    locked_protected_files.push(item.id.clone());
+                                } else {
+                                    has_locked_other_secret = true;
+                                }
                             }
-                            protected.push(item.id.clone());
                         }
-                        if protected.iter().any(|id| !s.api.secret_unlocked(id)) {
-                            s.spawn_protected_drag_auth(&w, protected);
+                        // Locked non-file secrets (and expired grants) stay protected and do not
+                        // drag. Locked protected files preserve their existing auth-then-redrag
+                        // prompt flow.
+                        if has_locked_other_secret {
                             return;
                         }
-                        for item in items.iter_mut().filter(|item| item.secret_concealed) {
+                        if !locked_protected_files.is_empty() {
+                            s.spawn_protected_drag_auth(&w, locked_protected_files);
+                            return;
+                        }
+                        // Unlocked protected files use a short-lived unsealed file path for OS
+                        // drag-out. Unlocked non-file secrets keep their sealed empty payload in
+                        // the OS drag object so category/lane drops stay sealed (ID-only) and
+                        // plaintext is never exposed to arbitrary windows; Quick Send drops
+                        // explicitly verify the active unlock and unseal only on drop.
+                        for item in items.iter_mut().filter(|item| {
+                            item.secret_concealed
+                                && item.secret_kind == Some(SecretKind::ProtectedFile)
+                        }) {
                             let path = match s.api.protected_drag_path(&item.id) {
                                 Ok(path) => path,
                                 Err(err) => {

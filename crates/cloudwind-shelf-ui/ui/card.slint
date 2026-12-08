@@ -4,14 +4,13 @@
 // Layout is relative to the card's own width and height, with the type scale taken from
 // `CardMetrics` (Small / Medium / Default / Large), so the same card works in a horizontal row and
 // in a vertical column. Every kind shares one anatomy:
-//   - the title is always at the bottom of the content area (directly above the footer), at most
-//     2 lines with ellipsis; when renamed, `custom-title` replaces the default title/body;
-//   - the meta line (type/extension + size, link domain, colour RGB/hex, or secret lock + type)
-//     sits directly above the title;
+//   - plain text cards show up to 3 lines of content (no generic "Text" label); rich text keeps
+//     its "Rich text" label; image/video cards show at most 1 title line with no EXT/size meta;
+//     link cards (with or without thumbnail) show 1 title line with the domain line directly above;
 //   - the footer holds the source app badge and relative time / TTL on the left, and the Ctrl+N
 //     hint (only while Ctrl/Cmd is held) or "Kept" badge on the right;
-//   - hover shows only the Star (or Quick Send Save) at top-right with the Eye (preview) right
-//     beside it; Copy and Delete live in the right-click menu and keyboard shortcuts.
+//   - hover shows Delete at top-left (including Quick Send cards) and Star (or Quick Send Save)
+//     at top-right with Eye (preview) right beside it.
 //
 // Hover model: every interactive child is nested INSIDE the card's TouchArea. Slint keeps
 // `has-hover` on ancestor TouchAreas while the pointer is over a nested one, so moving from the
@@ -24,6 +23,7 @@ import {
     ExportIcon,
     StarIcon,
     PlayIcon,
+    TrashIcon,
     ClipboardIcon,
     PhoneIcon,
     FileGlyph,
@@ -96,6 +96,7 @@ export component ShelfCard inherits Rectangle {
     callback preview-clicked(id: string, index: int);
     callback favorite-clicked(id: string);
     callback save-clicked(id: string);
+    callback delete-clicked(id: string);
     // Open the card menu anchored at (x, y) in window coordinates.
     // `align-right`: the menu's right edge goes at x instead of its left edge.
     callback menu-requested(id: string, x: length, y: length, align-right: bool);
@@ -112,10 +113,11 @@ export component ShelfCard inherits Rectangle {
     animate star-op { duration: Theme.anim-fast; easing: ease-out; }
     private property <length> action-step: CardMetrics.button + 2px;
 
-    // Hover bar (top-right):
-    // - Regular cards: Eye right beside Star at top-right.
-    // - Quick Send file cards: Eye right beside Save at top-right.
-    // - Quick Send non-file cards: Eye at top-right.
+    // Hover bar:
+    // - Top-left (all cards, including Quick Send): Delete.
+    // - Top-right: Eye right beside Star (regular), Eye right beside Save (Quick Send file),
+    //   or Eye at top-right (Quick Send non-file).
+    out property <length> delete-button-x: 6px;
     private property <length> star-x: root.width - 6px - CardMetrics.button;
     out property <length> save-button-x: root.star-x;
     out property <length> preview-button-x:
@@ -123,11 +125,12 @@ export component ShelfCard inherits Rectangle {
             ? root.star-x - root.action-step
             : root.star-x;
 
-    private property <bool> is-media-bg:
-        data.kind == CardKind.image
-        || data.kind == CardKind.video
-        || root.is-link-preview;
-    private property <bool> is-link-preview: data.kind == CardKind.link && data.link-artwork == LinkArtwork.preview;
+    private property <bool> is-photo-video:
+        data.kind == CardKind.image || data.kind == CardKind.video;
+    private property <bool> is-link-preview:
+        data.kind == CardKind.link && data.link-artwork == LinkArtwork.preview;
+    // True when the top of the card renders artwork (for top hover scrim / star contrast).
+    private property <bool> is-media-bg: root.is-photo-video || root.is-link-preview;
     private property <bool> is-color: data.kind == CardKind.color;
     private property <bool> light-swatch: root.is-color && data.swatch-dark-text;
 
@@ -141,9 +144,16 @@ export component ShelfCard inherits Rectangle {
     private property <length> content-top: root.pad;
     private property <length> content-h: root.content-bottom - root.content-top;
     private property <length> meta-spacing: CardMetrics.size == 0 ? 2px : 3px;
-    // Reserved height for the single meta line + gap above the 2-line title.
+    // Reserved height for the single meta line + gap above a 2-line title.
     private property <length> meta-h: CardMetrics.label-size + 5px;
     private property <length> title-avail: max(root.line, root.content-h - root.meta-h - root.meta-spacing);
+    // Link thumbnail scrim anchors: solid behind the 1-line title and lower portion of the
+    // domain line, fading into the transparent thumbnail across the upper half of the domain line.
+    private property <length> link-meta-h: CardMetrics.label-size + 3px;
+    private property <length> link-title-top: root.content-bottom - root.line;
+    private property <length> link-meta-bottom: root.link-title-top - root.meta-spacing;
+    private property <length> link-meta-top: root.link-meta-bottom - root.link-meta-h;
+    private property <length> link-solid-y: root.link-meta-bottom - root.link-meta-h * 0.45;
 
     private property <length> link-logo: CardMetrics.size == 0 ? 13px : CardMetrics.size == 1 ? 14px : CardMetrics.size == 3 ? 16px : 15px;
 
@@ -161,7 +171,7 @@ export component ShelfCard inherits Rectangle {
     private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
     private property <color> meta-ink:
         root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
-        root.is-media-bg ? Theme.on-media-muted :
+        root.is-photo-video ? Theme.on-media-muted :
         Theme.card-meta;
     private property <color> file-accent: Theme.file-color(data.file-family);
 
@@ -179,33 +189,64 @@ export component ShelfCard inherits Rectangle {
 
     animate background { duration: Theme.anim-fast; }
 
-    // ── Artwork: image / video poster / link preview, full bleed ─────────────────────────
-    if root.is-media-bg : Image {
+    // ── Image / Video artwork: full bleed with independent translucent bottom scrim ──────
+    if root.is-photo-video : Image {
         width: 100%;
         height: 100%;
         source: data.thumbnail;
         image-fit: cover;
     }
 
-    // Bottom scrim on media cards so white meta + 2-line title + footer stay legible on any image.
-    if root.is-media-bg : Rectangle {
+    if root.is-photo-video : Rectangle {
         width: 100%;
         height: 100%;
         background: @linear-gradient(
             180deg,
             Theme.media-scrim-0 0%,
-            Theme.media-scrim-0 24%,
-            Theme.media-scrim-link-1 40%,
-            Theme.media-scrim-link-2 58%,
-            Theme.media-scrim-link-3 76%,
+            Theme.media-scrim-0 38%,
+            Theme.media-scrim-photo-1 65%,
+            Theme.media-scrim-photo-2 86%,
             Theme.media-scrim-link-4 100%
         );
     }
 
-    // Video: translucent play badge centred in the upper artwork area above the text block.
+    // ── Link thumbnail artwork: ends below the solid bottom plate, fading across upper domain ─
+    if root.is-link-preview : Image {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: min(root.height, root.link-title-top + 4px);
+        source: data.thumbnail;
+        image-fit: cover;
+    }
+
+    if root.is-link-preview : Rectangle {
+        private property <length> fade-top: max(0px, root.link-meta-top - root.link-meta-h * 1.1);
+        x: 0px;
+        y: self.fade-top;
+        width: 100%;
+        height: max(1px, root.link-solid-y - self.fade-top + 1px);
+        background: @linear-gradient(
+            180deg,
+            root.surface.with-alpha(0.0) 0%,
+            root.surface.with-alpha(0.28) 38%,
+            root.surface.with-alpha(0.72) 72%,
+            root.surface 100%
+        );
+    }
+
+    if root.is-link-preview : Rectangle {
+        x: 0px;
+        y: root.link-solid-y;
+        width: 100%;
+        height: max(0px, root.height - root.link-solid-y);
+        background: root.surface;
+    }
+
+    // Video: translucent play badge centred in the upper artwork area above the 1-line title.
     if data.kind == CardKind.video : Rectangle {
         private property <length> d: CardMetrics.size == 0 ? 24px : CardMetrics.size == 1 ? 26px : CardMetrics.size == 3 ? 34px : 28px;
-        private property <length> text-reserve: CardMetrics.size == 0 ? 40px : CardMetrics.size == 3 ? 52px : 44px;
+        private property <length> text-reserve: CardMetrics.size == 0 ? 24px : CardMetrics.size == 3 ? 32px : 28px;
         x: (parent.width - self.width) / 2;
         y: max(root.pad, (root.content-bottom - self.text-reserve - self.height) / 2);
         width: self.d;
@@ -224,42 +265,28 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Image / Video: EXT · size directly above 2-line title (or custom title) ──────────
-    if data.kind == CardKind.image || data.kind == CardKind.video : VerticalLayout {
+    // ── Image / Video: at most 1 line for name/custom title, no EXT/type/size meta line ──
+    if root.is-photo-video : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: root.meta-spacing;
 
-        if data.file-ext != "" || data.size-text != "" : Text {
-            text: data.file-ext != "" && data.size-text != ""
-                ? data.file-ext + " · " + data.size-text
-                : (data.file-ext != "" ? data.file-ext : data.size-text);
-            color: Theme.on-media-muted;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.label-size;
-            font-weight: CardMetrics.weight(600);
-            letter-spacing: 0.2px;
-            wrap: no-wrap;
-            overflow: elide;
-        }
-
-        Text {
+        if data.custom-title != "" || data.title != "" : Text {
             text: data.custom-title != "" ? data.custom-title : data.title;
             color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.weight(600);
-            wrap: word-wrap;
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
+            height: root.line;
+            vertical-alignment: center;
         }
     }
 
-    // ── Link with preview: domain directly above 2-line title (or custom title) ──────────
+    // ── Link with preview: domain directly above 1-line title on solid card surface ──────
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -270,10 +297,12 @@ export component ShelfCard inherits Rectangle {
 
         if data.title != "" : Text {
             text: data.has-rich ? data.title + " · Rich" : data.title;
-            color: Theme.on-media-muted;
+            color: Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
+            height: root.link-meta-h;
+            vertical-alignment: center;
             wrap: no-wrap;
             overflow: elide;
         }
@@ -281,18 +310,18 @@ export component ShelfCard inherits Rectangle {
         Text {
             text: data.custom-title != "" ? data.custom-title
                 : (data.subtitle != "" ? data.subtitle : "Home page");
-            color: Theme.on-media;
+            color: data.custom-title != "" || data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(600);
-            wrap: word-wrap;
+            font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
+            height: root.line;
+            vertical-alignment: center;
         }
     }
 
-    // ── Link without preview: favicon/globe + domain directly above 2-line title ─────────
+    // ── Link without preview: favicon/globe + domain directly above 1-line title ─────────
     if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -342,10 +371,10 @@ export component ShelfCard inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
-            wrap: word-wrap;
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
+            height: root.line;
+            vertical-alignment: center;
         }
     }
 
@@ -444,7 +473,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Text / Rich Text: type meta directly above 2-line title (custom title hides body) ─
+    // ── Text / Rich Text: plain text shows up to 3 lines with no generic "Text" label ───
     if data.kind == CardKind.text && !data.secret-concealed : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -453,9 +482,9 @@ export component ShelfCard inherits Rectangle {
         alignment: end;
         spacing: root.meta-spacing;
 
-        Text {
-            text: data.has-rich ? "Rich text" : "Text";
-            color: data.has-rich ? Theme.accent : Theme.card-meta;
+        if data.has-rich : Text {
+            text: "Rich text";
+            color: Theme.accent;
             font-family: Theme.font-sans;
             font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
@@ -471,7 +500,12 @@ export component ShelfCard inherits Rectangle {
             font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            height: min(
+                self.preferred-height,
+                data.has-rich
+                    ? root.line-budget(root.title-avail, 2)
+                    : root.line-budget(root.content-h, 3)
+            );
             vertical-alignment: top;
         }
     }
@@ -628,7 +662,7 @@ export component ShelfCard inherits Rectangle {
             width: hint-text.preferred-width + 8px;
             height: min(root.footer-h, CardMetrics.hint-size + 7px);
             border-radius: 4px;
-            background: root.is-media-bg || root.is-color
+            background: root.is-photo-video || root.is-color
                 ? (root.light-swatch ? Theme.hint-bg-on-light-swatch : Theme.hint-bg-on-dark-media)
                 : Theme.card-hint-bg;
 
@@ -636,7 +670,7 @@ export component ShelfCard inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: root.shortcut-hint;
-                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-media-bg || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
+                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-photo-video || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
                 font-weight: CardMetrics.weight(600);
@@ -693,6 +727,7 @@ export component ShelfCard inherits Rectangle {
     }
 
     // Multi-select paste order (1, 2, 3…, on-screen order) in the top-left corner.
+    // Fades out while hovered so the top-left Delete button never draws over the badge.
     if root.has-order : Rectangle {
         x: 7px;
         y: 7px;
@@ -702,6 +737,8 @@ export component ShelfCard inherits Rectangle {
         background: Theme.accent;
         border-width: 1px;
         border-color: Theme.card-focus-keyline;
+        opacity: 1 - root.overlay-op;
+        visible: self.opacity > 0.01;
 
         order-text := Text {
             width: 100%;
@@ -727,6 +764,8 @@ export component ShelfCard inherits Rectangle {
         background: Theme.orange;
         border-width: 1px;
         border-color: Theme.card-focus-keyline;
+        opacity: 1 - root.overlay-op;
+        visible: self.opacity > 0.01;
 
         stack-order-text := Text {
             width: 100%;
@@ -749,6 +788,8 @@ export component ShelfCard inherits Rectangle {
         height: root.footer-h + 6px;
         border-radius: self.height / 2;
         background: Theme.green;
+        opacity: 1 - root.overlay-op;
+        visible: self.opacity > 0.01;
 
         copied-row := HorizontalLayout {
             padding-left: 6px;
@@ -797,8 +838,9 @@ export component ShelfCard inherits Rectangle {
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
             } else if ev.kind == PointerEventKind.move && root.pointer-down && !root.drag-fired {
-                // Protected files use the same native gesture after authentication.
-                if (!data.secret-concealed || data.protected-file) && (abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px) {
+                // Controller gates concealed secrets against the live unlock session before
+                // starting any drag (locked cards and expired grants remain protected).
+                if abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
                     root.drag-fired = true;
                     root.pointer-down = false;
                     root.drag-started(data.id);
@@ -826,7 +868,8 @@ export component ShelfCard inherits Rectangle {
         }
 
         // Hover band: soft scrim ONLY on image/video/link-thumbnail cards; non-image cards stay flat.
-        // Shows only Eye right beside Star (or Quick Send Save) at top-right.
+        // Shows Delete at top-left (including Quick Send cards) and Eye right beside Star (or Quick
+        // Send Save) at top-right.
         // Instantiated on demand while hovered or fading out so resting cards carry zero extra buttons.
         if root.show-actions || root.overlay-op > 0 : Rectangle {
             x: 0px;
@@ -837,6 +880,23 @@ export component ShelfCard inherits Rectangle {
             background: root.is-media-bg
                 ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
                 : transparent;
+
+            OverlayButton {
+                x: root.delete-button-x;
+                y: 6px;
+                on-media: root.dark-hover-band;
+                on-light-swatch: root.light-swatch;
+                label: data.secret-concealed ? "Delete secret" : "Delete";
+                clicked => { root.delete-clicked(data.id); }
+                right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
+                TrashIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: CardMetrics.button-icon;
+                    height: CardMetrics.button-icon;
+                    icon-color: root.hover-icon-ink;
+                }
+            }
 
             OverlayButton {
                 x: root.preview-button-x;

@@ -61,6 +61,9 @@ use super::{
 const ARRIVAL_IDLE: Duration = Duration::from_secs(5);
 const DROP_GRACE: Duration = Duration::from_millis(180);
 const DRAG_EXIT_GRACE: Duration = Duration::from_millis(450);
+/// Post-OS-auth focus restoration grace window so Windows Hello (`CredentialUIBroker`) teardown
+/// and transient focus handoff never trigger blur-to-hide.
+const AUTH_FOCUS_GRACE: Duration = Duration::from_millis(600);
 
 #[path = "../perf_probe.rs"]
 mod perf_probe;
@@ -1052,8 +1055,8 @@ impl DesktopWindow {
                 if keep_open && window.visibility.is_open() {
                     window
                         .auth_grace_until
-                        .set(Some(Instant::now() + Duration::from_millis(300)));
-                    window.reclaim_focus_after_paste();
+                        .set(Some(Instant::now() + AUTH_FOCUS_GRACE));
+                    window.reclaim_focus_after_auth();
                 } else {
                     window.auth_grace_until.set(None);
                 }
@@ -1500,6 +1503,25 @@ impl DesktopWindow {
         HOVER_STATE.set_engaged(self.is_engaged());
     }
 
+    fn reclaim_focus_after_auth(&self) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        self.surface.raise();
+        let current = foreground();
+        if current != self.hwnd() {
+            let _ = activate_foreground(self.hwnd(), current, true);
+        }
+        self.arrival_idle.set(None);
+        // Preserve `auth_grace_until` across Windows Hello teardown and only mark keyboard focus
+        // active when this HWND actually holds foreground, so transient focus loss never hides
+        // the shelf and ends the 60-second secret session.
+        let focused = foreground() == self.hwnd();
+        self.ui().set_keyboard_active(focused);
+        self.ui().invoke_focus_cards();
+        HOVER_STATE.set_engaged(self.is_engaged());
+    }
+
     fn reclaim_focus_after_paste(&self) {
         if !self.visibility.is_open() {
             return;
@@ -1512,8 +1534,14 @@ impl DesktopWindow {
             let _ = activate_foreground(self.hwnd(), current, true);
         }
         self.arrival_idle.set(None);
-        self.auth_grace_until.set(None);
-        self.ui().set_keyboard_active(true);
+        let focused = foreground() == self.hwnd();
+        if focused {
+            self.auth_grace_until.set(None);
+        } else {
+            self.auth_grace_until
+                .set(Some(Instant::now() + AUTH_FOCUS_GRACE));
+        }
+        self.ui().set_keyboard_active(focused);
         self.ui().invoke_focus_cards();
         HOVER_STATE.set_engaged(self.is_engaged());
     }
@@ -1623,15 +1651,33 @@ impl DesktopWindow {
             self.outside_press.set(false);
             return;
         }
+        let now = Instant::now();
         let in_auth_grace = self
             .auth_grace_until
             .get()
-            .is_some_and(|until| Instant::now() < until);
-        if !in_auth_grace && self.auth_grace_until.get().is_some() {
+            .is_some_and(|until| now < until);
+        if in_auth_grace {
+            if input.mouse == 0 && foreground() != self.hwnd() {
+                let current = foreground();
+                let _ = activate_foreground(self.hwnd(), current, true);
+                let focused = foreground() == self.hwnd();
+                if self.ui().get_keyboard_active() != focused {
+                    self.ui().set_keyboard_active(focused);
+                    HOVER_STATE.set_engaged(self.is_engaged());
+                }
+            }
+        } else if self.auth_grace_until.get().is_some() {
             self.auth_grace_until.set(None);
+            // If Windows never returned foreground after an OS auth dialog or keep-open paste,
+            // stay open in the non-focused topmost state (like tray/Browse open) rather than
+            // treating the transient OS focus handoff as a deliberate Shelf dismissal.
+            if foreground() != self.hwnd() && self.ui().get_keyboard_active() {
+                self.ui().set_keyboard_active(false);
+                HOVER_STATE.set_engaged(self.is_engaged());
+            }
         }
         // Without focus the shelf only sees Esc through the async key state. With focus, the
-        // Slint key handler closes menus/prompts first and then requests close itself.
+        // Slint key handler closes menus/prompts/preview first and then requests close itself.
         let drag = self.ui().get_mode() == UiShelfMode::Drag;
         // Type-filter mode is sticky, so Esc closes the shelf as usual and never leaves it.
         if input.escape
@@ -1639,22 +1685,39 @@ impl DesktopWindow {
             && (drag || !self.ui().get_keyboard_active() || foreground() != self.hwnd())
         {
             let ui = self.ui();
-            if ui.get_category_menu_open() {
-                ui.set_category_menu_open(false);
-            } else if !drag && ui.get_selected_count() > 0 {
-                ui.invoke_clear_selection_clicked();
-            } else {
-                self.hide();
+            let preview = ui.get_preview();
+            match resolve_unfocused_escape(UnfocusedEscapeState {
+                drag,
+                preview_editing: preview.editing,
+                show_about: ui.get_show_about(),
+                pill_menu_open: ui.get_pill_menu_open(),
+                category_menu_open: ui.get_category_menu_open(),
+                adding_category: ui.get_adding_category(),
+                preview_active: preview.active,
+                selected_count: ui.get_selected_count(),
+            }) {
+                UnfocusedEscapeAction::CancelPreviewEdit => ui.invoke_request_preview_edit_cancel(),
+                UnfocusedEscapeAction::CloseAbout => ui.set_show_about(false),
+                UnfocusedEscapeAction::ClosePillMenu => ui.set_pill_menu_open(false),
+                UnfocusedEscapeAction::CloseCategoryMenu => ui.set_category_menu_open(false),
+                UnfocusedEscapeAction::CancelAddCategory => {
+                    ui.set_adding_category(false);
+                    ui.set_new_category_name("".into());
+                }
+                UnfocusedEscapeAction::ClosePreview => ui.invoke_preview_close(),
+                UnfocusedEscapeAction::ClearSelection => ui.invoke_clear_selection_clicked(),
+                UnfocusedEscapeAction::HideShelf => self.hide(),
             }
             return;
         }
-        if !drag
-            && self.paste_in_flight.get() == 0
-            && !in_auth_grace
-            && input.mouse == 0
-            && self.ui().get_keyboard_active()
-            && foreground() != self.hwnd()
-        {
+        if should_hide_on_focus_loss(
+            drag,
+            self.paste_in_flight.get(),
+            in_auth_grace,
+            input.mouse,
+            self.ui().get_keyboard_active(),
+            foreground() == self.hwnd(),
+        ) {
             self.hide();
             return;
         }
@@ -1880,6 +1943,68 @@ fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct UnfocusedEscapeState {
+    drag: bool,
+    preview_editing: bool,
+    show_about: bool,
+    pill_menu_open: bool,
+    category_menu_open: bool,
+    adding_category: bool,
+    preview_active: bool,
+    selected_count: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnfocusedEscapeAction {
+    CancelPreviewEdit,
+    CloseAbout,
+    ClosePillMenu,
+    CloseCategoryMenu,
+    CancelAddCategory,
+    ClosePreview,
+    ClearSelection,
+    HideShelf,
+}
+
+/// Mirror `app.slint`'s Escape priority when the shelf does not hold OS keyboard focus so pressing
+/// Escape closes only an open preview/menu instead of dismissing the entire shelf.
+fn resolve_unfocused_escape(state: UnfocusedEscapeState) -> UnfocusedEscapeAction {
+    if state.preview_editing {
+        UnfocusedEscapeAction::CancelPreviewEdit
+    } else if state.show_about {
+        UnfocusedEscapeAction::CloseAbout
+    } else if state.pill_menu_open {
+        UnfocusedEscapeAction::ClosePillMenu
+    } else if state.category_menu_open {
+        UnfocusedEscapeAction::CloseCategoryMenu
+    } else if state.adding_category {
+        UnfocusedEscapeAction::CancelAddCategory
+    } else if state.preview_active {
+        UnfocusedEscapeAction::ClosePreview
+    } else if !state.drag && state.selected_count > 1 {
+        UnfocusedEscapeAction::ClearSelection
+    } else {
+        UnfocusedEscapeAction::HideShelf
+    }
+}
+
+fn should_hide_on_focus_loss(
+    drag: bool,
+    paste_in_flight: u32,
+    in_auth_grace: bool,
+    mouse_buttons: u8,
+    keyboard_active: bool,
+    is_foreground: bool,
+) -> bool {
+    !drag
+        && paste_in_flight == 0
+        && !in_auth_grace
+        && mouse_buttons == 0
+        && keyboard_active
+        && !is_foreground
+}
+
 fn can_retry_hover_activation(hover: bool, previous: HWND, current: HWND) -> bool {
     hover && !previous.is_null() && previous == current
 }
@@ -2031,5 +2156,53 @@ mod tests {
         assert!(!can_retry_hover_activation(true, previous, other));
         assert!(!can_retry_hover_activation(false, previous, previous));
         assert!(!can_retry_hover_activation(true, ptr::null_mut(), ptr::null_mut()));
+    }
+
+    #[test]
+    fn transient_focus_loss_after_auth_does_not_dismiss_shelf() {
+        // Inside the post-auth grace window, focus owned by Windows Hello / another app never hides.
+        assert!(!should_hide_on_focus_loss(false, 0, true, 0, true, false));
+        // If focus was never reclaimed after grace ends, keyboard_active is cleared to false so
+        // the shelf stays open on top (matching tray/Browse open).
+        assert!(!should_hide_on_focus_loss(false, 0, false, 0, false, false));
+        // Once keyboard focus WAS genuinely held and later lost outside grace, blur hides normally.
+        assert!(should_hide_on_focus_loss(false, 0, false, 0, true, false));
+        // While focused or during a keep-open paste, blur never hides.
+        assert!(!should_hide_on_focus_loss(false, 0, false, 0, true, true));
+        assert!(!should_hide_on_focus_loss(false, 1, false, 0, true, false));
+    }
+
+    #[test]
+    fn unfocused_escape_closes_preview_before_hiding_shelf() {
+        assert_eq!(
+            resolve_unfocused_escape(UnfocusedEscapeState {
+                preview_active: true,
+                selected_count: 1,
+                ..Default::default()
+            }),
+            UnfocusedEscapeAction::ClosePreview
+        );
+        assert_eq!(
+            resolve_unfocused_escape(UnfocusedEscapeState {
+                preview_editing: true,
+                preview_active: true,
+                ..Default::default()
+            }),
+            UnfocusedEscapeAction::CancelPreviewEdit
+        );
+        assert_eq!(
+            resolve_unfocused_escape(UnfocusedEscapeState {
+                selected_count: 2,
+                ..Default::default()
+            }),
+            UnfocusedEscapeAction::ClearSelection
+        );
+        assert_eq!(
+            resolve_unfocused_escape(UnfocusedEscapeState {
+                selected_count: 1,
+                ..Default::default()
+            }),
+            UnfocusedEscapeAction::HideShelf
+        );
     }
 }

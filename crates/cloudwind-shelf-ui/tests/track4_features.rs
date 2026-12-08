@@ -227,8 +227,8 @@ fn track4_alt_digits_removed_tab_and_search_jump_work_editor_and_paste_stack() {
         }
     }
 
-    // Verify Quick Send card hover bar drops Copy & Delete and keeps Save to PC (top-right)
-    // with Eye (preview) right beside it.
+    // Verify Quick Send card hover bar restores Delete at top-left while keeping Save to PC
+    // (top-right) with Eye (preview) right beside it, without overlapping other controls.
     ctrl.set_shelf_size(ShelfSize::Medium);
     ui.window().set_size(LogicalSize::new(
         ui.get_shelf_canvas_width(),
@@ -244,29 +244,60 @@ fn track4_alt_digits_removed_tab_and_search_jump_work_editor_and_paste_stack() {
     let body_left = (ui.get_shelf_canvas_width() - ui.get_shelf_width()) / 2.0;
     let card_x = body_left + 12.0;
     let card_w = ui.get_card_width();
+    let card_h = ui.get_card_height();
     let card_y = 84.0;
 
-    // Top-left click only selects the card (no hover Copy or Delete button there).
+    // Clicking the card body selects it without copying or deleting.
     let calls_before = api.calls().len();
-    let top_left_pt = LogicalPosition::new(card_x + 21.0, card_y + 21.0);
+    let body_pt = LogicalPosition::new(card_x + card_w / 2.0, card_y + card_h / 2.0);
     ui.window().dispatch_event(WindowEvent::PointerMoved {
-        position: top_left_pt,
+        position: body_pt,
     });
     ui.window().dispatch_event(WindowEvent::PointerPressed {
-        position: top_left_pt,
+        position: body_pt,
         button: PointerEventButton::Left,
     });
     ui.window().dispatch_event(WindowEvent::PointerReleased {
-        position: top_left_pt,
+        position: body_pt,
         button: PointerEventButton::Left,
     });
     assert_eq!(
         api.calls().len(),
         calls_before,
-        "Top-left of Quick Send card must not copy or delete on single click"
+        "Single click on Quick Send card body must only select"
     );
     assert_eq!(ui.get_visible_cards().row_count(), 1);
     assert_eq!(ui.get_selected_count(), 1);
+
+    // Top-left hit (6px + half button 15px = 21px) -> Delete with Undo, then Undo restores it.
+    let delete_pt = LogicalPosition::new(card_x + 21.0, card_y + 21.0);
+    ui.window().dispatch_event(WindowEvent::PointerMoved {
+        position: delete_pt,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerPressed {
+        position: delete_pt,
+        button: PointerEventButton::Left,
+    });
+    ui.window().dispatch_event(WindowEvent::PointerReleased {
+        position: delete_pt,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        ctrl.undo_pending(),
+        "Top-left Delete button on Quick Send card must soft-delete with Undo"
+    );
+    assert_eq!(ui.get_visible_cards().row_count(), 0);
+    assert_eq!(ui.get_toast_kind().as_str(), "deleted");
+    assert_eq!(ui.get_toast_action().as_str(), "Undo");
+    assert!(
+        api.store().get(&ItemId(card_id.clone())).is_some(),
+        "Undo window must keep the Quick Send item in the store until committed"
+    );
+    ui.invoke_toast_action_clicked();
+    assert!(!ctrl.undo_pending());
+    assert_eq!(ui.get_visible_cards().row_count(), 1);
+    ui.set_force_hover_card_id(qs_card.id.clone());
+    slint::platform::update_timers_and_animations();
 
     // Eye button sits right beside Save (card_w - 6 - 30 - 2 - 15 = card_w - 53).
     let eye_pt = LogicalPosition::new(card_x + card_w - 53.0, card_y + 21.0);

@@ -4,32 +4,241 @@
 use std::{
     cell::Cell,
     rc::Rc,
-    sync::Arc,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc, Arc, Mutex, MutexGuard, Once, OnceLock,
+    },
     time::{Duration, Instant},
 };
 
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi, FakeStore},
-    ItemStore, Lane, NewItem, Origin, RetentionPolicy, SecretKind, ShelfApi,
+    Category, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Lane,
+    NewItem, Origin, Payload, Result as ShelfResult, RetentionPolicy, SecretKind, SecretSessions,
+    SendHandle, SendProgress, ShelfApi, ShelfSettings, SECRET_SESSION_WINDOW,
 };
 use cloudwind_shelf_ui::{
     slint::{
         self,
-        platform::{software_renderer::MinimalSoftwareWindow, Platform, WindowAdapter},
+        platform::{
+            software_renderer::MinimalSoftwareWindow, EventLoopProxy, Platform, WindowAdapter,
+        },
         ComponentHandle, LogicalSize, Model,
     },
+    tab_drop::CARD_SEND_TARGET,
     ShelfController, ShelfWindow,
 };
 
 const NOW: u64 = 1_800_000_000;
 
-struct Headless;
+type UiCallback = Box<dyn FnOnce() + Send>;
+
+static PLATFORM_INIT: Once = Once::new();
+static EVENT_RX: OnceLock<Mutex<mpsc::Receiver<UiCallback>>> = OnceLock::new();
+static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone)]
+struct EventQueue(mpsc::Sender<UiCallback>);
+
+impl EventLoopProxy for EventQueue {
+    fn quit_event_loop(&self) -> std::result::Result<(), slint::EventLoopError> {
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(
+        &self,
+        callback: UiCallback,
+    ) -> std::result::Result<(), slint::EventLoopError> {
+        self.0
+            .send(callback)
+            .map_err(|_| slint::EventLoopError::EventLoopTerminated)
+    }
+}
+
+struct Headless(EventQueue);
 
 impl Platform for Headless {
-    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(self.0.clone()))
+    }
+
+    fn create_window_adapter(&self) -> std::result::Result<Rc<dyn WindowAdapter>, slint::PlatformError> {
         Ok(MinimalSoftwareWindow::new(
             slint::platform::software_renderer::RepaintBufferType::NewBuffer,
         ))
+    }
+}
+
+fn acquire_headless() -> MutexGuard<'static, ()> {
+    let guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    PLATFORM_INIT.call_once(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = EVENT_RX.set(Mutex::new(rx));
+        slint::platform::set_platform(Box::new(Headless(EventQueue(tx)))).expect("headless platform");
+    });
+    drain_pending_events();
+    guard
+}
+
+fn drain_pending_events() {
+    if let Some(rx) = EVENT_RX.get() {
+        loop {
+            let next = rx.lock().unwrap_or_else(|e| e.into_inner()).try_recv().ok();
+            match next {
+                Some(cb) => cb(),
+                None => break,
+            }
+        }
+    }
+}
+
+fn pump_until_auth_done(w: &ShelfWindow) {
+    assert!(
+        w.get_secret_auth_in_flight(),
+        "expected async secret worker to be in flight"
+    );
+    let rx = EVENT_RX.get().expect("headless platform initialized");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while w.get_secret_auth_in_flight() {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        assert!(!rem.is_zero(), "timed out waiting for secret auth worker");
+        let cb = rx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .recv_timeout(rem)
+            .expect("background secret worker callback");
+        cb();
+    }
+}
+
+/// `ShelfApi` wrapper backed by `FakeShelfApi` + real `SecretSessions`, a fake authenticator
+/// counter, and a controllable clock so tests can exercise the unified reveal -> close preview ->
+/// double-click copy flow without real Windows Hello or clipboard writes.
+struct SessionFakeApi {
+    inner: Arc<FakeShelfApi>,
+    sessions: SecretSessions,
+    prompts: AtomicUsize,
+    clock_offset: Mutex<Duration>,
+}
+
+impl SessionFakeApi {
+    fn new(inner: Arc<FakeShelfApi>) -> Self {
+        Self {
+            inner,
+            sessions: SecretSessions::default(),
+            prompts: AtomicUsize::new(0),
+            clock_offset: Mutex::new(Duration::ZERO),
+        }
+    }
+
+    fn now(&self) -> Instant {
+        Instant::now() + *self.clock_offset.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn advance(&self, delta: Duration) {
+        let mut offset = self.clock_offset.lock().unwrap_or_else(|e| e.into_inner());
+        *offset += delta;
+    }
+
+    fn prompt_count(&self) -> usize {
+        self.prompts.load(Ordering::SeqCst)
+    }
+
+    fn authorize(&self, ids: &[ItemId]) -> ShelfResult<()> {
+        self.sessions.authorize(
+            ids,
+            true,
+            || self.now(),
+            || {
+                self.prompts.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            },
+        )
+    }
+}
+
+impl ShelfApi for SessionFakeApi {
+    fn store(&self) -> Arc<dyn ItemStore> {
+        self.inner.store()
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        self.inner.devices()
+    }
+
+    fn subscribe_devices_with_wake(&self, wake: EventWake) -> mpsc::Receiver<()> {
+        self.inner.subscribe_devices_with_wake(wake)
+    }
+
+    fn send_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> ShelfResult<SendHandle> {
+        self.inner.send_to_device(dev, items)
+    }
+
+    fn send_unlocked_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> ShelfResult<SendHandle> {
+        self.inner.send_unlocked_to_device(dev, items)
+    }
+
+    fn send_progress(&self, h: &SendHandle) -> SendProgress {
+        self.inner.send_progress(h)
+    }
+
+    fn cancel_send(&self, h: &SendHandle) -> ShelfResult<()> {
+        self.inner.cancel_send(h)
+    }
+
+    fn promote(&self, id: &ItemId) -> ShelfResult<()> {
+        self.inner.promote(id)
+    }
+
+    fn delete(&self, id: &ItemId) -> ShelfResult<()> {
+        self.sessions.forget(id);
+        self.inner.delete(id)
+    }
+
+    fn settings(&self) -> ShelfSettings {
+        self.inner.settings()
+    }
+
+    fn open(&self, id: &ItemId) {
+        self.inner.open(id)
+    }
+
+    fn reveal(&self, id: &ItemId) {
+        self.inner.reveal(id)
+    }
+
+    fn copy_to_clipboard(&self, id: &ItemId) -> ShelfResult<()> {
+        self.copy_items_to_clipboard(std::slice::from_ref(id))
+    }
+
+    fn copy_as_plain_text(&self, id: &ItemId) -> ShelfResult<()> {
+        self.copy_items_to_clipboard(std::slice::from_ref(id))
+    }
+
+    fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> ShelfResult<()> {
+        let store = self.inner.store();
+        let concealed: Vec<ItemId> = ids
+            .iter()
+            .filter(|id| store.get(id).is_some_and(|it| it.secret_concealed))
+            .cloned()
+            .collect();
+        self.authorize(&concealed)?;
+        self.inner.copy_items_to_clipboard(ids)
+    }
+
+    fn reveal_secret(&self, id: &ItemId) -> ShelfResult<String> {
+        if self.inner.store().get(id).is_some_and(|it| it.secret_concealed) {
+            self.authorize(std::slice::from_ref(id))?;
+        }
+        self.inner.reveal_secret(id)
+    }
+
+    fn secret_unlocked(&self, id: &ItemId) -> bool {
+        self.sessions.is_unlocked(id, self.now())
+    }
+
+    fn end_secret_sessions(&self) {
+        self.sessions.end_all();
     }
 }
 
@@ -43,7 +252,7 @@ fn secret_item(value: &str, kind: SecretKind, created_at: u64, expires_at: Optio
 
 #[test]
 fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
-    slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
+    let _guard = acquire_headless();
 
     let store = Arc::new(FakeStore::new());
     let fake_api_val = "sk-test-XXXX-0000-FAKE-API-KEY-1234";
@@ -338,4 +547,295 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
         "closing the shelf must end the reveal window early"
     );
     assert_eq!(ctrl.window().get_preview().body_text.as_str(), "");
+    drain_pending_events();
+}
+
+#[test]
+fn reveal_close_preview_double_click_prompts_once_and_preserves_scoping() {
+    let _guard = acquire_headless();
+
+    let store = Arc::new(FakeStore::new());
+    let fake_c_val = "ghp_test_XXXX0000FAKETOKEN3333";
+    let fake_b_val = "FakeTestPw!2222#NotReal";
+    let fake_a_val = "sk-test-XXXX-0000-FAKE-API-KEY-1111";
+
+    // Newest first: index 0 = secret A, 1 = secret B, 2 = secret C.
+    let secret_c = store
+        .insert(secret_item(
+            fake_c_val,
+            SecretKind::AuthToken,
+            NOW - 90,
+            Some(NOW + 3510),
+        ))
+        .unwrap();
+    let secret_b = store
+        .insert(secret_item(
+            fake_b_val,
+            SecretKind::Password,
+            NOW - 60,
+            Some(NOW + 3540),
+        ))
+        .unwrap();
+    let secret_a = store
+        .insert(secret_item(
+            fake_a_val,
+            SecretKind::ApiKey,
+            NOW - 10,
+            Some(NOW + 3590),
+        ))
+        .unwrap();
+
+    let inner = Arc::new(FakeShelfApi::with_store(store.clone(), vec![]));
+    let api = Arc::new(SessionFakeApi::new(inner.clone()));
+    let ui = ShelfWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(
+        ui.get_shelf_canvas_width(),
+        ui.get_shelf_canvas_height(),
+    ));
+
+    let last_keep_open = Rc::new(Cell::new(false));
+    let auth_finishes = Rc::new(Cell::new(0u32));
+    {
+        let keep_open = Rc::clone(&last_keep_open);
+        let finishes = Rc::clone(&auth_finishes);
+        ui.on_secret_auth_finished(move |ko| {
+            keep_open.set(ko);
+            finishes.set(finishes.get() + 1);
+        });
+    }
+
+    let ctrl = ShelfController::attach_deterministic(ui, api.clone() as Arc<dyn ShelfApi>, NOW);
+    ctrl.set_reduced_motion(true);
+    ctrl.set_preview_double_click_interval(Duration::ZERO);
+    ctrl.set_card_double_click_interval(Duration::from_secs(5));
+    ctrl.select_tab("history");
+    let w = ctrl.window();
+
+    // 1. Open preview on secret A (no prompt yet), then click Reveal -> exactly 1 prompt.
+    ctrl.preview_card(0);
+    assert!(ctrl.preview_open());
+    assert!(!w.get_preview().secret_revealed);
+    assert_eq!(api.prompt_count(), 0);
+
+    w.invoke_preview_reveal_secret();
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 1, "reveal in preview must prompt once");
+    assert!(api.secret_unlocked(&secret_a.id));
+    assert!(!api.secret_unlocked(&secret_b.id));
+    assert!(w.get_preview().secret_revealed);
+    assert_eq!(w.get_preview().body_text.as_str(), fake_a_val);
+    assert!(last_keep_open.get(), "reveal keeps shelf open");
+
+    // 2. Close ONLY the preview (not the shelf), then double-click card A -> still 1 prompt total!
+    w.invoke_preview_close();
+    assert!(!ctrl.preview_open());
+    assert!(
+        api.secret_unlocked(&secret_a.id),
+        "closing only the preview must preserve the 60-second unlock"
+    );
+
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    pump_until_auth_done(w);
+    assert_eq!(
+        api.prompt_count(),
+        1,
+        "reveal -> close preview -> double-click same card must prompt exactly once"
+    );
+    assert_eq!(
+        inner.calls().last(),
+        Some(&FakeCall::CopyToClipboard(secret_a.id.clone()))
+    );
+    assert!(!last_keep_open.get(), "normal double-click passes keep_open = false");
+
+    // 3. Alt+Enter (keep-open) on unlocked secret A passes keep_open = true and prompts 0 more times.
+    w.invoke_key_enter_keep_open();
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 1);
+    assert!(
+        last_keep_open.get(),
+        "Alt+Enter on a secret must report keep_open = true to the native host"
+    );
+    assert!(api.secret_unlocked(&secret_a.id));
+
+    // 4. Per-item scoping: double-clicking a different locked secret B prompts once (total = 2).
+    w.invoke_card_clicked(secret_b.id.0.as_str().into(), 1, false, false);
+    w.invoke_card_clicked(secret_b.id.0.as_str().into(), 1, false, false);
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 2, "auth must be scoped per secret item");
+    assert!(api.secret_unlocked(&secret_b.id));
+    assert!(!api.secret_unlocked(&secret_c.id));
+
+    // 5. Multi-select: copying already-unlocked [A, B] prompts 0 more times; adding locked C
+    //    prompts once (total = 3) and unlocks C.
+    w.invoke_clear_selection_clicked();
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, true, false);
+    w.invoke_card_clicked(secret_b.id.0.as_str().into(), 1, true, false);
+    w.invoke_key_enter();
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 2);
+    assert_eq!(
+        inner.calls().last(),
+        Some(&FakeCall::CopyItemsToClipboard(vec![
+            secret_a.id.clone(),
+            secret_b.id.clone(),
+        ]))
+    );
+
+    w.invoke_card_clicked(secret_c.id.0.as_str().into(), 2, true, false);
+    w.invoke_key_enter();
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 3);
+    assert!(api.secret_unlocked(&secret_c.id));
+
+    // 6. Configured 60s timeout: advancing past SECRET_SESSION_WINDOW expires unlock and re-prompts.
+    api.advance(SECRET_SESSION_WINDOW + Duration::from_secs(1));
+    assert!(!api.secret_unlocked(&secret_a.id));
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 4, "expired grant must prompt again");
+
+    // 7. Deliberate Shelf dismissal (`suspend()`) ends secret sessions and re-prompts after resume.
+    ctrl.suspend();
+    assert!(!api.secret_unlocked(&secret_a.id));
+    ctrl.resume();
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    pump_until_auth_done(w);
+    assert_eq!(api.prompt_count(), 5, "deliberate shelf dismissal must end secret sessions");
+    assert!(auth_finishes.get() >= 7);
+}
+
+#[test]
+fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
+    let _guard = acquire_headless();
+
+    let store = Arc::new(FakeStore::new());
+    store
+        .upsert_category(Category {
+            id: CategoryId("work".into()),
+            name: "Work".into(),
+            position: 0,
+            color: None,
+        })
+        .unwrap();
+    let secret = store
+        .insert(secret_item(
+            "sk-test-XXXX-drag-secret-9999",
+            SecretKind::ApiKey,
+            NOW - 10,
+            Some(NOW + 3590),
+        ))
+        .unwrap();
+    let qs_item = store
+        .insert(
+            NewItem::from_text(
+                Lane::QuickSend,
+                "Received note from phone",
+                Origin::device("Fake Pixel"),
+                NOW - 5,
+            )
+            .expiring_at(Some(NOW + 3600)),
+        )
+        .unwrap();
+
+    let dev_id = DeviceId("fake-phone-1".into());
+    let devices = vec![Device {
+        id: dev_id.clone(),
+        alias: "Fake Pixel".into(),
+        device_type: DeviceType::Mobile,
+        online: true,
+        queues_offline: true,
+    }];
+    let api = Arc::new(FakeShelfApi::with_store(store.clone(), devices));
+    let ui = ShelfWindow::new().unwrap();
+    ui.window().set_size(LogicalSize::new(
+        ui.get_shelf_canvas_width(),
+        ui.get_shelf_canvas_height(),
+    ));
+    let ctrl = ShelfController::attach_deterministic(ui, api.clone() as Arc<dyn ShelfApi>, NOW);
+    ctrl.set_reduced_motion(true);
+    ctrl.select_tab("history");
+    let w = ctrl.window();
+
+    // 1. Locked non-file secret: drag does not start and Quick Send drop is rejected.
+    assert!(!api.secret_unlocked(&secret.id));
+    w.invoke_card_drag_started(secret.id.0.as_str().into());
+    assert!(
+        !ctrl.is_dragging(),
+        "locked non-file secret must not start a drag"
+    );
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    assert!(
+        !api.calls().iter().any(|c| matches!(c, FakeCall::Send(_, _))),
+        "locked secret must never send via Quick Send drop"
+    );
+
+    // 2. Unlock the secret: drag starts cleanly with the item ID.
+    api.unlock_secret_for_test(&secret.id);
+    assert!(api.secret_unlocked(&secret.id));
+    w.invoke_card_drag_started(secret.id.0.as_str().into());
+    assert!(ctrl.is_dragging(), "unlocked secret must be draggable");
+    assert_eq!(ctrl.dragged_items(), vec![secret.id.clone()]);
+
+    // 3. Dropping on a category keeps the secret sealed and uses only its ID (no RevealSecret).
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "work");
+    let moved = store.get(&secret.id).unwrap();
+    assert_eq!(moved.category, Some(CategoryId("work".into())));
+    assert!(moved.secret_concealed, "category move must keep secret sealed");
+    assert_eq!(moved.payload, Payload::Text(String::new()));
+    assert!(
+        !api.calls().iter().any(|c| matches!(c, FakeCall::RevealSecret(_))),
+        "category move must never unseal the secret"
+    );
+
+    // 4. Dropping on Quick Send sends explicitly to the selected paired device, while
+    //    `send_to_device` (non-drop / LAN API path) continues to refuse even unlocked secrets.
+    assert!(
+        api.send_to_device(&dev_id, std::slice::from_ref(&secret.id))
+            .is_err(),
+        "non-drop send_to_device must still reject unlocked secrets"
+    );
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    assert!(
+        api.calls()
+            .iter()
+            .any(|c| matches!(c, FakeCall::Send(d, ids) if d == &dev_id && ids == &[secret.id.clone()])),
+        "dropping unlocked secret on Quick Send must send to the selected device: {:?}",
+        api.calls()
+    );
+    ctrl.set_dragged_card_for_test(None);
+
+    // 5. Revoking/expiring the grant immediately blocks drag and Quick Send drop again.
+    api.lock_secret_for_test(&secret.id);
+    assert!(!api.secret_unlocked(&secret.id));
+    let send_count_before = api
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Send(_, _)))
+        .count();
+    w.invoke_card_drag_started(secret.id.0.as_str().into());
+    assert!(!ctrl.is_dragging(), "relocked/expired secret must not drag");
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    let send_count_after = api
+        .calls()
+        .iter()
+        .filter(|c| matches!(c, FakeCall::Send(_, _)))
+        .count();
+    assert_eq!(
+        send_count_after, send_count_before,
+        "expired/relocked secret must not send on Quick Send drop"
+    );
+
+    // 6. Quick Send card Delete + Undo reuses the standard soft-delete path.
+    ctrl.select_tab("quick-send");
+    assert_eq!(w.get_visible_cards().row_count(), 1);
+    w.invoke_card_delete(qs_item.id.0.as_str().into());
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_visible_cards().row_count(), 0);
+    assert!(store.get(&qs_item.id).is_some());
+    w.invoke_toast_action_clicked();
+    assert!(!ctrl.undo_pending());
+    assert_eq!(w.get_visible_cards().row_count(), 1);
 }

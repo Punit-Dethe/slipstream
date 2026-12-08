@@ -712,6 +712,7 @@ pub struct FakeShelfApi {
     calls: Mutex<Vec<FakeCall>>,
     exporter: Option<FakeExporter>,
     exported: Mutex<std::collections::HashSet<ItemId>>,
+    unlocked: Mutex<std::collections::HashSet<ItemId>>,
 }
 
 impl Default for FakeShelfApi {
@@ -747,7 +748,18 @@ impl FakeShelfApi {
             calls: Mutex::new(Vec::new()),
             exporter: None,
             exported: Mutex::default(),
+            unlocked: Mutex::default(),
         }
+    }
+
+    /// Mark a concealed secret as unlocked in this fake API (for drag/Quick Send UI tests).
+    pub fn unlock_secret_for_test(&self, id: &ItemId) {
+        lock(&self.unlocked).insert(id.clone());
+    }
+
+    /// Revoke a concealed secret's unlock grant in this fake API (simulating expiry or lock).
+    pub fn lock_secret_for_test(&self, id: &ItemId) {
+        lock(&self.unlocked).remove(id);
     }
 
     pub fn with_exporter(mut self, exporter: impl Fn(&ItemId) -> Result<()> + Send + Sync + 'static) -> Self {
@@ -789,6 +801,53 @@ impl FakeShelfApi {
     fn record(&self, c: FakeCall) {
         lock(&self.calls).push(c);
     }
+
+    fn send_to_device_inner(
+        &self,
+        dev: &DeviceId,
+        items: &[ItemId],
+        allow_unlocked_secrets: bool,
+    ) -> Result<SendHandle> {
+        if !self.devices().iter().any(|d| &d.id == dev && d.online) {
+            return Err(ShelfError::DeviceNotFound(dev.0.clone()));
+        }
+        if items.is_empty() {
+            return Err(ShelfError::InvalidInput("nothing to send".into()));
+        }
+        let mut bytes_total = 0;
+        for id in items {
+            let it = self
+                .store
+                .get(id)
+                .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
+            if it.secret_concealed {
+                if !allow_unlocked_secrets {
+                    return Err(ShelfError::InvalidInput(
+                        "Concealed secrets stay on this PC and cannot be sent".into(),
+                    ));
+                }
+                if !self.secret_unlocked(id) {
+                    return Err(ShelfError::InvalidInput(
+                        "Unlock this secret before sending it".into(),
+                    ));
+                }
+            }
+            bytes_total += it.payload.size();
+        }
+        self.record(FakeCall::Send(dev.clone(), items.to_vec()));
+        let mut sends = lock(&self.sends);
+        let h = SendHandle(format!("send-{}", sends.len() + 1));
+        sends.insert(
+            h.0.clone(),
+            FakeSend {
+                bytes_total,
+                items_total: items.len() as u32,
+                step: 0,
+                cancelled: false,
+            },
+        );
+        Ok(h)
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -811,38 +870,11 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn send_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
-        if !self.devices().iter().any(|d| &d.id == dev && d.online) {
-            return Err(ShelfError::DeviceNotFound(dev.0.clone()));
-        }
-        if items.is_empty() {
-            return Err(ShelfError::InvalidInput("nothing to send".into()));
-        }
-        let mut bytes_total = 0;
-        for id in items {
-            let it = self
-                .store
-                .get(id)
-                .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-            if it.secret_concealed {
-                return Err(ShelfError::InvalidInput(
-                    "Concealed secrets stay on this PC and cannot be sent".into(),
-                ));
-            }
-            bytes_total += it.payload.size();
-        }
-        self.record(FakeCall::Send(dev.clone(), items.to_vec()));
-        let mut sends = lock(&self.sends);
-        let h = SendHandle(format!("send-{}", sends.len() + 1));
-        sends.insert(
-            h.0.clone(),
-            FakeSend {
-                bytes_total,
-                items_total: items.len() as u32,
-                step: 0,
-                cancelled: false,
-            },
-        );
-        Ok(h)
+        self.send_to_device_inner(dev, items, false)
+    }
+
+    fn send_unlocked_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
+        self.send_to_device_inner(dev, items, true)
     }
 
     fn send_progress(&self, h: &SendHandle) -> SendProgress {
@@ -999,6 +1031,14 @@ impl ShelfApi for FakeShelfApi {
         let item = self.store.update_secret_value(id, value)?;
         self.record(FakeCall::UpdateSecret(id.clone()));
         Ok(item)
+    }
+
+    fn secret_unlocked(&self, id: &ItemId) -> bool {
+        lock(&self.unlocked).contains(id)
+    }
+
+    fn end_secret_sessions(&self) {
+        lock(&self.unlocked).clear();
     }
 
     fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {

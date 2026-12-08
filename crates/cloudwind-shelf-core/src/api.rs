@@ -517,6 +517,13 @@ pub trait ShelfApi: Send + Sync {
     /// and must not call back into the device registry.
     fn subscribe_devices_with_wake(&self, wake: EventWake) -> Receiver<()>;
     fn send_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle>;
+    /// Send items to `dev` from an intentional Quick Send drop. Concealed items are only sent
+    /// when they currently hold an active unlock grant (`secret_unlocked(id)`); locked or expired
+    /// grants are rejected without prompting. Non-drop callers (such as HTTP/LAN APIs) must keep
+    /// using [`Self::send_to_device`], which always refuses concealed secrets.
+    fn send_unlocked_to_device(&self, dev: &DeviceId, items: &[ItemId]) -> Result<SendHandle> {
+        self.send_to_device(dev, items)
+    }
     fn send_progress(&self, h: &SendHandle) -> SendProgress;
     fn cancel_send(&self, h: &SendHandle) -> Result<()>;
     /// Save a Quick Send item permanently.
