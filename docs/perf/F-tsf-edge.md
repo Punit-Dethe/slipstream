@@ -110,7 +110,11 @@ Production input code is unchanged from `63ace0f`, so there is no new risk to IM
 every hover-open run, all five posted search characters arrived, including the first one after
 the open (`QUERY_UNIT` check). The first posted key reached a frame in 7–12 ms.
 
-### Option for the owner (not implemented)
+**Update 2026-12-08:** the owner took this option. Hover-open no longer activates the shelf; a
+press inside, the search box, the hotkey or Ctrl+F does, and `/` then focuses search. See
+`docs/HOVER_TRIGGER.md` → *Keyboard focus*. Not re-measured (owner's call).
+
+### Option for the owner (implemented 2026-12-08, see above)
 
 The only way to avoid TIF for mouse-only users is to not activate the shelf on hover-open, and to
 activate it on the first key instead. That can't work: until the shelf is the foreground window,
