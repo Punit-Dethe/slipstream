@@ -119,6 +119,10 @@ impl WakeQueue for crate::outbox::Outbox {
 pub(crate) struct Timing {
     /// Time for an open app or Instant receive listener to fetch the items before waking.
     pub grace: Duration,
+    /// When the phone has not contacted the PC for this long (or never since the PC started) it is
+    /// not running the app, so the wake goes out at once instead of after `grace`. `None` always
+    /// waits out `grace`.
+    pub idle_skip_grace_after: Option<Duration>,
     /// How long to wait for the woken phone to reach the outbox.
     pub connect_timeout: Duration,
     /// Minimum spacing between wakes for one phone; also the first backoff step.
@@ -134,6 +138,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             grace: Duration::from_secs(3),
+            idle_skip_grace_after: Some(Duration::from_secs(30)),
             connect_timeout: Duration::from_secs(45),
             min_interval: Duration::from_secs(30),
             max_backoff: Duration::from_secs(30 * 60),
@@ -303,8 +308,17 @@ impl PushWake {
             .get(device_id)
             .and_then(|d| d.ready_at)
             .unwrap_or_else(Instant::now);
-        // An open app or Instant receive listener picks new items up within this window.
-        if self.wait_for_contact(device_id, started, self.timing.grace) {
+        // An open app or Instant receive listener picks new items up within this window. A phone
+        // that has been silent for a while is not running the app, so do not make it wait.
+        let silent = self.timing.idle_skip_grace_after.is_some_and(|cut| {
+            self.lock()
+                .contact
+                .get(device_id)
+                .is_none_or(|at| started.saturating_duration_since(*at) > cut)
+        });
+        if silent {
+            self.log(device_id, "phone has been silent, waking it without waiting");
+        } else if self.wait_for_contact(device_id, started, self.timing.grace) {
             self.log(device_id, "phone connected by itself (app open), no wake needed");
             return;
         }
@@ -448,6 +462,7 @@ mod tests {
     fn fast() -> Timing {
         Timing {
             grace: Duration::from_millis(60),
+            idle_skip_grace_after: None,
             connect_timeout: Duration::from_millis(150),
             min_interval: Duration::from_millis(40),
             max_backoff: Duration::from_millis(400),
@@ -540,6 +555,37 @@ mod tests {
         wait_idle(&r);
         let log = r.sent.lock().unwrap().clone();
         assert_eq!(log, vec![("https://relay.test".into(), "fcm-token-0123456789abcdef".into(), r.dev.clone())]);
+    }
+
+    #[test]
+    fn a_silent_phone_is_woken_without_waiting_out_the_grace_period() {
+        let timing = Timing {
+            grace: Duration::from_secs(5),
+            idle_skip_grace_after: Some(Duration::from_millis(50)),
+            ..fast()
+        };
+        let r = rig(WakeOutcome::Sent, timing, true);
+        let t0 = Instant::now();
+        r.wake.on_ready(&r.dev);
+        while sent(&r) == 0 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(sent(&r), 1);
+        assert!(t0.elapsed() < Duration::from_secs(2), "woke only after {:?}", t0.elapsed());
+
+        // Recent contact: the open app gets the whole grace period to fetch the items itself.
+        let timing = Timing {
+            grace: Duration::from_millis(300),
+            idle_skip_grace_after: Some(Duration::from_secs(30)),
+            ..fast()
+        };
+        let r = rig(WakeOutcome::Sent, timing, true);
+        r.wake.note_contact(&r.dev);
+        r.wake.on_ready(&r.dev);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(sent(&r), 0, "must still be inside the grace period");
+        wait_idle(&r);
+        assert!(sent(&r) >= 1);
     }
 
     #[test]

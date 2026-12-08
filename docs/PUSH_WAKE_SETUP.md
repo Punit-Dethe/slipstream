@@ -113,7 +113,7 @@ sequenceDiagram
 
     Note over P,C: Wake (only when the phone isn't connected)
     C->>C: items ready in the phone's outbox
-    C->>C: 3 s grace: did the open app fetch them?
+    C->>C: 3 s grace (skipped when the phone has been silent for 30 s): did the open app fetch them?
     C->>R: POST /v1/wake {token, ticket, pc:<device id>}
     R->>R: verify HMAC, per-token rate limit
     R->>G: high-priority data {t:"wake", p:<device id>}, TTL 60 s
