@@ -187,13 +187,15 @@ impl IDropTarget_Impl for Target_Impl {
                         return false;
                     };
                     let offer = Offer::new(data);
-                    if offer.formats.supports_drop() {
+                    let supported = offer.formats.supports_drop();
+                    if supported {
                         self.source.replace(super::app_source::external_drag_source());
                     }
+                    let acceptable = supported || offer.opaque;
                     sink.on_enter(offer.metadata);
                     let position = self.position(point);
                     sink.on_over(position);
-                    self.accepting.set(offer.formats.supports_drop());
+                    self.accepting.set(acceptable);
                     allows_copy && self.accepting.get() && sink.accepts_drop_at(position)
                 }
                 Some(Recipient::HotZone(on_enter)) => {
@@ -256,9 +258,11 @@ impl IDropTarget_Impl for Target_Impl {
                 .as_ref()
                 .filter(|_| allows_copy && sink.accepts_drop_at(position))
             {
-                let mut payload = Offer::new(data).read(data);
+                let offer = Offer::new(data);
+                let opaque = offer.opaque && !offer.formats.supports_drop();
+                let mut payload = offer.read(data);
                 payload.source = source.take();
-                if !payload.is_empty() {
+                if !payload.is_empty() || opaque {
                     sink.on_drop(payload, position);
                     return true;
                 }
@@ -272,6 +276,7 @@ impl IDropTarget_Impl for Target_Impl {
 struct Offer {
     metadata: IncomingDrag,
     formats: DragFormats,
+    opaque: bool,
     url_id: u16,
     png_id: u16,
 }
@@ -280,6 +285,8 @@ impl Offer {
     fn new(data: &IDataObject) -> Self {
         let url_id = unsafe { RegisterClipboardFormatW(w!("UniformResourceLocatorW")) } as u16;
         let png_id = unsafe { RegisterClipboardFormatW(w!("PNG")) } as u16;
+        let opaque_id =
+            unsafe { RegisterClipboardFormatW(super::drag_out::OPAQUE_DRAG_FORMAT) } as u16;
         let mut formats = format_names(data);
         let mut readable = Vec::new();
         for (id, name) in [
@@ -299,6 +306,15 @@ impl Offer {
                 readable.push(name);
             }
         }
+        let opaque = opaque_id != 0
+            && unsafe { data.QueryGetData(&global_format(opaque_id)) } == S_OK;
+        if opaque
+            && !formats
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(super::drag_out::OPAQUE_DRAG_FORMAT_NAME))
+        {
+            formats.push(super::drag_out::OPAQUE_DRAG_FORMAT_NAME.to_owned());
+        }
         let readable = DragFormats::from_names(&readable);
         Self {
             metadata: IncomingDrag {
@@ -307,6 +323,7 @@ impl Offer {
                 ..Default::default()
             },
             formats: readable,
+            opaque,
             url_id,
             png_id,
         }
@@ -574,6 +591,27 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.code(), E_UNEXPECTED);
         assert_eq!(effect, DROPEFFECT_NONE);
+    }
+
+    #[test]
+    fn opaque_drag_carries_no_plaintext_and_only_private_format() {
+        let _sta = Apartment::enter().unwrap();
+        let data = data_object(DragPayload::Opaque("secret-item-1".into())).unwrap();
+        let offer = Offer::new(&data);
+        assert!(offer.opaque, "private opaque format must be advertised");
+        assert!(
+            !offer.formats.supports_drop(),
+            "opaque drag must not advertise CF_UNICODETEXT, CF_TEXT, CF_HDROP, or image formats"
+        );
+        let read = offer.read(&data);
+        assert!(read.text.is_none());
+        assert!(read.url.is_none());
+        assert!(read.files.is_empty());
+        assert!(read.image.is_none());
+        assert!(read
+            .formats
+            .iter()
+            .any(|f| f.eq_ignore_ascii_case(super::super::drag_out::OPAQUE_DRAG_FORMAT_NAME)));
     }
 
     struct NoopSink;

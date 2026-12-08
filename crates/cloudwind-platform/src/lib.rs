@@ -284,6 +284,11 @@ pub enum DragPayload {
     /// Several items with both files and text: a file list plus the joined text, so the drop
     /// target takes whichever it understands.
     Mixed { files: Vec<PathBuf>, text: String },
+    /// Opaque internal placeholder (e.g., concealed secret item IDs): carries only a private
+    /// format with no plaintext or file paths so external apps reject the drop, while the Shelf's
+    /// own drop target accepts internal category / Favorites / Quick Send drops and authenticates
+    /// at drop time.
+    Opaque(String),
 }
 
 /// Result of a drag-out.

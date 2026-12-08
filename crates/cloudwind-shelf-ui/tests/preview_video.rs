@@ -1,8 +1,9 @@
 //! Inline video in the preview panel (docs/perf/VIDEO_PLAYBACK.md): the player starts when a
 //! click opens a video's preview (pre-rolled, never playing on its own), arrowing onto a video
-//! starts it only after the debounce, Space and the Play button play and pause, and switching
-//! items, closing the preview or hiding the shelf drop the player and its frames. A scripted
-//! player stands in for the helper process.
+//! starts it only after the debounce, the Play/Pause button toggles playback, Space closes the
+//! preview like any other preview (never toggling playback), and switching items, closing the
+//! preview or hiding the shelf drop the player and its frames. A scripted player stands in for
+//! the helper process.
 
 use std::{
     cell::RefCell,
@@ -170,22 +171,35 @@ fn video_player_lifecycle() {
     assert_eq!(ctrl.preview_video_state(), "paused");
     assert_eq!(log.borrow().plays, 0, "no autoplay");
 
-    // Space plays and pauses; the frame replaces the poster once playing.
-    w.invoke_key_preview_toggle();
-    assert!(ctrl.preview_open(), "Space on a video plays, it doesn't close the preview");
+    // The Play/Pause button plays and pauses; the frame replaces the poster once playing.
+    w.invoke_preview_video_toggle();
+    assert!(ctrl.preview_open());
     assert!(log.borrow().playing);
     assert_eq!(ctrl.preview_video_state(), "playing");
     ctrl.step_preview_video();
     assert!(w.get_preview_video().show_frame);
-    w.invoke_key_preview_toggle();
+    w.invoke_preview_video_toggle();
     assert!(!log.borrow().playing);
-    // The Play button does the same.
     w.invoke_preview_video_toggle();
     assert!(log.borrow().playing);
 
+    // Space in an open video preview closes the preview (and drops the player), never toggling playback.
+    let plays_before_space = log.borrow().plays;
+    w.invoke_key_preview_toggle();
+    assert!(!ctrl.preview_open(), "Space must close an open video preview");
+    assert_eq!(log.borrow().plays, plays_before_space, "Space must never toggle video playback");
+    assert_eq!(log.borrow().dropped, 1);
+    assert_eq!(ctrl.preview_video_state(), "");
+
+    // Reopen video a to verify navigation and debounce behavior.
+    ctrl.preview_card(0);
+    assert_eq!(log.borrow().opened, ["a.mp4", "a.mp4"]);
+    ctrl.step_preview_video();
+    assert_eq!(ctrl.preview_video_state(), "paused");
+
     // Arrowing to a non-video drops the player and the frame.
     w.invoke_key_navigate(1);
-    assert_eq!(log.borrow().dropped, 1);
+    assert_eq!(log.borrow().dropped, 2);
     assert_eq!(ctrl.preview_video_state(), "");
     assert_eq!(w.get_preview_video_frame().size().width, 0, "frame freed");
 
@@ -193,37 +207,36 @@ fn video_player_lifecycle() {
     w.invoke_key_navigate(1);
     assert_eq!(ctrl.preview_video_state(), "idle");
     advance(&clock_ms, 100);
-    assert_eq!(log.borrow().opened.len(), 1, "not started before the 150ms debounce");
+    assert_eq!(log.borrow().opened.len(), 2, "not started before the 150ms debounce");
     w.invoke_key_navigate(-1);
     advance(&clock_ms, 200);
-    assert_eq!(log.borrow().opened.len(), 1, "skipped past b within the debounce");
+    assert_eq!(log.borrow().opened.len(), 2, "skipped past b within the debounce");
     w.invoke_key_navigate(1);
     advance(&clock_ms, 149);
-    assert_eq!(log.borrow().opened.len(), 1, "still waiting 1ms before debounce");
+    assert_eq!(log.borrow().opened.len(), 2, "still waiting 1ms before debounce");
     advance(&clock_ms, 1);
-    assert_eq!(log.borrow().opened, ["a.mp4", "b.mp4"], "started after the debounce");
+    assert_eq!(log.borrow().opened, ["a.mp4", "a.mp4", "b.mp4"], "started after the debounce");
     ctrl.step_preview_video();
     assert_eq!(ctrl.preview_video_state(), "paused");
 
     // Closing the preview releases it.
     ctrl.close_preview();
-    assert_eq!(log.borrow().dropped, 2);
+    assert_eq!(log.borrow().dropped, 3);
     assert_eq!(ctrl.preview_video_state(), "");
 
-    // A player that can't start shows "Open in player"; Space then does nothing.
+    // A player that can't start shows "Open in player"; Space still closes the preview.
     log.borrow_mut().unsupported = true;
     ctrl.preview_card(2);
     assert!(ctrl.preview_open());
     assert_eq!(ctrl.preview_video_state(), "unsupported");
     w.invoke_key_preview_toggle();
-    assert!(ctrl.preview_open());
-    assert_eq!(ctrl.preview_video_state(), "unsupported");
+    assert!(!ctrl.preview_open(), "Space must also close an unsupported video preview");
 
     // Play pressed while the file is still loading: "loading" (the dots), never "unsupported".
     log.borrow_mut().unsupported = false;
     log.borrow_mut().forced = Some(VideoState::Loading);
     ctrl.preview_card(0);
-    assert_eq!(log.borrow().opened.len(), 3);
+    assert_eq!(log.borrow().opened.len(), 4);
     w.invoke_preview_video_toggle();
     ctrl.step_preview_video();
     assert_eq!(ctrl.preview_video_state(), "loading");
@@ -232,8 +245,8 @@ fn video_player_lifecycle() {
     // Its helper goes away without a verdict: one fresh player, Play intent kept.
     log.borrow_mut().forced = Some(VideoState::Stopped);
     ctrl.step_preview_video();
-    assert_eq!(log.borrow().opened.len(), 4, "restarted once");
-    assert_eq!(log.borrow().dropped, 3);
+    assert_eq!(log.borrow().opened.len(), 5, "restarted once");
+    assert_eq!(log.borrow().dropped, 4);
     assert_eq!(ctrl.preview_video_state(), "loading");
     log.borrow_mut().forced = None;
     ctrl.step_preview_video();
@@ -243,8 +256,8 @@ fn video_player_lifecycle() {
     // A second loss gives up: "Open in player".
     log.borrow_mut().forced = Some(VideoState::Stopped);
     ctrl.step_preview_video();
-    assert_eq!(log.borrow().opened.len(), 4, "no second restart");
-    assert_eq!(log.borrow().dropped, 4);
+    assert_eq!(log.borrow().opened.len(), 5, "no second restart");
+    assert_eq!(log.borrow().dropped, 5);
     assert_eq!(ctrl.preview_video_state(), "unsupported");
     log.borrow_mut().forced = None;
 

@@ -141,6 +141,7 @@ export global Theme {
     out property <color> card-meta: is-light ? #5a5a66 : #ebebf585;
     // Quick Send items expiring within the hour: a warm, low-key tint (text only, no block).
     out property <color> card-meta-urgent: is-light ? #a64b00 : #f0c27a;
+    out property <color> card-meta-urgent-on-media: #f0c27a;
     out property <color> card-hint-bg: is-light ? #0000000f : #ffffff14;
     out property <color> card-hint-ink: is-light ? #464650 : #ebebf5a6;
 
@@ -171,11 +172,15 @@ export global Theme {
     out property <color> hint-bg-on-light-swatch: #0000001f;
     out property <color> on-accent: #ffffff;
 
-    // Photo & link-preview card bottom scrims
+    // Photo & link-preview card bottom scrims.
+    // Link thumbnails use a long, smooth translucent bottom-up fade so artwork remains visible
+    // behind the single title line and footer with crisp contrast on light and dark artwork.
+    // Photo/video cards keep their existing `media-scrim-photo-*` + `media-scrim-link-4` ramp.
     out property <color> media-scrim-0: #00000000;
-    out property <color> media-scrim-link-1: #0000001f;
-    out property <color> media-scrim-link-2: #00000080;
-    out property <color> media-scrim-link-3: #000000c2;
+    out property <color> media-scrim-link-1: is-light ? #0a0a0e1a : #0606081c;
+    out property <color> media-scrim-link-2: is-light ? #0a0a0e54 : #06060859;
+    out property <color> media-scrim-link-3: is-light ? #0a0a0e9e : #060608a6;
+    out property <color> media-scrim-link-bottom: is-light ? #0a0a0ed1 : #060608d9;
     out property <color> media-scrim-link-4: #000000eb;
     out property <color> media-scrim-photo-1: #00000052;
     out property <color> media-scrim-photo-2: #000000b8;

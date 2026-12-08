@@ -690,6 +690,7 @@ pub enum FakeCall {
     Protect(ItemId),
     Unprotect(ItemId),
     UpdateSecret(ItemId),
+    AuthorizeSecretDrag(Vec<ItemId>),
 }
 
 struct FakeSend {
@@ -702,6 +703,7 @@ struct FakeSend {
 
 /// [`ShelfApi`] backed by a [`FakeStore`] full of sample data.
 type FakeExporter = Box<dyn Fn(&ItemId) -> Result<()> + Send + Sync>;
+type FakeDragAuthorizer = Box<dyn Fn(&[ItemId]) -> Result<()> + Send + Sync>;
 
 pub struct FakeShelfApi {
     store: Arc<FakeStore>,
@@ -711,6 +713,7 @@ pub struct FakeShelfApi {
     sends: Mutex<HashMap<String, FakeSend>>,
     calls: Mutex<Vec<FakeCall>>,
     exporter: Option<FakeExporter>,
+    drag_authorizer: Option<FakeDragAuthorizer>,
     exported: Mutex<std::collections::HashSet<ItemId>>,
     unlocked: Mutex<std::collections::HashSet<ItemId>>,
 }
@@ -747,9 +750,21 @@ impl FakeShelfApi {
             sends: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
             exporter: None,
+            drag_authorizer: None,
             exported: Mutex::default(),
             unlocked: Mutex::default(),
         }
+    }
+
+    /// Configure a custom drop-time secret drag authorizer for tests (e.g. simulate cancel/error
+    /// or count prompts). When `Ok(())` is returned, `authorize_protected_drag` grants the 60 s
+    /// unlock session for each requested item id.
+    pub fn with_drag_authorizer(
+        mut self,
+        authorizer: impl Fn(&[ItemId]) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.drag_authorizer = Some(Box::new(authorizer));
+        self
     }
 
     /// Mark a concealed secret as unlocked in this fake API (for drag/Quick Send UI tests).
@@ -1035,6 +1050,18 @@ impl ShelfApi for FakeShelfApi {
 
     fn secret_unlocked(&self, id: &ItemId) -> bool {
         lock(&self.unlocked).contains(id)
+    }
+
+    fn authorize_protected_drag(&self, ids: &[ItemId]) -> Result<()> {
+        self.record(FakeCall::AuthorizeSecretDrag(ids.to_vec()));
+        if let Some(auth) = &self.drag_authorizer {
+            auth(ids)?;
+        }
+        let mut unlocked = lock(&self.unlocked);
+        for id in ids {
+            unlocked.insert(id.clone());
+        }
+        Ok(())
     }
 
     fn end_secret_sessions(&self) {

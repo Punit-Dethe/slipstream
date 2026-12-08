@@ -1,7 +1,7 @@
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf};
 
 use windows::{
-    core::{implement, BOOL, HRESULT, PCSTR},
+    core::{implement, w, BOOL, HRESULT, PCSTR, PCWSTR},
     Win32::{
         Foundation::{
             COLORREF, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, POINT,
@@ -13,6 +13,7 @@ use windows::{
         },
         System::{
             Com::{CoCreateInstance, IDataObject, CLSCTX_INPROC_SERVER},
+            DataExchange::RegisterClipboardFormatW,
             Ole::{
                 DoDragDrop, IDropSource, IDropSource_Impl, CF_HDROP, CF_TEXT, CF_UNICODETEXT,
                 DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
@@ -24,6 +25,12 @@ use windows::{
         },
     },
 };
+
+/// Private Win32 clipboard format carried by [`DragPayload::Opaque`]. External apps do not
+/// recognize this format (so they reject drops and never receive plaintext), while Slipstream's
+/// own shelf drop target accepts it to route internal category / Quick Send drops.
+pub(super) const OPAQUE_DRAG_FORMAT: PCWSTR = w!("SlipstreamOpaqueDrag");
+pub(super) const OPAQUE_DRAG_FORMAT_NAME: &str = "SlipstreamOpaqueDrag";
 
 use crate::{DragOutcome, DragPayload, Image, PlatformError, Result, ShelfWindowHandle};
 
@@ -73,6 +80,18 @@ pub(super) fn data_object(payload: DragPayload) -> Result<IDataObject> {
         DragPayload::Mixed { files, text } => {
             store_bytes(&data, CF_HDROP.0, &file_list(files)?)?;
             store_text(&data, &text)?;
+        }
+        DragPayload::Opaque(token) => {
+            let fmt = unsafe { RegisterClipboardFormatW(OPAQUE_DRAG_FORMAT) } as u16;
+            if fmt == 0 {
+                return Err(last_error("RegisterClipboardFormatW"));
+            }
+            let bytes = if token.is_empty() {
+                b"opaque".as_slice()
+            } else {
+                token.as_bytes()
+            };
+            store_bytes(&data, fmt, bytes)?;
         }
     }
     Ok(data)

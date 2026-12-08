@@ -27,7 +27,7 @@ use cloudwind_shelf_ui::{
         winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, Timer, TimerMode,
     },
-    PickKeySample, ShelfController, ShelfMode, ShelfWindow,
+    PickKeySample, ShelfController, ShelfMode, ShelfWindow, UiShelfMode,
 };
 use objc2::MainThreadMarker;
 use winit::event::WindowEvent;
@@ -36,8 +36,9 @@ use winit::platform::macos::{
 };
 
 use super::{
-    default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
-    Command, SlintShelfUi, Visibility,
+    default_edge_gap_logical, drop_input, finish_hide,
+    paste_stack_host::StackShelfStatus,
+    platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,
@@ -90,6 +91,10 @@ pub(super) fn dispatch(command: Command) {
         with_host(|host| {
             let cursor = macos::pointer();
             let result = match command {
+                Command::Show(ShowReason::Hotkey) if host.is_stack_open() => {
+                    host.expand_from_stack(true)
+                }
+                Command::Toggle if host.is_stack_open() => host.expand_from_stack(false),
                 Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => {
                     host.focus_search_shortcut()
                 }
@@ -395,7 +400,8 @@ impl Host {
                     || ui.get_secret_auth_in_flight()
                     || ui.get_show_about()
                     || ui.get_preview().editing
-                    || ui.get_mode() == cloudwind_shelf_ui::UiShelfMode::Drag
+                    || ui.get_mode() == UiShelfMode::Drag
+                    || ui.get_mode() == UiShelfMode::Stack
             });
         let Some((work, edge)) = self.placement.get() else {
             return;
@@ -578,11 +584,12 @@ impl Host {
             });
         });
         // Alt+S, "Create stack", the pill's Arm and the Paste Stack shortcut over an open shelf:
-        // hide (which reactivates the previous app) and start collect mode there.
+        // transition in place into compact non-activating Stack mode, reactivate the previous app,
+        // and start collect mode there.
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {
-                    host.report(host.hide());
+                    host.report(host.transition_to_stack());
                     super::paste_stack_host::start();
                 });
             });
@@ -597,6 +604,7 @@ impl Host {
             })
         };
         ui.on_menu_canvas_changed(resize);
+        ui.on_stack_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
             match event {
@@ -641,10 +649,233 @@ impl Host {
         Ok(controller)
     }
 
+    fn is_stack_open(&self) -> bool {
+        self.visibility.is_open()
+            && self
+                .controller
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.window().get_mode() == UiShelfMode::Stack)
+    }
+
+    fn transition_to_stack(&self) -> Result<()> {
+        if !self.visibility.is_open() {
+            return Ok(());
+        }
+        self.close_timer.stop();
+        self.arrival_timer.stop();
+        self.pick_timer.stop();
+        self.search_hotkey.borrow_mut().take();
+        self.hover_open.set(false);
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            let ui = controller.window();
+            ui.set_keyboard_active(false);
+            ui.set_os_pick_modifier_held(false);
+            controller.set_mode(ShelfMode::Stack);
+        }
+        self.fit_canvas()?;
+        if let Some(app) = self.previous_app.borrow_mut().take() {
+            macos::restore_previous_app(app.id as i32);
+        }
+        Ok(())
+    }
+
+    fn expand_from_stack(&self, focus: bool) -> Result<()> {
+        if !self.is_stack_open() {
+            return Ok(());
+        }
+        self.previous_app.replace(
+            cloudwind_platform::selection::foreground()
+                .filter(|app| app.pid != std::process::id()),
+        );
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.set_mode(ShelfMode::Normal);
+        }
+        self.fit_canvas()?;
+        let initial_pick = read_pick_keys();
+        self.pick_keys.set(initial_pick);
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.window().set_os_pick_modifier_held(initial_pick.modifier);
+            controller.window().invoke_focus_cards();
+        }
+        self.pick_timer
+            .start(TimerMode::Repeated, Duration::from_millis(25), || {
+                with_host(Host::sync_pick_keys);
+            });
+        *self.search_hotkey.borrow_mut() = register_global_hotkey(
+            "Cmd+F",
+            Box::new(|| {
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_host(|host| {
+                        host.report(host.focus_search_shortcut());
+                    });
+                });
+            }),
+        )
+        .ok();
+        if focus {
+            self.focus_search()?;
+        }
+        Ok(())
+    }
+
+    fn show_stack(&self, status: StackShelfStatus) -> Result<()> {
+        let settings = self.runtime.shelf_settings();
+        if !settings.enabled {
+            return Ok(());
+        }
+        if self.visibility.is_open() {
+            if let Some(controller) = self.controller.borrow().as_ref() {
+                controller.set_stack_status(status.can_advance, &status.note);
+                if controller.window().get_mode() == UiShelfMode::Stack {
+                    controller.sync_paste_stack();
+                    self.fit_canvas()?;
+                }
+            }
+            return Ok(());
+        }
+        super::notch_presenter::dismiss();
+        let mtm = MainThreadMarker::new().expect("shelf runs on the AppKit thread");
+        let screen = macos::screen(mtm, macos::pointer()).context("no display")?;
+        let edge = screen
+            .edges
+            .resolve(platform_edge(settings.position))
+            .context("no shelf edge")?;
+        let floating = settings.style == ShelfStyle::Floating;
+        let (work, top_inset) = screen.layout(edge, floating);
+        let controller = self.controller()?;
+        let ui = controller.window();
+        let (along, depth) = if edge.is_vertical() {
+            (work.height, work.width)
+        } else {
+            (work.width, work.height)
+        };
+        let shelf_edge = match edge {
+            Edge::Top => ShelfEdge::Top,
+            Edge::Bottom => ShelfEdge::Bottom,
+            Edge::Left => ShelfEdge::Left,
+            Edge::Right => ShelfEdge::Right,
+        };
+        controller.set_position(shelf_edge, along as f32, depth as f32);
+        ui.set_top_inset(top_inset as f32);
+        ui.set_safe_search_width(16_777_216.0);
+        controller.set_shelf_style(floating, default_edge_gap_logical());
+        controller.set_shelf_size(settings.shelf_size);
+        controller.set_theme(resolve_theme(
+            settings.appearance,
+            cloudwind_platform::system_prefers_light(),
+        ));
+        controller.set_card_size(settings.card_size);
+        controller.set_card_typography(settings.text_size, settings.text_weight);
+        controller.set_previews_enabled(settings.show_previews);
+        controller.set_stack_status(status.can_advance, &status.note);
+        controller.set_mode(ShelfMode::Stack);
+        // Never capture or steal focus when opening the non-activating Stack Shelf.
+        self.previous_app.borrow_mut().take();
+        self.placement.set(Some((work, edge)));
+        controller.resume();
+        controller.sync_paste_stack();
+        self.visibility.map();
+        self.visibility.open();
+        self.runtime.set_shelf_open(true);
+        let result = (|| {
+            let canvas_w = ui.get_shelf_canvas_width();
+            let canvas_h = ui.get_shelf_canvas_height();
+            ui.window().set_size(LogicalSize::new(canvas_w, canvas_h));
+            let initial_bounds = edge_rect(
+                work,
+                Size {
+                    width: canvas_w.ceil() as u32,
+                    height: canvas_h.ceil() as u32,
+                },
+                1.0,
+                edge,
+            );
+            ui.window().set_position(slint::LogicalPosition::new(
+                initial_bounds.x as f32,
+                (initial_bounds.y - macos::primary_top(mtm)) as f32,
+            ));
+            if native_handle(ui).is_ok() {
+                self.style_and_place(ui)?;
+            }
+            ui.show()?;
+            if native_handle(ui).is_ok() {
+                self.finish_show(ui)?;
+            } else {
+                let ui = ui.clone_strong();
+                let task = slint::spawn_local(async move {
+                    let native = ui.window().winit_window().await;
+                    with_host(|host| {
+                        host.pending_window.borrow_mut().take();
+                        let result = native
+                            .map_err(anyhow::Error::from)
+                            .and_then(|_| host.finish_show(&ui));
+                        if result.is_err() {
+                            host.report(host.hide());
+                        }
+                        host.report(result);
+                    });
+                })
+                .context("schedule AppKit stack shelf setup")?;
+                *self.pending_window.borrow_mut() = Some(task);
+                let _ = slint::invoke_from_event_loop(|| {});
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.report(self.hide());
+            return result;
+        }
+        self.hover_open.set(false);
+        Ok(())
+    }
+
+    fn show_stack_shelf(&self, status: Option<StackShelfStatus>) {
+        match status {
+            Some(status) => self.report(self.show_stack(status)),
+            None => {
+                if self.is_stack_open() {
+                    self.report(self.hide());
+                }
+            }
+        }
+    }
+
+    fn on_stack_item_pasted(&self, id: ItemId, finished: bool) {
+        if self.is_stack_open() {
+            if let Some(controller) = self.controller.borrow().clone() {
+                let on_finished: Option<Box<dyn FnOnce()>> = finished.then(|| {
+                    Box::new(|| {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            with_host(|host| {
+                                if !super::paste_stack_host::is_collecting() {
+                                    host.show_stack_shelf(None);
+                                }
+                            });
+                        });
+                    }) as Box<dyn FnOnce()>
+                });
+                controller.notify_stack_item_pasted(&id, finished, on_finished);
+                self.report(self.fit_canvas());
+                return;
+            }
+        }
+        if finished {
+            self.show_stack_shelf(None);
+        }
+    }
+
     fn show(&self, point: Point, hover: bool, arrival: Option<ItemId>) -> Result<()> {
         let settings = self.runtime.shelf_settings();
         if !settings.enabled {
             return Ok(());
+        }
+        if self.is_stack_open() {
+            return if arrival.is_some() {
+                Ok(())
+            } else {
+                self.expand_from_stack(!hover)
+            };
         }
         if self.visibility.is_open() {
             return Ok(());
@@ -954,7 +1185,10 @@ impl Host {
         if ui.get_os_pick_modifier_held() != sample.modifier {
             ui.set_os_pick_modifier_held(sample.modifier);
         }
-        if controller.is_dragging() || ui.get_secret_auth_in_flight() {
+        if controller.is_dragging()
+            || ui.get_secret_auth_in_flight()
+            || ui.get_mode() == UiShelfMode::Stack
+        {
             return;
         }
         let focused = native_handle(ui).is_ok_and(|h| macos::is_key_window(&h));
@@ -1027,7 +1261,7 @@ impl Host {
             .controller
             .borrow()
             .clone()
-            .filter(|_| self.visibility.is_open());
+            .filter(|c| self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal);
         let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
             controller
                 .as_ref()
@@ -1062,9 +1296,11 @@ impl DropSink for NativeDropTarget {
         with_host(|host| {
             host.sync_pick_keys();
             if let Some(controller) = host.controller.borrow().as_ref() {
-                controller.set_mode(ShelfMode::Drag);
-                host.close_timer.stop();
-                host.arrival_timer.stop();
+                if !controller.is_dragging() {
+                    controller.set_mode(ShelfMode::Drag);
+                    host.close_timer.stop();
+                    host.arrival_timer.stop();
+                }
             }
         });
     }
@@ -1077,8 +1313,12 @@ impl DropSink for NativeDropTarget {
                 let scale = ui.window().scale_factor();
                 let x = point.x as f32 / scale;
                 let y = point.y as f32 / scale;
-                ui.invoke_scroll_drop_targets(x, y);
-                ui.set_hovered_drop_target(controller.drop_target_at(x, y).into());
+                if controller.is_dragging() {
+                    controller.card_drag_over(x, y);
+                } else {
+                    ui.invoke_scroll_drop_targets(x, y);
+                    ui.set_hovered_drop_target(controller.drop_target_at(x, y).into());
+                }
             }
         });
     }
@@ -1086,14 +1326,31 @@ impl DropSink for NativeDropTarget {
     fn on_leave(&self) {
         with_host(|host| {
             if let Some(controller) = host.controller.borrow().as_ref() {
-                controller.set_mode(ShelfMode::Normal);
-                controller.window().set_hovered_drop_target("".into());
+                if controller.is_dragging() {
+                    controller.card_drag_leave();
+                } else {
+                    controller.set_mode(ShelfMode::Normal);
+                    controller.window().set_hovered_drop_target("".into());
+                }
             }
             host.update_hover_close(macos::pointer());
         });
     }
 
     fn on_drop(&self, payload: IncomingDrag, point: Point) {
+        if let Some((items, tab)) = Self::own_card_drop(point) {
+            let _ = slint::invoke_from_event_loop(move || {
+                with_host(|host| {
+                    if let Some(controller) = host.controller.borrow().as_ref() {
+                        controller.drop_cards_on_target(&items, &tab);
+                    }
+                });
+            });
+            return;
+        }
+        if payload.is_empty() {
+            return;
+        }
         let target = Self::target_at(point);
         if !target.is_empty() {
             let _ = slint::invoke_from_event_loop(move || {
@@ -1103,11 +1360,39 @@ impl DropSink for NativeDropTarget {
     }
 
     fn accepts_drop_at(&self, point: Point) -> bool {
+        if Self::is_own_drag() {
+            return Self::own_card_drop(point).is_some();
+        }
         !Self::target_at(point).is_empty()
     }
 }
 
 impl NativeDropTarget {
+    fn is_own_drag() -> bool {
+        with_host(|host| {
+            host.controller
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.is_dragging())
+        })
+        .unwrap_or(false)
+    }
+
+    fn own_card_drop(point: Point) -> Option<(Vec<ItemId>, String)> {
+        with_host(|host| {
+            let controller = host.controller.borrow();
+            let controller = controller.as_ref()?;
+            let items = controller.dragged_items();
+            if items.is_empty() {
+                return None;
+            }
+            let scale = controller.window().window().scale_factor();
+            let tab = controller.card_drop_tab_at(point.x as f32 / scale, point.y as f32 / scale)?;
+            Some((items, tab))
+        })
+        .flatten()
+    }
+
     fn target_at(point: Point) -> String {
         with_host(|host| {
             let controller = host.controller.borrow();
@@ -1121,7 +1406,8 @@ impl NativeDropTarget {
     }
 }
 
-/// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch.
+/// Paste Stack collect mode: the pill lives in the normal shelf, and collect mode itself uses
+/// the live compact `ShelfWindow` in non-activating `ShelfMode::Stack`.
 fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
     super::paste_stack_host::Hooks {
         api,
@@ -1132,8 +1418,15 @@ fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
                 }
             });
         }),
-        panel: Box::new(super::notch_presenter::stack_panel),
-        shelf_open: Box::new(|| with_host(|host| host.visibility.is_open()).unwrap_or(false)),
+        show_stack_shelf: Box::new(|status| {
+            with_host(|host| host.show_stack_shelf(status));
+        }),
+        on_item_pasted: Box::new(|id, finished| {
+            with_host(|host| host.on_stack_item_pasted(id, finished));
+        }),
+        shelf_open: Box::new(|| {
+            with_host(|host| host.visibility.is_open() && !host.is_stack_open()).unwrap_or(false)
+        }),
     }
 }
 

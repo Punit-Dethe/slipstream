@@ -57,12 +57,14 @@ use placeholder::ThumbnailCache;
 
 slint::include_modules!();
 
-/// Whether the shelf displays the normal browse/search view or the drag-drop target layout.
+/// Whether the shelf displays the normal browse/search view, the drag-drop target layout, or
+/// the live compact Paste Stack card row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ShelfMode {
     #[default]
     Normal,
     Drag,
+    Stack,
 }
 
 impl From<ShelfMode> for UiShelfMode {
@@ -70,6 +72,7 @@ impl From<ShelfMode> for UiShelfMode {
         match m {
             ShelfMode::Normal => UiShelfMode::Normal,
             ShelfMode::Drag => UiShelfMode::Drag,
+            ShelfMode::Stack => UiShelfMode::Stack,
         }
     }
 }
@@ -393,6 +396,19 @@ impl PillSwap {
     }
 }
 
+/// A drop of one or more concealed secrets waiting for drop-time OS authentication.
+enum PendingSecretDrop {
+    Tab {
+        ids: Vec<ItemId>,
+        tab_id: String,
+    },
+    QuickSend {
+        device_id: DeviceId,
+        device_alias: String,
+        item_ids: Vec<ItemId>,
+    },
+}
+
 struct ControllerState {
     api: Arc<dyn ShelfApi>,
     clock: Box<dyn Fn() -> u64>,
@@ -444,6 +460,8 @@ struct ControllerState {
     /// A reveal in flight was started by "Edit secret": open the editor instead of the
     /// 60 s reveal when it succeeds.
     pending_secret_edit: Option<ItemId>,
+    /// A category or Quick Send drop of locked concealed secret(s) awaiting drop-time OS auth.
+    pending_secret_drop: Option<PendingSecretDrop>,
     toast_timer: Timer,
     // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
     // when the window ends (or the shelf hides, or another delete starts).
@@ -463,6 +481,16 @@ struct ControllerState {
     preview: Rc<preview_view::PreviewView>,
     // Shared Paste Stack state machine (also read/mutated by the native host when armed).
     paste_stack: Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>>,
+    /// True while the shelf is rendering the live compact Paste Stack card row (`ShelfMode::Stack`).
+    stack_view_active: bool,
+    /// Front card that just left `paste_stack` on a confirmed paste, held visually at slot 0 for
+    /// ~150 ms so it visibly lifts and fades out one at a time (skipped under reduced motion).
+    stack_exiting: Option<Item>,
+    stack_exit_timer: Timer,
+    stack_exit_finish_cb: Option<Box<dyn FnOnce()>>,
+    /// Tracks queued IDs already shown in stack view so newly copied items animate in smoothly.
+    stack_known_ids: Vec<ItemId>,
+    stack_arrive_timer: Timer,
     // Both clicks must use the same Shift modifier so a range selection after a plain click
     // does not copy the card.
     last_card_click: Option<(ItemId, Instant, bool)>,
@@ -987,6 +1015,10 @@ impl ControllerState {
         if self.suspended {
             return;
         }
+        if self.stack_view_active {
+            self.reload_stack_items(window);
+            return;
+        }
         let store = self.api.store();
         let read_result = (|| -> Result<_> {
             let (counts, categories) = if refresh_metadata {
@@ -1225,6 +1257,10 @@ impl ControllerState {
         if self.suspended || events.is_empty() {
             return;
         }
+        if self.stack_view_active {
+            self.reload_stack_items(window);
+            return;
+        }
         if !self.search_query.trim().is_empty()
             || events.iter().any(|ev| !matches!(ev, ShelfEvent::Changed(_)))
         {
@@ -1394,7 +1430,88 @@ impl ControllerState {
             .map_or(0, |pos| pos.min(i32::MAX as usize) as i32)
     }
 
-    fn sync_paste_stack_ui(&self, window: &ShelfWindow) {
+    /// Populate the virtualized card strip directly from the shared [`PasteStack`] in queue
+    /// order (never introducing a second queue). While a confirmed paste is animating out, the
+    /// popped front card stays visually at slot 0 for ~150 ms before remaining cards shift.
+    fn reload_stack_items(&mut self, window: &ShelfWindow) {
+        let (ids, armed) = {
+            let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+            (stack.items().cloned().collect::<Vec<_>>(), stack.is_armed())
+        };
+        let count = ids.len().min(i32::MAX as usize) as i32;
+        if window.get_stack_count() != count {
+            window.set_stack_count(count);
+        }
+        if window.get_stack_armed() != armed {
+            window.set_stack_armed(armed);
+        }
+        let store = self.api.store();
+        let mut items = Vec::with_capacity(ids.len() + usize::from(self.stack_exiting.is_some()));
+        if let Some(exiting) = self.stack_exiting.as_ref() {
+            if !ids.contains(&exiting.id) {
+                items.push(exiting.clone());
+            }
+        }
+        for id in &ids {
+            if let Some(item) = store.try_get_card(id).ok().flatten().or_else(|| store.get(id)) {
+                items.push(item);
+            }
+        }
+        // Animate newly copied items arriving at the end of the live stack card row.
+        if !self.reduced_motion && ids.len() > self.stack_known_ids.len() {
+            if let Some(new_id) = ids.last().filter(|id| !self.stack_known_ids.contains(id)) {
+                let arrived = new_id.0.clone();
+                window.set_arriving_item(arrived.as_str().into());
+                window.set_arrival_pending(true);
+                let weak = window.as_weak();
+                self.stack_arrive_timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(32),
+                    move || {
+                        if let Some(w) = weak.upgrade() {
+                            if w.get_arriving_item().as_str() == arrived.as_str() {
+                                w.set_arrival_pending(false);
+                            }
+                        }
+                    },
+                );
+            }
+        }
+        self.stack_known_ids = ids;
+        self.window_offset = 0;
+        self.total_items = items.len();
+        self.window_items = items;
+        self.visible_dirty = true;
+        let total_i32 = self.total_items.min(i32::MAX as usize) as i32;
+        if window.get_total_card_count() != total_i32 {
+            window.set_total_card_count(total_i32);
+        }
+        self.sync_visible_cards(window);
+    }
+
+    fn finish_stack_exit(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow) {
+        let on_finished = {
+            let mut st = state_rc.borrow_mut();
+            st.stack_exit_timer.stop();
+            st.stack_exiting = None;
+            window.set_stack_exit_active(false);
+            window.set_exiting_stack_item("".into());
+            if st.stack_view_active {
+                st.reload_stack_items(window);
+            }
+            let cb = st.stack_exit_finish_cb.take();
+            let should_finish = {
+                let stack = st.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
+                stack.is_empty() && !stack.is_collecting()
+            };
+            should_finish.then_some(cb).flatten()
+        };
+        if let Some(cb) = on_finished {
+            cb();
+        }
+    }
+
+    fn sync_paste_stack_ui(&mut self, window: &ShelfWindow) {
         let (count, armed) = {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
             (stack.len().min(i32::MAX as usize) as i32, stack.is_armed())
@@ -1404,6 +1521,10 @@ impl ControllerState {
         }
         if window.get_stack_armed() != armed {
             window.set_stack_armed(armed);
+        }
+        if self.stack_view_active {
+            self.reload_stack_items(window);
+            return;
         }
         let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
         for (slot, id) in self.visible_ids.iter().enumerate() {
@@ -1415,6 +1536,63 @@ impl ControllerState {
                 }
             }
         }
+    }
+
+    fn enter_stack_mode(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow) {
+        let preview = Rc::clone(&state_rc.borrow().preview);
+        preview.close_now();
+        window.set_show_about(false);
+        window.set_category_menu_open(false);
+        window.set_pill_menu_open(false);
+        window.set_adding_category(false);
+        window.set_new_category_name("".into());
+        window.set_stack_exit_active(false);
+        window.set_exiting_stack_item("".into());
+        window.set_arrival_pending(false);
+        window.set_arriving_item("".into());
+        {
+            let mut st = state_rc.borrow_mut();
+            st.pill_timer.stop();
+            st.stack_exit_timer.stop();
+            st.stack_arrive_timer.stop();
+            st.stack_exiting = None;
+            st.stack_exit_finish_cb = None;
+            st.selection.clear();
+            st.invalidate_selection_order();
+            st.first_visible = 0;
+            st.stack_known_ids = st
+                .paste_stack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .items()
+                .cloned()
+                .collect();
+            st.stack_view_active = true;
+            window.set_selected_count(0);
+            window.set_mode(UiShelfMode::Stack);
+            st.reload_stack_items(window);
+        }
+        window.invoke_reset_scroll();
+    }
+
+    fn leave_stack_mode(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, target: ShelfMode) {
+        {
+            let mut st = state_rc.borrow_mut();
+            st.stack_exit_timer.stop();
+            st.stack_arrive_timer.stop();
+            st.stack_exiting = None;
+            st.stack_exit_finish_cb = None;
+            st.stack_known_ids.clear();
+            st.stack_view_active = false;
+            st.first_visible = 0;
+            window.set_stack_exit_active(false);
+            window.set_exiting_stack_item("".into());
+            window.set_arrival_pending(false);
+            window.set_arriving_item("".into());
+            window.set_mode(target.into());
+            st.reload_all(window);
+        }
+        window.invoke_reset_scroll();
     }
 
     fn update_save_button(&self, id: &ItemId, status: &str) {
@@ -2040,23 +2218,214 @@ impl ControllerState {
         true
     }
 
-    fn spawn_protected_drag_auth(&mut self, window: &ShelfWindow, ids: Vec<ItemId>) {
+    fn spawn_secret_drop_auth(
+        &mut self,
+        window: &ShelfWindow,
+        locked_ids: Vec<ItemId>,
+        pending: PendingSecretDrop,
+    ) {
         if self.secret_in_flight {
             return;
         }
         self.secret_in_flight = true;
+        self.pending_secret_drop = Some(pending);
         window.set_secret_auth_in_flight(true);
         window.invoke_secret_auth_started();
         let api = Arc::clone(&self.api);
         let weak = window.as_weak();
         std::thread::spawn(move || {
-            let error = api.authorize_protected_drag(&ids).err().map(|err| err.to_string());
+            let error = api
+                .authorize_protected_drag(&locked_ids)
+                .err()
+                .map(|err| err.to_string());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
-                    w.invoke_protected_drag_auth_finished(error.unwrap_or_default().into());
+                    w.invoke_secret_drop_auth_finished(error.unwrap_or_default().into());
                 }
             });
         });
+    }
+
+    fn apply_tab_drop(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        ids: &[ItemId],
+        tab_id: &str,
+    ) {
+        let mut any_applied = false;
+        for item in ids {
+            let action = {
+                let state = state_rc.borrow();
+                let categories: Vec<CategoryId> =
+                    state.categories.iter().map(|c| c.id.clone()).collect();
+                state
+                    .api
+                    .store()
+                    .get(item)
+                    .and_then(|it| tab_drop::resolve(tab_id, &it, &categories))
+            };
+            let id: slint::SharedString = item.as_str().into();
+            match action {
+                Some(tab_drop::CardDrop::Promote) => {
+                    let mut state = state_rc.borrow_mut();
+                    match state.api.promote(item) {
+                        Ok(()) => {
+                            state.reload_all(window);
+                            state.toast(window, ToastKind::Success, "Saved to All");
+                            any_applied = true;
+                        }
+                        Err(err) => state.show_error(window, format!("Could not save item: {err}")),
+                    }
+                }
+                Some(tab_drop::CardDrop::Favorite) => {
+                    window.invoke_card_favorite(id);
+                    any_applied = true;
+                }
+                Some(tab_drop::CardDrop::Category(category)) => {
+                    window.invoke_card_move_to_category(id, category.as_str().into());
+                    any_applied = true;
+                }
+                None => {}
+            }
+        }
+        if any_applied {
+            window.set_pulse_tab(tab_id.into());
+            let weak = window.as_weak();
+            state_rc.borrow().pulse_timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(180),
+                move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_pulse_tab("".into());
+                    }
+                },
+            );
+        }
+    }
+
+    /// Deliberate drop onto Quick Send: snapshot and validate the chosen target device and live
+    /// item IDs first; prompt only if a concealed secret lacks an active 60 s grant; then dispatch
+    /// through the memory-only protected Quick Send route (`send_unlocked_to_device`).
+    fn drop_on_quick_send(
+        state_rc: &Rc<RefCell<Self>>,
+        window: &ShelfWindow,
+        item_ids: Vec<ItemId>,
+    ) {
+        let immediate = {
+            let mut st = state_rc.borrow_mut();
+            st.sync_devices(window);
+            let devices = st.api.devices();
+            let Some(dev) = st
+                .selected_device
+                .as_ref()
+                .and_then(|id| devices.iter().find(|d| &d.id == id && d.can_send()))
+                .cloned()
+            else {
+                st.show_toast(window, "Pair your phone to send");
+                return;
+            };
+            let store = st.api.store();
+            let mut valid_ids = Vec::with_capacity(item_ids.len());
+            let mut locked_ids = Vec::new();
+            for id in item_ids {
+                let Some(item) = store.get(&id) else {
+                    continue;
+                };
+                if item.secret_concealed && !st.api.secret_unlocked(&id) {
+                    locked_ids.push(id.clone());
+                }
+                valid_ids.push(id);
+            }
+            if valid_ids.is_empty() {
+                return;
+            }
+            if !locked_ids.is_empty() {
+                st.spawn_secret_drop_auth(
+                    window,
+                    locked_ids,
+                    PendingSecretDrop::QuickSend {
+                        device_id: dev.id,
+                        device_alias: dev.alias,
+                        item_ids: valid_ids,
+                    },
+                );
+                return;
+            }
+            let res = st.api.send_unlocked_to_device(&dev.id, &valid_ids);
+            (dev.alias, res, valid_ids.into_iter().next())
+        };
+        Self::track_send(state_rc, window, immediate.0, immediate.1, immediate.2);
+    }
+
+    /// Build the native OS drag payload for a card drag.
+    ///
+    /// - Ordinary items: standard `Files` / `Text` / `Mixed` via `drag_payload_for_items`.
+    /// - Already-unlocked protected files (and no locked secrets in the batch): existing
+    ///   `protected_drag_path` external file drag behavior.
+    /// - Any locked secret (text, link, note, or protected file) or unlocked non-file secret:
+    ///   `DragPayload::Opaque(token)` containing only opaque item IDs and ZERO plaintext or file
+    ///   paths so arbitrary external apps reject the drag while Slipstream's own drop target
+    ///   routes internal category / Favorites / Quick Send drops and authenticates at drop time.
+    fn build_card_drag_payload(
+        &self,
+        window: &ShelfWindow,
+        ids: &[ItemId],
+    ) -> Option<cloudwind_platform::DragPayload> {
+        let store = self.api.store();
+        let mut items: Vec<Item> = ids
+            .iter()
+            .map(|drag_id| {
+                let card = self.item_by_id(drag_id);
+                match card {
+                    Some(item) if matches!(item.payload, Payload::Text(_)) => store.get(&item.id),
+                    other => other,
+                }
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let any_concealed = items.iter().any(|item| item.secret_concealed);
+        let any_locked_secret = items
+            .iter()
+            .any(|item| item.secret_concealed && !self.api.secret_unlocked(&item.id));
+        let all_concealed_are_unlocked_files = any_concealed
+            && !any_locked_secret
+            && items
+                .iter()
+                .filter(|item| item.secret_concealed)
+                .all(|item| item.secret_kind == Some(SecretKind::ProtectedFile));
+
+        if all_concealed_are_unlocked_files {
+            for item in items.iter_mut().filter(|item| {
+                item.secret_concealed && item.secret_kind == Some(SecretKind::ProtectedFile)
+            }) {
+                let path = match self.api.protected_drag_path(&item.id) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        self.show_error(window, err.to_string());
+                        return None;
+                    }
+                };
+                item.kind = Kind::File;
+                item.payload = Payload::File {
+                    path,
+                    name: String::new(),
+                    size: 0,
+                    mime: String::new(),
+                    sha256: None,
+                };
+            }
+            let refs: Vec<&Item> = items.iter().collect();
+            drag_payload_for_items(&refs)
+        } else if any_concealed {
+            let token = ids
+                .iter()
+                .map(|id| id.0.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            Some(cloudwind_platform::DragPayload::Opaque(token))
+        } else {
+            let refs: Vec<&Item> = items.iter().collect();
+            drag_payload_for_items(&refs)
+        }
     }
 
     /// Authenticate and unseal a concealed secret on a worker thread for transient preview.
@@ -2132,14 +2501,6 @@ impl ControllerState {
 
     fn start_send(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, item_ids: Vec<ItemId>) {
         Self::start_send_inner(state_rc, window, item_ids, false);
-    }
-
-    fn start_send_from_drop(
-        state_rc: &Rc<RefCell<Self>>,
-        window: &ShelfWindow,
-        item_ids: Vec<ItemId>,
-    ) {
-        Self::start_send_inner(state_rc, window, item_ids, true);
     }
 
     fn start_send_inner(
@@ -2662,6 +3023,7 @@ impl ShelfController {
             saving: HashSet::new(),
             secret_in_flight: false,
             pending_secret_edit: None,
+            pending_secret_drop: None,
             toast_timer: Timer::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
@@ -2675,6 +3037,12 @@ impl ShelfController {
             // Tests and screenshots load previews inline; the agent decodes on a worker.
             preview: preview_view::PreviewView::new(&window, !subscribe_live),
             paste_stack: Arc::new(std::sync::Mutex::new(cloudwind_shelf_core::PasteStack::new())),
+            stack_view_active: false,
+            stack_exiting: None,
+            stack_exit_timer: Timer::default(),
+            stack_exit_finish_cb: None,
+            stack_known_ids: Vec::new(),
+            stack_arrive_timer: Timer::default(),
             last_card_click: None,
             double_click_interval: cloudwind_platform::double_click_time(),
             copied_flash_timer: Timer::default(),
@@ -2796,6 +3164,16 @@ impl ShelfController {
         state.commit_pending_delete(&self.window);
         state.hide_toast(&self.window);
         state.pill_timer.stop();
+        state.stack_exit_timer.stop();
+        state.stack_arrive_timer.stop();
+        state.stack_exiting = None;
+        state.stack_exit_finish_cb = None;
+        state.stack_known_ids.clear();
+        state.stack_view_active = false;
+        self.window.set_stack_exit_active(false);
+        self.window.set_exiting_stack_item("".into());
+        self.window.set_arrival_pending(false);
+        self.window.set_arriving_item("".into());
         // A send in flight keeps its `poll_timer`: closing the shelf never stops a transfer, and
         // its status (and the host's success hook) still update while hidden.
         state.selection.clear();
@@ -2812,6 +3190,7 @@ impl ShelfController {
         state.card_send_motion.snap_hidden();
         // Free the preview's raster, text and canvas with the rest.
         state.preview.finish_shelf_hide();
+        state.pending_secret_drop = None;
         state.api.end_secret_sessions();
         state.suspended = true;
         state.timestamp_timer.stop();
@@ -2864,25 +3243,33 @@ impl ShelfController {
         let over_send_box = self.window.invoke_card_send_target_at(x, y);
         let state = self.state.borrow();
         let categories: Vec<CategoryId> = state.categories.iter().map(|c| c.id.clone()).collect();
-        let item = state.drag_item.as_ref()?;
-        if let Some(tab) = tab_drop::drop_target_at(&row, &pills, &categories, item, x, y) {
-            return Some(tab.to_owned());
+        let store = state.api.store();
+        let dragged_items: Vec<Item> = if state.drag_ids.is_empty() {
+            state.drag_item.iter().cloned().collect()
+        } else {
+            state
+                .drag_ids
+                .iter()
+                .filter_map(|id| state.item_by_id(id).or_else(|| store.get(id)))
+                .collect()
+        };
+        if dragged_items.is_empty() {
+            return None;
         }
-        if let Some((row, pills)) = &favorites_row {
-            if let Some(tab) = tab_drop::drop_target_at(row, pills, &categories, item, x, y) {
+        for item in &dragged_items {
+            if let Some(tab) = tab_drop::drop_target_at(&row, &pills, &categories, item, x, y) {
                 return Some(tab.to_owned());
             }
+            if let Some((row, pills)) = &favorites_row {
+                if let Some(tab) = tab_drop::drop_target_at(row, pills, &categories, item, x, y) {
+                    return Some(tab.to_owned());
+                }
+            }
         }
-        let can_send_dragged = over_send_box
-            && self.window.get_has_sendable_device()
-            && state.drag_ids.iter().all(|id| {
-                let concealed = state
-                    .item_by_id(id)
-                    .or_else(|| state.api.store().get(id))
-                    .is_some_and(|it| it.secret_concealed);
-                !concealed || state.api.secret_unlocked(id)
-            });
-        can_send_dragged.then(|| tab_drop::CARD_SEND_TARGET.to_owned())
+        // Any dragged item — including locked concealed secrets — can target Quick Send while a
+        // sendable paired device exists; authentication happens only after an intentional drop.
+        (over_send_box && self.window.get_has_sendable_device())
+            .then(|| tab_drop::CARD_SEND_TARGET.to_owned())
     }
 
     /// Drag mode (something dragged in from another app): the drop target under the window
@@ -2982,6 +3369,15 @@ impl ShelfController {
         true
     }
 
+    /// Test hook: build the native drag payload that dragging `id` would pass to `start_drag`
+    /// (verifies locked secrets produce `DragPayload::Opaque` with zero plaintext or temp files).
+    #[doc(hidden)]
+    pub fn drag_payload_for_test(&self, id: &ItemId) -> Option<cloudwind_platform::DragPayload> {
+        let mut state = self.state.borrow_mut();
+        let ids = state.drag_ids_for(id);
+        state.build_card_drag_payload(&self.window, &ids)
+    }
+
     /// Test hook: mark `id` as the card being dragged (or clear it) without starting an OLE drag.
     #[doc(hidden)]
     pub fn set_dragged_card_for_test(&self, id: Option<&ItemId>) {
@@ -3029,18 +3425,52 @@ impl ShelfController {
     }
 
     /// Apply a drop of `ids` (from [`Self::dragged_items`]) on `target`, a value from
-    /// [`Self::card_drop_tab_at`]: `"quick-send"` sends them to the selected phone, the same as
-    /// right-click → Send; a tab pill files each of them there.
+    /// [`Self::card_drop_tab_at`]: `"quick-send"` sends them to the selected phone (prompting at
+    /// drop time for any locked concealed secret, then using the protected memory-only route); a
+    /// tab pill validates first, prompts at drop time if any concealed secret lacks a 60 s grant,
+    /// and moves sealed items by ID only.
     pub fn drop_cards_on_target(&self, ids: &[ItemId], target: &str) {
         if ids.is_empty() {
             return;
         }
         if target == tab_drop::CARD_SEND_TARGET {
-            ControllerState::start_send_from_drop(&self.state, &self.window, ids.to_vec());
+            ControllerState::drop_on_quick_send(&self.state, &self.window, ids.to_vec());
             return;
         }
-        for id in ids {
-            self.drop_card_on_tab(id, target);
+        let (actionable_ids, locked_ids) = {
+            let state = self.state.borrow();
+            let categories: Vec<CategoryId> =
+                state.categories.iter().map(|c| c.id.clone()).collect();
+            let store = state.api.store();
+            let mut actionable = Vec::new();
+            let mut locked = Vec::new();
+            for id in ids {
+                let Some(it) = store.get(id) else {
+                    continue;
+                };
+                if tab_drop::resolve(target, &it, &categories).is_some() {
+                    if it.secret_concealed && !state.api.secret_unlocked(id) {
+                        locked.push(id.clone());
+                    }
+                    actionable.push(id.clone());
+                }
+            }
+            (actionable, locked)
+        };
+        if actionable_ids.is_empty() {
+            return;
+        }
+        if locked_ids.is_empty() {
+            ControllerState::apply_tab_drop(&self.state, &self.window, &actionable_ids, target);
+        } else {
+            self.state.borrow_mut().spawn_secret_drop_auth(
+                &self.window,
+                locked_ids,
+                PendingSecretDrop::Tab {
+                    ids: actionable_ids,
+                    tab_id: target.to_owned(),
+                },
+            );
         }
     }
 
@@ -3185,9 +3615,83 @@ impl ShelfController {
         Arc::clone(&self.state.borrow().paste_stack)
     }
 
-    /// Refresh the Paste Stack pill count, armed label, and visible card `#N` badges.
+    /// Refresh the Paste Stack pill count, armed label, visible card `#N` badges, and (when in
+    /// `ShelfMode::Stack`) the live stack card row.
     pub fn sync_paste_stack(&self) {
-        self.state.borrow().sync_paste_stack_ui(&self.window);
+        self.state.borrow_mut().sync_paste_stack_ui(&self.window);
+    }
+
+    /// Update Paste Stack host status (whether OS paste-advance is available and any short status
+    /// note such as "Preparing a concealed secret…" or the Wayland fallback message).
+    pub fn set_stack_status(&self, can_advance: bool, note: &str) {
+        self.window.set_stack_can_advance(can_advance);
+        self.window.set_stack_status_note(note.into());
+    }
+
+    /// Notify the live Stack Shelf that `popped_id` was confirmed pasted and left the front of
+    /// the shared [`PasteStack`]. Animates that single card exiting before shifting remaining
+    /// cards (or completes immediately under reduced motion / outside Stack mode). When
+    /// `finished` is `true`, invokes `on_finished` once the final card finishes exiting.
+    pub fn notify_stack_item_pasted(
+        &self,
+        popped_id: &ItemId,
+        finished: bool,
+        on_finished: Option<Box<dyn FnOnce()>>,
+    ) {
+        let should_animate = {
+            let mut st = self.state.borrow_mut();
+            if !st.stack_view_active || st.reduced_motion {
+                st.stack_exit_timer.stop();
+                st.stack_exiting = None;
+                st.stack_exit_finish_cb = None;
+                self.window.set_stack_exit_active(false);
+                self.window.set_exiting_stack_item("".into());
+                st.sync_paste_stack_ui(&self.window);
+                false
+            } else {
+                let exiting = st
+                    .window_items
+                    .iter()
+                    .find(|it| &it.id == popped_id)
+                    .cloned()
+                    .or_else(|| {
+                        let store = st.api.store();
+                        store
+                            .try_get_card(popped_id)
+                            .ok()
+                            .flatten()
+                            .or_else(|| store.get(popped_id))
+                    });
+                st.stack_exiting = exiting;
+                st.stack_exit_finish_cb = if finished { on_finished } else { None };
+                self.window.set_exiting_stack_item(popped_id.0.as_str().into());
+                self.window.set_stack_exit_active(true);
+                st.reload_stack_items(&self.window);
+                let state_rc = Rc::clone(&self.state);
+                let weak = self.window.as_weak();
+                st.stack_exit_timer.start(
+                    TimerMode::SingleShot,
+                    Duration::from_millis(150),
+                    move || {
+                        if let Some(w) = weak.upgrade() {
+                            ControllerState::finish_stack_exit(&state_rc, &w);
+                        }
+                    },
+                );
+                true
+            }
+        };
+        if !should_animate && finished {
+            if let Some(cb) = on_finished {
+                cb();
+            }
+        }
+    }
+
+    /// Test hook: deterministically complete an in-flight stack card exit animation without waiting.
+    #[doc(hidden)]
+    pub fn step_stack_exit_for_test(&self) {
+        ControllerState::finish_stack_exit(&self.state, &self.window);
     }
 
     /// Use `stack` as this shelf's Paste Stack. Native hosts own one stack for the whole
@@ -4050,6 +4554,60 @@ impl ShelfController {
             });
         }
 
+        // Drop-time secret authorization callback (category / Favorites / Quick Send drops).
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_secret_drop_auth_finished(move |error| {
+                let Some(w) = weak.upgrade() else { return };
+                let pending = {
+                    let mut s = st.borrow_mut();
+                    s.secret_in_flight = false;
+                    w.set_secret_auth_in_flight(false);
+                    w.invoke_secret_auth_finished(true);
+                    if !error.is_empty() {
+                        s.pending_secret_drop = None;
+                        s.show_error(&w, error.to_string());
+                        return;
+                    }
+                    s.pending_secret_drop.take()
+                };
+                match pending {
+                    Some(PendingSecretDrop::Tab { ids, tab_id }) => {
+                        ControllerState::apply_tab_drop(&st, &w, &ids, &tab_id);
+                    }
+                    Some(PendingSecretDrop::QuickSend {
+                        device_id,
+                        device_alias,
+                        item_ids,
+                    }) => {
+                        let send_res = {
+                            let mut s = st.borrow_mut();
+                            s.sync_devices(&w);
+                            let still_sendable = s
+                                .api
+                                .devices()
+                                .iter()
+                                .any(|d| d.id == device_id && d.can_send());
+                            if !still_sendable {
+                                s.show_error(&w, "Selected device is no longer available");
+                                return;
+                            }
+                            s.api.send_unlocked_to_device(&device_id, &item_ids)
+                        };
+                        ControllerState::track_send(
+                            &st,
+                            &w,
+                            device_alias,
+                            send_res,
+                            item_ids.into_iter().next(),
+                        );
+                    }
+                    None => {}
+                }
+            });
+        }
+
         // Pointer drag-out -> cloudwind_platform::start_drag
         {
             let st = Rc::clone(state);
@@ -4060,68 +4618,8 @@ impl ShelfController {
                     let (payload, ids) = {
                         let mut s = st.borrow_mut();
                         let ids = s.drag_ids_for(&item_id);
-                        let store = s.api.store();
-                        let full_items: Option<Vec<Item>> = ids
-                            .iter()
-                            .map(|drag_id| {
-                                let card = s.item_by_id(drag_id);
-                                match card {
-                                    Some(item) if matches!(item.payload, Payload::Text(_)) => {
-                                        store.get(&item.id)
-                                    }
-                                    other => other,
-                                }
-                            })
-                            .collect();
-                        let Some(mut items) = full_items else { return };
-                        let mut locked_protected_files = Vec::new();
-                        let mut has_locked_other_secret = false;
-                        for item in items.iter().filter(|item| item.secret_concealed) {
-                            if !s.api.secret_unlocked(&item.id) {
-                                if item.secret_kind == Some(SecretKind::ProtectedFile) {
-                                    locked_protected_files.push(item.id.clone());
-                                } else {
-                                    has_locked_other_secret = true;
-                                }
-                            }
-                        }
-                        // Locked non-file secrets (and expired grants) stay protected and do not
-                        // drag. Locked protected files preserve their existing auth-then-redrag
-                        // prompt flow.
-                        if has_locked_other_secret {
-                            return;
-                        }
-                        if !locked_protected_files.is_empty() {
-                            s.spawn_protected_drag_auth(&w, locked_protected_files);
-                            return;
-                        }
-                        // Unlocked protected files use a short-lived unsealed file path for OS
-                        // drag-out. Unlocked non-file secrets keep their sealed empty payload in
-                        // the OS drag object so category/lane drops stay sealed (ID-only) and
-                        // plaintext is never exposed to arbitrary windows; Quick Send drops
-                        // explicitly verify the active unlock and unseal only on drop.
-                        for item in items.iter_mut().filter(|item| {
-                            item.secret_concealed
-                                && item.secret_kind == Some(SecretKind::ProtectedFile)
-                        }) {
-                            let path = match s.api.protected_drag_path(&item.id) {
-                                Ok(path) => path,
-                                Err(err) => {
-                                    s.show_error(&w, err.to_string());
-                                    return;
-                                }
-                            };
-                            item.kind = Kind::File;
-                            item.payload = Payload::File {
-                                path,
-                                name: String::new(),
-                                size: 0,
-                                mime: String::new(),
-                                sha256: None,
-                            };
-                        }
-                        let refs: Vec<&Item> = items.iter().collect();
-                        (drag_payload_for_items(&refs), ids)
+                        let payload = s.build_card_drag_payload(&w, &ids);
+                        (payload, ids)
                     };
 
                     let Some(payload) = payload else {
@@ -4139,6 +4637,28 @@ impl ShelfController {
                     let state = Rc::clone(&st);
                     // OLE pumps a modal loop. Let Slint complete pointer dispatch first.
                     Timer::single_shot(Duration::ZERO, move || {
+                        let finish_drag = |weak: &slint::Weak<ShelfWindow>,
+                                           state: &Rc<RefCell<ControllerState>>| {
+                            if let Some(w) = weak.upgrade() {
+                                w.window().dispatch_event(
+                                    slint::platform::WindowEvent::PointerReleased {
+                                        position: slint::LogicalPosition::new(-1.0, -1.0),
+                                        button: slint::platform::PointerEventButton::Left,
+                                    },
+                                );
+                                w.set_card_drop_tab("".into());
+                                w.set_card_dragging(false);
+                            }
+                            let (reduced, card_send_motion) = {
+                                let mut s = state.borrow_mut();
+                                s.dragging = false;
+                                s.drag_item = None;
+                                s.drag_ids.clear();
+                                (s.reduced_motion, Rc::clone(&s.card_send_motion))
+                            };
+                            card_send_motion.hide(reduced);
+                        };
+                        let mut async_started = false;
                         if let Some(w) = weak.upgrade() {
                             let win_handle = w.window().window_handle();
                             match ShelfWindowHandle::from_window(&win_handle) {
@@ -4149,32 +4669,45 @@ impl ShelfController {
                                     });
                                     #[cfg(not(windows))]
                                     let drag_res = start_drag(&handle, payload, None);
-                                    if let Err(err) = drag_res {
-                                        state.borrow().show_error(&w, format!("Drag error: {err}"));
+                                    match drag_res {
+                                        Ok(cloudwind_platform::DragOutcome::Started) => {
+                                            async_started = true;
+                                        }
+                                        Ok(_) => {}
+                                        Err(err) => {
+                                            state
+                                                .borrow()
+                                                .show_error(&w, format!("Drag error: {err}"));
+                                        }
                                     }
                                 }
                                 Err(_) => {
                                     state.borrow().show_error(&w, "Native drag-out unavailable")
                                 }
                             }
-                            // DoDragDrop consumed the mouse-up or Escape.
-                            w.window().dispatch_event(
-                                slint::platform::WindowEvent::PointerReleased {
-                                    position: slint::LogicalPosition::new(-1.0, -1.0),
-                                    button: slint::platform::PointerEventButton::Left,
-                                },
-                            );
-                            w.set_card_drop_tab("".into());
-                            w.set_card_dragging(false);
                         }
-                        let (reduced, card_send_motion) = {
-                            let mut s = state.borrow_mut();
-                            s.dragging = false;
-                            s.drag_item = None;
-                            s.drag_ids.clear();
-                            (s.reduced_motion, Rc::clone(&s.card_send_motion))
-                        };
-                        card_send_motion.hide(reduced);
+                        #[cfg(target_os = "macos")]
+                        if async_started {
+                            let poll = Rc::new(RefCell::new(Some(Timer::default())));
+                            let poll_ref = Rc::clone(&poll);
+                            let weak_poll = weak.clone();
+                            let state_poll = Rc::clone(&state);
+                            if let Some(timer) = poll.borrow().as_ref() {
+                                timer.start(
+                                    TimerMode::Repeated,
+                                    Duration::from_millis(32),
+                                    move || {
+                                        if !cloudwind_platform::macos::drag_in_progress() {
+                                            poll_ref.borrow_mut().take();
+                                            finish_drag(&weak_poll, &state_poll);
+                                        }
+                                    },
+                                );
+                            }
+                            return;
+                        }
+                        let _ = async_started;
+                        finish_drag(&weak, &state);
                     });
                 }
             });
@@ -4321,12 +4854,9 @@ impl ShelfController {
                 if preview.is_editing() {
                     return;
                 }
-                // On an open video preview, Space plays and pauses (Esc closes).
-                if preview.video_active() {
-                    preview.video_toggle();
-                } else {
-                    preview.toggle_with_rich(item.as_ref().map(|(it, r)| (it, *r)));
-                }
+                // Space always opens or closes the preview (including video previews); playback
+                // is toggled via the play/pause button or video surface click.
+                preview.toggle_with_rich(item.as_ref().map(|(it, r)| (it, *r)));
             });
         }
         // Inline video playback in the preview (src/video_view.rs).
@@ -4822,7 +5352,7 @@ impl ShelfController {
                     let ids = st.borrow_mut().menu_ids_for(&item_id);
                     if ids.len() > 1 {
                         // Right-click on a multi-selection: queue all of it (in on-screen order).
-                        let s = st.borrow();
+                        let mut s = st.borrow_mut();
                         let added = s.enqueue_for_stack(&ids);
                         s.sync_paste_stack_ui(&w);
                         if added > 0 {
@@ -4830,7 +5360,7 @@ impl ShelfController {
                         }
                         return;
                     }
-                    let s = st.borrow();
+                    let mut s = st.borrow_mut();
                     let added = {
                         let mut stack = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
                         stack.toggle(item_id)
@@ -4892,12 +5422,21 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_stack_clear(move || {
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    s.paste_stack
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
-                    s.sync_paste_stack_ui(&w);
+                    let was_stack = {
+                        let mut s = st.borrow_mut();
+                        s.paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
+                        let was = s.stack_view_active;
+                        if !was {
+                            s.sync_paste_stack_ui(&w);
+                        }
+                        was
+                    };
+                    if was_stack {
+                        ControllerState::leave_stack_mode(&st, &w, ShelfMode::Normal);
+                    }
                 }
             });
         }
@@ -4907,9 +5446,18 @@ impl ShelfController {
             window.on_stack_disarm(move || {
                 // Native hosts also tear down the OS paste watcher (paste_stack_host).
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).disarm();
-                    s.sync_paste_stack_ui(&w);
+                    let was_stack = {
+                        let mut s = st.borrow_mut();
+                        s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).disarm();
+                        let was = s.stack_view_active;
+                        if !was {
+                            s.sync_paste_stack_ui(&w);
+                        }
+                        was
+                    };
+                    if was_stack {
+                        ControllerState::leave_stack_mode(&st, &w, ShelfMode::Normal);
+                    }
                 }
             });
         }
@@ -4918,26 +5466,26 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_stack_arm(move || {
                 // Default handler for standalone / test windows; native hosts override this to
-                // install the temporary OS paste hook and show the top-centre StatusNotch.
+                // transition in place to compact Stack mode, refocus the target app, and install
+                // the temporary OS paste watcher.
                 if let Some(w) = weak.upgrade() {
-                    let s = st.borrow();
-                    let first = s
-                        .paste_stack
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .arm("standalone");
-                    if let Some(first_id) = first {
-                        if let Err(err) = s.api.copy_to_clipboard(&first_id) {
-                            s.show_error(&w, err.to_string());
-                            return;
-                        }
-                        let n = s
+                    let first = {
+                        let s = st.borrow();
+                        let first = s
                             .paste_stack
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .len();
-                        s.sync_paste_stack_ui(&w);
-                        s.toast(&w, ToastKind::Info, format!("Paste stack armed ({n})"));
+                            .arm("standalone");
+                        if let Some(ref first_id) = first {
+                            if let Err(err) = s.api.copy_to_clipboard(first_id) {
+                                s.show_error(&w, err.to_string());
+                                return;
+                            }
+                        }
+                        first
+                    };
+                    if first.is_some() {
+                        ControllerState::enter_stack_mode(&st, &w);
                     }
                 }
             });
@@ -4958,8 +5506,13 @@ impl ShelfController {
         &self.window
     }
 
-    /// Switch between Normal browse mode and Drag drop-target mode.
+    /// Switch between Normal browse mode, Drag drop-target mode, and live compact Paste Stack mode.
     pub fn set_mode(&self, mode: ShelfMode) {
+        if mode == ShelfMode::Stack {
+            ControllerState::enter_stack_mode(&self.state, &self.window);
+            return;
+        }
+        let was_stack = self.state.borrow().stack_view_active;
         if mode == ShelfMode::Drag {
             // The drop targets take the shelf; the preview would only be in the way.
             let preview = Rc::clone(&self.state.borrow().preview);
@@ -4978,7 +5531,11 @@ impl ShelfController {
                 .apply(&self.window, 1 + st.categories.len(), filter_count);
             st.sync_devices(&self.window);
         }
-        self.window.set_mode(mode.into());
+        if was_stack {
+            ControllerState::leave_stack_mode(&self.state, &self.window, mode);
+        } else {
+            self.window.set_mode(mode.into());
+        }
     }
 
     /// Mount the shelf on `edge`, sized for a work area of `work_along` x `work_depth` logical

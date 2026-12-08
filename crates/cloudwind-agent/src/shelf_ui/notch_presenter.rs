@@ -111,8 +111,9 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
-/// Paste Stack collect mode's pinned panel: show or update it (`Some`), or retract it
-/// (`None`). Kept down while the shelf is open; the shelf's close brings it back.
+/// Paste Stack collect mode's legacy status-notch panel (retained for compatibility while the
+/// desktop hosts use the live compact `ShelfWindow` in `ShelfMode::Stack`).
+#[allow(dead_code)]
 pub(super) fn stack_panel(view: Option<StackPanelView>) {
     with_presenter(|presenter| {
         let Some(view) = view else {

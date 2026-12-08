@@ -354,9 +354,24 @@ component VideoButton inherits Rectangle {
     height: root.size;
     border-radius: root.size / 2;
     background: ta.pressed ? Theme.video-btn-pressed : ta.has-hover ? Theme.video-btn-hover : transparent;
+    border-width: fs.has-focus ? 1.5px : 0px;
+    border-color: Theme.on-media;
     animate background { duration: 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    fs := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            // Enter activates the focused control; Space always bubbles up to close the preview.
+            if ev.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
@@ -445,10 +460,23 @@ component VideoOverlay inherits Rectangle {
             border-radius: 26px;
             background: play-ta.pressed ? Theme.video-play-pressed : play-ta.has-hover ? Theme.video-play-hover : Theme.video-play-bg;
             animate background { duration: 90ms; easing: ease-out; }
-            border-width: 1px;
-            border-color: Theme.video-play-border;
+            border-width: play-fs.has-focus ? 2px : 1px;
+            border-color: play-fs.has-focus ? Theme.on-media : Theme.video-play-border;
             accessible-role: button;
             accessible-label: "Play";
+            accessible-action-default => { root.toggle(); }
+            play-fs := FocusScope {
+                width: 100%;
+                height: 100%;
+                key-pressed(ev) => {
+                    // Enter starts playback; Space always bubbles up to close the preview.
+                    if ev.text == Key.Return {
+                        root.toggle();
+                        return accept;
+                    }
+                    reject
+                }
+            }
             PlayIcon { width: 22px; height: 22px; icon-color: Theme.on-media; }
             play-ta := TouchArea {
                 mouse-cursor: pointer;
@@ -510,6 +538,7 @@ component VideoOverlay inherits Rectangle {
                         animate background { duration: 90ms; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: "Open in player";
+                        accessible-action-default => { root.open-external(); }
                         HorizontalLayout {
                             spacing: 6px;
                             alignment: center;

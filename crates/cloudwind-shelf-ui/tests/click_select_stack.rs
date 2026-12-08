@@ -4,12 +4,12 @@
 
 #![cfg(windows)]
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use cloudwind_platform::ShelfWindowHandle;
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi},
-    ItemId, Lane, NewItem, Origin, SecretKind, ShelfApi,
+    CollectPaste, ItemId, Lane, NewItem, Origin, SecretKind, ShelfApi,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -17,7 +17,7 @@ use cloudwind_shelf_ui::{
         ComponentHandle, LogicalPosition, LogicalSize, Model, SharedString,
     },
     windows::{select_notch_backend, NotchSurface},
-    ShelfController, ShelfWindow,
+    ShelfController, ShelfMode, ShelfWindow, UiShelfMode,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -139,20 +139,38 @@ fn click_selects_space_previews_alt_s_arms() {
     w.invoke_toast_action_clicked();
     assert_eq!(w.get_total_card_count(), total, "Undo brings both back");
 
-    // Alt+S queues the selection in on-screen order and arms at once (Ctrl+click order 2, 0).
+    // Alt+S queues the selection in on-screen order and transitions the shelf in place into
+    // compact Stack mode (hiding search/tab rows and showing ONLY the 2 selected cards in order).
+    let normal_card_w = w.get_card_width();
+    let normal_card_h = w.get_card_height();
+    let normal_shelf_h = w.get_shelf_height();
+    let selected_first = card_id(&ctrl, 0);
+    let selected_second = card_id(&ctrl, 2);
     w.invoke_focus_cards();
     click(&ctrl, 2, true, false);
     click(&ctrl, 0, true, false);
     chord(&w, &[Key::Alt], "s");
+    assert_eq!(w.get_mode(), UiShelfMode::Stack);
+    assert!(!w.get_search_row_visible(), "search row hides in stack mode");
+    assert!(!w.get_tab_row_visible(), "collections/favorites row hides in stack mode");
+    assert_eq!(w.get_card_width(), normal_card_w, "card width unchanged in stack mode");
+    assert_eq!(w.get_card_height(), normal_card_h, "card height unchanged in stack mode");
+    assert!(w.get_shelf_height() < normal_shelf_h, "stack shelf height is more compact");
     assert_eq!(w.get_stack_count(), 2);
     assert!(w.get_stack_armed());
-    assert_eq!(stack_orders(&ctrl), [1, 0, 2, 0]);
-    assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0))));
+    assert_eq!(w.get_total_card_count(), 2, "unselected cards disappear in stack mode");
+    assert_eq!(card_id(&ctrl, 0), selected_first);
+    assert_eq!(card_id(&ctrl, 1), selected_second);
+    assert_eq!(stack_orders(&ctrl), [1, 2]);
+    assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(selected_first)));
 
-    // The Arm key pauses (the queue stays); × clears.
+    // Pause leaves stack mode (returning to normal shelf) while keeping the 2 queued items; × clears.
     w.invoke_stack_disarm();
+    assert_eq!(w.get_mode(), UiShelfMode::Normal);
+    assert!(w.get_search_row_visible() && w.get_tab_row_visible());
     assert!(!w.get_stack_armed());
     assert_eq!(w.get_stack_count(), 2);
+    assert_eq!(stack_orders(&ctrl), [1, 0, 2, 0]);
     w.invoke_stack_clear();
     assert_eq!(w.get_stack_count(), 0);
 
@@ -361,5 +379,78 @@ fn click_selects_space_previews_alt_s_arms() {
 
     w.invoke_stack_clear();
     w.invoke_stack_create(secret.id.0.as_str().into());
+    assert_eq!(w.get_mode(), UiShelfMode::Stack, "Create stack transitions to compact Stack mode");
     assert_eq!(w.get_stack_count(), 1, "concealed card can be queued from its menu");
+    assert_eq!(w.get_total_card_count(), 1);
+    let queued_secret = w.get_visible_cards().row_data(0).unwrap();
+    assert!(queued_secret.secret_concealed, "concealed secret stays masked in stack card row");
+    assert_eq!(queued_secret.body_text.as_str(), "");
+
+    // Live Paste Stack: single-card exit animation on confirmed paste, no dequeue on ignored paste,
+    // and collecting from empty with incoming copies arriving in order.
+    let item_a = api
+        .store()
+        .insert(NewItem::from_text(Lane::Clipboard, "Stack item A", Origin::pc(None), NOW + 20))
+        .unwrap();
+    let item_b = api
+        .store()
+        .insert(NewItem::from_text(Lane::Clipboard, "Stack item B", Origin::pc(None), NOW + 21))
+        .unwrap();
+    w.invoke_stack_clear();
+    assert_eq!(w.get_mode(), UiShelfMode::Normal);
+
+    // Collect from empty: compact Stack Shelf with concise empty hint & fallback note support.
+    let shared_stack = ctrl.paste_stack();
+    shared_stack.lock().unwrap().start_collecting();
+    ctrl.set_stack_status(false, "Pasting won’t advance the stack on this system");
+    ctrl.set_mode(ShelfMode::Stack);
+    assert_eq!(w.get_mode(), UiShelfMode::Stack);
+    assert_eq!(w.get_total_card_count(), 0);
+    assert!(!w.get_stack_can_advance());
+    assert!(w.get_shelf_width() >= 300.0);
+
+    // Incoming copies append as full-size cards in arrival order and widen the stack viewport.
+    ctrl.set_stack_status(true, "");
+    shared_stack.lock().unwrap().on_copied(&[item_a.id.clone()]);
+    ctrl.sync_paste_stack();
+    assert_eq!(w.get_total_card_count(), 1);
+    let w_one = w.get_shelf_width();
+    shared_stack.lock().unwrap().on_copied(&[item_b.id.clone()]);
+    ctrl.sync_paste_stack();
+    assert_eq!(w.get_total_card_count(), 2);
+    assert_eq!(card_id(&ctrl, 0), item_a.id);
+    assert_eq!(card_id(&ctrl, 1), item_b.id);
+    assert!(w.get_shelf_width() > w_one, "adding a second card widens the stack row");
+
+    // Confirmed paste (with animations enabled) exits card 0 visibly one at a time before shifting.
+    ctrl.set_reduced_motion(false);
+    let outcome = shared_stack.lock().unwrap().on_collect_paste();
+    assert_eq!(outcome, CollectPaste::Next(item_b.id.clone()));
+    ctrl.notify_stack_item_pasted(&item_a.id, false, None);
+    assert!(w.get_stack_exit_active(), "pasted card enters visible exit state");
+    assert_eq!(w.get_exiting_stack_item().as_str(), item_a.id.0.as_str());
+    assert_eq!(w.get_total_card_count(), 2, "exiting card stays briefly while fading out");
+    ctrl.step_stack_exit_for_test();
+    assert!(!w.get_stack_exit_active());
+    assert_eq!(w.get_total_card_count(), 1);
+    assert_eq!(card_id(&ctrl, 0), item_b.id);
+    assert_eq!(w.get_shelf_width(), w_one, "viewport shrinks smoothly after card exits");
+
+    // Final paste finishes stack and invokes completion callback once the last card exits.
+    let finished_flag = Rc::new(Cell::new(false));
+    let outcome = shared_stack.lock().unwrap().on_collect_paste();
+    assert_eq!(outcome, CollectPaste::Finished);
+    {
+        let flag = Rc::clone(&finished_flag);
+        ctrl.notify_stack_item_pasted(
+            &item_b.id,
+            true,
+            Some(Box::new(move || flag.set(true))),
+        );
+    }
+    assert!(w.get_stack_exit_active());
+    assert!(!finished_flag.get(), "waits for final card exit animation");
+    ctrl.step_stack_exit_for_test();
+    assert!(finished_flag.get(), "completion fires when final card exits");
+    assert_eq!(w.get_total_card_count(), 0);
 }

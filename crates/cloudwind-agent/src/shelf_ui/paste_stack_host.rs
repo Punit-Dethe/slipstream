@@ -6,8 +6,9 @@
 //!   ([`crate::shelf_services::set_stack_collector`]);
 //! - every `Ctrl+V` / `Cmd+V` in any app pastes the front item (first copied, first pasted) and
 //!   removes it; the next item is put on the clipboard right away;
-//! - a small pinned panel (the status notch in stack mode) lists the stack without taking
-//!   focus; pasting the last item, its x, or the shortcut again ends the mode.
+//! - the live Shelf transitions into compact Stack mode (same `ShelfCard` visuals, metrics, and
+//!   theme, with the search and tab rows hidden) without taking focus; pasting the last item, its
+//!   Pause/Clear buttons, or the shortcut again ends the mode.
 //!
 //! **Memory-first discipline:** nothing here runs while collect mode is off. The OS
 //! [`PasteWatchGuard`] and the capture listener exist only for the session and are dropped the
@@ -25,25 +26,36 @@ use cloudwind_platform::{
     PASTE_WATCH_ANY_APP,
 };
 use cloudwind_shelf_core::{CollectPaste, ItemId, PasteStack, ShelfApi};
-use cloudwind_shelf_ui::{
-    slint::{self, Timer},
-    stack_panel_view, StackPanelView,
-};
+use cloudwind_shelf_ui::slint::{self, Timer};
 
 use crate::shelf_api::AgentShelfApi;
 
 /// Lets the target app finish reading the clipboard before the next item replaces it.
 const PASTE_ADVANCE_DELAY: Duration = Duration::from_millis(120);
 
+/// Status passed from `paste_stack_host` to the live compact Stack Shelf (the queue items
+/// themselves are always read directly from the single shared [`PasteStack`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct StackShelfStatus {
+    pub(super) can_advance: bool,
+    pub(super) note: String,
+}
+
 /// What the native host provides (installed once with the desktop shelf, UI thread).
 pub(super) struct Hooks {
     pub(super) api: Arc<AgentShelfApi>,
-    /// Refresh the shelf's stack pill and card badges (when the shelf window exists).
+    /// Refresh the shelf's stack pill, card badges, and live stack card row.
     pub(super) sync_shelf: Box<dyn Fn()>,
-    /// Show or update (`Some`) or close (`None`) the pinned stack panel. Hosts keep it down
-    /// while the shelf itself is open and bring it back when the shelf closes.
-    pub(super) panel: Box<dyn Fn(Option<StackPanelView>)>,
-    /// Whether the shelf is open: a paste there (e.g. into search) is not a stack paste.
+    /// Show or update (`Some`) or close (`None`) the live compact Stack Shelf (non-activating).
+    /// Hosts keep a normal/drag Shelf intact while open and bring the Stack Shelf back when
+    /// the normal Shelf closes (`shelf_closed`).
+    pub(super) show_stack_shelf: Box<dyn Fn(Option<StackShelfStatus>)>,
+    /// Notify the live Stack Shelf that `popped` left the front of the queue on a confirmed paste
+    /// so its card visibly exits one at a time. When `finished` is true (last item), the host
+    /// closes the Stack Shelf once the exit animation finishes.
+    pub(super) on_item_pasted: Box<dyn Fn(ItemId, bool)>,
+    /// Whether the normal/drag shelf is open: a paste there (e.g. into search) is not a stack
+    /// paste. Returns `false` when the shelf is only showing the non-activating Stack view.
     pub(super) shelf_open: Box<dyn Fn() -> bool>,
 }
 
@@ -177,23 +189,23 @@ pub(super) fn stop() {
     end_session();
     if let Some(hooks) = hooks() {
         if was {
-            (hooks.panel)(None);
+            (hooks.show_stack_shelf)(None);
         }
         (hooks.sync_shelf)();
     }
 }
 
-/// Empty the stack and end collect mode (the panel's or the shelf pill's x).
+/// Empty the stack and end collect mode (the stack bar's or shelf pill's x).
 pub(super) fn clear() {
     lock(&stack()).clear();
     end_session();
     if let Some(hooks) = hooks() {
-        (hooks.panel)(None);
+        (hooks.show_stack_shelf)(None);
         (hooks.sync_shelf)();
     }
 }
 
-/// The shelf closed: bring the panel back while collecting.
+/// The normal shelf closed: bring the live Stack Shelf back while collecting.
 pub(super) fn shelf_closed() {
     if let Some(hooks) = hooks() {
         if is_collecting() {
@@ -208,7 +220,7 @@ pub(super) fn shelf_closed() {
             if let Some((generation, id)) = restage {
                 stage(&hooks, generation, id);
             }
-            (hooks.panel)(Some(view(&hooks)));
+            (hooks.show_stack_shelf)(Some(status()));
         }
     }
 }
@@ -234,34 +246,30 @@ fn can_advance() -> bool {
     SESSION.with_borrow(|slot| slot.as_ref().is_some_and(|s| s._guard.is_some()))
 }
 
-fn view(hooks: &Hooks) -> StackPanelView {
-    let (ids, count) = {
-        let shared = stack();
-        let stack = lock(&shared);
-        let ids = stack.items().take(cloudwind_shelf_ui::STACK_PANEL_ROWS).cloned().collect::<Vec<_>>();
-        (ids, stack.len())
-    };
-    let mut panel = stack_panel_view(&*hooks.api.store(), &ids, can_advance());
-    panel.count = count;
-    panel.more = count - ids.len();
+fn status() -> StackShelfStatus {
+    let can_advance = can_advance();
+    let mut note = String::new();
     SESSION.with_borrow(|slot| {
         if let Some(session) = slot.as_ref() {
             if session.preparing_secret.is_some() {
-                panel.footer = "Preparing a concealed secret…".to_owned();
+                note = "Preparing a concealed secret…".to_owned();
             } else if session.stage_failed {
-                panel.footer = "Couldn’t prepare the next item".to_owned();
+                note = "Couldn’t prepare the next item".to_owned();
             }
         }
     });
-    panel
+    if note.is_empty() && !can_advance {
+        note = "Pasting won’t advance the stack on this system".to_owned();
+    }
+    StackShelfStatus { can_advance, note }
 }
 
 fn refresh(hooks: &Hooks) {
     (hooks.sync_shelf)();
     if is_collecting() {
-        (hooks.panel)(Some(view(hooks)));
+        (hooks.show_stack_shelf)(Some(status()));
     } else {
-        (hooks.panel)(None);
+        (hooks.show_stack_shelf)(None);
     }
 }
 
@@ -392,12 +400,21 @@ fn advance(generation: u64, front: Option<ItemId>, pasted_sequence: u32) {
             if current == 0 || current == pasted_sequence || current == latest_copy {
                 stage(&hooks, generation, next);
             }
-            refresh(&hooks);
+            if let Some(popped) = front {
+                (hooks.on_item_pasted)(popped, false);
+            }
+            if is_collecting() {
+                (hooks.show_stack_shelf)(Some(status()));
+            }
         }
         CollectPaste::Finished => {
-            // The last item went in: the panel closes on its own and the mode ends.
+            // The last item went in: animate its card exiting, then close the Stack Shelf.
             end_session();
-            (hooks.panel)(None);
+            if let Some(popped) = front {
+                (hooks.on_item_pasted)(popped, true);
+            } else {
+                (hooks.show_stack_shelf)(None);
+            }
             (hooks.sync_shelf)();
         }
     }
@@ -421,6 +438,12 @@ mod tests {
         };
         // Failed writes and a newer clipboard copy must leave the queue alone.
         assert!(!session.begin_paste(Some(&front), 3));
+        session.stage_failed = true;
+        assert!(!session.begin_paste(Some(&front), 3));
+        session.stage_failed = false;
+        session.preparing_secret = Some(front.clone());
+        assert!(!session.begin_paste(Some(&front), 3));
+        session.preparing_secret = None;
         session.staged = Some((front.clone(), 3));
         assert!(!session.begin_paste(Some(&front), 4));
         assert!(session.begin_paste(Some(&front), 3));

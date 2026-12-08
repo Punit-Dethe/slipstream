@@ -23,7 +23,8 @@ use cloudwind_platform::{
     Edge, HoverWindowState, IncomingDrag, Rect, ShelfWindowHandle, Size, DEFAULT_AUTO_CLOSE_DELAY,
 };
 use cloudwind_shelf_core::{
-    clamp_hover_open_delay_ms, CategoryId, ShelfAppearance, ShelfEdge, ShelfStyle, ShortcutAction,
+    clamp_hover_open_delay_ms, CategoryId, ItemId, ShelfAppearance, ShelfEdge, ShelfStyle,
+    ShortcutAction,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -31,7 +32,7 @@ use cloudwind_shelf_ui::{
         winit_030::{winit, EventResult, WinitWindowAccessor},
         ComponentHandle, LogicalSize, PhysicalSize, Timer, TimerMode,
     },
-    PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode,
+    PickKeySample, ShelfController, ShelfMode, ShelfWindow, ThemeMode, UiShelfMode,
 };
 use raw_window_handle::HasWindowHandle;
 use winit::platform::{
@@ -45,8 +46,9 @@ use winit::{
 
 use super::linux_portal::{read_portal_color_scheme, Activation, Portal, PortalBinding};
 use super::{
-    default_edge_gap_logical, drop_input, finish_hide, platform_edge, resolve_theme, send_drop,
-    Command, SlintShelfUi, Visibility,
+    default_edge_gap_logical, drop_input, finish_hide,
+    paste_stack_host::StackShelfStatus,
+    platform_edge, resolve_theme, send_drop, Command, SlintShelfUi, Visibility,
 };
 use crate::{
     runtime::Runtime,
@@ -109,8 +111,15 @@ pub(super) fn dispatch(command: Command) {
     let _ = slint::invoke_from_event_loop(move || {
         with_host(|host| {
             let result = match command {
+                Command::Show(ShowReason::Hotkey) if host.is_stack_open() => {
+                    host.expand_from_stack(true)
+                }
+                Command::Toggle if host.is_stack_open() => host.expand_from_stack(false),
                 Command::Show(ShowReason::Hotkey) if host.visibility.is_open() => host.focus(true),
                 Command::Show(ShowReason::Collection(id)) if host.visibility.is_open() => {
+                    if host.is_stack_open() {
+                        let _ = host.expand_from_stack(false);
+                    }
                     host.select_collection(Some(&id));
                     host.focus(false)
                 }
@@ -458,7 +467,8 @@ impl Host {
                     || ui.get_secret_auth_in_flight()
                     || ui.get_show_about()
                     || ui.get_preview().editing
-                    || ui.get_mode() == cloudwind_shelf_ui::UiShelfMode::Drag
+                    || ui.get_mode() == UiShelfMode::Drag
+                    || ui.get_mode() == UiShelfMode::Stack
             });
             let action = machine.step(
                 AutoCloseSample {
@@ -672,11 +682,12 @@ impl Host {
             });
         });
         // Alt+S, "Create stack", the pill's Arm and the Paste Stack shortcut over an open shelf:
-        // hide (focus returns to the app underneath) and start collect mode there.
+        // transition in place into compact non-activating Stack mode, return focus to the previous
+        // X11 window, and start collect mode there.
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {
-                    host.report(host.hide());
+                    host.report(host.transition_to_stack());
                     super::paste_stack_host::start();
                 });
             });
@@ -696,6 +707,7 @@ impl Host {
             })
         };
         ui.on_menu_canvas_changed(resize);
+        ui.on_stack_canvas_changed(resize);
         controller.on_preview_canvas_changed(resize);
         ui.window().on_winit_window_event(move |_, event| {
             match event {
@@ -780,9 +792,209 @@ impl Host {
         }
     }
 
+    fn is_stack_open(&self) -> bool {
+        self.visibility.is_open()
+            && self
+                .controller
+                .borrow()
+                .as_ref()
+                .is_some_and(|c| c.window().get_mode() == UiShelfMode::Stack)
+    }
+
+    fn transition_to_stack(&self) -> Result<()> {
+        if !self.visibility.is_open() {
+            return Ok(());
+        }
+        self.hover_timer.stop();
+        self.arrival_timer.stop();
+        self.pick_timer.stop();
+        self.hover_open.set(false);
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            let ui = controller.window();
+            ui.set_keyboard_active(false);
+            ui.set_os_pick_modifier_held(false);
+            controller.set_mode(ShelfMode::Stack);
+            if let Some(window) = window_id(ui) {
+                let _ = linux::prepare_window(window);
+            }
+        }
+        self.fit_canvas()?;
+        if !linux::is_wayland() {
+            if let Some(app) = self.previous_app.borrow_mut().take() {
+                cloudwind_platform::selection::activate_window(app.id);
+            }
+        }
+        Ok(())
+    }
+
+    fn expand_from_stack(&self, focus_search: bool) -> Result<()> {
+        if !self.is_stack_open() {
+            return Ok(());
+        }
+        self.previous_app.replace(
+            (!linux::is_wayland())
+                .then(cloudwind_platform::selection::foreground)
+                .flatten()
+                .filter(|app| app.pid != std::process::id()),
+        );
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.set_mode(ShelfMode::Normal);
+            controller.window().invoke_focus_cards();
+        }
+        self.fit_canvas()?;
+        if !linux::is_wayland() {
+            let initial = linux::sample_pick_keys(None)
+                .map(|(modifier, digits, _)| PickKeySample { modifier, digits })
+                .unwrap_or_default();
+            self.pick_keys.set(initial);
+            if let Some(controller) = self.controller.borrow().as_ref() {
+                controller.window().set_os_pick_modifier_held(initial.modifier);
+            }
+            self.pick_timer
+                .start(TimerMode::Repeated, Duration::from_millis(32), || {
+                    with_host(Host::sync_pick_keys);
+                });
+        }
+        self.focus(focus_search)
+    }
+
+    fn show_stack(&self, status: StackShelfStatus) -> Result<()> {
+        let settings = self.runtime.shelf_settings();
+        if !settings.enabled {
+            return Ok(());
+        }
+        if self.visibility.is_open() {
+            if let Some(controller) = self.controller.borrow().as_ref() {
+                controller.set_stack_status(status.can_advance, &status.note);
+                if controller.window().get_mode() == UiShelfMode::Stack {
+                    controller.sync_paste_stack();
+                    self.fit_canvas()?;
+                }
+            }
+            return Ok(());
+        }
+        super::notch_presenter::dismiss();
+        self.previous_app.borrow_mut().take();
+        let sample = if linux::is_wayland() {
+            None
+        } else {
+            Some(linux::sample_pointer()?)
+        };
+        let placement = sample.and_then(|PointerSample { work, edges, .. }| {
+            edges
+                .resolve(platform_edge(settings.position))
+                .map(|edge| (work, edge))
+        });
+        self.placement.set(placement);
+        let controller = self.create_controller()?;
+        let ui = controller.window();
+        let x11_scale = sample.map(|sample| sample.scale);
+        self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
+        let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
+        controller.set_shelf_style(floating, edge_gap);
+        controller.set_shelf_size(settings.shelf_size);
+        controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
+        controller.set_card_size(settings.card_size);
+        controller.set_card_typography(settings.text_size, settings.text_weight);
+        controller.set_previews_enabled(settings.show_previews);
+        controller.set_stack_status(status.can_advance, &status.note);
+        controller.set_mode(ShelfMode::Stack);
+        controller.resume();
+        controller.sync_paste_stack();
+        *self.controller.borrow_mut() = Some(controller.clone());
+        self.visibility.map();
+        self.visibility.open();
+        self.hover_open.set(false);
+        self.runtime.set_shelf_open(true);
+        let result = (|| {
+            self.fit_canvas()?;
+            if let Some(window) = window_id(ui) {
+                linux::prepare_window(window)?;
+            }
+            ui.show()?;
+            let ui = ui.clone_strong();
+            let pending = slint::spawn_local(async move {
+                let ready = ui.window().winit_window().await;
+                with_host(|host| {
+                    host.pending_window.borrow_mut().take();
+                    let result = ready.map_err(anyhow::Error::from).and_then(|native| {
+                        if let Some(window) = window_id(&ui) {
+                            native.set_window_level(winit::window::WindowLevel::AlwaysOnTop);
+                            linux::prepare_window(window)?;
+                        }
+                        if let Some(controller) = host.controller.borrow().as_ref() {
+                            let monitor = native
+                                .current_monitor()
+                                .or_else(|| native.available_monitors().next());
+                            let work = monitor.map(|monitor| {
+                                let position = monitor.position();
+                                let size = monitor.size();
+                                Rect::new(position.x, position.y, size.width, size.height)
+                            });
+                            host.layout(controller, work, x11_scale);
+                        }
+                        host.fit_canvas()
+                    });
+                    host.report(result);
+                });
+            })?;
+            *self.pending_window.borrow_mut() = Some(pending);
+            Ok(())
+        })();
+        if result.is_err() {
+            self.report(self.hide());
+        }
+        result
+    }
+
+    fn show_stack_shelf(&self, status: Option<StackShelfStatus>) {
+        match status {
+            Some(status) => self.report(self.show_stack(status)),
+            None => {
+                if self.is_stack_open() {
+                    self.report(self.hide());
+                }
+            }
+        }
+    }
+
+    fn on_stack_item_pasted(&self, id: ItemId, finished: bool) {
+        if self.is_stack_open() {
+            if let Some(controller) = self.controller.borrow().clone() {
+                let on_finished: Option<Box<dyn FnOnce()>> = finished.then(|| {
+                    Box::new(|| {
+                        let _ = slint::invoke_from_event_loop(|| {
+                            with_host(|host| {
+                                if !super::paste_stack_host::is_collecting() {
+                                    host.show_stack_shelf(None);
+                                }
+                            });
+                        });
+                    }) as Box<dyn FnOnce()>
+                });
+                controller.notify_stack_item_pasted(&id, finished, on_finished);
+                self.report(self.fit_canvas());
+                return;
+            }
+        }
+        if finished {
+            self.show_stack_shelf(None);
+        }
+    }
+
     fn show(&self, reason: ShowReason) -> Result<()> {
         let settings = self.runtime.shelf_settings();
-        if !settings.enabled || self.visibility.is_open() {
+        if !settings.enabled {
+            return Ok(());
+        }
+        if self.is_stack_open() {
+            return if matches!(reason, ShowReason::Arrival(_)) {
+                Ok(())
+            } else {
+                self.expand_from_stack(matches!(reason, ShowReason::Hotkey))
+            };
+        }
+        if self.visibility.is_open() {
             return Ok(());
         }
         // Collect mode keeps running while the shelf is open; its panel makes way.
@@ -1103,7 +1315,11 @@ impl Host {
         if ui.get_os_pick_modifier_held() != sample.modifier {
             ui.set_os_pick_modifier_held(sample.modifier);
         }
-        if !focused && !controller.is_dragging() && !ui.get_secret_auth_in_flight() {
+        if !focused
+            && !controller.is_dragging()
+            && !ui.get_secret_auth_in_flight()
+            && ui.get_mode() != UiShelfMode::Stack
+        {
             if let Some(digit) = sample.newly_pressed_digit(previous) {
                 ui.invoke_pick_visible_slot(i32::from(digit));
             }
@@ -1167,7 +1383,7 @@ impl Host {
             .controller
             .borrow()
             .clone()
-            .filter(|_| self.visibility.is_open());
+            .filter(|c| self.visibility.is_open() && c.window().get_mode() == UiShelfMode::Normal);
         let action = stack::shortcut_action(controller.is_some(), stack::is_collecting(), || {
             controller
                 .as_ref()
@@ -1282,9 +1498,9 @@ fn notch_window_id(ui: &cloudwind_shelf_ui::StatusNotch) -> Option<u32> {
         .and_then(|handle| linux::window_id(&ShelfWindowHandle::new(handle.as_raw())))
 }
 
-/// X11: the status notch hangs from the top centre of the monitor under the pointer.
-/// Paste Stack collect mode: the pill lives in the shelf (when open), the panel in the notch
-/// (X11; Wayland has no positioned overlay, so the shelf pill is the only view there).
+/// Paste Stack collect mode: the pill lives in the normal shelf, and collect mode uses the
+/// live compact `ShelfWindow` in non-activating `ShelfMode::Stack` (with Wayland fallback notice
+/// when OS paste-advance is unavailable).
 fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
     super::paste_stack_host::Hooks {
         api,
@@ -1295,14 +1511,15 @@ fn stack_hooks(api: Arc<AgentShelfApi>) -> super::paste_stack_host::Hooks {
                 }
             });
         }),
-        panel: Box::new(|view| {
-            if !linux::is_wayland() {
-                super::notch_presenter::stack_panel(view);
-            }
+        show_stack_shelf: Box::new(|status| {
+            with_host(|host| host.show_stack_shelf(status));
+        }),
+        on_item_pasted: Box::new(|id, finished| {
+            with_host(|host| host.on_stack_item_pasted(id, finished));
         }),
         shelf_open: Box::new(|| {
             let mut open = false;
-            with_host(|host| open = host.visibility.is_open());
+            with_host(|host| open = host.visibility.is_open() && !host.is_stack_open());
             open
         }),
     }

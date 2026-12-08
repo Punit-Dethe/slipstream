@@ -4,9 +4,11 @@
 // Layout is relative to the card's own width and height, with the type scale taken from
 // `CardMetrics` (Small / Medium / Default / Large), so the same card works in a horizontal row and
 // in a vertical column. Every kind shares one anatomy:
-//   - plain text cards show up to 3 lines of content (no generic "Text" label); rich text keeps
-//     its "Rich text" label; image/video cards show at most 1 title line with no EXT/size meta;
-//     link cards (with or without thumbnail) show 1 title line with the domain line directly above;
+//   - plain and rich-text cards both show up to 3 lines of content with no generic "Text"/
+//     "Rich text" label (preserving custom titles); image/video cards show a title line only
+//     when explicitly renamed; link cards with a thumbnail show just their single elided title
+//     line over a smooth bottom-up fade, while link cards without a thumbnail retain their domain
+//     line above a title that wraps up to 2 lines;
 //   - the footer holds the source app badge and relative time / TTL on the left, and the Ctrl+N
 //     hint (only while Ctrl/Cmd is held) or "Kept" badge on the right;
 //   - hover shows Delete at top-left (including Quick Send cards) and Star (or Quick Send Save)
@@ -147,13 +149,6 @@ export component ShelfCard inherits Rectangle {
     // Reserved height for the single meta line + gap above a 2-line title.
     private property <length> meta-h: CardMetrics.label-size + 5px;
     private property <length> title-avail: max(root.line, root.content-h - root.meta-h - root.meta-spacing);
-    // Link thumbnail scrim anchors: solid behind the 1-line title and lower portion of the
-    // domain line, fading into the transparent thumbnail across the upper half of the domain line.
-    private property <length> link-meta-h: CardMetrics.label-size + 3px;
-    private property <length> link-title-top: root.content-bottom - root.line;
-    private property <length> link-meta-bottom: root.link-title-top - root.meta-spacing;
-    private property <length> link-meta-top: root.link-meta-bottom - root.link-meta-h;
-    private property <length> link-solid-y: root.link-meta-bottom - root.link-meta-h * 0.45;
 
     private property <length> link-logo: CardMetrics.size == 0 ? 13px : CardMetrics.size == 1 ? 14px : CardMetrics.size == 3 ? 16px : 15px;
 
@@ -171,7 +166,7 @@ export component ShelfCard inherits Rectangle {
     private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
     private property <color> meta-ink:
         root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
-        root.is-photo-video ? Theme.on-media-muted :
+        root.is-media-bg ? Theme.on-media-muted :
         Theme.card-meta;
     private property <color> file-accent: Theme.file-color(data.file-family);
 
@@ -210,45 +205,33 @@ export component ShelfCard inherits Rectangle {
         );
     }
 
-    // ── Link thumbnail artwork: ends below the solid bottom plate, fading across upper domain ─
+    // ── Link thumbnail artwork: full bleed with smooth bottom-up scrim (no hard seam/plate) ─
     if root.is-link-preview : Image {
-        x: 0px;
-        y: 0px;
         width: 100%;
-        height: min(root.height, root.link-title-top + 4px);
+        height: 100%;
         source: data.thumbnail;
         image-fit: cover;
     }
 
     if root.is-link-preview : Rectangle {
-        private property <length> fade-top: max(0px, root.link-meta-top - root.link-meta-h * 1.1);
-        x: 0px;
-        y: self.fade-top;
         width: 100%;
-        height: max(1px, root.link-solid-y - self.fade-top + 1px);
+        height: 100%;
         background: @linear-gradient(
             180deg,
-            root.surface.with-alpha(0.0) 0%,
-            root.surface.with-alpha(0.28) 38%,
-            root.surface.with-alpha(0.72) 72%,
-            root.surface 100%
+            Theme.media-scrim-0 0%,
+            Theme.media-scrim-0 26%,
+            Theme.media-scrim-link-1 44%,
+            Theme.media-scrim-link-2 60%,
+            Theme.media-scrim-link-3 78%,
+            Theme.media-scrim-link-bottom 100%
         );
     }
 
-    if root.is-link-preview : Rectangle {
-        x: 0px;
-        y: root.link-solid-y;
-        width: 100%;
-        height: max(0px, root.height - root.link-solid-y);
-        background: root.surface;
-    }
-
-    // Video: translucent play badge centred in the upper artwork area above the 1-line title.
+    // Video: translucent play badge centred horizontally and vertically on the card.
     if data.kind == CardKind.video : Rectangle {
         private property <length> d: CardMetrics.size == 0 ? 24px : CardMetrics.size == 1 ? 26px : CardMetrics.size == 3 ? 34px : 28px;
-        private property <length> text-reserve: CardMetrics.size == 0 ? 24px : CardMetrics.size == 3 ? 32px : 28px;
         x: (parent.width - self.width) / 2;
-        y: max(root.pad, (root.content-bottom - self.text-reserve - self.height) / 2);
+        y: (parent.height - self.height) / 2;
         width: self.d;
         height: self.d;
         border-radius: self.d / 2;
@@ -265,7 +248,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Image / Video: at most 1 line for name/custom title, no EXT/type/size meta line ──
+    // ── Image / Video: show a title line only when the user explicitly renamed the item ──
     if root.is-photo-video : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -273,8 +256,8 @@ export component ShelfCard inherits Rectangle {
         height: root.content-h;
         alignment: end;
 
-        if data.custom-title != "" || data.title != "" : Text {
-            text: data.custom-title != "" ? data.custom-title : data.title;
+        if data.custom-title != "" : Text {
+            text: data.custom-title;
             color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
@@ -286,34 +269,22 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Link with preview: domain directly above 1-line title on solid card surface ──────
+    // ── Link with preview: single elided title line over the smooth bottom-up fade ───────
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: root.meta-spacing;
-
-        if data.title != "" : Text {
-            text: data.has-rich ? data.title + " · Rich" : data.title;
-            color: Theme.card-ink-2;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.label-size;
-            font-weight: CardMetrics.weight(600);
-            height: root.link-meta-h;
-            vertical-alignment: center;
-            wrap: no-wrap;
-            overflow: elide;
-        }
 
         Text {
             text: data.custom-title != "" ? data.custom-title
-                : (data.subtitle != "" ? data.subtitle : "Home page");
-            color: data.custom-title != "" || data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
+                : (data.subtitle != "" ? data.subtitle
+                : (data.title != "" ? data.title : "Home page"));
+            color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
+            font-weight: CardMetrics.weight(600);
             wrap: no-wrap;
             overflow: elide;
             height: root.line;
@@ -321,7 +292,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Link without preview: favicon/globe + domain directly above 1-line title ─────────
+    // ── Link without preview: favicon/globe + domain directly above up to 2-line title ───
     if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -371,10 +342,10 @@ export component ShelfCard inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
-            wrap: no-wrap;
+            wrap: word-wrap;
             overflow: elide;
-            height: root.line;
-            vertical-alignment: center;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
         }
     }
 
@@ -473,24 +444,13 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Text / Rich Text: plain text shows up to 3 lines with no generic "Text" label ───
+    // ── Text / Rich Text: both show up to 3 lines with no generic "Text"/"Rich text" label ─
     if data.kind == CardKind.text && !data.secret-concealed : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: root.meta-spacing;
-
-        if data.has-rich : Text {
-            text: "Rich text";
-            color: Theme.accent;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.label-size;
-            font-weight: CardMetrics.weight(600);
-            wrap: no-wrap;
-            overflow: elide;
-        }
 
         Text {
             text: data.custom-title != "" ? data.custom-title : data.body-text;
@@ -500,17 +460,12 @@ export component ShelfCard inherits Rectangle {
             font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
             wrap: word-wrap;
             overflow: elide;
-            height: min(
-                self.preferred-height,
-                data.has-rich
-                    ? root.line-budget(root.title-avail, 2)
-                    : root.line-budget(root.content-h, 3)
-            );
+            height: min(self.preferred-height, root.line-budget(root.content-h, 3));
             vertical-alignment: top;
         }
     }
 
-    // ── Concealed secret: lock + type label directly above 2-line title (never top-right) ─
+    // ── Concealed secret: lock + type label directly above custom title or concealed dots ─
     if data.secret-concealed : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -542,12 +497,10 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // Card title: user's renamed title if set, otherwise the detected secret type.
-        // Never shows the secret value or a masked bullet rendering on shelf cards.
-        Text {
-            text: data.custom-title != "" ? data.custom-title
-                : (data.title != "" ? data.title
-                : (data.secret-label != "" ? data.secret-label : "Secret"));
+        // User-defined custom title when set; otherwise the concealed dot treatment (never
+        // duplicating the secret-type label above and never rendering any secret payload).
+        if data.custom-title != "" : Text {
+            text: data.custom-title;
             color: Theme.card-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
@@ -556,6 +509,21 @@ export component ShelfCard inherits Rectangle {
             overflow: elide;
             height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
             vertical-alignment: top;
+            accessible-label: data.custom-title + ", " + (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
+        }
+
+        if data.custom-title == "" : Text {
+            text: "••••••••••••";
+            color: Theme.card-ink;
+            font-family: Theme.font-mono;
+            font-size: CardMetrics.body-size + 1px;
+            font-weight: CardMetrics.weight(600);
+            letter-spacing: 1.5px;
+            wrap: no-wrap;
+            overflow: elide;
+            height: root.line;
+            vertical-alignment: center;
+            accessible-label: (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
         }
     }
 
@@ -647,7 +615,9 @@ export component ShelfCard inherits Rectangle {
             height: root.footer-h;
             text: data.ttl-text == "" ? data.relative-time
                 : data.has-library-copy ? "Saved · " + data.ttl-text : data.ttl-text;
-            color: data.ttl-text != "" && data.ttl-urgent && !root.is-color ? Theme.card-meta-urgent : root.meta-ink;
+            color: data.ttl-text != "" && data.ttl-urgent && !root.is-color
+                ? (root.is-media-bg ? Theme.card-meta-urgent-on-media : Theme.card-meta-urgent)
+                : root.meta-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.meta-size;
             font-weight: CardMetrics.weight(500);
@@ -662,7 +632,7 @@ export component ShelfCard inherits Rectangle {
             width: hint-text.preferred-width + 8px;
             height: min(root.footer-h, CardMetrics.hint-size + 7px);
             border-radius: 4px;
-            background: root.is-photo-video || root.is-color
+            background: root.is-media-bg || root.is-color
                 ? (root.light-swatch ? Theme.hint-bg-on-light-swatch : Theme.hint-bg-on-dark-media)
                 : Theme.card-hint-bg;
 
@@ -670,7 +640,7 @@ export component ShelfCard inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 text: root.shortcut-hint;
-                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-photo-video || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
+                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-media-bg || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
                 font-weight: CardMetrics.weight(600);

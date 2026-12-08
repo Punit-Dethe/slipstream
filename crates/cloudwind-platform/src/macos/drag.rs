@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use objc2::{
     define_class, rc::Retained, runtime::ProtocolObject, AnyThread, DefinedClass, MainThreadMarker,
@@ -6,14 +6,19 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession, NSDraggingSource,
-    NSEvent, NSEventType, NSPasteboardWriting, NSWorkspace,
+    NSEvent, NSEventType, NSPasteboardItem, NSPasteboardWriting, NSWorkspace,
 };
-use objc2_foundation::{ns_string, NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    ns_string, NSArray, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 
 use crate::{DragOutcome, DragPayload, Image, PlatformError, Result, ShelfWindowHandle};
 
+const OPAQUE_PASTEBOARD_TYPE: &str = "app.slipstream.opaque-drag";
+
 thread_local! {
     static SOURCE: RefCell<Option<Retained<DragSource>>> = const { RefCell::new(None) };
+    static SOURCE_OPAQUE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub fn drag_in_progress() -> bool {
@@ -30,16 +35,23 @@ define_class!(
     unsafe impl NSDraggingSource for DragSource {
         #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
         fn operation(&self, _: &NSDraggingSession, context: NSDraggingContext) -> NSDragOperation {
-            if context == NSDraggingContext::OutsideApplication {
-                NSDragOperation::Copy
+            if SOURCE_OPAQUE.get() {
+                // Opaque concealed-secret drags only target Slipstream's own shelf drop zones;
+                // external apps never receive plaintext or a drop cursor.
+                if context == NSDraggingContext::WithinApplication {
+                    NSDragOperation::Copy
+                } else {
+                    NSDragOperation::None
+                }
             } else {
-                NSDragOperation::None
+                NSDragOperation::Copy
             }
         }
 
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _: &NSDraggingSession, _: NSPoint, _: NSDragOperation) {
             let _keep_alive = self.retain();
+            SOURCE_OPAQUE.set(false);
             SOURCE.with_borrow_mut(Option::take);
         }
     }
@@ -65,16 +77,28 @@ pub(crate) fn start_drag(
     if drag_in_progress() {
         return Ok(DragOutcome::Cancelled);
     }
-    let (files, text) = match payload {
-        DragPayload::Files(files) => (files, None),
-        DragPayload::Text(text) => (Vec::new(), Some(text)),
-        DragPayload::Mixed { files, text } => (files, Some(text)),
+    let (pb_items, opaque) = match payload {
+        DragPayload::Files(files) => (super::clipboard::items(None, &files, false)?, false),
+        DragPayload::Text(text) => (super::clipboard::items(Some(&text), &[], false)?, false),
+        DragPayload::Mixed { files, text } => {
+            (super::clipboard::items(Some(&text), &files, false)?, false)
+        }
+        DragPayload::Opaque(token) => {
+            let item = NSPasteboardItem::new();
+            let value = if token.is_empty() {
+                "opaque"
+            } else {
+                token.as_str()
+            };
+            item.setString_forType(&NSString::from_str(value), ns_string!("app.slipstream.opaque-drag"));
+            (vec![item], true)
+        }
     };
     let position = view.convertPoint_fromView(event.locationInWindow(), None);
     let frame = NSRect::new(position, NSSize::new(32.0, 32.0));
     #[allow(deprecated)]
     let icon = NSWorkspace::sharedWorkspace().iconForFileType(ns_string!("public.item"));
-    let items: Vec<_> = super::clipboard::items(text.as_deref(), &files, false)?
+    let items: Vec<_> = pb_items
         .iter()
         .map(|item| {
             let writer: &ProtocolObject<dyn NSPasteboardWriting> =
@@ -91,6 +115,7 @@ pub(crate) fn start_drag(
         return Ok(DragOutcome::Cancelled);
     }
     let source = unsafe { objc2::msg_send![DragSource::alloc(mtm), init] };
+    SOURCE_OPAQUE.set(opaque);
     SOURCE.with_borrow_mut(|slot| *slot = Some(Retained::clone(&source)));
     view.beginDraggingSessionWithItems_event_source(
         &NSArray::from_retained_slice(&items),
@@ -138,8 +163,17 @@ define_class!(
             if !self.ivars().accepts_drop_at(point) {
                 return false.into();
             }
-            let payload = super::clipboard::read_payload(&info.draggingPasteboard());
-            if payload.is_empty() {
+            let board = info.draggingPasteboard();
+            let opaque = board.types().is_some_and(|types| {
+                types
+                    .iter()
+                    .any(|kind| kind.to_string() == OPAQUE_PASTEBOARD_TYPE)
+            });
+            let mut payload = super::clipboard::read_payload(&board);
+            if opaque {
+                payload.formats.push(OPAQUE_PASTEBOARD_TYPE.to_owned());
+            }
+            if payload.is_empty() && !opaque {
                 return false.into();
             }
             self.ivars().on_drop(payload, point);
@@ -222,6 +256,7 @@ pub(crate) fn register_drop_target(
         ns_string!("public.utf8-plain-text"),
         ns_string!("public.png"),
         ns_string!("public.tiff"),
+        ns_string!("app.slipstream.opaque-drag"),
     ]));
     superview.addSubview_positioned_relativeTo(
         &drop_view,

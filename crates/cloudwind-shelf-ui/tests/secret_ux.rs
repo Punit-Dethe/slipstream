@@ -5,17 +5,18 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
 };
 
+use cloudwind_platform::DragPayload;
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi, FakeStore},
     Category, CategoryId, Device, DeviceId, DeviceType, EventWake, ItemId, ItemStore, Lane,
     NewItem, Origin, Payload, Result as ShelfResult, RetentionPolicy, SecretKind, SecretSessions,
-    SendHandle, SendProgress, ShelfApi, ShelfSettings, SECRET_SESSION_WINDOW,
+    SendHandle, SendProgress, ShelfApi, ShelfError, ShelfSettings, SECRET_SESSION_WINDOW,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -710,12 +711,41 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
             color: None,
         })
         .unwrap();
+    store
+        .upsert_category(Category {
+            id: CategoryId("personal".into()),
+            name: "Personal".into(),
+            position: 1,
+            color: None,
+        })
+        .unwrap();
+    let secret_plaintext = "sk-test-XXXX-drag-secret-9999";
     let secret = store
         .insert(secret_item(
-            "sk-test-XXXX-drag-secret-9999",
+            secret_plaintext,
             SecretKind::ApiKey,
             NOW - 10,
             Some(NOW + 3590),
+        ))
+        .unwrap();
+    let mut protected_file_new = NewItem::from_file(
+        Lane::Clipboard,
+        std::path::PathBuf::from("vault.key"),
+        64,
+        "application/octet-stream",
+        None,
+        Origin::pc(None),
+        NOW - 12,
+    );
+    protected_file_new.secret_concealed = true;
+    protected_file_new.secret_kind = Some(SecretKind::ProtectedFile);
+    let protected_file = store.insert(protected_file_new).unwrap();
+    let normal = store
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "Ordinary note",
+            Origin::pc(None),
+            NOW - 15,
         ))
         .unwrap();
     let qs_item = store
@@ -730,15 +760,40 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
         )
         .unwrap();
 
-    let dev_id = DeviceId("fake-phone-1".into());
-    let devices = vec![Device {
-        id: dev_id.clone(),
-        alias: "Fake Pixel".into(),
-        device_type: DeviceType::Mobile,
-        online: true,
-        queues_offline: true,
-    }];
-    let api = Arc::new(FakeShelfApi::with_store(store.clone(), devices));
+    let dev_a = DeviceId("fake-phone-1".into());
+    let dev_b = DeviceId("fake-phone-2".into());
+    let devices = vec![
+        Device {
+            id: dev_a.clone(),
+            alias: "Fake Pixel".into(),
+            device_type: DeviceType::Mobile,
+            online: true,
+            queues_offline: true,
+        },
+        Device {
+            id: dev_b.clone(),
+            alias: "Fake iPad".into(),
+            device_type: DeviceType::Mobile,
+            online: true,
+            queues_offline: true,
+        },
+    ];
+    let allow_auth = Arc::new(AtomicBool::new(false));
+    let auth_prompts = Arc::new(AtomicUsize::new(0));
+    let api = Arc::new(
+        FakeShelfApi::with_store(store.clone(), devices).with_drag_authorizer({
+            let allow = Arc::clone(&allow_auth);
+            let prompts = Arc::clone(&auth_prompts);
+            move |_ids| {
+                prompts.fetch_add(1, Ordering::SeqCst);
+                if allow.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err(ShelfError::InvalidInput("Authentication cancelled".into()))
+                }
+            }
+        }),
+    );
     let ui = ShelfWindow::new().unwrap();
     ui.window().set_size(LogicalSize::new(
         ui.get_shelf_canvas_width(),
@@ -749,28 +804,55 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
     ctrl.select_tab("history");
     let w = ctrl.window();
 
-    // 1. Locked non-file secret: drag does not start and Quick Send drop is rejected.
+    // 1. Any locked concealed secret (text or protected file) begins a drag immediately using an
+    //    opaque ID token — zero plaintext, zero file path, and zero OS auth prompt on drag start.
     assert!(!api.secret_unlocked(&secret.id));
+    assert!(!api.secret_unlocked(&protected_file.id));
+    match ctrl.drag_payload_for_test(&secret.id) {
+        Some(DragPayload::Opaque(token)) => {
+            assert_eq!(token, secret.id.0);
+            assert!(!token.contains(secret_plaintext));
+        }
+        other => panic!("expected opaque drag payload for locked secret, got {other:?}"),
+    }
+    match ctrl.drag_payload_for_test(&protected_file.id) {
+        Some(DragPayload::Opaque(token)) => {
+            assert_eq!(token, protected_file.id.0);
+            assert!(!token.contains("vault.key"));
+        }
+        other => panic!("expected opaque drag payload for locked protected file, got {other:?}"),
+    }
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0, "drag start must never prompt");
     w.invoke_card_drag_started(secret.id.0.as_str().into());
-    assert!(
-        !ctrl.is_dragging(),
-        "locked non-file secret must not start a drag"
-    );
-    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
-    assert!(
-        !api.calls().iter().any(|c| matches!(c, FakeCall::Send(_, _))),
-        "locked secret must never send via Quick Send drop"
-    );
-
-    // 2. Unlock the secret: drag starts cleanly with the item ID.
-    api.unlock_secret_for_test(&secret.id);
-    assert!(api.secret_unlocked(&secret.id));
-    w.invoke_card_drag_started(secret.id.0.as_str().into());
-    assert!(ctrl.is_dragging(), "unlocked secret must be draggable");
+    assert!(ctrl.is_dragging(), "locked concealed secret must be draggable");
     assert_eq!(ctrl.dragged_items(), vec![secret.id.clone()]);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0, "starting drag must not prompt");
+    ctrl.set_dragged_card_for_test(None);
 
-    // 3. Dropping on a category keeps the secret sealed and uses only its ID (no RevealSecret).
+    // 2. Invalid / nonexistent category drop leaves item unchanged and NEVER prompts.
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "nonexistent-cat");
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
+    assert_eq!(store.get(&secret.id).unwrap().category, None);
+
+    // 3. Valid category drop on a locked secret prompts at drop time:
+    //    - Cancelled auth leaves item unchanged and sealed.
+    allow_auth.store(false, Ordering::SeqCst);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "work");
+    pump_until_auth_done(w);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        store.get(&secret.id).unwrap().category,
+        None,
+        "cancelled auth must leave secret category unchanged"
+    );
+    assert!(!api.secret_unlocked(&secret.id));
+
+    //    - Approved auth moves the sealed item by ID (never unsealing) and grants the 60 s session.
+    allow_auth.store(true, Ordering::SeqCst);
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "work");
+    pump_until_auth_done(w);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
+    assert!(api.secret_unlocked(&secret.id));
     let moved = store.get(&secret.id).unwrap();
     assert_eq!(moved.category, Some(CategoryId("work".into())));
     assert!(moved.secret_concealed, "category move must keep secret sealed");
@@ -780,45 +862,83 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
         "category move must never unseal the secret"
     );
 
-    // 4. Dropping on Quick Send sends explicitly to the selected paired device, while
-    //    `send_to_device` (non-drop / LAN API path) continues to refuse even unlocked secrets.
+    //    - Dropping on another category within the 60 s grant moves immediately with 0 prompts.
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), "personal");
+    assert!(!w.get_secret_auth_in_flight());
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2, "60 s grant avoids re-prompt");
+    assert_eq!(
+        store.get(&secret.id).unwrap().category,
+        Some(CategoryId("personal".into()))
+    );
+
+    // 4. Deliberate Quick Send drop:
+    //    - Non-drop `send_to_device` continues to refuse even unlocked secrets.
     assert!(
-        api.send_to_device(&dev_id, std::slice::from_ref(&secret.id))
+        api.send_to_device(&dev_a, std::slice::from_ref(&secret.id))
             .is_err(),
         "non-drop send_to_device must still reject unlocked secrets"
     );
+    //    - Within the 60 s grant, Quick Send drop dispatches immediately with 0 new prompts.
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    assert!(!w.get_secret_auth_in_flight());
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 2);
     assert!(
         api.calls()
             .iter()
-            .any(|c| matches!(c, FakeCall::Send(d, ids) if d == &dev_id && ids == &[secret.id.clone()])),
-        "dropping unlocked secret on Quick Send must send to the selected device: {:?}",
+            .any(|c| matches!(c, FakeCall::Send(d, ids) if d == &dev_a && ids == &[secret.id.clone()])),
+        "unlocked secret Quick Send drop must dispatch immediately: {:?}",
         api.calls()
     );
-    ctrl.set_dragged_card_for_test(None);
 
-    // 5. Revoking/expiring the grant immediately blocks drag and Quick Send drop again.
+    // 5. Revoking/expiring the grant requires drop-time auth again for Quick Send:
+    //    - Cancelled auth sends nothing.
     api.lock_secret_for_test(&secret.id);
     assert!(!api.secret_unlocked(&secret.id));
-    let send_count_before = api
+    let sends_before = api
         .calls()
         .iter()
         .filter(|c| matches!(c, FakeCall::Send(_, _)))
         .count();
-    w.invoke_card_drag_started(secret.id.0.as_str().into());
-    assert!(!ctrl.is_dragging(), "relocked/expired secret must not drag");
+    allow_auth.store(false, Ordering::SeqCst);
     ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
-    let send_count_after = api
-        .calls()
-        .iter()
-        .filter(|c| matches!(c, FakeCall::Send(_, _)))
-        .count();
+    pump_until_auth_done(w);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 3);
     assert_eq!(
-        send_count_after, send_count_before,
-        "expired/relocked secret must not send on Quick Send drop"
+        api.calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Send(_, _)))
+            .count(),
+        sends_before,
+        "cancelled auth on Quick Send drop must never send"
     );
 
-    // 6. Quick Send card Delete + Undo reuses the standard soft-delete path.
+    //    - Approved auth dispatches to the SNAPSHOTTED device even if selected_device changes while
+    //      the auth dialog is open!
+    allow_auth.store(true, Ordering::SeqCst);
+    w.invoke_select_device(dev_a.0.as_str().into());
+    ctrl.drop_cards_on_target(std::slice::from_ref(&secret.id), CARD_SEND_TARGET);
+    assert!(w.get_secret_auth_in_flight());
+    w.invoke_select_device(dev_b.0.as_str().into());
+    pump_until_auth_done(w);
+    assert_eq!(auth_prompts.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        api.calls().last(),
+        Some(&FakeCall::Send(dev_a.clone(), vec![secret.id.clone()])),
+        "Quick Send drop must send to the snapshotted target device chosen at drop time"
+    );
+
+    // 6. Multi-drag mixing a locked secret and an ordinary item stays opaque (no plaintext leak).
+    api.lock_secret_for_test(&secret.id);
+    w.invoke_clear_selection_clicked();
+    ctrl.click_card(0); // secret
+    w.invoke_card_clicked(normal.id.0.as_str().into(), 2, true, false);
+    assert!(matches!(
+        ctrl.drag_payload_for_test(&secret.id),
+        Some(DragPayload::Opaque(_))
+    ));
+    w.invoke_clear_selection_clicked();
+
+    // 7. Quick Send card Delete + Undo reuses the standard soft-delete path.
     ctrl.select_tab("quick-send");
     assert_eq!(w.get_visible_cards().row_count(), 1);
     w.invoke_card_delete(qs_item.id.0.as_str().into());

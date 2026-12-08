@@ -26,6 +26,7 @@ pub struct NotchMotion {
     surface: Rc<NotchSurface>,
     last_frame: Cell<Option<Instant>>,
     on_closed: Box<dyn Fn()>,
+    on_settled: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 #[cfg(windows)]
@@ -35,12 +36,14 @@ impl NotchMotion {
         surface: Rc<NotchSurface>,
         on_closed: impl Fn() + 'static,
     ) -> Rc<Self> {
+        ui.set_motion_driven(true);
         let motion = Rc::new(Self {
             ui: ui.as_weak(),
             state: RefCell::new(Motion::default()),
             surface,
             last_frame: Cell::new(None),
             on_closed: Box::new(on_closed),
+            on_settled: RefCell::new(None),
         });
         motion.surface.set_motion(Rc::downgrade(&motion));
         let weak = Rc::downgrade(&motion);
@@ -49,7 +52,20 @@ impl NotchMotion {
                 motion.resize();
             }
         });
+        let weak = Rc::downgrade(&motion);
+        ui.on_shelf_depth_changed(move || {
+            if let Some(motion) = weak.upgrade() {
+                motion.resize();
+            }
+        });
         motion
+    }
+
+    /// Optional callback invoked when an open motion settles (e.g. after shrinking from normal
+    /// Shelf height into compact Paste Stack height, so the host can refit the layered HWND
+    /// without clipping mid-animation).
+    pub fn set_on_settled(&self, cb: impl Fn() + 'static) {
+        *self.on_settled.borrow_mut() = Some(Box::new(cb));
     }
 
     /// Retarget from the current position and velocity. A fresh reveal starts from a pill.
@@ -58,6 +74,7 @@ impl NotchMotion {
         let mut state = self.state.borrow_mut();
         if !state.mapped {
             state.width = Spring::at(ui.get_shelf_along());
+            state.depth = Spring::at(ui.get_shelf_depth());
         }
         state.open = true;
         state.closing_fade = false;
@@ -65,10 +82,12 @@ impl NotchMotion {
         state.reduced = reduced_motion;
         state.fade_target = 1.0;
         state.width.target = ui.get_shelf_along();
+        state.depth.target = ui.get_shelf_depth();
         state.reveal.target = 1.0;
         if reduced_motion {
             state.reveal = Spring::at(1.0);
             state.width = Spring::at(state.width.target);
+            state.depth = Spring::at(state.depth.target);
         }
         state.apply(&ui);
         drop(state);
@@ -98,9 +117,15 @@ impl NotchMotion {
             return;
         }
         state.width.target = ui.get_shelf_along();
+        state.depth.target = ui.get_shelf_depth();
         if state.reduced {
             state.width = Spring::at(state.width.target);
+            state.depth = Spring::at(state.depth.target);
             state.apply(&ui);
+            drop(state);
+            if let Some(cb) = self.on_settled.borrow().as_ref() {
+                cb();
+            }
             return;
         }
         drop(state);
@@ -127,12 +152,17 @@ impl NotchMotion {
         let mut state = self.state.borrow_mut();
         let settled = state.advance(dt);
         let closed = settled && !state.open;
+        let open_settled = settled && state.open;
         self.last_frame.set((!settled).then_some(now.max(last)));
         state.apply(&ui);
         drop(state);
         if closed {
             self.stop();
             (self.on_closed)();
+        } else if open_settled {
+            if let Some(cb) = self.on_settled.borrow().as_ref() {
+                cb();
+            }
         }
     }
 }
@@ -705,6 +735,7 @@ struct Motion {
     closing_fade: bool,
     reveal: Spring,
     width: Spring,
+    depth: Spring,
     fade: f32,
     fade_target: f32,
 }
@@ -735,15 +766,18 @@ impl Motion {
             self.reveal.velocity = 0.0;
         }
         self.width.advance(dt, 28.0, 0.75);
+        self.depth.advance(dt, 28.0, 0.92);
         let reveal_done = self.reveal.settle(0.004, 0.12);
         let width_done = self.width.settle(0.7, 24.0);
-        reveal_done && (width_done || !self.open)
+        let depth_done = self.depth.settle(0.7, 24.0);
+        reveal_done && ((width_done && depth_done) || !self.open)
     }
 
     #[cfg(windows)]
     fn apply(&self, ui: &ShelfWindow) {
         ui.set_notch_reveal(self.reveal.value);
         ui.set_notch_width(self.width.value);
+        ui.set_notch_depth(self.depth.value);
         ui.set_notch_opacity(if self.reduced || self.closing_fade {
             self.fade
         } else {

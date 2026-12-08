@@ -510,17 +510,34 @@ export component ShelfWindow inherits Window {
     private property <length> row-max-width: clamp(root.work-along - root.canvas-slack, 320px, root.tier-row-max-width);
     // Top/bottom card height: scales gently with tier and clamps positive growth to 45% of the
     // work-area depth so Extra Large still fits comfortably on a 1366x768 laptop.
+    private property <bool> is-stack: root.mode == UiShelfMode.stack;
     private property <length> max-row-card-height: max(CardMetrics.height, root.work-depth * 0.45 - 110px - root.effective-top-inset - root.near-offset);
     private property <length> row-card-height: clamp(CardMetrics.height + root.tier-row-height-delta, 96px, root.max-row-card-height);
     // Left/right: column width scales with tier and clamps to 36% of monitor width (never
     // shrinking below Medium's card footprint unless the monitor itself is narrower than 252px).
     private property <length> side-target-width: max(168px, CardMetrics.width + 24px + root.tier-side-width-delta);
     private property <length> max-side-width: max(CardMetrics.width + 24px, min(root.work-depth - 40px - root.near-offset, root.work-depth * 0.36));
-    out property <length> side-length: clamp(root.work-along - root.canvas-slack, 320px, root.tier-side-max-length);
+    private property <length> side-normal-length: clamp(root.work-along - root.canvas-slack, 320px, root.tier-side-max-length);
+    private property <length> side-stack-length:
+        root.total-card-count <= 0
+            ? min(root.side-normal-length, max(220px, root.card-height + 84px))
+            : min(
+                root.side-normal-length,
+                max(
+                    220px,
+                    54px + root.total-card-count * root.card-height
+                        + (root.total-card-count - 1) * root.card-gap
+                )
+            );
+    out property <length> side-length: root.is-stack ? root.side-stack-length : root.side-normal-length;
     out property <length> side-width: clamp(min(root.work-depth - 40px - root.near-offset, root.max-side-width), 160px, root.side-target-width);
 
-    // 110px of chrome (search, tabs, padding) plus any top hardware cutout strip and one card row.
-    out property <length> shelf-height: 110px + root.effective-top-inset + root.row-card-height;
+    // Normal/Drag: 110px of chrome (search, tabs, padding) + cutout + one card row.
+    // Stack: 54px of compact chrome (header bar + padding; search & tab rows hidden) + cutout + same card row.
+    out property <length> shelf-height:
+        (root.is-stack ? 54px : 110px) + root.effective-top-inset + root.row-card-height;
+    out property <bool> search-row-visible: !root.is-stack;
+    out property <bool> tab-row-visible: !root.is-stack;
     // The preview panel (ui/preview.slint) grows the canvas away from the edge by
     // `preview-reserve` while it is shown; Rust sets it and resizes the window.
     private property <length> base-canvas-width: root.vertical
@@ -590,17 +607,43 @@ export component ShelfWindow inherits Window {
     out property <length> shelf-extra-spacing: root.shelf-height - root.effective-top-inset - 206px;
     // Row body width (top/bottom). Medium fits 4 cards when <=4 items and expands to 920px;
     // Large/XL fit 5/6 cards before expanding to their tier max width; XS/S clamp to tier max.
+    // Stack mode wraps the exact queued card count (or compact empty hint) clamped to work area.
     private property <int> compact-cards: root.shelf-size-tier == 3 ? 5 : root.shelf-size-tier >= 4 ? 6 : 4;
-    out property <length> shelf-width: min(root.row-max-width,
-        root.mode == UiShelfMode.drag || root.total-card-count > root.compact-cards
-        ? root.row-max-width : root.compact-cards * CardMetrics.width + (root.compact-cards - 1) * CardMetrics.gap + 2 * root.list-pad + 24px);
+    private property <length> stack-empty-width: min(root.row-max-width, max(300px, CardMetrics.width * 1.65 + 24px));
+    private property <length> stack-cards-width:
+        root.total-card-count <= 0
+            ? root.stack-empty-width
+            : min(
+                root.row-max-width,
+                max(
+                    260px,
+                    root.total-card-count * CardMetrics.width
+                        + (root.total-card-count - 1) * CardMetrics.gap
+                        + 2 * root.list-pad
+                        + 24px
+                )
+            );
+    out property <length> shelf-width: root.is-stack
+        ? root.stack-cards-width
+        : min(root.row-max-width,
+            root.mode == UiShelfMode.drag || root.total-card-count > root.compact-cards
+            ? root.row-max-width : root.compact-cards * CardMetrics.width + (root.compact-cards - 1) * CardMetrics.gap + 2 * root.list-pad + 24px);
     // Body length along the edge and depth away from it, for any edge.
     out property <length> shelf-along: root.vertical ? root.side-length : root.shelf-width;
     out property <length> shelf-depth: root.vertical ? root.side-width : root.shelf-height;
+    in property <bool> motion-driven: false;
     in property <float> notch-reveal: 1;
     in property <float> notch-opacity: 1;
-    // The springing body length along the edge (NotchMotion drives it toward `shelf-along`).
+    // The springing body length/depth (NotchMotion drives these on Windows; non-Windows uses
+    // Slint's smooth-along/smooth-depth animations, snapping when `Theme.reduced-motion` is on).
     in property <length> notch-width: root.shelf-along;
+    in property <length> notch-depth: root.shelf-depth;
+    private property <length> smooth-along: root.shelf-along;
+    animate smooth-along { duration: Theme.anim-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    private property <length> smooth-depth: root.shelf-depth;
+    animate smooth-depth { duration: Theme.anim-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
+    private property <length> active-along: root.motion-driven ? root.notch-width : root.smooth-along;
+    private property <length> active-depth: root.motion-driven ? root.notch-depth : root.smooth-depth;
     out property <length> visible-notch-width: panel.notch-width;
     out property <length> visible-notch-height: panel.notch-height;
 
@@ -652,10 +695,24 @@ export component ShelfWindow inherits Window {
         : root.vertical ? max(panel.notch-height, root.preview-panel-height)
         : panel.hover-extent-depth + root.preview-reserve;
     callback shelf-width-changed();
-    changed shelf-along => { root.shelf-width-changed(); }
+    callback shelf-depth-changed();
+    callback stack-canvas-changed();
+    changed shelf-along => {
+        root.shelf-width-changed();
+        if root.is-stack && root.vertical { root.stack-canvas-changed(); }
+    }
+    changed shelf-depth => {
+        root.shelf-depth-changed();
+        root.stack-canvas-changed();
+    }
     in property <bool> keyboard-active: false;
     in property <string> arriving-item: "";
     in property <bool> arrival-pending: false;
+    // Live Paste Stack mode properties: single-card exit animation + fallback/preparing status.
+    in property <bool> stack-can-advance: true;
+    in property <string> stack-status-note: "";
+    in property <string> exiting-stack-item: "";
+    in property <bool> stack-exit-active: false;
 
     // Search & tabs
     in-out property <string> search-query: "";
@@ -918,6 +975,7 @@ export component ShelfWindow inherits Window {
     callback card-reveal(id: string);
     callback card-drag-started(id: string);
     callback protected-drag-auth-finished(error: string);
+    callback secret-drop-auth-finished(error: string);
     // Batch callbacks. Send/delete are kept for the controller; clear-selection is the "Copy N"
     // pill's × and the first Esc.
     callback send-selected-clicked();
@@ -1302,7 +1360,7 @@ export component ShelfWindow inherits Window {
             }
 
             // Ctrl+1..9 (⌘1..9 on macOS): pick the Nth visible card regardless of search focus.
-            if !root.show-about && !root.preview.editing && !root.adding-category
+            if !root.show-about && !root.preview.editing && !root.adding-category && !root.is-stack
                 && ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
                 && ev.text.character-count == 1 && ev.text.is-float()
                 && ev.text.to-float() >= 1 && ev.text.to-float() <= 9 {
@@ -1332,7 +1390,7 @@ export component ShelfWindow inherits Window {
             }
 
             if !search-input.has-focus || root.show-about || root.preview.editing || root.adding-category
-                || root.mode == UiShelfMode.drag {
+                || root.mode != UiShelfMode.normal {
                 return reject;
             }
             if root.is-stack-shortcut(ev) {
@@ -1394,6 +1452,10 @@ export component ShelfWindow inherits Window {
                     root.mode = UiShelfMode.normal;
                     return accept;
                 }
+                if root.mode == UiShelfMode.stack {
+                    root.stack-disarm();
+                    return accept;
+                }
                 root.request-close();
                 return accept;
             }
@@ -1407,7 +1469,7 @@ export component ShelfWindow inherits Window {
                 return reject;
             }
 
-            if root.show-about || root.adding-category || root.mode == UiShelfMode.drag {
+            if root.show-about || root.adding-category || root.mode != UiShelfMode.normal {
                 return reject;
             }
 
@@ -1429,7 +1491,12 @@ export component ShelfWindow inherits Window {
             }
 
             // Tab / Shift+Tab cycle the lanes; with a search that names a collection, Tab enters it.
+            // When a video preview is open, let Tab move keyboard focus to its Play/Pause & Mute
+            // controls (Enter activates them; Space still closes the preview).
             if ev.text == Key.Tab || ev.text == Key.Backtab {
+                if root.preview.active && root.preview.kind == "video" {
+                    return reject;
+                }
                 let back = ev.text == Key.Backtab || ev.modifiers.shift;
                 root.close-pill-menu();
                 if !back && !ev.modifiers.control && root.search-jump-id != "" && root.search-query != "" {
@@ -1519,9 +1586,10 @@ export component ShelfWindow inherits Window {
             edge: root.edge;
             floating: root.floating;
             edge-gap: root.edge-gap;
-            body-along: root.notch-width;
-            body-depth: root.shelf-depth;
+            body-along: root.active-along;
+            body-depth: root.active-depth;
             layout-along: root.shelf-along;
+            layout-depth: root.shelf-depth;
             reveal: root.notch-reveal;
             surface-opacity: root.notch-opacity;
 
@@ -1535,20 +1603,168 @@ export component ShelfWindow inherits Window {
                 background: Theme.hardware-cutout-bg;
             }
 
-            // Shelf layout. Drag mode keeps the search and tab rows and only swaps the card row
-            // for the drop zone + Quick Send row.
+            // Shelf layout. Drag mode keeps the search and tab rows and swaps the card row;
+            // Stack mode hides both search and tab rows and shows a compact stack bar above the
+            // live Shelf-style card row.
             VerticalLayout {
                 visible: !root.show-about;
-                padding-top: 12px + root.effective-top-inset;
+                padding-top: (root.is-stack ? 10px : 12px) + root.effective-top-inset;
                 padding-right: 12px;
                 padding-bottom: 12px;
                 padding-left: 12px;
                 spacing: 0px;
 
-                // ROW 1: Search field + active-send pill + About icon. Stacked above the card
-                // row so the send-error tooltip can drop down over the cards.
-                HorizontalLayout {
+                // Compact Paste Stack header bar (shown only in `UiShelfMode.stack`).
+                if root.is-stack : HorizontalLayout {
+                    height: 24px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 6px;
+
+                        StackIcon {
+                            horizontal-stretch: 0;
+                            y: 5px;
+                            width: 14px;
+                            height: 14px;
+                            icon-color: Theme.stack-armed-ink;
+                        }
+
+                        Text {
+                            horizontal-stretch: 0;
+                            text: "Paste Stack";
+                            color: Theme.ink;
+                            font-family: Theme.font-sans;
+                            font-size: 11.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.stack-count > 0 : Rectangle {
+                            horizontal-stretch: 0;
+                            y: 3px;
+                            width: max(18px, stack-hdr-count.preferred-width + 10px);
+                            height: 18px;
+                            border-radius: 9px;
+                            background: Theme.stack-armed-bg;
+                            border-width: 1px;
+                            border-color: Theme.stack-armed-border;
+
+                            stack-hdr-count := Text {
+                                width: 100%;
+                                height: 100%;
+                                text: root.stack-count;
+                                color: Theme.stack-armed-ink;
+                                font-family: Theme.font-sans;
+                                font-size: 10.5px;
+                                font-weight: 750;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        if root.stack-status-note != "" : Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.stack-status-note;
+                            color: Theme.ink-2;
+                            font-family: Theme.font-sans;
+                            font-size: 10.5px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        if root.stack-status-note == "" : Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                        }
+                    }
+
+                    // Pause (keeps queue, ends collect mode) and Clear (empties queue and closes).
+                    HorizontalLayout {
+                        horizontal-stretch: 0;
+                        spacing: 4px;
+
+                        Rectangle {
+                            y: 1px;
+                            width: stack-pause-row.preferred-width;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: stack-pause-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                            animate background { duration: Theme.anim-fast; }
+                            accessible-role: button;
+                            accessible-label: "Pause paste stack";
+                            accessible-action-default => { root.stack-disarm(); }
+
+                            stack-pause-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stack-disarm(); }
+                            }
+
+                            stack-pause-row := HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                PauseIcon {
+                                    y: 5.5px;
+                                    width: 11px;
+                                    height: 11px;
+                                    icon-color: Theme.ink-2;
+                                }
+
+                                if !root.vertical : Text {
+                                    text: "Pause";
+                                    color: Theme.ink-2;
+                                    font-family: Theme.font-sans;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: 1px;
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: stack-close-ta.has-hover ? Theme.chip-hover : transparent;
+                            animate background { duration: Theme.anim-fast; }
+                            accessible-role: button;
+                            accessible-label: "Clear paste stack";
+                            accessible-action-default => { root.stack-clear(); }
+
+                            stack-close-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stack-clear(); }
+                            }
+
+                            CloseIcon {
+                                x: 6px;
+                                y: 6px;
+                                width: 10px;
+                                height: 10px;
+                                icon-color: stack-close-ta.has-hover ? Theme.ink : Theme.ink-2;
+                            }
+                        }
+                    }
+                }
+
+                if root.is-stack : Rectangle { height: 8px; }
+
+                // ROW 1: Search field + active-send pill + About icon (hidden in Stack mode).
+                Rectangle {
                     z: 1;
+                    visible: !root.is-stack;
+                    height: root.is-stack ? 0px : 26px;
+                    clip: root.is-stack;
+
+                HorizontalLayout {
+                    width: 100%;
                     height: 26px;
                     spacing: 8px;
 
@@ -1916,6 +2132,7 @@ export component ShelfWindow inherits Window {
                         }
                     }
                 }
+                }
 
                 if root.send-status.active && root.mode == UiShelfMode.normal && root.vertical : HorizontalLayout {
                     z: 1;
@@ -1935,13 +2152,15 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: 8px; }
+                Rectangle { height: root.is-stack ? 0px : 8px; }
 
-                // ROW 2: Tab pills. Wheel scrolls them horizontally; press-drag never pans.
+                // ROW 2: Tab pills (hidden in Stack mode). Wheel scrolls them horizontally;
+                // press-drag never pans.
                 // Left/right shelves: two rows (see `tab-row-b-y`); the lead pills sit on the
                 // upper row and only the lower one scrolls.
                 tab-viewport := Rectangle {
-                    height: root.tab-row-b-y + Theme.tab-height;
+                    visible: !root.is-stack;
+                    height: root.is-stack ? 0px : root.tab-row-b-y + Theme.tab-height;
                     clip: true;
 
                     TouchArea {
@@ -2395,8 +2614,8 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                // Storage health notice (shown only when unhealthy, recovered, or WAL warning)
-                if root.storage-notice != "" && root.total-card-count > 0 : Rectangle {
+                // Storage health notice (shown only in normal/drag mode when unhealthy)
+                if !root.is-stack && root.storage-notice != "" && root.total-card-count > 0 : Rectangle {
                     border-radius: 8px;
                     background: root.storage-error ? Theme.red-tint : Theme.orange-tint;
                     border-width: 1px;
@@ -2429,12 +2648,11 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                // Breathing room between the tab row and the cards. Grows with any extra
-                // window height (the notch host adds ~12-20px), never below 10px.
+                // Breathing room between the tab row and the cards (collapsed in Stack mode).
                 Rectangle {
-                    min-height: root.storage-notice != "" && root.total-card-count > 0 ? 4px : 10px;
-                    max-height: root.vertical ? self.min-height : 1000px;
-                    vertical-stretch: root.vertical ? 0 : 1;
+                    min-height: root.is-stack ? 0px : (root.storage-notice != "" && root.total-card-count > 0 ? 4px : 10px);
+                    max-height: root.is-stack ? 0px : (root.vertical ? self.min-height : 1000px);
+                    vertical-stretch: root.is-stack || root.vertical ? 0 : 1;
                 }
 
                 // ROW 3: Virtualized horizontal card strip (clipped, edge fades). No Flickable:
@@ -2463,12 +2681,12 @@ export component ShelfWindow inherits Window {
                     }
 
                     cards-viewport := Rectangle {
-                        visible: root.mode == UiShelfMode.normal;
+                        visible: root.mode == UiShelfMode.normal || root.mode == UiShelfMode.stack;
                         width: 100%;
                         height: 100%;
                         clip: true;
 
-                        // Empty state
+                        // Empty state (both Normal empty lane and Paste Stack collecting from empty)
                         if root.total-card-count == 0 : VerticalLayout {
                             width: 100%;
                             height: 100%;
@@ -2478,18 +2696,22 @@ export component ShelfWindow inherits Window {
                             spacing: 5px;
 
                             Text {
-                                text: root.empty-title;
-                                color: root.storage-error ? Theme.red : Theme.ink;
+                                text: root.is-stack ? "Copy something to add to the stack" : root.empty-title;
+                                color: !root.is-stack && root.storage-error ? Theme.red : Theme.ink;
                                 font-family: Theme.font-sans;
-                                font-size: 13px;
+                                font-size: root.is-stack ? 12.5px : 13px;
                                 font-weight: 600;
                                 horizontal-alignment: center;
                                 wrap: word-wrap;
                             }
 
                             Text {
-                                text: root.empty-subtitle;
-                                color: root.storage-error ? Theme.orange : Theme.ink-2;
+                                text: root.is-stack
+                                    ? (root.stack-can-advance
+                                        ? (root.mac-keys ? "Paste items in order with ⌘V" : "Paste items in order with Ctrl+V")
+                                        : "Pasting won't advance the stack on this system")
+                                    : root.empty-subtitle;
+                                color: !root.is-stack && root.storage-error ? Theme.orange : Theme.ink-2;
                                 font-family: Theme.font-sans;
                                 font-size: 11px;
                                 horizontal-alignment: center;
@@ -2533,15 +2755,18 @@ export component ShelfWindow inherits Window {
                                 private property <length> along: root.list-pad + card.model-index * root.card-stride - root.card-scroll-x;
                                 // An arriving card rises into place from across the scroll axis.
                                 private property <length> arrive: root.arrival-pending && root.arriving-item == card.id ? 11px : 0px;
-                                x: root.vertical ? self.arrive : self.along;
-                                y: root.vertical ? self.along : max(0px, (parent.height - self.height) / 2) + self.arrive;
+                                // A pasted stack card lifts and fades out one at a time before remaining cards shift.
+                                private property <bool> is-stack-exiting: root.stack-exit-active && root.exiting-stack-item == card.id;
+                                private property <length> exit-shift: self.is-stack-exiting ? -16px : 0px;
+                                x: root.vertical ? self.arrive + self.exit-shift : self.along;
+                                y: root.vertical ? self.along : max(0px, (parent.height - self.height) / 2) + self.arrive + self.exit-shift;
                                 width: root.card-width;
                                 height: root.card-height;
-                                opacity: root.arrival-pending && root.arriving-item == card.id ? 0 : 1;
-                                // Only the cross-axis offset animates; the scroll axis already eases.
-                                animate x { duration: root.vertical ? Theme.anim-med : 0ms; easing: ease-out; }
-                                animate y { duration: root.vertical ? 0ms : Theme.anim-med; easing: ease-out; }
-                                animate opacity { duration: Theme.anim-med; easing: ease-out; }
+                                opacity: self.is-stack-exiting ? 0 : (root.arrival-pending && root.arriving-item == card.id ? 0 : 1);
+                                // Cross-axis animates for arrival/exit; along-axis glides smoothly in Stack mode.
+                                animate x { duration: root.vertical ? Theme.anim-med : (root.is-stack ? Theme.anim-fast : 0ms); easing: ease-out; }
+                                animate y { duration: root.vertical ? (root.is-stack ? Theme.anim-fast : 0ms) : Theme.anim-med; easing: ease-out; }
+                                animate opacity { duration: self.is-stack-exiting ? Theme.anim-fast : Theme.anim-med; easing: ease-out; }
                                 data: card;
                                 shortcut-hint: root.show-pick-hints
                                     && card.model-index >= root.first-pick-index
