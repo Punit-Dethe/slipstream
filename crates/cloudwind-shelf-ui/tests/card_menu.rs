@@ -2,7 +2,7 @@ use std::{
     cell::{Cell, RefCell},
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Once},
+    sync::Arc,
 };
 
 use cloudwind_shelf_core::{
@@ -31,10 +31,9 @@ impl Platform for Headless {
 }
 
 fn init_platform() {
-    static INIT: Once = Once::new();
-    INIT.call_once(|| {
-        slint::platform::set_platform(Box::new(Headless)).unwrap();
-    });
+    // Slint keeps the platform per thread and each test runs on its own thread, so set it on
+    // every call (a second call on the same thread is a harmless Err).
+    let _ = slint::platform::set_platform(Box::new(Headless));
 }
 
 fn click_at(ui: &ShelfWindow, pos: LogicalPosition) {
