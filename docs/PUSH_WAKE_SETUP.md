@@ -185,7 +185,10 @@ Realistic load: a wake happens only when the PC sends something while the phone'
 2. **Install and pair:**
    - Install the release APK built with both env vars, and pair with the QR code (or keep an existing pairing; the app registers on its next start).
    - Allow notifications.
-   - After a minute, open `paired_devices.json` next to `config.json` (Windows: `%USERPROFILE%\.config\cloudwind\state\`). The phone's record should have a `slipstream_push` entry.
+   - Within a minute, with the app open on home Wi-Fi:
+     - the phone's Settings footnote reads "Transfers from your PC wake Slipstream briefly…";
+     - the phone's record in `paired_devices.json` (next to `config.json`; Windows: `%USERPROFILE%\.config\cloudwind\state\`) has a `slipstream_push` entry;
+     - `state\lan\push_wake.log` shows `push registration stored`.
    - In `wrangler tail` you should see one `POST /v1/register`.
 3. **Wake from idle:**
    - Swipe the app away and turn the screen off.
@@ -203,6 +206,73 @@ Realistic load: a wake happens only when the PC sends something while the phone'
    - Set `"slipstream_wake_relay_url": ""` on the PC and restart. Sends stay queued on the PC and arrive when Slipstream is opened on the phone.
    - A debug APK built without the env vars runs with push wake off and shows the status in Settings.
 8. **Phone logs:** `adb logcat -s SlipstreamWake SlipstreamPush CloudwindOutbox`.
+
+## If the phone does not wake
+
+Work down this list. Every layer leaves a trace, and none of them contains a token or a ticket.
+
+### 1. The phone's Settings
+
+The footnote under **Notifications** says where push wake stands on this phone:
+
+| Footnote starts with | Meaning |
+| --- | --- |
+| "Transfers from your PC wake Slipstream briefly…" | The PC has confirmed it holds this phone's current registration. |
+| "Push wake is being set up…" | The token, ticket or PC hand-off is still in progress. Open Slipstream on home Wi-Fi for a moment. |
+| "Push wake isn't working: …" | The last registration step failed, and the reason follows. For example: "the wake relay is set up for a different Firebase project than this app" (see step 4), "couldn't get a Firebase token (…)" (Play services), "couldn't send the registration to your PC (…)", or "your PC's Slipstream is too old for push wake". |
+| "Notifications are off…" | The registration is withdrawn on purpose. Turn notifications on. |
+| "…without Google Play services" / "…isn't enabled in this build" | FCM can't work here. Transfers arrive when the app is opened. |
+
+Every time the app is opened, and every time it connects to the PC, it checks again. The PC's `/hello` says whether it holds this phone's registration (`push_registered`). If it doesn't, the phone sends it again or starts a new registration.
+
+### 2. The PC's decision log
+
+`push_wake.log` is in the `lan` folder next to `paired_devices.json`. On Windows that is `%USERPROFILE%\.config\cloudwind\state\lan\push_wake.log`. It holds one line per decision, in the format `<UTC time> phone#<short hash> <decision>`. The log stays under about 64 KB, and the previous part is kept as `push_wake.log.old`.
+
+| Line | Meaning / what to do |
+| --- | --- |
+| `paired; push registration stored`, `push registration stored` | The phone's registration arrived. |
+| `paired without a push registration (the phone sends it later)` | Normal on a first pairing. A `push registration stored` line should follow within a minute while the app is open. |
+| `push registration withdrawn by the phone (notifications off)` | Turn notifications on for Slipstream. |
+| `push registration refused (malformed or unknown version)` | The app and the PC versions don't match. Update both. |
+| `no push registration from this phone, cannot wake it …` | The registration never reached the PC. Check the phone's Settings footnote and logcat (steps 1 and 3). |
+| `phone connected by itself (app open), no wake needed` / `phone is listening (Instant receive), skipping wake` / `nothing pending any more, no wake needed` | No wake was needed. |
+| `wake sent (relay accepted it)` then `phone connected N ms after the wake` | Push wake worked. |
+| `wake sent (relay accepted it)` then `phone did not connect within 45 s of the wake` | FCM didn't deliver the wake, or the phone couldn't start or reach the PC. See step 5. |
+| `relay returned 410 …` | FCM says the token is dead. The PC forgets it, and the phone registers again on its next start. |
+| `relay returned 403` | The ticket was signed by another relay deployment, or `TICKET_SECRET` changed. Re-pair, or wait for the next token rotation. |
+| `relay returned 429` / `relay returned 502` / `relay unreachable` | Relay rate limit, an FCM or relay setup problem (`npx wrangler tail` shows which), or no internet on the PC. Errors are retried once in the same episode. |
+| `backing off … gave up for now` / `no answer after 2 wake(s), gave up for now` | Earlier wakes went unanswered. The next contact from the phone resets the backoff. |
+
+### 3. The phone's log
+
+Run `adb logcat -s SlipstreamPush SlipstreamWake`. You get one line per step: `push wake ready`, `register: …` (FCM token, relay ticket), `sync: …` (hand-off to the PC), and `wake received` / `wake ignored: …`.
+
+### 4. The relay
+
+`npx wrangler tail` shows one `POST /v1/register` per new token, and one `POST /v1/wake` per wake.
+
+`502 {"error":"fcm_project_mismatch"}` means the `FCM_SERVICE_ACCOUNT` secret belongs to a different Firebase project than the app's `google-services.json`. Create the key in the app's project (step 2 above) and `wrangler secret put` it again. To compare the two files without printing either:
+
+```powershell
+$g = Get-Content <path>\google-services.json -Raw | ConvertFrom-Json
+$s = Get-Content <path>\relay-sa.json -Raw | ConvertFrom-Json
+$g.project_info.project_id -eq $s.project_id   # must print True
+```
+
+### 5. "wake sent" but nothing happens until the app is opened
+
+FCM delivered nothing to the app, or Android didn't let it run. Common causes:
+
+- **The phone treats swiping the app away as a force stop.** Android doesn't deliver any FCM message to a force-stopped app until the user opens it again, which is exactly the "arrives only when I open the app" symptom. Many OEM skins do this unless the app is exempted:
+  - **Xiaomi / Redmi / POCO (MIUI, HyperOS):** App info → **Autostart** on, and **Battery saver** → **No restrictions**. Optionally lock the app in Recents.
+  - **Oppo / Realme / OnePlus (ColorOS, OxygenOS 12+):** App info → **Battery** → **Allow background activity** and **Allow auto launch**. On OnePlus also set **Battery optimisation** → **Don't optimise**.
+  - **Vivo / iQOO:** Settings → **Battery** → **Background power consumption management** → Slipstream → **Allow**. Also turn Slipstream on under **Auto-start**.
+  - **Samsung (One UI):** Settings → **Battery** → **Background usage limits**. Remove Slipstream from **Sleeping** / **Deep sleeping apps** and add it to **Never sleeping apps**.
+  - **Nothing (Nothing OS) and Pixel:** close to stock, so swiping away is not a force stop. Check App info → **App battery usage** → **Unrestricted** or **Optimised**, not **Restricted**.
+- **Battery usage set to "Restricted"** (Android 13+) can stop the woken app from starting its transfer. Use **Optimised** or **Unrestricted**.
+- **Force stop** from App info has the same effect on every phone, until the app is opened again.
+- **Notifications off**, or **no Google Play services**: covered in step 1.
 
 ## Files
 

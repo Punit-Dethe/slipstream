@@ -122,11 +122,13 @@ test("wake payload carries only the wake flag and pairing id", () => {
   assert.equal(v.message.android, undefined);
 });
 
-test("FCM errors map to gone / rate_limited / error", () => {
+test("FCM errors map to gone / project_mismatch / rate_limited / error", () => {
   const unreg = JSON.stringify({ error: { status: "NOT_FOUND", details: [{ errorCode: "UNREGISTERED" }] } });
   assert.equal(classifyFcmError(404, unreg), "gone");
   assert.equal(classifyFcmError(400, JSON.stringify({ error: { status: "INVALID_ARGUMENT" } })), "gone");
-  assert.equal(classifyFcmError(403, JSON.stringify({ error: { details: [{ errorCode: "SENDER_ID_MISMATCH" }] } })), "gone");
+  // The relay's service account is from another Firebase project than the app: a setup error,
+  // not a dead token (the PC must keep the registration, the phone must not give up for good).
+  assert.equal(classifyFcmError(403, JSON.stringify({ error: { details: [{ errorCode: "SENDER_ID_MISMATCH" }] } })), "project_mismatch");
   assert.equal(classifyFcmError(429, ""), "rate_limited");
   assert.equal(classifyFcmError(503, "not json"), "error");
 });
@@ -183,6 +185,14 @@ test("register validates with FCM, then returns a verifiable ticket", async () =
   const res2 = await createHandler({ fetch: dead.fetch })(post("/v1/register", { token: TOKEN }), e);
   assert.equal(res2.status, 400);
   assert.deepEqual(await res2.json(), { error: "bad_token" });
+
+  // A relay whose service account is from another Firebase project says so (no ticket, no 400).
+  const mismatch = mockGoogle({ fcmStatus: 403, fcmBody: JSON.stringify({ error: { status: "PERMISSION_DENIED", details: [{ errorCode: "SENDER_ID_MISMATCH" }] } }) });
+  const res4 = await createHandler({ fetch: mismatch.fetch })(post("/v1/register", { token: TOKEN }), e);
+  assert.equal(res4.status, 502);
+  assert.deepEqual(await res4.json(), { error: "fcm_project_mismatch" });
+  const wake4 = await createHandler({ fetch: mismatch.fetch })(post("/v1/wake", { token: TOKEN, ticket: await makeTicket(SECRET, TOKEN), pc: "dev-1" }), e);
+  assert.equal(wake4.status, 502, "a project mismatch must not make the PC forget the registration (410)");
 
   // Validation can be switched off (e.g. local testing without Google).
   const none = mockGoogle();

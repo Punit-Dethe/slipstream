@@ -172,12 +172,15 @@ class LanPushWakeTest {
             when {
                 revoked -> ex.reply(401, """{"error":"device_revoked"}""")
                 !supported -> ex.reply(404, """{"error":"not_found"}""")
-                ex.requestURI.path == "/lan/v1/hello" -> ex.reply(200, """{"v":2,"push_wake":1}""")
+                ex.requestURI.path == "/lan/v1/hello" -> ex.reply(200, """{"v":2,"push_wake":1,"push_registered":false}""")
                 else -> ex.reply(204, "")
             }
         }
         LanClient("127.0.0.1", pc.port, pc.pin, token = lanToken).use { c ->
-            assertEquals(1, c.helloInfo()!!.push_wake)
+            val hello = c.helloInfo()!!
+            assertEquals(1, hello.push_wake)
+            // The PC says it holds no registration for us: the phone re-sends it.
+            assertEquals(false, hello.push_registered)
             assertTrue(c.setPushRegistration(reg))
             assertTrue(c.setPushRegistration(null))
             supported = false

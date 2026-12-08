@@ -31,8 +31,12 @@ import kotlinx.coroutines.withContext
 
 /** User-visible status of FCM push wake on this phone/build. */
 enum class PushWakeStatus {
-    /** Build includes Firebase + relay, Play Services is available, and notifications are on. */
+    /** Registered: the paired PC holds this phone's current token and relay ticket. */
     AVAILABLE,
+    /** Supported and allowed, but the registration hasn't reached the PC yet (no failure seen). */
+    SETTING_UP,
+    /** Registration failed; [SlipstreamPush.problem] says why (relay, Firebase, or an old PC). */
+    NOT_WORKING,
     /** Build was compiled without google-services.json or a relay URL. */
     NOT_BUILT_IN,
     /** Build supports push wake, but Google Play services is unavailable on this device. */
@@ -46,11 +50,33 @@ internal fun resolvePushWakeStatus(
     isBuiltIn: Boolean,
     playServicesReady: Boolean,
     notificationsEnabled: Boolean,
+    registeredOnPc: Boolean = true,
+    problem: String? = null,
 ): PushWakeStatus = when {
     !isBuiltIn -> PushWakeStatus.NOT_BUILT_IN
     !playServicesReady -> PushWakeStatus.NO_PLAY_SERVICES
     !notificationsEnabled -> PushWakeStatus.NOTIFICATIONS_OFF
-    else -> PushWakeStatus.AVAILABLE
+    registeredOnPc -> PushWakeStatus.AVAILABLE
+    problem != null -> PushWakeStatus.NOT_WORKING
+    else -> PushWakeStatus.SETTING_UP
+}
+
+/**
+ * After `hello`: a PC that says it holds no registration for us (`push_registered:false`) lost
+ * it (re-pair, restored or rewritten paired_devices.json, relay 410), so forget that we synced
+ * and send it again. `null` (older PC) keeps what we know.
+ */
+internal fun syncedKeyAfterHello(syncedKey: String?, pcHasRegistration: Boolean?): String? =
+    if (pcHasRegistration == false) null else syncedKey
+
+/** Plain-language reason for a failed relay registration (`POST /v1/register`), for Settings. */
+internal fun relayRegistrationProblem(httpCode: Int, errorCode: String?): String = when {
+    errorCode == "fcm_project_mismatch" ->
+        "the wake relay is set up for a different Firebase project than this app"
+    errorCode == "bad_token" -> "the wake relay rejected this phone's Firebase token"
+    errorCode == "not_configured" -> "the wake relay isn't configured yet"
+    httpCode == 429 -> "the wake relay is busy; it will retry"
+    else -> "the wake relay replied HTTP $httpCode${errorCode?.let { " ($it)" } ?: ""}"
 }
 
 /**
@@ -91,6 +117,8 @@ object SlipstreamPush {
     private const val KEY_SYNCED = "synced_key"
     private const val KEY_PC_VERSION = "pc_push_wake"
     private const val KEY_DEVICE_ID = "device_id"
+    /** Last registration failure in plain words (Settings); cleared once the PC has it. */
+    private const val KEY_PROBLEM = "problem"
     /** How often a reused LAN connection re-checks whether the PC needs an update. */
     private const val CHECK_INTERVAL_MS = 60_000L
 
@@ -128,15 +156,36 @@ object SlipstreamPush {
             isBuiltIn = isBuiltIn,
             playServicesReady = firebaseReady && hasPlayServices(ctx),
             notificationsEnabled = notifOn,
+            registeredOnPc = firebaseReady && isRegisteredOnPc(ctx),
+            problem = problem(ctx),
         )
+    }
+
+    /** Why push wake isn't working yet, in plain words, or null (see [PushWakeStatus.NOT_WORKING]). */
+    fun problem(ctx: Context): String? = prefs(ctx).getString(KEY_PROBLEM, null)
+
+    internal fun setProblem(ctx: Context, problem: String?) {
+        val sp = prefs(ctx)
+        if (sp.getString(KEY_PROBLEM, null) == problem) return
+        sp.edit().apply { if (problem == null) remove(KEY_PROBLEM) else putString(KEY_PROBLEM, problem) }.apply()
+    }
+
+    /** True when the PC confirmed it holds exactly the registration we want it to have. */
+    private fun isRegisteredOnPc(ctx: Context): Boolean {
+        val desired = desiredRegistration(ctx) ?: return false
+        val sp = prefs(ctx)
+        return sp.getString(KEY_SYNCED, null) == SlipstreamWake.registrationKey(sp.getString(KEY_DEVICE_ID, null), desired)
     }
 
     /** From [CloudwindApp.onCreate]: set up Firebase (graceful no-op without config or Play Services). */
     fun init(ctx: Context) {
-        if (!isBuiltIn) return
+        if (!isBuiltIn) {
+            Log.i(TAG, "push wake off: not built into this APK (no Firebase config or relay URL)")
+            return
+        }
         val app = ctx.applicationContext
         if (!hasPlayServices(app)) {
-            Log.i(TAG, "Google Play services unavailable; push wake off")
+            Log.i(TAG, "push wake off: Google Play services unavailable")
             return
         }
         try {
@@ -153,10 +202,12 @@ object SlipstreamPush {
             }
             firebaseReady = true
         } catch (e: RuntimeException) {
-            Log.w(TAG, "Firebase unavailable; push wake off", e)
+            Log.w(TAG, "push wake off: Firebase init failed (${e.javaClass.simpleName})")
             return
         }
-        if (SecureStore(app).hasPairing()) {
+        val paired = SecureStore(app).hasPairing()
+        Log.i(TAG, "push wake ready (paired=$paired)")
+        if (paired) {
             ensureRegistered(app)
             verifyCurrentTokenAsync(app)
         }
@@ -175,8 +226,10 @@ object SlipstreamPush {
             sp.getString(KEY_TICKET_FOR, null) == token &&
             SlipstreamWake.isValidTicket(sp.getString(KEY_TICKET, null))
         if (!haveTicket) {
+            Log.i(TAG, "register: no relay ticket yet, scheduling registration")
             SlipstreamPushRegisterWorker.enqueue(app, replace = false)
         } else if (SecureStore(app).hasPairing() && needsPcSync(app)) {
+            Log.i(TAG, "register: PC needs the registration, scheduling LAN sync")
             SlipstreamPushSyncWorker.enqueue(app, replace = false)
         }
     }
@@ -215,14 +268,16 @@ object SlipstreamPush {
         if (SecureStore(app).hasPairing()) SlipstreamPushRegisterWorker.enqueue(app, replace = true)
     }
 
-    /** Called when Android notification permission or settings may have changed. */
+    /**
+     * Called on every app resume and when notification permission may have changed: retries a
+     * registration that failed earlier (WorkManager keeps one already queued) and sends or
+     * withdraws the PC's copy as needed.
+     */
     fun onNotificationsMayHaveChanged(ctx: Context) {
         if (!firebaseReady) return
         val app = ctx.applicationContext
         lastCheckMs = 0L
-        if (SecureStore(app).hasPairing() && needsPcSync(app)) {
-            SlipstreamPushSyncWorker.enqueue(app, replace = false)
-        }
+        if (SecureStore(app).hasPairing()) ensureRegistered(app)
     }
 
     /** Called on unpair or PC revocation: cancel pending push work and clear PC-bound sync state. */
@@ -298,14 +353,31 @@ object SlipstreamPush {
      * changed registration, or withdraw it. Never throws; failures retry via [SlipstreamPushSyncWorker]
      * or on a later LAN contact.
      */
-    fun syncIfNeeded(ctx: Context, client: LanClient, pcVersion: Int? = null, deviceId: String? = null) {
+    fun syncIfNeeded(
+        ctx: Context,
+        client: LanClient,
+        pcVersion: Int? = null,
+        deviceId: String? = null,
+        pcHasRegistration: Boolean? = null,
+    ) {
         if (!firebaseReady) return
         val sp = prefs(ctx)
-        if (pcVersion != null || deviceId != null) {
+        if (pcVersion != null || deviceId != null || pcHasRegistration != null) {
+            val synced = sp.getString(KEY_SYNCED, null)
+            val keep = syncedKeyAfterHello(synced, pcHasRegistration)
+            if (keep != synced) Log.i(TAG, "sync: PC has no push registration for this phone, sending it again")
             sp.edit().apply {
                 pcVersion?.let { putInt(KEY_PC_VERSION, it) }
                 deviceId?.takeIf { it.isNotEmpty() }?.let { putString(KEY_DEVICE_ID, it) }
+                if (keep == null) remove(KEY_SYNCED)
             }.apply()
+            if (pcHasRegistration == false && desiredRegistration(ctx) == null) {
+                // Nothing to send yet (no relay ticket, or notifications off): say why, and make
+                // sure a registration is under way.
+                val notifOn = NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+                Log.i(TAG, "sync: PC has no push registration; this phone has none to send (notifications on=$notifOn)")
+                if (notifOn) ensureRegistered(ctx)
+            }
         } else {
             val now = SystemClock.elapsedRealtime()
             if (lastCheckMs != 0L && now - lastCheckMs < CHECK_INTERVAL_MS) return
@@ -322,23 +394,36 @@ object SlipstreamPush {
         val id = sp.getString(KEY_DEVICE_ID, null)
         val desired = desiredRegistration(ctx)
         val synced = sp.getString(KEY_SYNCED, null)
-        if (!shouldSyncPushRegistration(firebaseReady, pcVer, id, desired, synced)) return SyncOutcome.SYNCED
+        if (!shouldSyncPushRegistration(firebaseReady, pcVer, id, desired, synced)) {
+            if (desired != null && synced == null) Log.w(TAG, "sync: not sent (PC push wake version $pcVer)")
+            return SyncOutcome.SYNCED
+        }
+        Log.i(TAG, "sync: sending the registration to the PC (${if (desired == null) "withdraw" else "store"})")
         val key = SlipstreamWake.registrationKey(id, desired)
         return try {
             if (client.setPushRegistration(desired)) {
                 sp.edit().apply { if (desired == null) remove(KEY_SYNCED) else putString(KEY_SYNCED, key) }.apply()
+                if (desired == null) {
+                    Log.i(TAG, "sync: registration withdrawn from the PC (notifications off)")
+                } else {
+                    Log.i(TAG, "sync: registration stored on the PC; push wake active")
+                    setProblem(ctx, null)
+                }
                 SyncOutcome.SYNCED
             } else {
+                Log.w(TAG, "sync: the PC's Slipstream doesn't support push wake (HTTP 404)")
                 sp.edit().putInt(KEY_PC_VERSION, 0).apply()
+                setProblem(ctx, "your PC's Slipstream is too old for push wake; update it")
                 SyncOutcome.UNSUPPORTED
             }
         } catch (e: LanRevoked) {
             throw e
         } catch (e: IOException) {
-            Log.d(TAG, "Push registration not sent: ${e.javaClass.simpleName}")
+            Log.w(TAG, "sync: registration not sent to the PC (${e.javaClass.simpleName}: ${e.message?.take(80)}); will retry")
+            if (desired != null) setProblem(ctx, "couldn't send the registration to your PC (${e.message?.take(60) ?: e.javaClass.simpleName})")
             SyncOutcome.RETRY
         } catch (e: RuntimeException) {
-            Log.d(TAG, "Push registration not sent: ${e.javaClass.simpleName}")
+            Log.w(TAG, "sync: registration not sent to the PC (${e.javaClass.simpleName}); will retry")
             SyncOutcome.RETRY
         }
     }
@@ -351,43 +436,65 @@ class SlipstreamPushRegisterWorker(context: Context, params: WorkerParameters) :
         // Enqueued only while paired or pairing (the pairing may be saved just after this starts).
         if (!SlipstreamPush.isAvailable) return@withContext Result.success()
         val relay = SlipstreamPush.relayUrl ?: return@withContext Result.success()
+        val retryOrFail = { if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure() }
+        Log.i(TAG, "register: getting the FCM token (attempt ${runAttemptCount + 1})")
         val token = try {
             val messaging = FirebaseMessaging.getInstance()
             messaging.isAutoInitEnabled = true
             Tasks.await(messaging.token, 30, TimeUnit.SECONDS)
         } catch (e: Exception) {
             // No Google Play services, or not reachable yet: a few retries, then degrade to app-open receive.
-            Log.d(TAG, "No FCM token: ${e.javaClass.simpleName}")
-            return@withContext if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+            val why = (e.cause ?: e).let { c -> c.message?.take(60) ?: c.javaClass.simpleName }
+            Log.w(TAG, "register: no FCM token ($why); will retry")
+            SlipstreamPush.setProblem(ctx, "couldn't get a Firebase token ($why)")
+            return@withContext retryOrFail()
         }
-        if (!SlipstreamWake.isValidFcmToken(token)) return@withContext Result.failure()
+        if (!SlipstreamWake.isValidFcmToken(token)) {
+            Log.w(TAG, "register: FCM returned an unusable token")
+            SlipstreamPush.setProblem(ctx, "Firebase returned an unusable token")
+            return@withContext Result.failure()
+        }
         SlipstreamPush.storeToken(ctx, token)
         if (!SlipstreamPush.hasTicketFor(ctx, token)) {
+            Log.i(TAG, "register: requesting a relay ticket")
             when (val r = requestTicket(relay, token)) {
-                is TicketResult.Ok -> SlipstreamPush.storeTicket(ctx, token, r.ticket)
-                TicketResult.Rejected -> return@withContext Result.failure()
-                TicketResult.Retry -> return@withContext if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+                is TicketResult.Ok -> {
+                    Log.i(TAG, "register: relay ticket received")
+                    SlipstreamPush.storeTicket(ctx, token, r.ticket)
+                    SlipstreamPush.setProblem(ctx, null)
+                }
+                is TicketResult.Failed -> {
+                    Log.w(TAG, "register: relay refused (${r.problem})${if (r.retry) "; will retry" else ""}")
+                    SlipstreamPush.setProblem(ctx, r.problem)
+                    return@withContext if (r.retry) retryOrFail() else Result.failure()
+                }
             }
         }
         // Deliver the newly obtained (or rotated) registration to the paired PC on home Wi-Fi.
         if (SecureStore(ctx).hasPairing() && SlipstreamPush.needsPcSync(ctx)) {
+            Log.i(TAG, "register: scheduling LAN sync to the PC")
             SlipstreamPushSyncWorker.enqueue(ctx, replace = true)
+        } else if (SlipstreamPush.desiredRegistration(ctx) == null) {
+            Log.i(TAG, "register: notifications are off, nothing sent to the PC")
         }
         Result.success()
     }
 
     private sealed interface TicketResult {
         data class Ok(val ticket: String) : TicketResult
-        data object Rejected : TicketResult
-        data object Retry : TicketResult
+        /** [problem] is shown in Settings; [retry] = worth retrying with backoff. */
+        data class Failed(val problem: String, val retry: Boolean) : TicketResult
     }
 
     private fun requestTicket(relay: String, token: String): TicketResult {
         val body = SlipstreamWake.registerRequestBody(token).toByteArray(Charsets.UTF_8)
+        val unreachable = { e: IOException ->
+            TicketResult.Failed("couldn't reach the wake relay (${e.javaClass.simpleName})", retry = true)
+        }
         val conn = try {
             URL("$relay/v1/register").openConnection() as HttpURLConnection
-        } catch (_: IOException) {
-            return TicketResult.Retry
+        } catch (e: IOException) {
+            return unreachable(e)
         }
         return try {
             conn.requestMethod = "POST"
@@ -400,16 +507,22 @@ class SlipstreamPushRegisterWorker(context: Context, params: WorkerParameters) :
             when (val code = conn.responseCode) {
                 200 -> {
                     val text = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
-                    SlipstreamWake.parseTicket(text)?.let { TicketResult.Ok(it) } ?: TicketResult.Retry
+                    SlipstreamWake.parseTicket(text)?.let { TicketResult.Ok(it) }
+                        ?: TicketResult.Failed("the wake relay sent an unusable reply", retry = true)
                 }
-                400, 403, 404 -> TicketResult.Rejected
                 else -> {
-                    Log.d(TAG, "Relay replied HTTP $code")
-                    TicketResult.Retry
+                    val err = try {
+                        conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) }
+                            ?.let { Regex("\"error\"\\s*:\\s*\"([a-z_]{1,40})\"").find(it)?.groupValues?.get(1) }
+                    } catch (_: IOException) {
+                        null
+                    }
+                    // 400/403/404: this token can't get a ticket; retrying won't help until it rotates.
+                    TicketResult.Failed(relayRegistrationProblem(code, err), retry = code !in setOf(400, 403, 404))
                 }
             }
-        } catch (_: IOException) {
-            TicketResult.Retry
+        } catch (e: IOException) {
+            unreachable(e)
         } finally {
             conn.disconnect()
         }
@@ -448,14 +561,20 @@ class SlipstreamPushSyncWorker(context: Context, params: WorkerParameters) : Cor
         val ctx = applicationContext
         if (!SlipstreamPush.isAvailable || !SecureStore(ctx).hasPairing()) return@withContext Result.success()
         if (!SlipstreamPush.needsPcSync(ctx)) return@withContext Result.success()
-        if (!Device.onLocalNetwork(ctx)) return@withContext Result.retry()
+        if (!Device.onLocalNetwork(ctx)) {
+            Log.i(TAG, "sync: not on Wi-Fi/Ethernet; will retry")
+            return@withContext Result.retry()
+        }
 
         val lan = try {
             LanSession.obtain(ctx)
         } catch (_: LanRevoked) {
             RevocationHandler.handleRevoked(ctx)
             return@withContext Result.success()
-        } ?: return@withContext if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+        } ?: run {
+            Log.i(TAG, "sync: PC not found on this network; will retry")
+            return@withContext if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+        }
 
         return@withContext try {
             when (SlipstreamPush.syncNow(ctx, lan)) {
@@ -473,6 +592,7 @@ class SlipstreamPushSyncWorker(context: Context, params: WorkerParameters) : Cor
     }
 
     companion object {
+        private const val TAG = "SlipstreamPush"
         private const val WORK = "slipstream-push-sync"
         private const val MAX_ATTEMPTS = 12
 

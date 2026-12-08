@@ -85,7 +85,9 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
             }
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
-            val note = if (ui.pushWakeStatus == PushWakeStatus.NO_PLAY_SERVICES || ui.pushWakeStatus == PushWakeStatus.NOT_BUILT_IN) {
+            val note = if (ui.pushWakeStatus == PushWakeStatus.NO_PLAY_SERVICES || ui.pushWakeStatus == PushWakeStatus.NOT_BUILT_IN ||
+                ui.pushWakeStatus == PushWakeStatus.NOT_WORKING
+            ) {
                 "Received files are saved to Downloads. Open Slipstream to receive new items from your PC."
             } else {
                 "Received files are saved to Downloads."

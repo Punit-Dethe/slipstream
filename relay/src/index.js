@@ -106,6 +106,7 @@ export function createHandler(deps = {}) {
         return json(502, { error: "upstream" });
       }
       if (outcome === "gone") return json(400, { error: "bad_token" });
+      if (outcome === "project_mismatch") return json(502, { error: "fcm_project_mismatch" });
       if (outcome === "rate_limited") return json(429, { error: "rate_limited" });
       if (outcome !== "ok") return json(502, { error: "upstream" });
     }
@@ -136,6 +137,8 @@ export function createHandler(deps = {}) {
         return json(410, { error: "token_gone" });
       case "rate_limited":
         return json(429, { error: "rate_limited" });
+      case "project_mismatch":
+        return json(502, { error: "fcm_project_mismatch" });
       default:
         return json(502, { error: "upstream" });
     }
