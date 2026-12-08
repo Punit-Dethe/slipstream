@@ -164,7 +164,7 @@ fn video_player_lifecycle() {
     assert_eq!(ctrl.preview_video_state(), "");
 
     // A click opens the preview and starts the player at once, paused (no autoplay).
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert_eq!(log.borrow().opened, ["a.mp4"]);
     ctrl.step_preview_video();
     assert_eq!(ctrl.preview_video_state(), "paused");
@@ -212,7 +212,7 @@ fn video_player_lifecycle() {
 
     // A player that can't start shows "Open in player"; Space then does nothing.
     log.borrow_mut().unsupported = true;
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
     assert!(ctrl.preview_open());
     assert_eq!(ctrl.preview_video_state(), "unsupported");
     w.invoke_key_preview_toggle();
@@ -222,7 +222,7 @@ fn video_player_lifecycle() {
     // Play pressed while the file is still loading: "loading" (the dots), never "unsupported".
     log.borrow_mut().unsupported = false;
     log.borrow_mut().forced = Some(VideoState::Loading);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     assert_eq!(log.borrow().opened.len(), 3);
     w.invoke_preview_video_toggle();
     ctrl.step_preview_video();
@@ -249,7 +249,7 @@ fn video_player_lifecycle() {
     log.borrow_mut().forced = None;
 
     // Hiding the shelf releases it too (a new item starts with a fresh retry budget).
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
     assert_eq!(log.borrow().opened.len(), 5);
     w.invoke_preview_video_toggle();
     assert!(log.borrow().playing);
@@ -287,7 +287,10 @@ fn video_player_lifecycle() {
             button: slint::platform::PointerEventButton::Left,
         });
     }
-    assert!(ctrl.preview_open(), "inline video preview opens cleanly");
+    assert!(!ctrl.preview_open(), "pointer clicks only select; no click or double-click preview");
+    assert_eq!(w.get_selected_count(), 1);
+    ctrl.preview_card(0);
+    assert!(ctrl.preview_open(), "the eye icon opens the inline video preview cleanly");
     assert_eq!(log.borrow().opened.len(), 6, "inline player prepared once");
     assert_eq!(api.calls().len(), calls_before, "double-click must not open external video player");
     assert_eq!(picked.get(), 0, "double-click must not pick/hide");

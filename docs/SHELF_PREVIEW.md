@@ -12,28 +12,28 @@ geometry, motion, loading), `src/preview_view.rs` (the controller glue and the l
 
 | Input | Before | Now |
 | --- | --- | --- |
-| Click a card | Select (focus) | Select **and** show its preview; another card switches the preview |
-| Click the previewed card again | Select | Close the preview |
-| Click a card without a preview (a file other than an image or video) | Select | Select only; an open preview closes |
-| Double-click | Open file/link, or copy text/colour, then hide | Unchanged. Its second click does not toggle the preview off (system double-click time, 500 ms here) |
+| Click a card | Select (focus) | Select that card only (replaces the selection). **Never opens the preview**; an open preview follows the clicked card, as it follows the arrows |
+| Eye icon on card hover | — | Show that card's preview; another card's eye switches it; the previewed card's eye closes it. A rapid second click is ignored. Keeps the selection |
+| Click empty space in the card row | — | Clear the selection |
+| Double-click | Open file/link, or copy text/colour, then hide | Removed: no double-click action |
 | Enter | Copy and paste back the focused card | Unchanged |
 | Ctrl+1..9 | Copy the Nth card | Unchanged |
-| Space (cards focused, not typing in search) | — | Toggle the focused card's preview. On an open **video** preview: play / pause |
-| Arrows, Home, End | Move focus | Move focus; an open preview follows the focused card |
-| Esc | Close menus, filter mode, then the Shelf | With focus, close menus and the add-category field first, then the **preview**, then the Shelf. Without focus, close the Shelf and preview together |
+| Space (cards focused, not typing in search) | — | Toggle the focused (selected) card's preview. On an open **video** preview: play / pause |
+| Arrows, Home, End | Move focus | Move focus and the single selection; an open preview follows |
+| Esc | Close menus, filter mode, then the Shelf | With focus, close menus and the add-category field first, then the **preview**, then a multi-selection (2+), then the Shelf. Without focus, close the Shelf and preview together |
 | Header buttons | — | **Copy** (same copy/paste-back path as Enter), **Show in folder** and **Open with default app** (files), **Open in browser** (links), **Close** |
 | Video **Play** | — | Plays inline at panel size (docs/perf/VIDEO_PLAYBACK.md). Control bar on hover or pause: play/pause, elapsed, seek bar (click or drag to scrub), total, mute. Sound on by default. Formats Windows can't decode show **Open in player** (the default app) |
 | Drag a zoomed image | — | Pans the image within the panel. Drag cards from the shelf grid to start a native drag. |
 | Wheel over an image | — | Zooms between 1× and 4× around the pointer |
 
-Ctrl+click and Shift+click keep their multi-select meaning and never open the preview.
+Ctrl+click (Cmd on macOS) and Shift+click keep their multi-select meaning and never open the preview.
 
 The preview closes and frees everything when: the Shelf hides, it switches to drag mode, its edge
 changes, **Show previews** is turned off, or the previewed card is deleted or filtered out.
 
 Previewable: images (`image/*` files, SVG files as SVG), videos (`video/*` files), colours (hex),
 SVG markup copied as text, links, and any other text. Other files get keyboard focus; their
-card already shows what there is (type icon, name) and double-click opens them.
+card already shows what there is (type icon, name); right-click → Open opens them.
 
 ## What each kind shows
 
@@ -157,6 +157,6 @@ paused, `55d` unsupported.
 ## Settings
 
 **Settings → Shelf & clipboard → Show previews** (`shelf.show_previews`, default on). Old configs
-without the key load with previews on. With previews off, a plain click moves keyboard focus, Space
+without the key load with previews on. With previews off, the eye icon and Space
 does nothing, and an open preview closes at once. Settings API: `POST /api/settings` with
 `{"shelf":{"show_previews":false}}`.

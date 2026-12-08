@@ -23,7 +23,7 @@ A pure-black panel that anchors to the **top, bottom, left, or right** edge of y
 - **Clipboard history & collections:** Opt-in local clipboard history, Favorites, Quick Send arrivals, and custom collections — drag pills to reorder, right-click to pick a colour (6 muted or vivid shades), mark **private** (PC-only), or delete, with **+** pinned at the end.
 - **Search & type filters:** Instant search plus filter pills for Text, Code, Links, Images, **Videos**, Files, and Colours.
 - **Card sizes, typography & edge mounts:** Four card sizes (Small, Medium, Default, Large), live **Small / Medium / Large** text size and **Light / Regular / Bold** weight controls, and top/bottom/left/right edge mounts (left/right Shelves use a tidy two-row pill bar).
-- **Multi-select & drag anywhere:** Ctrl+click or Shift+click multiple cards to copy (`Enter` / `Ctrl+C`) or drag them out together in on-screen order — images, videos, and files drop as real files; text, links, and colours drop as plain text.
+- **Multi-select & drag anywhere:** click selects a card (the hover eye icon or `Space` previews it); Ctrl+click or Shift+click multiple cards to copy (`Enter` / `Ctrl+C`) or drag them out together in on-screen order — images, videos, and files drop as real files; text, links, and colours drop as plain text.
 - **Lightweight & instant:** Reopens in ~4 ms, keeps memory flat however far you scroll, and sits at ~0.2–0.4 MB when closed.
 - **Grain integration:** Dictations from Grain land in a built-in **Grain** collection (kept out of **All** by default; configurable in Settings).
 

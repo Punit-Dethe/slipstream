@@ -535,6 +535,13 @@ impl Host {
                 host.report(host.focus_search());
             });
         });
+        ui.on_stack_disarm(|| {
+            let controller = with_host(|host| host.controller.borrow().clone()).flatten();
+            if let Some(controller) = controller {
+                super::paste_stack_host::pause(&controller.paste_stack());
+                controller.sync_paste_stack();
+            }
+        });
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {

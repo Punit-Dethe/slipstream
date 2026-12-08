@@ -630,6 +630,14 @@ impl Host {
             });
         });
         ui.on_request_text_focus(|| with_host(|host| host.report(host.focus(false))));
+        ui.on_stack_disarm(|| {
+            let mut controller = None;
+            with_host(|host| controller = host.controller.borrow().clone());
+            if let Some(controller) = controller {
+                super::paste_stack_host::pause(&controller.paste_stack());
+                controller.sync_paste_stack();
+            }
+        });
         ui.on_stack_arm(|| {
             let _ = slint::invoke_from_event_loop(|| {
                 with_host(|host| {

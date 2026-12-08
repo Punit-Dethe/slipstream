@@ -205,9 +205,9 @@ mod measure {
         // tables, the mono font, COM/WIC for the Shell thumbnail) are not counted as the
         // preview's steady cost.
         for i in 0..4 {
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
         }
         render(&ctrl);
@@ -216,13 +216,13 @@ mod measure {
         let names = ["4K image (3840x2160 PNG)", "long text (190 KB)", "SVG (400 shapes)", "video (poster)"];
         for (i, name) in names.iter().enumerate() {
             let closed = private_bytes();
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
             let open = private_bytes();
             let w = ctrl.window();
             let held = ctrl.preview_held_bytes();
             let canvas = (w.get_shelf_canvas_width(), w.get_shelf_canvas_height());
-            ctrl.click_card(i);
+            ctrl.preview_card(i);
             render(&ctrl);
             let after = private_bytes();
             println!(

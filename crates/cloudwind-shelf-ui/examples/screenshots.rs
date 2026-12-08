@@ -524,8 +524,8 @@ fn main() -> anyhow::Result<()> {
         ctrl.select_tab("history");
     }
 
-    // 15g. Multi-select (Ctrl+click): selected cards with order badges in on-screen order and
-    // the "Copy N" pill in the search row.
+    // 15g. Selection: a plain click selects one card (ring + wash, no badge, no preview); Ctrl+click
+    // adds more, with order badges in on-screen order and the "Copy N" pill in the search row.
     {
         ctrl.set_mode(ShelfMode::Normal);
         ctrl.select_tab("history");
@@ -537,12 +537,29 @@ fn main() -> anyhow::Result<()> {
                 .map(|c| c.id.clone())
                 .expect("card is materialized")
         };
-        w.invoke_card_clicked(id_at(1), 1, true, false);
-        render_window_to_png(&out_dir.join("15g_single_ctrl_selected.png"), false)?;
+        w.invoke_card_clicked(id_at(1), 1, false, false);
+        render_window_to_png(&out_dir.join("15g_single_click_selected.png"), false)?;
         for index in [3, 4] {
             w.invoke_card_clicked(id_at(index), index, true, false);
         }
         render_window_to_png(&out_dir.join("15g_multi_select_copy_pill.png"), false)?;
+
+        // 15j. Paste Stack pill: [Arm] (N selected) [×], idle and armed, dark and light. The
+        // right-click "Add 3 to paste stack" queues the selection; Arm stages item #1.
+        w.invoke_stack_toggle_card(id_at(1));
+        for theme in [ThemeMode::Dark, ThemeMode::Light] {
+            ctrl.set_theme(theme);
+            let suffix = if theme == ThemeMode::Dark { "dark" } else { "light" };
+            w.set_toast_shown(false);
+            render_window_to_png(&out_dir.join(format!("15j_stack_pill_{suffix}.png")), false)?;
+            w.invoke_stack_arm();
+            w.set_toast_shown(false);
+            render_window_to_png(&out_dir.join(format!("15j_stack_pill_armed_{suffix}.png")), false)?;
+            w.invoke_stack_disarm();
+        }
+        ctrl.set_theme(ThemeMode::Dark);
+        w.invoke_stack_clear();
+        w.set_toast_shown(false);
 
         // 15h/15i. Dragging a selected card: the Quick Send box appears immediately on drag
         // start over the far end of the row (card on the left -> box on the right), with a
@@ -1210,10 +1227,10 @@ fn main() -> anyhow::Result<()> {
                     let stem = format!("{card_size:?}-{text_size:?}");
                     render_window_to_png(&dir.join(format!("{stem}.png")), false)?;
                     ctrl.set_force_hover_index(None);
-                    ctrl.click_card(1);
+                    ctrl.preview_card(1);
                     fit_canvas(&ctrl);
                     render_window_to_png(&dir.join(format!("{stem}-preview.png")), false)?;
-                    ctrl.click_card(1);
+                    ctrl.preview_card(1);
                     fit_canvas(&ctrl);
                 }
             }
@@ -2126,12 +2143,12 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
         (8, "59c_preview_link_without_metadata.png"),
     ];
     for (index, name) in shots {
-        ctrl.click_card(index);
+        ctrl.preview_card(index);
         fit_canvas(&ctrl);
         render_window_to_png(&out_dir.join(name), false)?;
     }
 
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     fit_canvas(&ctrl);
     let ui = ctrl.window();
     use slint::platform::{PointerEventButton, WindowEvent};
@@ -2162,26 +2179,26 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     video_shots(&ctrl, &fake_video, out_dir)?;
 
     // Bottom mount: the panel sits over the shelf.
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     fit_canvas(&ctrl);
     render_edge_to_png(&out_dir.join("56_preview_bottom.png"), false, ShelfEdge::Bottom)?;
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
 
     // Right mount: the panel opens beside the column, toward the screen centre.
     mount(&ctrl, ShelfEdge::Right, 1032.0, 1920.0);
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
     fit_canvas(&ctrl);
     render_edge_to_png(&out_dir.join("57_preview_right.png"), false, ShelfEdge::Right)?;
-    ctrl.click_card(2);
+    ctrl.preview_card(2);
 
     // Mid-animation: ~80 ms into the open (slide, expand and fade), in 16 ms frames as the
     // agent's frame timer drives it.
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
     fit_canvas(&ctrl);
     ctrl.set_reduced_motion(false);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     for _ in 0..5 {
         ctrl.step_preview(std::time::Duration::from_millis(16));
     }
@@ -2192,7 +2209,7 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
     // Model the shared 120 ms fade at its halfway point on a bottom mount.
     ctrl.set_reduced_motion(true);
     mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     fit_canvas(&ctrl);
     assert!(ctrl.begin_hide());
     ctrl.window().set_notch_opacity(0.5);
@@ -2327,7 +2344,7 @@ fn fake_recording_frame(w: u32, h: u32) -> Vec<u8> {
 /// pressed while the file is still loading, and a file Windows can't decode.
 fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &Path) -> anyhow::Result<()> {
     use slint::platform::WindowEvent;
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     fit_canvas(ctrl);
     ctrl.step_preview_video();
     ctrl.toggle_preview_video();
@@ -2348,22 +2365,22 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     ui.window().dispatch_event(WindowEvent::PointerExited);
     render_window_to_png(&out_dir.join("55c_preview_video_paused.png"), false)?;
 
-    ctrl.click_card(4);
+    ctrl.preview_card(4);
     *fake.borrow_mut() = FakeVideo { loading: true, ..Default::default() };
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     fit_canvas(ctrl);
     ctrl.step_preview_video();
     ctrl.toggle_preview_video();
     ctrl.step_preview_video();
     render_window_to_png(&out_dir.join("55e_preview_video_loading.png"), false)?;
 
-    ctrl.click_card(4);
+    ctrl.preview_card(4);
     *fake.borrow_mut() = FakeVideo { unsupported: true, ..Default::default() };
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     fit_canvas(ctrl);
     render_window_to_png(&out_dir.join("55d_preview_video_unsupported.png"), false)?;
     *fake.borrow_mut() = FakeVideo::default();
-    ctrl.click_card(5);
+    ctrl.preview_card(5);
     Ok(())
 }
 
@@ -2498,7 +2515,7 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl.set_theme(ThemeMode::Light);
     ctrl.set_shelf_style(true, 12.0);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     fit_canvas(&ctrl);
     render_edge_to_png(&out_dir.join("80_light_floating_preview.png"), true, ShelfEdge::Top)?;
     ctrl.close_preview();

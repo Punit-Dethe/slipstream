@@ -66,18 +66,19 @@ fn multi_select_copy_and_drag_to_send() {
     let w = ctrl.window();
     assert!(w.get_total_card_count() >= 6, "seed data fills the row");
 
-    // Opening and closing a preview leaves the card out of the selection.
-    ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
+    // A plain click selects just that card: no preview, no order badge for a single card.
     click(&ctrl, 2, false, false);
-    assert!(ctrl.preview_open());
-    ctrl.close_preview();
-    assert_eq!(w.get_selected_count(), 0);
+    assert!(!ctrl.preview_open(), "a click never opens the preview");
+    assert_eq!(w.get_selected_count(), 1);
+    assert_eq!(w.get_focused_card_index(), 2);
     assert_eq!(orders(&ctrl), [0; 6]);
+    w.invoke_clear_selection_clicked();
+    assert_eq!(w.get_selected_count(), 0);
 
-    // The first Ctrl+click is visible and copies just that card.
+    // The first Ctrl+click selects and copies just that card.
     click(&ctrl, 4, true, false);
     assert_eq!(w.get_selected_count(), 1);
-    assert_eq!(orders(&ctrl), [0, 0, 0, 0, 1, 0]);
+    assert_eq!(orders(&ctrl), [0; 6]);
     w.invoke_key_enter();
     assert_eq!(api.calls().last(), Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 4))));
 
@@ -133,18 +134,19 @@ fn multi_select_copy_and_drag_to_send() {
     assert!(w.get_card_send_at_start(), "right card -> box on the left");
     ctrl.set_dragged_card_for_test(None);
 
-    // The selection clears with the × / first Esc; a plain click also clears it.
+    // The selection clears with the × / first Esc; a plain click replaces it with one card.
     click(&ctrl, 1, true, false);
     assert!(w.get_selected_count() > 1);
     w.invoke_clear_selection_clicked();
     assert_eq!(w.get_selected_count(), 0);
     click(&ctrl, 1, false, true);
     assert_eq!(w.get_selected_count(), 1);
-    assert_eq!(orders(&ctrl), [0, 1, 0, 0, 0, 0]);
+    assert_eq!(orders(&ctrl), [0; 6]);
     click(&ctrl, 3, false, true);
     assert_eq!(orders(&ctrl), [0, 1, 2, 3, 0, 0]);
     click(&ctrl, 5, false, false);
-    assert_eq!(w.get_selected_count(), 0);
+    assert_eq!(w.get_selected_count(), 1);
+    assert_eq!(orders(&ctrl), [0; 6]);
 
     // Ctrl+1..9 still copies a single card.
     w.invoke_key_pick(0);
@@ -153,6 +155,7 @@ fn multi_select_copy_and_drag_to_send() {
         Some(&FakeCall::CopyToClipboard(card_id(&ctrl, 0)))
     );
     click(&ctrl, 1, true, false);
+    click(&ctrl, 2, true, false);
     w.invoke_focus_cards();
     w.window().dispatch_event(cloudwind_shelf_ui::slint::platform::WindowEvent::KeyPressed {
         text: cloudwind_shelf_ui::slint::platform::Key::Escape.into(),

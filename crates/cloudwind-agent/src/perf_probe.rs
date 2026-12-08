@@ -258,7 +258,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         .unwrap_or(-1),
         PREVIEW => {
             event("preview", wparam as i64);
-            with_window(|window| window.controller.click_card(wparam));
+            with_window(|window| window.controller.preview_card(wparam));
             1
         }
         VIDEO_TOGGLE => {
