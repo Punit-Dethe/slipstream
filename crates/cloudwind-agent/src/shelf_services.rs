@@ -102,21 +102,24 @@ pub(crate) struct ServiceOptions {
 impl Default for ServiceOptions {
     fn default() -> Self {
         Self {
-            thumbnailer: Box::new(|path, max| {
-                // Share the preview's bounded, colour-managed decoder. The Shell still
-                // handles other file types and images that need a system codec or profile.
-                if let Ok(image) = decode_preview_image(path, max) {
-                    return Ok(image);
-                }
+            thumbnailer: Box::new({
                 #[cfg(windows)]
-                {
-                    Ok(Thumbnail::try_from(cloudwind_platform::shell_thumbnail(
-                        path, max,
-                    )?)?)
-                }
-                #[cfg(not(windows))]
-                {
-                    Ok(cloudwind_shelf_core::thumbs::decode_thumbnail(path, max)?)
+                let mut shell = crate::shell_thumbs::ShellThumbnailer::default();
+                move |path, max| {
+                    // Share the preview's bounded, colour-managed decoder. The Shell still
+                    // handles other file types and images that need a system codec or
+                    // profile, from a helper process so its DLLs never load into the agent.
+                    if let Ok(image) = decode_preview_image(path, max) {
+                        return Ok(image);
+                    }
+                    #[cfg(windows)]
+                    {
+                        Ok(Thumbnail::try_from(shell.thumbnail(path, max)?)?)
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        Ok(cloudwind_shelf_core::thumbs::decode_thumbnail(path, max)?)
+                    }
                 }
             }),
             link_config: LinkPreviewConfig::default(),

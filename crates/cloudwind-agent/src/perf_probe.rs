@@ -104,7 +104,10 @@ const SIM_CLIPBOARD_SOURCE: u32 = BASE + 31;
 /// Register a scratch paired device for loopback LAN heartbeat testing; writes port + token to
 /// `<probe_dir>/lan_test.txt`.
 const PAIR_TEST_DEVICE: u32 = BASE + 32;
-const LAST: u32 = PAIR_TEST_DEVICE;
+/// Card counter `wparam` of `ShelfController::perf_card_counters` (materialised cards, Rust card
+/// window rows, cached artwork rasters, their bytes, cached source icons); -1 while no window.
+const CARD_COUNTERS: u32 = BASE + 33;
+const LAST: u32 = CARD_COUNTERS;
 
 struct Probe {
     dir: PathBuf,
@@ -331,6 +334,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         SIM_HOVER_POLL => sim_hover_poll(wparam) as LRESULT,
         SIM_CLIPBOARD_SOURCE => sim_clipboard_source(wparam) as LRESULT,
         PAIR_TEST_DEVICE => pair_test_device() as LRESULT,
+        CARD_COUNTERS => with_window(|window| {
+            window.controller.perf_card_counters().get(wparam).copied().unwrap_or(0) as isize
+        })
+        .unwrap_or(-1),
         QUIT => {
             event("quit", 0);
             PROBE.with_borrow(|probe| {

@@ -28,6 +28,8 @@ mod shelf_runtime;
 mod shelf_services;
 #[cfg(feature = "shelf")]
 mod shelf_sync;
+#[cfg(feature = "shelf")]
+pub mod shell_thumbs;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
 mod shelf_ui;
 #[cfg(all(any(windows, target_os = "macos", target_os = "linux"), feature = "shelf"))]
@@ -890,6 +892,12 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                     if swept > 0 {
                         did_work = true;
                         rt_maintenance.record_info(format!("Auto-deleted {swept} expired Quick Send file{}", if swept == 1 { "" } else { "s" }));
+                    }
+                    // OS thread-pool workers started or exited since the last tick (minutes
+                    // after the activity that needed them, often after the 65 s settle): their
+                    // DLL attach/detach faulted pages back in. Trim once more, on this tick.
+                    if os_memory::take_thread_churn() {
+                        did_work = true;
                     }
                     if did_work {
                         rt_maintenance.release_closed_memory();

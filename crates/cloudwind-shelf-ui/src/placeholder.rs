@@ -277,6 +277,10 @@ impl ThumbnailCache {
         self.thumb_bytes
     }
 
+    pub(crate) fn icon_count(&self) -> usize {
+        self.icons.len()
+    }
+
     pub(crate) fn retain_queued(&mut self, items: &[Item]) {
         if let Some(decoder) = &mut self.async_decoder {
             decoder.retain_queued(items);

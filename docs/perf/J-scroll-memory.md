@@ -28,7 +28,12 @@ target\release\examples\shelf_perf.exe --items 500 --runs 1 --mix images --scrol
   (short/long, CJK, Arabic, Devanagari, Thai, Hebrew, emoji), `code`, `colors`, `files` (96
   distinct source-app icons, more than the 64-entry icon cache), `mixed` (all of these), and
   `stress` (the owner's target: 40% images, a fifth of them 12–48 MP, the rest text/code/links).
-  `default` keeps A's original seeding.
+  `default` keeps A's original seeding. Q added `links-preview`, `links-favicon`, `links-plain`,
+  `audio` (.mp3 files), `text-short`, `rich` (HTML formats) and `secret` (concealed API keys).
+- Q also added, per scroll run: `open_idle_3s`, `idle_10s` and `idle_30s` rows (shelf still
+  open after the passes), and `cards,card_rows,rasters,raster_kib,icons` columns from the
+  `CARD_COUNTERS` probe (materialised cards, Rust rows in the window, artwork rasters and bytes,
+  cached icons).
 - Attribution: the `exp-alloc-trace` build (live Rust allocations by call site, `--memdump`) at
   open, after the forward pass, after the return pass and after close.
 

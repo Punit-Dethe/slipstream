@@ -17,6 +17,9 @@ fn main() {
     // The preview's video player runs as this same executable (docs/perf/VIDEO_PLAYBACK.md).
     #[cfg(feature = "shelf")]
     cloudwind_platform::video::run_video_helper_if_requested();
+    // Background Shell thumbnails run as this executable too (agent `shell_thumbs`).
+    #[cfg(feature = "shelf")]
+    cloudwind_agent::shell_thumbs::run_helper_if_requested();
     if let Err(e) = cloudwind_agent::run_desktop_app() {
         #[cfg(windows)]
         {
