@@ -4,7 +4,7 @@
 
 <h1 align="center">slipstream</h1>
 
-**AirDrop meets clipboard manager for Windows and Android — fast two-way transfer and a screen-edge Shelf over your home Wi-Fi.**
+**AirDrop meets clipboard manager for all your devices— fast two-way transfer and a screen-edge Shelf over your home Wi-Fi.**
 
 <p>
   <img src="docs/screenshots/shelf/01_history_dark.png" width="796" alt="Slipstream pure-black screen-edge Shelf with Search, Favorites, Quick Send, All, and custom collections holding code, image, colour, text, and link cards">
