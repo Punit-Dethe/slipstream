@@ -80,6 +80,18 @@ States: `Disarmed` → `Watching` ↔ `Leaving { left_at }` → `CloseRequested`
   - Drag active in or out (`UiShelfMode::Drag`, `controller.is_dragging()`, `drop_pending`, `drag_position.is_some()`)
   - Quick Send active or awaiting dismissal (`send_status.active`)
 
+### Keyboard focus (owner decision, 2026-12-08)
+
+A hover-open does **not** take keyboard focus on any OS: no foreground request, no
+`AttachThreadInput`, no search focus. Activating the window makes Windows load the text-input
+framework (TSF, about 2 MiB private for the rest of the process life; see
+`docs/perf/F-tsf-edge.md`), so mouse-only browsing never pays it. The shelf still shows, scrolls,
+hovers cards and drags while unfocused. It takes the keyboard on user intent only: a press inside
+the shelf (Windows: the window is `WS_EX_NOACTIVATE`, so `poll_input` activates it on a press
+inside), a click on the search box, the shelf hotkey, or `Ctrl+F`. Once focused, **`/`** jumps to
+search without typing a slash (it types normally inside any text field). The hotkey path still
+activates and focuses as before. macOS and Linux hosts already opened without focus on hover.
+
 ### UI handle contract
 
 `ShelfUiHandle` (`crates/cloudwind-agent/src/shelf_runtime.rs`) gained one additive method with a default implementation:

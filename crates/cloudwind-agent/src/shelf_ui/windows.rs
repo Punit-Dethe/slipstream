@@ -1307,9 +1307,10 @@ impl DesktopWindow {
                     }
                 });
         }
-        if hover {
-            self.focus_search();
-        } else if hotkey {
+        // Hover-open never activates the window or focuses search: activation loads the OS
+        // text-input framework (TSF, ~2 MiB kept for the process life). The shelf shows,
+        // scrolls and drags unfocused; a press inside or the hotkey hands it the keyboard.
+        if hotkey {
             self.activate();
         }
         Ok(())
@@ -1657,7 +1658,8 @@ impl DesktopWindow {
 
     fn is_engaged(&self) -> bool {
         let ui = self.ui();
-        // Hover grants keyboard focus automatically. The pointer can still dismiss the shelf.
+        // Hover-open never takes keyboard focus, and one clicked into focus stays
+        // pointer-driven: moving away still dismisses it.
         // A Quick Send in flight does not hold the shelf open: it carries on after the shelf
         // closes and the "Sent to" notch reports the result.
         (ui.get_keyboard_active() && !HOVER_STATE.read().opened_by_hover)
@@ -1848,6 +1850,16 @@ impl DesktopWindow {
             if input.mouse == 0 && self.outside_press.replace(false) {
                 self.hide();
                 return;
+            }
+            // The shelf window is WS_EX_NOACTIVATE and a hover-open leaves it unfocused, so a
+            // press inside is what hands it the keyboard (user intent, like any window).
+            if should_activate_on_press(
+                HOVER_STATE.read().opened_by_hover,
+                input.mouse & !previous.mouse != 0,
+                inside,
+                foreground() == self.hwnd(),
+            ) {
+                self.activate();
             }
         }
         if let Some(deadline) = self.arrival_idle.get() {
@@ -2121,6 +2133,16 @@ fn should_hide_on_focus_loss(
         && !is_foreground
 }
 
+/// A hover-opened shelf opens unfocused; only a fresh press inside it takes the keyboard.
+fn should_activate_on_press(
+    opened_by_hover: bool,
+    pressed: bool,
+    inside: bool,
+    is_foreground: bool,
+) -> bool {
+    opened_by_hover && pressed && inside && !is_foreground
+}
+
 fn can_retry_hover_activation(hover: bool, previous: HWND, current: HWND) -> bool {
     hover && !previous.is_null() && previous == current
 }
@@ -2274,6 +2296,18 @@ mod tests {
         assert!(!can_retry_hover_activation(true, previous, other));
         assert!(!can_retry_hover_activation(false, previous, previous));
         assert!(!can_retry_hover_activation(true, ptr::null_mut(), ptr::null_mut()));
+    }
+
+    #[test]
+    fn hover_open_activates_only_on_a_press_inside() {
+        // Hovering alone (no press) never takes focus.
+        assert!(!should_activate_on_press(true, false, true, false));
+        // A press outside, or one when already focused, does nothing.
+        assert!(!should_activate_on_press(true, true, false, false));
+        assert!(!should_activate_on_press(true, true, true, true));
+        // Other unfocused opens (tray, arrival) keep their behaviour.
+        assert!(!should_activate_on_press(false, true, true, false));
+        assert!(should_activate_on_press(true, true, true, false));
     }
 
     #[test]
