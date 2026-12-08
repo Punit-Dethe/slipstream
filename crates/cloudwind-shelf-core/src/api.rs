@@ -39,6 +39,14 @@ pub const DEFAULT_PASTE_LAST_CAPTURE_HOTKEY: &str = if cfg!(target_os = "macos")
 } else {
     "Alt+Shift+V"
 };
+/// Default "start / stop Paste Stack collect mode" chord. macOS matches the Paste app (`⇧⌘C`) so
+/// switchers feel at home; Windows/Linux use `Alt+Shift+P` because `Ctrl+Shift+C` is copy in
+/// terminals and the DevTools inspector (docs/research/FAST_CAPTURE_RETRIEVE.md §1.2).
+pub const DEFAULT_PASTE_STACK_HOTKEY: &str = if cfg!(target_os = "macos") {
+    "Cmd+Shift+C"
+} else {
+    "Alt+Shift+P"
+};
 /// Wayland's GlobalShortcuts portal binds a fixed action list, so per-collection capture there
 /// uses this many "Capture to slot N" actions whose target is picked in Settings.
 pub const PORTAL_CAPTURE_SLOTS: usize = 3;
@@ -318,6 +326,8 @@ pub enum ShortcutAction {
     Screenshot(Option<CategoryId>),
     /// Paste the last item saved by any capture or screenshot shortcut.
     PasteLastCapture,
+    /// Start or stop Paste Stack collect mode (stacks the shelf selection when it is open).
+    PasteStack,
     /// Open the shelf on a collection.
     Open(CategoryId),
 }
@@ -329,6 +339,7 @@ impl ShortcutAction {
             Self::Capture(None) => "Capture to All".into(),
             Self::Screenshot(None) => "Screenshot to All".into(),
             Self::PasteLastCapture => "Paste last capture".into(),
+            Self::PasteStack => "Paste stack".into(),
             Self::Capture(Some(id)) => format!("Capture to {}", name_of(id)),
             Self::Screenshot(Some(id)) => format!("Screenshot to {}", name_of(id)),
             Self::Open(id) => format!("Open {}", name_of(id)),
@@ -386,6 +397,8 @@ pub struct ShelfSettings {
     /// Global "paste the last item captured via any capture/screenshot shortcut" chord. Empty
     /// turns it off.
     pub paste_last_capture_hotkey: String,
+    /// Global "start / stop Paste Stack collect mode" chord. Empty turns it off.
+    pub paste_stack_hotkey: String,
     /// Whether capture and paste-last shortcuts put the user's previous clipboard back once done.
     /// `true` by default; `false` leaves the captured selection on the system clipboard.
     pub restore_clipboard_after_capture: bool,
@@ -420,6 +433,7 @@ impl ShelfSettings {
         push(&self.capture_hotkey, ShortcutAction::Capture(None));
         push(&self.screenshot_hotkey, ShortcutAction::Screenshot(None));
         push(&self.paste_last_capture_hotkey, ShortcutAction::PasteLastCapture);
+        push(&self.paste_stack_hotkey, ShortcutAction::PasteStack);
         for (id, keys) in &self.collection_shortcuts {
             let id = CategoryId(id.clone());
             for kind in ShortcutKind::ALL {
@@ -476,6 +490,7 @@ impl Default for ShelfSettings {
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
             paste_last_capture_hotkey: DEFAULT_PASTE_LAST_CAPTURE_HOTKEY.to_owned(),
+            paste_stack_hotkey: DEFAULT_PASTE_STACK_HOTKEY.to_owned(),
             restore_clipboard_after_capture: true,
             collection_shortcuts: BTreeMap::new(),
             portal_capture_slots: Vec::new(),
@@ -769,6 +784,7 @@ mod tests {
         assert_eq!(old.capture_hotkey, DEFAULT_CAPTURE_HOTKEY);
         assert_eq!(old.screenshot_hotkey, DEFAULT_SCREENSHOT_HOTKEY);
         assert_eq!(old.paste_last_capture_hotkey, DEFAULT_PASTE_LAST_CAPTURE_HOTKEY);
+        assert_eq!(old.paste_stack_hotkey, DEFAULT_PASTE_STACK_HOTKEY);
         assert!(old.restore_clipboard_after_capture);
         let no_restore: ShelfSettings =
             serde_json::from_str(r#"{"restore_clipboard_after_capture":false}"#).unwrap();
@@ -777,10 +793,12 @@ mod tests {
             assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Ctrl+Alt+C");
             assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Ctrl+Alt+S");
             assert_eq!(DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, "Ctrl+Alt+V");
+            assert_eq!(DEFAULT_PASTE_STACK_HOTKEY, "Cmd+Shift+C");
         } else {
             assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Alt+Shift+C");
             assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Alt+Shift+S");
             assert_eq!(DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, "Alt+Shift+V");
+            assert_eq!(DEFAULT_PASTE_STACK_HOTKEY, "Alt+Shift+P");
         }
         assert!(old.collection_shortcuts.is_empty());
 
@@ -801,6 +819,7 @@ mod tests {
                     DEFAULT_PASTE_LAST_CAPTURE_HOTKEY.to_owned(),
                     ShortcutAction::PasteLastCapture
                 ),
+                (DEFAULT_PASTE_STACK_HOTKEY.to_owned(), ShortcutAction::PasteStack),
                 (
                     "Alt+Shift+I".to_owned(),
                     ShortcutAction::Capture(Some(CategoryId("insp".into())))

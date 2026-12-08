@@ -4,11 +4,21 @@
 // when needed and destroyed once it has retracted. Clicking it opens the full shelf.
 //
 // It reuses the shelf's `Notch` body, so it hangs from the same edge and has the same shape.
+//
+// Stack mode (`stack-mode`): while Paste Stack collect mode is on, the same window stays down as
+// a small pinned panel listing what has been copied so far (next to paste first), with a count
+// and a clear button. It never takes focus, so the user keeps copying in their own app.
 
 import { Notch, NotchEdge } from "notch.slint";
 import { Theme } from "theme.slint";
-import { CheckIcon } from "icons.slint";
+import { CheckIcon, CloseIcon, LockIcon, StackIcon } from "icons.slint";
 import { SendRing } from "send_status.slint";
+
+// One queued item in the stack panel. Concealed secrets show their type only.
+export struct StackPanelRow {
+    text: string,
+    concealed: bool,
+}
 
 export component StatusNotch inherits Window {
     title: "Slipstream";
@@ -36,6 +46,35 @@ export component StatusNotch inherits Window {
     out property <bool> hovered: hit.has-hover;
     callback clicked();
 
+    // Stack mode: the pinned collect-mode panel (see the header comment).
+    in property <bool> stack-mode: false;
+    in property <int> stack-count: 0;
+    // The first few queued items, in paste order (Rust caps the list at `stack-max-rows`).
+    in property <[StackPanelRow]> stack-rows: [];
+    // Queued items beyond `stack-rows`.
+    in property <int> stack-more: 0;
+    // Shown under the header while the stack is empty, e.g. "Copy anything to add it".
+    in property <string> stack-hint: "";
+    // Footer line, e.g. "Ctrl+V pastes #1". Empty hides it.
+    in property <string> stack-footer: "";
+    callback stack-clear();
+    out property <int> stack-max-rows: 4;
+    private property <length> stack-width: 300px;
+    private property <length> stack-head: 36px;
+    private property <length> stack-row: 24px;
+    private property <length> stack-foot: 22px;
+    private property <int> stack-shown-rows: root.stack-rows.length == 0 ? 1 : root.stack-rows.length;
+    private property <length> stack-depth: root.stack-head + root.stack-shown-rows * root.stack-row
+        + (root.stack-more > 0 ? root.stack-row : 0px)
+        + (root.stack-footer != "" ? root.stack-foot : 0px) + 8px;
+    private property <length> stack-max-depth: root.stack-head + (root.stack-max-rows + 1) * root.stack-row + root.stack-foot + 8px;
+    // Grows and shrinks smoothly as copies arrive and pastes remove them (snaps while opening).
+    private property <length> animated-stack-depth: root.stack-depth;
+    animate animated-stack-depth {
+        duration: root.reduced-motion || root.progress < 0.99 ? 0ms : 160ms;
+        easing: ease-out;
+    }
+
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
     // Fixed canvas: the window never resizes while visible. The body sizes to its text inside
     // it, up to `max-content`; longer device names elide.
@@ -44,7 +83,10 @@ export component StatusNotch inherits Window {
     // at least two 24px corners along the edge, or the software renderer clips the content away.
     private property <length> bar: root.vertical ? 48px : 36px;
     out property <length> canvas-width: root.vertical ? root.max-content + 16px : root.max-content + 72px;
-    out property <length> canvas-height: root.vertical ? root.bar + 72px : root.bar + 16px;
+    // Stack mode reserves its tallest panel up front: the canvas never resizes while shown, and
+    // the transparent rest of the layered window lets clicks through.
+    out property <length> canvas-height: root.stack-mode ? root.stack-max-depth + 16px
+        : root.vertical ? root.bar + 72px : root.bar + 16px;
     preferred-width: root.canvas-width;
     preferred-height: root.canvas-height;
 
@@ -82,8 +124,8 @@ export component StatusNotch inherits Window {
     private property <float> notch-opacity: root.fade-u * root.fade-u * (3 - 2 * root.fade-u);
     private property <float> along-scale: 0.84 + 0.16 * root.progress;
     private property <float> depth-scale: 0.48 + 0.52 * root.progress;
-    private property <length> target-along: root.vertical ? root.bar : root.animated-content;
-    private property <length> target-depth: root.vertical ? root.animated-content : root.bar;
+    private property <length> target-along: root.stack-mode ? root.stack-width : root.vertical ? root.bar : root.animated-content;
+    private property <length> target-depth: root.stack-mode ? root.animated-stack-depth : root.vertical ? root.animated-content : root.bar;
     private property <length> content-slide: (1 - root.progress) * 6px;
     private property <float> content-u: clamp((root.progress - 0.15) / 0.70, 0, 1);
     private property <float> content-alpha: root.content-u * root.content-u * (3 - 2 * root.content-u);
@@ -101,6 +143,7 @@ export component StatusNotch inherits Window {
         visible: root.notch-opacity > 0.001;
 
         hit := TouchArea {
+            enabled: !root.stack-mode;
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
         }
@@ -108,6 +151,8 @@ export component StatusNotch inherits Window {
         // Badge + text always run left to right, whichever edge the notch hangs from: the body is
         // `animated-content` wide on every edge (a left or right notch lays it across, as a tab).
         Rectangle {
+            // Stack mode draws its own content below (kept in the tree: `row` sizes the body).
+            visible: !root.stack-mode;
             x: root.edge == NotchEdge.left ? -root.content-slide : root.edge == NotchEdge.right ? root.content-slide : 0px;
             y: root.edge == NotchEdge.top ? -root.content-slide : root.edge == NotchEdge.bottom ? root.content-slide : 0px;
             opacity: root.content-alpha;
@@ -208,6 +253,152 @@ export component StatusNotch inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                 }
+            }
+        }
+        if root.stack-mode : Rectangle {
+            y: -root.content-slide;
+            opacity: root.content-alpha;
+
+            // Header: amber stack badge, "Paste stack", count, clear.
+            Rectangle {
+                x: 12px;
+                y: (root.stack-head - self.height) / 2;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: Theme.stack-arm-bg;
+                StackIcon {
+                    x: 4px;
+                    y: 4px;
+                    width: 12px;
+                    height: 12px;
+                    icon-color: Theme.stack-arm-ink;
+                }
+            }
+            HorizontalLayout {
+                x: 40px;
+                y: 0px;
+                width: parent.width - 40px - 40px;
+                height: root.stack-head;
+                spacing: 6px;
+                Text {
+                    text: "Paste stack";
+                    color: Theme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.stack-count;
+                    color: Theme.stack-armed-ink;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+            Rectangle {
+                x: parent.width - 34px;
+                y: (root.stack-head - self.height) / 2;
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: clear-ta.has-hover ? Theme.chip-hover : transparent;
+                accessible-role: button;
+                accessible-label: "Clear paste stack";
+                clear-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.stack-clear(); }
+                }
+                CloseIcon {
+                    x: 6px;
+                    y: 6px;
+                    width: 10px;
+                    height: 10px;
+                    icon-color: clear-ta.has-hover ? Theme.ink : Theme.ink-2;
+                }
+            }
+
+            if root.stack-rows.length == 0 : Text {
+                x: 16px;
+                y: root.stack-head;
+                width: parent.width - 32px;
+                height: root.stack-row;
+                text: root.stack-hint;
+                color: Theme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            for entry[i] in root.stack-rows : Rectangle {
+                x: 8px;
+                y: root.stack-head + i * root.stack-row;
+                width: parent.width - 16px;
+                height: root.stack-row;
+                border-radius: 6px;
+                // The next item to paste is highlighted.
+                background: i == 0 ? Theme.stack-armed-bg : transparent;
+
+                Text {
+                    x: 8px;
+                    width: 14px;
+                    height: parent.height;
+                    text: i + 1;
+                    color: i == 0 ? Theme.stack-armed-ink : Theme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 11px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if entry.concealed : LockIcon {
+                    x: 28px;
+                    y: (parent.height - self.height) / 2;
+                    width: 11px;
+                    height: 11px;
+                    icon-color: Theme.ink-2;
+                }
+                Text {
+                    x: entry.concealed ? 44px : 28px;
+                    width: parent.width - self.x - 8px;
+                    height: parent.height;
+                    text: entry.concealed ? entry.text + "  \u{2022}\u{2022}\u{2022}\u{2022}\u{2022}\u{2022}" : entry.text;
+                    color: entry.concealed ? Theme.ink-2 : Theme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            if root.stack-more > 0 : Text {
+                x: 36px;
+                y: root.stack-head + root.stack-rows.length * root.stack-row;
+                width: parent.width - 52px;
+                height: root.stack-row;
+                text: "+" + root.stack-more + " more";
+                color: Theme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: 11px;
+                vertical-alignment: center;
+            }
+
+            if root.stack-footer != "" : Text {
+                x: 16px;
+                y: root.stack-head + root.stack-shown-rows * root.stack-row
+                    + (root.stack-more > 0 ? root.stack-row : 0px);
+                width: parent.width - 32px;
+                height: root.stack-foot;
+                text: root.stack-footer;
+                color: Theme.ink-2;
+                font-family: Theme.font-sans;
+                font-size: 11px;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
     }

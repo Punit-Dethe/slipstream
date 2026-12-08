@@ -47,7 +47,7 @@ import { AboutOverlay } from "about.slint";
 import { ShelfToast } from "toast.slint";
 import { PreviewPanel, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
-export { StatusNotch } from "status_notch.slint";
+export { StatusNotch, StackPanelRow } from "status_notch.slint";
 
 export {
     NotchEdge,
@@ -931,6 +931,8 @@ export component ShelfWindow inherits Window {
     callback stack-toggle-card(id: string);
     // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
     callback stack-add-selection();
+    // Right-click "Create stack": queue this card (or its selection) and arm, like Alt+S.
+    callback stack-create(id: string);
     callback stack-arm();
     // The pill's Arm button while armed: pause (the queue stays).
     callback stack-disarm();
@@ -3159,9 +3161,19 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
+                            text: "Create stack";
+                            detail: "Alt+S";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.stack-create(id);
+                            }
+                            StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
+                        }
+
+                        if !root.menu-card.secret-concealed : MenuRow {
                             text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to paste stack"
                                 : root.menu-card.stack-order > 0 ? "Remove from paste stack" : "Add to paste stack";
-                            detail: "Alt+S";
                             clicked => {
                                 let id = root.menu-card.id;
                                 root.close-card-menu();

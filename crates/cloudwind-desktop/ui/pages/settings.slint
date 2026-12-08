@@ -39,11 +39,12 @@ export global SettingsState {
     in-out property <bool> shelf-enabled: true;
     in-out property <string> hotkey-label: "Ctrl+Shift+V";
     in-out property <bool> recording;
-    // What is being recorded: "open" | "capture" | "screenshot" | "paste_last" | "<kind>:<collection id>".
+    // What is being recorded: "open" | "capture" | "screenshot" | "paste_last" | "paste_stack" | "<kind>:<collection id>".
     in-out property <string> recording-target: "open";
     in-out property <string> capture-label: "";
     in-out property <string> screenshot-label: "";
     in-out property <string> paste-last-label: "";
+    in-out property <string> paste-stack-label: "";
     in-out property <bool> restore-clipboard-after-capture: true;
     in-out property <[ShortcutRowView]> collection-shortcuts: [];
     // The row the Shelf's "Shortcut…" menu asked for (listed first and highlighted).
@@ -1003,6 +1004,14 @@ export component SettingsPage inherits Rectangle {
                                 ? "Copies the last item saved by any capture or screenshot shortcut. Your desktop manages the keys."
                                 : "Paste the last item saved by any capture or screenshot shortcut, even if you copied something else.";
                             ShortcutKey { target: "paste_last"; label: SettingsState.paste-last-label; }
+                        }
+                        Hairline { }
+                        SettingRow {
+                            title: "Paste stack";
+                            subtitle: SettingsState.compositor-shortcuts
+                                ? "Collect everything you copy into a stack. Your desktop manages the keys."
+                                : "Collect everything you copy, then paste it back in order. Press again to stop.";
+                            ShortcutKey { target: "paste_stack"; label: SettingsState.paste-stack-label; }
                         }
                         Hairline { }
                         SettingRow {

@@ -138,10 +138,29 @@ struct Shared {
     thumb_guards: Arc<Mutex<Vec<BackgroundWorkGuard>>>,
     previewer: Mutex<Option<LinkPreviewer>>,
     link_config: LinkPreviewConfig,
+    /// Paste Stack collect mode's listener. Set only while collecting: the watcher's normal
+    /// path pays one atomic load per saved copy and nothing else.
+    stack_collector: Mutex<Option<StackCollector>>,
+    /// Mirrors `stack_collector.is_some()` for the loop's per-tick capture check.
+    stack_collecting: AtomicBool,
 }
 
 /// The services registered by the running agent, for [`toggle_capture_pause`].
 static ACTIVE: Mutex<Option<Weak<Shared>>> = Mutex::new(None);
+
+/// Receives the items each clipboard copy saved while Paste Stack collect mode is on.
+pub(crate) type StackCollector = Arc<dyn Fn(u32, Vec<ItemId>) + Send + Sync>;
+
+/// Start (`Some`) or stop (`None`) sending clipboard copies to Paste Stack collect mode. Collect
+/// mode is an explicit request to save copies, so the watcher runs while it is on even when
+/// automatic clipboard capture is off; excluded apps, privacy markers, secrets and the capture
+/// pause still apply. Piggybacks on the existing watcher: no thread or hook of its own.
+pub(crate) fn set_stack_collector(collector: Option<StackCollector>) {
+    let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(shared) = shared.and_then(|weak| weak.upgrade()) {
+        shared.set_stack_collector(collector);
+    }
+}
 
 /// Flip the clipboard-capture pause of the running Shelf (tray menu / UI). Returns the new
 /// paused state, or `None` when the Shelf services are not running.
@@ -239,6 +258,8 @@ impl ShelfServices {
             thumb_guards,
             previewer: Mutex::new(None),
             link_config: options.link_config,
+            stack_collector: Mutex::new(None),
+            stack_collecting: AtomicBool::new(false),
         });
         *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(&shared));
 
@@ -363,9 +384,13 @@ fn run(
     let mut clipboard = None;
 
     while !stop.load(Ordering::SeqCst) && !shared.runtime.is_shutdown() {
-        let (want_capture, want_previews) = shared
-            .runtime
-            .with_shelf_settings(|s| (s.enabled && s.clipboard_capture, s.link_preview_opt_in));
+        let collecting = shared.stack_collecting.load(Ordering::SeqCst);
+        let (want_capture, want_previews) = shared.runtime.with_shelf_settings(|s| {
+            (
+                s.enabled && (s.clipboard_capture || collecting),
+                s.link_preview_opt_in,
+            )
+        });
 
         if want_capture != capture_on {
             capture_on = want_capture;
@@ -484,7 +509,8 @@ fn run(
                             }
                         }
                     }
-                    clipboard = Some((count, now + Duration::from_millis(500)));
+                    let interval = if collecting { 100 } else { 500 };
+                    clipboard = Some((count, now + Duration::from_millis(interval)));
                 });
             }
             timeout.min(clipboard.unwrap().1.saturating_duration_since(Instant::now()))
@@ -533,6 +559,8 @@ impl Shared {
     /// Store a clipboard update and retry missing previews when History reuses a row.
     /// Never logs content; errors are reported without details.
     fn capture(&self, input: CaptureInput, policy: &CapturePolicy) -> Option<CaptureOutcome> {
+        let collector = self.stack_collector();
+        let sequence = input.sequence;
         let _work = self.runtime.begin_background_work();
         match execute_owned_capture(&*self.store, &*self.store, input, policy, now_secs()) {
             Ok(outcome) => {
@@ -552,6 +580,9 @@ impl Shared {
                     }
                     CaptureOutcome::Skipped(_) => {}
                 }
+                if let Some(collector) = collector {
+                    Self::send_to_stack(&collector, sequence, &outcome);
+                }
                 Some(outcome)
             }
             Err(_) => {
@@ -559,6 +590,36 @@ impl Shared {
                 None
             }
         }
+    }
+
+    fn set_stack_collector(&self, collector: Option<StackCollector>) {
+        let mut slot = self
+            .stack_collector
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = collector;
+        self.stack_collecting.store(slot.is_some(), Ordering::SeqCst);
+        // The loop starts or stops the OS watcher to match.
+        self.wake.wake();
+    }
+
+    fn stack_collector(&self) -> Option<StackCollector> {
+        if !self.stack_collecting.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.stack_collector.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn send_to_stack(collector: &StackCollector, sequence: u32, outcome: &CaptureOutcome) {
+        let items = match outcome {
+            CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } => items,
+            CaptureOutcome::Skipped(_) => return,
+        };
+        let ids: Vec<ItemId> = items.iter().map(|result| result.item.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        collector(sequence, ids);
     }
 
     fn toggle_pause(&self) -> bool {
@@ -576,7 +637,8 @@ impl Shared {
     fn policy(&self) -> CapturePolicy {
         let paused = self.capture_paused.load(Ordering::SeqCst);
         self.runtime.with_shelf_settings(|s| CapturePolicy {
-            enabled: s.enabled && s.clipboard_capture,
+            enabled: s.enabled
+                && (s.clipboard_capture || self.stack_collecting.load(Ordering::SeqCst)),
             paused,
             blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
             detect_secrets: s.detect_secrets,

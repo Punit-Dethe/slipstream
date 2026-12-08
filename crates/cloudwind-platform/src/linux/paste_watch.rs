@@ -99,12 +99,19 @@ pub(crate) fn watch_paste_advance(
             "Wayland does not allow global paste-key observation",
         ));
     }
-    let target_xid = target_id
-        .strip_prefix("xid:")
-        .and_then(|s| s.parse::<u32>().ok())
-        .ok_or_else(|| {
-            PlatformError::InvalidArgument(format!("invalid X11 target id: {target_id}"))
-        })?;
+    // `None` watches every window (collect mode): no Esc cancel, no focus tracking.
+    let target_xid = if target_id == crate::PASTE_WATCH_ANY_APP {
+        None
+    } else {
+        Some(
+            target_id
+                .strip_prefix("xid:")
+                .and_then(|s| s.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    PlatformError::InvalidArgument(format!("invalid X11 target id: {target_id}"))
+                })?,
+        )
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
@@ -135,11 +142,13 @@ pub(crate) fn watch_paste_advance(
                 let _ = ready_tx.send(Err(PlatformError::Unsupported("XI select events failed")));
                 return;
             }
-            let _ = conn.change_window_attributes(
-                root,
-                &xproto::ChangeWindowAttributesAux::new()
-                    .event_mask(CoreEventMask::PROPERTY_CHANGE),
-            );
+            if target_xid.is_some() {
+                let _ = conn.change_window_attributes(
+                    root,
+                    &xproto::ChangeWindowAttributesAux::new()
+                        .event_mask(CoreEventMask::PROPERTY_CHANGE),
+                );
+            }
             let _ = conn.flush();
 
             let ctrl_codes = find_keycodes(&conn, &[key::Control_L, key::Control_R]);
@@ -168,7 +177,7 @@ pub(crate) fn watch_paste_advance(
                                 ctrl_down = true;
                             } else if alt_codes.contains(&kc) {
                                 alt_down = true;
-                            } else if esc_codes.contains(&kc) {
+                            } else if esc_codes.contains(&kc) && target_xid.is_some() {
                                 on_event(PasteWatchEvent::Cancelled);
                                 return;
                             }
@@ -180,6 +189,10 @@ pub(crate) fn watch_paste_advance(
                             } else if alt_codes.contains(&kc) {
                                 alt_down = false;
                             } else if v_codes.contains(&kc) && ctrl_down && !alt_down {
+                                let Some(target_xid) = target_xid else {
+                                    on_event(PasteWatchEvent::PasteTriggered);
+                                    continue;
+                                };
                                 match active_window_xid(&conn, root) {
                                     Some(xid) if xid == target_xid => {
                                         on_event(PasteWatchEvent::PasteTriggered);
@@ -195,7 +208,9 @@ pub(crate) fn watch_paste_advance(
                             }
                         }
                         Event::PropertyNotify(e) if Some(e.atom) == active_atom => {
-                            if let Some(xid) = active_window_xid(&conn, root) {
+                            if let (Some(xid), Some(target_xid)) =
+                                (active_window_xid(&conn, root), target_xid)
+                            {
                                 if xid != target_xid {
                                     on_event(PasteWatchEvent::ForegroundChanged(format!(
                                         "xid:{xid}"

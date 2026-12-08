@@ -680,6 +680,11 @@ pub enum PasteWatchEvent {
     ForegroundChanged(String),
 }
 
+/// `target_id` for [`watch_paste_advance`] that watches every app (Paste Stack collect mode):
+/// each `Ctrl+V` / `Cmd+V` anywhere reports [`PasteWatchEvent::PasteTriggered`], and neither
+/// `Esc` nor a foreground switch is reported.
+pub const PASTE_WATCH_ANY_APP: &str = "*";
+
 /// RAII guard for a temporary Paste Stack observer. Dropping it tears down the OS hook and
 /// stops its worker thread immediately (0 idle overhead when disarmed).
 pub struct PasteWatchGuard {
@@ -713,7 +718,8 @@ pub fn current_foreground_target_id() -> Option<String> {
     }
 }
 
-/// Install a temporary, listen-only Paste Stack observer for `target_id`.
+/// Install a temporary, listen-only Paste Stack observer for `target_id`, or for every app with
+/// [`PASTE_WATCH_ANY_APP`].
 ///
 /// Never blocks or delays the user's paste. Dropping the returned [`PasteWatchGuard`]
 /// immediately uninstalls the OS hook and stops its thread.

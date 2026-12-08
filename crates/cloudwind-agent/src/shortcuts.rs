@@ -151,6 +151,7 @@ pub(crate) fn run(
         Binding::Action(ShortcutAction::PasteLastCapture) => {
             crate::capture_flow::paste_last_capture(runtime, ui, spec.modifiers)
         }
+        Binding::Action(ShortcutAction::PasteStack) => ui.toggle_paste_stack(),
     }
 }
 
@@ -334,6 +335,7 @@ mod tests {
                 Binding::Action(ShortcutAction::Capture(None)),
                 Binding::Action(ShortcutAction::Screenshot(None)),
                 Binding::Action(ShortcutAction::PasteLastCapture),
+                Binding::Action(ShortcutAction::PasteStack),
                 Binding::Action(ShortcutAction::Open(CategoryId("insp".into()))),
             ]
         );
@@ -359,9 +361,21 @@ mod tests {
         settings.capture_hotkey.clear();
         settings.screenshot_hotkey.clear();
         settings.paste_last_capture_hotkey.clear();
+        assert_eq!(wanted(&settings, false, names).0.len(), 5);
+        settings.paste_stack_hotkey.clear();
         assert_eq!(wanted(&settings, false, names).0.len(), 4);
         settings.enabled = false;
         assert!(wanted(&settings, true, names).0.is_empty());
+    }
+
+    #[test]
+    fn wanted_rejects_paste_stack_conflict() {
+        let mut settings = ShelfSettings::default();
+        settings.paste_stack_hotkey.clone_from(&settings.hotkey);
+        let (list, problems) = wanted(&settings, true, names);
+        assert!(!list.iter().any(|w| w.binding == Binding::Action(ShortcutAction::PasteStack)));
+        assert_eq!(problems.len(), 1);
+        assert!(problems[0].contains("Open Shelf and Paste stack"));
     }
 
     #[test]

@@ -68,6 +68,7 @@ unsafe extern "C" {
 }
 
 struct TapContext {
+    /// `0` watches every app (collect mode).
     target_pid: i32,
     on_event: Arc<dyn Fn(PasteWatchEvent) + Send + Sync>,
 }
@@ -104,12 +105,17 @@ pub(crate) fn watch_paste_advance(
             "Accessibility permission is required for Paste Stack auto-advance",
         ));
     }
-    let target_pid = target_id
-        .strip_prefix("pid:")
-        .and_then(|s| s.parse::<i32>().ok())
-        .ok_or_else(|| {
-            PlatformError::InvalidArgument(format!("invalid macOS target id: {target_id}"))
-        })?;
+    let target_pid = if target_id == crate::PASTE_WATCH_ANY_APP {
+        0
+    } else {
+        target_id
+            .strip_prefix("pid:")
+            .and_then(|s| s.parse::<i32>().ok())
+            .filter(|pid| *pid != 0)
+            .ok_or_else(|| {
+                PlatformError::InvalidArgument(format!("invalid macOS target id: {target_id}"))
+            })?
+    };
 
     let stop = Arc::new(AtomicBool::new(false));
     let run_loop = Arc::new(AtomicPtr::new(std::ptr::null_mut()));
@@ -171,6 +177,10 @@ pub(crate) fn watch_paste_advance(
                 if stop_bg.load(Ordering::Acquire) {
                     break;
                 }
+                // Collect mode follows the user across apps: no foreground polling.
+                if target_pid == 0 {
+                    continue;
+                }
                 if let Some(pid) = super::frontmost_pid() {
                     if pid != target_pid {
                         on_event_bg(PasteWatchEvent::ForegroundChanged(format!("pid:{pid}")));
@@ -221,13 +231,18 @@ unsafe extern "C" fn event_tap_callback(
         let ctx = unsafe { &*(user_info as *const TapContext) };
         let keycode = unsafe { CGEventGetIntegerValueField(event, K_CG_KEYBOARD_EVENT_KEYCODE) };
         if event_type == K_CG_EVENT_KEY_DOWN && keycode == K_VK_ESCAPE {
-            (ctx.on_event)(PasteWatchEvent::Cancelled);
+            // Esc is ordinary typing in collect mode; only a targeted stack cancels.
+            if ctx.target_pid != 0 {
+                (ctx.on_event)(PasteWatchEvent::Cancelled);
+            }
         } else if event_type == K_CG_EVENT_KEY_UP && keycode == K_VK_ANSI_V {
             let flags = unsafe { CGEventGetFlags(event) };
             let cmd = (flags & K_CG_EVENT_FLAG_MASK_COMMAND) != 0;
             let alt = (flags & K_CG_EVENT_FLAG_MASK_ALTERNATE) != 0;
             let ctrl = (flags & K_CG_EVENT_FLAG_MASK_CONTROL) != 0;
-            if cmd && !alt && !ctrl {
+            if cmd && !alt && !ctrl && ctx.target_pid == 0 {
+                (ctx.on_event)(PasteWatchEvent::PasteTriggered);
+            } else if cmd && !alt && !ctrl {
                 match super::frontmost_pid() {
                     Some(pid) if pid == ctx.target_pid => {
                         (ctx.on_event)(PasteWatchEvent::PasteTriggered);

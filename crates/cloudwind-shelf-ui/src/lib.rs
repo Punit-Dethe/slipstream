@@ -2945,6 +2945,24 @@ impl ShelfController {
         self.state.borrow().sync_paste_stack_ui(&self.window);
     }
 
+    /// Use `stack` as this shelf's Paste Stack. Native hosts own one stack for the whole
+    /// session so collect mode works before the shelf window exists and outlives it.
+    pub fn set_paste_stack(&self, stack: Arc<std::sync::Mutex<cloudwind_shelf_core::PasteStack>>) {
+        self.state.borrow_mut().paste_stack = stack;
+        self.sync_paste_stack();
+    }
+
+    /// Queue the explicitly selected cards (on-screen order, skipping concealed secrets and
+    /// cards already queued) for the Paste Stack shortcut. Returns how many were added; a
+    /// focused but unselected card does not count.
+    pub fn stack_explicit_selection(&self) -> usize {
+        let mut s = self.state.borrow_mut();
+        let ids = s.explicit_selected_in_order();
+        let added = s.enqueue_for_stack(&self.window, &ids);
+        s.sync_paste_stack_ui(&self.window);
+        added
+    }
+
     fn wire_callbacks(window: &ShelfWindow, state: &Rc<RefCell<ControllerState>>) {
         window.on_is_search_text(|text| {
             // Slint encodes named keys (arrows, function keys, etc.) as private-use chars.
@@ -4340,6 +4358,27 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
+            // Right-click -> "Create stack": queue the card (or the selection it belongs to) and
+            // arm at once, like Alt+S.
+            window.on_stack_create(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let ready = {
+                        let mut s = st.borrow_mut();
+                        let ids = s.menu_ids_for(&ItemId(id.to_string()));
+                        s.enqueue_for_stack(&w, &ids);
+                        s.sync_paste_stack_ui(&w);
+                        let len = s.paste_stack.lock().unwrap_or_else(|e| e.into_inner()).len();
+                        len > 0
+                    };
+                    if ready {
+                        w.invoke_stack_arm();
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_stack_clear(move || {
                 if let Some(w) = weak.upgrade() {
                     let s = st.borrow();
@@ -5088,6 +5127,86 @@ pub fn configure_status_notch(
     notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());
+    notch.set_reduced_motion(reduced_motion);
+}
+
+/// Most queued items the stack panel lists (matches `StatusNotch.stack-max-rows`); the rest
+/// show as "+N more".
+pub const STACK_PANEL_ROWS: usize = 4;
+
+/// What the collect-mode stack panel shows.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StackPanelView {
+    pub count: usize,
+    pub rows: Vec<StackPanelRow>,
+    pub more: usize,
+    pub hint: String,
+    pub footer: String,
+}
+
+/// The panel's line for one queued item: its title, or only the type for a concealed secret.
+pub fn stack_panel_row(item: Option<&Item>) -> StackPanelRow {
+    let Some(item) = item else {
+        return StackPanelRow {
+            text: "Unavailable".into(),
+            concealed: false,
+        };
+    };
+    if item.secret_concealed {
+        let label = item
+            .custom_title
+            .clone()
+            .unwrap_or_else(|| item.secret_kind.map_or("Secret", |k| k.label()).to_owned());
+        return StackPanelRow {
+            text: format::elide_one_line(&label, 48).into(),
+            concealed: true,
+        };
+    }
+    let text = item
+        .custom_title
+        .clone()
+        .unwrap_or_else(|| format::item_primary_text(item));
+    StackPanelRow {
+        text: format::elide_one_line(&text, 64).into(),
+        concealed: false,
+    }
+}
+
+/// Build the stack panel for `ids` (paste order). `can_advance` is false where the OS does not
+/// let us see the paste key (Wayland, macOS without Accessibility).
+pub fn stack_panel_view(store: &dyn ItemStore, ids: &[ItemId], can_advance: bool) -> StackPanelView {
+    let paste_key = if cfg!(target_os = "macos") { "\u{2318}V" } else { "Ctrl+V" };
+    let rows = ids
+        .iter()
+        .take(STACK_PANEL_ROWS)
+        .map(|id| stack_panel_row(store.get(id).as_ref()))
+        .collect();
+    let footer = if ids.is_empty() {
+        String::new()
+    } else if can_advance {
+        format!("{paste_key} pastes 1 \u{00b7} copy to add more")
+    } else {
+        "Pasting won't advance the stack on this system".to_owned()
+    };
+    StackPanelView {
+        count: ids.len(),
+        rows,
+        more: ids.len().saturating_sub(STACK_PANEL_ROWS),
+        hint: "Copy anything to add it to the stack".to_owned(),
+        footer,
+    }
+}
+
+/// Put a [`StatusNotch`] into stack mode showing `view` (call before sizing a new window: the
+/// stack canvas is taller).
+pub fn configure_stack_panel(notch: &StatusNotch, view: &StackPanelView, reduced_motion: bool) {
+    notch.set_edge(NotchEdge::Top);
+    notch.set_stack_mode(true);
+    notch.set_stack_count(view.count.min(i32::MAX as usize) as i32);
+    notch.set_stack_more(view.more.min(i32::MAX as usize) as i32);
+    notch.set_stack_hint(view.hint.as_str().into());
+    notch.set_stack_footer(view.footer.as_str().into());
+    notch.set_stack_rows(ModelRc::new(VecModel::from(view.rows.clone())));
     notch.set_reduced_motion(reduced_motion);
 }
 
