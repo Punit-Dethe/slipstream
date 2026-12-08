@@ -2387,22 +2387,35 @@ impl ItemStore for SqliteStore {
             let mut item = query_one(&tx, "WHERE id = ?1", &[&id.0])?
                 .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
             if let Some(new_text) = text {
-                if !matches!(item.payload, Payload::Text(_)) {
-                    return Err(ShelfError::InvalidInput(
-                        "Only text clips can edit their body".into(),
-                    ));
-                }
                 if item.secret_concealed {
                     return Err(ShelfError::InvalidInput(
                         "Concealed secrets cannot be edited".into(),
                     ));
                 }
-                if new_text.trim().is_empty() {
-                    return Err(ShelfError::InvalidInput(
-                        "Clip text cannot be empty".into(),
-                    ));
+                match item.payload {
+                    Payload::Text(_) => {
+                        if new_text.trim().is_empty() {
+                            return Err(ShelfError::InvalidInput(
+                                "Clip text cannot be empty".into(),
+                            ));
+                        }
+                        item.payload = Payload::Text(new_text);
+                    }
+                    Payload::Url(_) => {
+                        let trimmed = new_text.trim();
+                        if trimmed.is_empty() {
+                            return Err(ShelfError::InvalidInput(
+                                "Link URL cannot be empty".into(),
+                            ));
+                        }
+                        item.payload = Payload::Url(trimmed.to_owned());
+                    }
+                    _ => {
+                        return Err(ShelfError::InvalidInput(
+                            "Only text and link clips can edit their body".into(),
+                        ));
+                    }
                 }
-                item.payload = Payload::Text(new_text);
                 if item.has_rich {
                     tx.execute("DELETE FROM item_formats WHERE item_id = ?1", [&item.id.0])
                         .db()?;
@@ -2534,6 +2547,29 @@ impl ItemStore for SqliteStore {
         })()
         .db();
         self.observe(res, false)
+    }
+
+    fn rich_format_kinds(&self, id: &ItemId) -> (bool, bool) {
+        let conn = self.lock();
+        let Ok(mut stmt) =
+            conn.prepare_cached("SELECT format FROM item_formats WHERE item_id = ?1")
+        else {
+            return (false, false);
+        };
+        let Ok(mut rows) = stmt.query([&id.0]) else {
+            return (false, false);
+        };
+        let (mut has_html, mut has_rtf) = (false, false);
+        while let Ok(Some(row)) = rows.next() {
+            if let Ok(format) = row.get::<_, String>(0) {
+                match format.as_str() {
+                    "html" => has_html = true,
+                    "rtf" => has_rtf = true,
+                    _ => {}
+                }
+            }
+        }
+        (has_html, has_rtf)
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {

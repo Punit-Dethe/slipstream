@@ -116,6 +116,15 @@ export global Theme {
     // Inline "new collection" name field in the pill row.
     out property <color> tab-input-border: is-light ? #00000059 : #ffffff59;
 
+    // Preview editor fields and scrollbars: always a visible neutral grey border at rest,
+    // lighter/stronger neutral grey when focused (no blue), working in both dark and light themes.
+    out property <color> editor-bg: is-light ? #ffffff : #141416;
+    out property <color> editor-border: is-light ? #b4b4be : #4a4a52;
+    out property <color> editor-border-focus: is-light ? #6c6c78 : #9a9aa4;
+    out property <color> editor-selection-bg: is-light ? #0000001a : #ffffff29;
+    out property <color> scrollbar-thumb: is-light ? #00000038 : #ffffff33;
+    out property <color> scrollbar-thumb-hover: is-light ? #0000005c : #ffffff59;
+
     // Cards are elevated off the panel shell (dark: #1a1a1c on #000; light: #ffffff on #f2f2f6).
     out property <color> card-bg: is-light ? #ffffff : #1a1a1c;
     out property <color> card-hover-bg: is-light ? #f9f9fc : #212124;

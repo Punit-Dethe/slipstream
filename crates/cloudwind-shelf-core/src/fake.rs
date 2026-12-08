@@ -290,29 +290,52 @@ impl ItemStore for FakeStore {
         custom_title: Option<Option<String>>,
     ) -> Result<Item> {
         let mut st = self.lock();
-        let item = st.find_mut(id)?;
-        if let Some(new_text) = text {
-            if !matches!(item.payload, crate::Payload::Text(_)) {
-                return Err(ShelfError::InvalidInput(
-                    "Only text clips can edit their body".into(),
-                ));
+        let mut clear_rich = false;
+        let updated = {
+            let item = st.find_mut(id)?;
+            if let Some(new_text) = text {
+                if item.secret_concealed {
+                    return Err(ShelfError::InvalidInput(
+                        "Concealed secrets cannot be edited".into(),
+                    ));
+                }
+                match item.payload {
+                    crate::Payload::Text(_) => {
+                        if new_text.trim().is_empty() {
+                            return Err(ShelfError::InvalidInput(
+                                "Clip text cannot be empty".into(),
+                            ));
+                        }
+                        item.payload = crate::Payload::Text(new_text);
+                    }
+                    crate::Payload::Url(_) => {
+                        let trimmed = new_text.trim();
+                        if trimmed.is_empty() {
+                            return Err(ShelfError::InvalidInput(
+                                "Link URL cannot be empty".into(),
+                            ));
+                        }
+                        item.payload = crate::Payload::Url(trimmed.to_owned());
+                    }
+                    _ => {
+                        return Err(ShelfError::InvalidInput(
+                            "Only text and link clips can edit their body".into(),
+                        ));
+                    }
+                }
+                if item.has_rich {
+                    item.has_rich = false;
+                    clear_rich = true;
+                }
             }
-            if item.secret_concealed {
-                return Err(ShelfError::InvalidInput(
-                    "Concealed secrets cannot be edited".into(),
-                ));
+            if let Some(title) = custom_title {
+                item.custom_title = crate::model::normalize_custom_title(title);
             }
-            if new_text.trim().is_empty() {
-                return Err(ShelfError::InvalidInput(
-                    "Clip text cannot be empty".into(),
-                ));
-            }
-            item.payload = crate::Payload::Text(new_text);
+            item.clone()
+        };
+        if clear_rich {
+            st.rich_formats.remove(id);
         }
-        if let Some(title) = custom_title {
-            item.custom_title = crate::model::normalize_custom_title(title);
-        }
-        let updated = item.clone();
         st.emit(ShelfEvent::Changed(id.clone()));
         Ok(updated)
     }
@@ -359,6 +382,14 @@ impl ItemStore for FakeStore {
             .get(id)
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn rich_format_kinds(&self, id: &ItemId) -> (bool, bool) {
+        self.lock()
+            .rich_formats
+            .get(id)
+            .map(|r| (r.html.is_some(), r.rtf.is_some()))
+            .unwrap_or((false, false))
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {

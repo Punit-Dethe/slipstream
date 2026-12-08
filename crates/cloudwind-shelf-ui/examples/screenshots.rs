@@ -254,6 +254,9 @@ fn main() -> anyhow::Result<()> {
         if scale == "secrets" {
             return secret_shots(&out_dir);
         }
+        if scale == "preview-edit" {
+            return preview_edit_shots(&out_dir);
+        }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
             let mut origin = Origin::pc(None);
@@ -2542,6 +2545,7 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
 
     secret_shots(&out_dir)?;
+    preview_edit_shots(&out_dir)?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
@@ -2636,7 +2640,7 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
     // 85: Secret preview hidden (Dark theme)
     ctrl.set_theme(ThemeMode::Dark);
     mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    ctrl.click_card(0);
+    ctrl.preview_card(0);
     let ui = ctrl.window();
     ui.window().set_size(LogicalSize::new(
         ui.get_shelf_canvas_width(),
@@ -2684,6 +2688,218 @@ fn secret_shots(out_dir: &Path) -> anyhow::Result<()> {
         ShelfEdge::Top,
     )?;
 
+    // 97: Renaming a secret in the preview editor: title field only, the value stays hidden.
+    for (theme, suffix, light_bg) in [(ThemeMode::Light, "light", true), (ThemeMode::Dark, "dark", false)] {
+        ctrl.set_theme(theme);
+        ctrl.window().invoke_preview_edit(true);
+        fit_canvas(&ctrl);
+        slint::platform::update_timers_and_animations();
+        render_edge_to_png(
+            &out_dir.join(format!("97_preview_secret_rename_{suffix}.png")),
+            light_bg,
+            ShelfEdge::Top,
+        )?;
+        ctrl.window().invoke_preview_edit_cancel();
+    }
+
     ctrl.close_preview();
+    Ok(())
+}
+
+/// 90-96. Preview editing, title-above-media, large scrolled HTML rich clip, New clip (dark &
+/// light), and Quick Send white saved tick.
+fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
+    use slint::Model as _;
+    let media =
+        std::env::temp_dir().join(format!("cloudwind-preview-edit-shots-{}", std::process::id()));
+    fs::create_dir_all(&media)?;
+    let landscape = media.join("alpine-sunrise.png");
+    write_landscape(&landscape, 2400, 1340)?;
+    let og = media.join("link-og-hills.png");
+    write_landscape(&og, 1200, 630)?;
+    let qs_photo = media.join("camera-roll.png");
+    write_landscape(&qs_photo, 1200, 900)?;
+
+    let store = Arc::new(FakeStore::new());
+    // 0: Landscape photo with custom title (title shown above media)
+    store.insert(
+        NewItem::from_file(
+            Lane::Clipboard,
+            landscape.clone(),
+            fs::metadata(&landscape)?.len(),
+            "image/png",
+            None,
+            Origin::pc(Some(SourceApp {
+                name: "Photos".into(),
+                key: None,
+                icon_png: None,
+            })),
+            FIXED_NOW - 10,
+        )
+        .with_custom_title(Some("Alpine Sunrise — Raw Export".into())),
+    )?;
+
+    // 1: Normal text clip (for view + edit mode)
+    store.insert(
+        NewItem::from_text(
+            Lane::Clipboard,
+            "Release notes: Preview editing\n\n\
+             Editing now lives right inside the preview panel so long clips scroll naturally and \
+             Save / Cancel stay anchored at the bottom.\n\n\
+             Press Ctrl+S or Ctrl+Enter to save, or Esc to cancel.",
+            Origin::pc(Some(SourceApp {
+                name: "Notes".into(),
+                key: None,
+                icon_png: None,
+            })),
+            FIXED_NOW - 20,
+        )
+        .with_custom_title(Some("Release Notes Draft".into())),
+    )?;
+
+    // 2: Large rich HTML clip (> 20,000 chars across many sections so it scrolls & shows HTML badge)
+    let large_html_plain: String = (1..=180)
+        .map(|i| {
+            format!(
+                "Section {i:02} — Quarterly Architecture Review\n\
+                 Summary: Rich HTML clipboard content captured from the browser preserves bold, \
+                 italics, headings, tables, and hyperlinks when pasted into Word or Google Docs. \
+                 Use Paste as plain text from the header whenever you need unformatted prose."
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let rich_item = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        large_html_plain,
+        Origin::pc(Some(SourceApp {
+            name: "Chrome".into(),
+            key: None,
+            icon_png: None,
+        })),
+        FIXED_NOW - 30,
+    ))?;
+    store.set_rich_formats(
+        &rich_item.id,
+        Some(b"<h1>Quarterly Architecture Review</h1><p><b>Summary:</b> Rich HTML clip.</p>"),
+        None,
+    )?;
+
+    // 3: Link with thumbnail (title above thumbnail, description & URL below)
+    let link_it = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://dribbble.com/shots/24051877-Rolling-Hills-Poster",
+        Origin::pc(None),
+        FIXED_NOW - 40,
+    ))?;
+    store.set_link_meta(
+        &link_it.id,
+        Some(LinkMeta {
+            title: Some("Rolling Hills Poster by Mara Lind".into()),
+            description: Some(
+                "A calm sunrise over layered green hills, drawn as flat shapes with soft gradients. \
+                 Available as a 50 x 70 cm print and desktop wallpaper."
+                    .into(),
+            ),
+            image: Some(og.clone()),
+            image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            fetched_at: FIXED_NOW,
+        }),
+    )?;
+
+    // Quick Send photo item to verify the white "Saved to device" tick.
+    store.insert(
+        NewItem::from_file(
+            Lane::QuickSend,
+            qs_photo.clone(),
+            fs::metadata(&qs_photo)?.len(),
+            "image/png",
+            None,
+            Origin::device("Pixel 8"),
+            FIXED_NOW - 5,
+        )
+        .expiring_at(Some(FIXED_NOW + 3600)),
+    )?;
+
+    let ctrl = showcase(store, CardSize::Default)?;
+    ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
+    let ui = ctrl.window();
+
+    for (theme, suffix, light_bg) in [(ThemeMode::Dark, "dark", false), (ThemeMode::Light, "light", true)] {
+        ctrl.set_theme(theme);
+        ctrl.select_tab("history");
+        ctrl.close_preview();
+
+        // Text preview: View mode
+        ctrl.preview_card(1);
+        fit_canvas(&ctrl);
+        render_window_to_png(&out_dir.join(format!("90_preview_text_view_{suffix}.png")), light_bg)?;
+
+        // Text preview: Edit mode (focus body so focus border is clearly visible)
+        ui.invoke_preview_edit(false);
+        fit_canvas(&ctrl);
+        slint::platform::update_timers_and_animations();
+        render_window_to_png(&out_dir.join(format!("91_preview_text_edit_{suffix}.png")), light_bg)?;
+        ui.invoke_preview_edit_cancel();
+
+        // Image preview: Title above media
+        ctrl.preview_card(0);
+        fit_canvas(&ctrl);
+        render_window_to_png(
+            &out_dir.join(format!("92_preview_image_title_above_{suffix}.png")),
+            light_bg,
+        )?;
+
+        // Large rich HTML preview: HTML badge + Paste as plain text + scrolled down!
+        ctrl.preview_card(2);
+        fit_canvas(&ctrl);
+        let scroll_pt = slint::LogicalPosition::new(
+            ui.get_shelf_canvas_width() * 0.5,
+            ui.get_shelf_depth() + 8.0 + ui.get_preview_panel_height() * 0.55,
+        );
+        for _ in 0..8 {
+            ui.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: scroll_pt,
+                    delta_x: 0.0,
+                    delta_y: -140.0,
+                });
+        }
+        render_window_to_png(
+            &out_dir.join(format!("93_preview_large_html_scrolled_{suffix}.png")),
+            light_bg,
+        )?;
+        ctrl.close_preview();
+
+        // New clip (Ctrl+N) in preview panel
+        ui.invoke_open_new_clip();
+        fit_canvas(&ctrl);
+        slint::platform::update_timers_and_animations();
+        render_window_to_png(&out_dir.join(format!("94_preview_new_clip_{suffix}.png")), light_bg)?;
+        ui.invoke_preview_edit_cancel();
+    }
+
+    // Link with thumbnail (title above thumbnail, description below)
+    ctrl.set_theme(ThemeMode::Dark);
+    ctrl.select_tab("history");
+    ctrl.preview_card(3);
+    fit_canvas(&ctrl);
+    render_window_to_png(&out_dir.join("95_preview_link_thumb_title_above_dark.png"), false)?;
+    ctrl.close_preview();
+
+    // Quick Send card with saved tick (white!)
+    ctrl.select_tab("quick-send");
+    let qs_id = ui
+        .get_visible_cards()
+        .row_data(0)
+        .expect("quick send card")
+        .id;
+    ctrl.set_force_hover_index(Some(0));
+    ui.invoke_card_save_finished(qs_id, "".into());
+    fit_canvas(&ctrl);
+    render_window_to_png(&out_dir.join("96_quick_send_saved_tick_white.png"), false)?;
+    ctrl.set_force_hover_index(None);
+
+    let _ = fs::remove_dir_all(&media);
     Ok(())
 }

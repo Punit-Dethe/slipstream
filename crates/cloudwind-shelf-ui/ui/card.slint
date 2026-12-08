@@ -925,9 +925,7 @@ export component ShelfCard inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: CardMetrics.button-icon;
                 height: CardMetrics.button-icon;
-                icon-color: data.save-state == "saved"
-                    ? (root.dark-hover-band ? Theme.green-on-media : Theme.green)
-                    : root.hover-icon-ink;
+                icon-color: root.hover-icon-ink;
                 state: data.save-state;
             }
         }

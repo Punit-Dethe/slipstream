@@ -450,12 +450,6 @@ export component ShelfWindow inherits Window {
     // Mode & top-level overlays
     in-out property <UiShelfMode> mode: UiShelfMode.normal;
     in-out property <bool> show-about: false;
-    // Inline clip editor overlay ("new" | "edit" | "rename")
-    in-out property <bool> editor-open: false;
-    in-out property <string> editor-mode: "new";
-    in-out property <string> editor-item-id: "";
-    in-out property <string> editor-title: "";
-    in-out property <string> editor-body: "";
     // Paste Stack state (driven by Rust ShelfController)
     in property <int> stack-count: 0;
     in property <bool> stack-armed: false;
@@ -617,7 +611,19 @@ export component ShelfWindow inherits Window {
     in property <length> preview-panel-width: 0px;
     in property <length> preview-panel-height: 0px;
     in property <length> preview-reserve: 0px;
+    // Preview inline editor state (New clip / Edit clip / Rename).
+    in-out property <string> preview-edit-title: "";
+    in-out property <string> preview-edit-body: "";
+    in-out property <string> preview-edit-initial-title: "";
+    in-out property <string> preview-edit-initial-body: "";
+    in-out property <bool> preview-edit-confirm-discard: false;
+    private property <bool> preview-edit-focus-title: false;
+    private property <int> preview-edit-focus-seq: 0;
     callback preview-copy();
+    callback preview-copy-plain();
+    callback preview-edit(focus-title: bool);
+    callback preview-edit-save(title: string, body: string);
+    callback preview-edit-cancel();
     callback preview-reveal-file();
     callback preview-open();
     callback preview-close();
@@ -842,7 +848,7 @@ export component ShelfWindow inherits Window {
     // Ctrl+1..9 pick the cards counted from the first fully visible one; the footer hints
     // show only while the shelf has keyboard focus (the only time the shortcut can arrive).
     private property <int> first-pick-index: max(0, ceil(root.card-scroll-target / root.card-stride - 0.02));
-    private property <bool> show-pick-hints: root.keyboard-active && root.mode == UiShelfMode.normal && !root.show-about && !root.editor-open;
+    private property <bool> show-pick-hints: root.keyboard-active && root.mode == UiShelfMode.normal && !root.show-about && !root.preview.editing;
     changed card-max-scroll => {
         if root.card-scroll-target > root.card-max-scroll {
             root.card-scroll-target = root.card-max-scroll;
@@ -919,11 +925,9 @@ export component ShelfWindow inherits Window {
     callback drop-on-quick-send();
     callback dismiss-send-status();
     callback store-refresh();
-    // Clip editor & Paste Stack callbacks
+    // Clip editor (in preview) & Paste Stack callbacks
     callback open-new-clip();
     callback open-edit-clip(id: string);
-    callback clip-editor-save(mode: string, id: string, title: string, body: string);
-    callback clip-editor-cancel();
     callback stack-toggle-card(id: string);
     // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
     callback stack-add-selection();
@@ -945,7 +949,7 @@ export component ShelfWindow inherits Window {
     }
 
     public function focus-search() {
-        if root.mode == UiShelfMode.normal && !root.show-about && !root.editor-open {
+        if root.mode == UiShelfMode.normal && !root.show-about && !root.preview.editing {
             // The clip hides the input early in the open animation. Keep receiving keys
             // at card focus until Slint can move focus into the visible field.
             root.search-focus-pending = !root.search-visible;
@@ -959,7 +963,41 @@ export component ShelfWindow inherits Window {
 
     public function focus-cards() {
         root.search-focus-pending = false;
-        key-scope.focus();
+        if !root.preview.editing {
+            key-scope.focus();
+        }
+    }
+
+    public function focus-preview-editor(focus-title: bool) {
+        root.preview-edit-focus-title = focus-title;
+        root.preview-edit-focus-seq += 1;
+    }
+
+    public function request-preview-edit-cancel() {
+        if !root.preview.editing {
+            return;
+        }
+        let dirty = root.preview-edit-title != root.preview-edit-initial-title
+            || (root.preview.edit-body-editable && root.preview-edit-body != root.preview-edit-initial-body);
+        if root.preview-edit-confirm-discard {
+            root.preview-edit-confirm-discard = false;
+            root.preview-edit-cancel();
+        } else if dirty {
+            root.preview-edit-confirm-discard = true;
+        } else {
+            root.preview-edit-cancel();
+        }
+    }
+
+    public function try-preview-edit-save() {
+        if !root.preview.editing {
+            return;
+        }
+        if root.preview.edit-body-editable && root.preview-edit-body == "" {
+            return;
+        }
+        root.preview-edit-confirm-discard = false;
+        root.preview-edit-save(root.preview-edit-title, root.preview-edit-body);
     }
 
     // Drag mode hit-testing outside the tab pills (the controller tests those first):
@@ -1218,7 +1256,7 @@ export component ShelfWindow inherits Window {
         // Alt+letter chords are swallowed (except on macOS, where Option+letter types accents,
         // and AltGr, which arrives as Ctrl+Alt). Everything else reaches the field as before.
         capture-key-pressed(ev) => {
-            if !search-input.has-focus || root.show-about || root.editor-open || root.adding-category
+            if !search-input.has-focus || root.show-about || root.preview.editing || root.adding-category
                 || root.mode == UiShelfMode.drag {
                 return reject;
             }
@@ -1235,8 +1273,8 @@ export component ShelfWindow inherits Window {
 
         key-pressed(ev) => {
             if ev.text == Key.Escape {
-                if root.editor-open {
-                    root.clip-editor-cancel();
+                if root.preview.editing {
+                    root.request-preview-edit-cancel();
                     return accept;
                 }
                 if root.show-about {
@@ -1273,7 +1311,16 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
 
-            if root.show-about || root.editor-open || root.adding-category || root.mode == UiShelfMode.drag {
+            if root.preview.editing {
+                if (ev.modifiers.control || ev.modifiers.meta)
+                        && (ev.text == "s" || ev.text == "S" || ev.text == Key.Return) {
+                    root.try-preview-edit-save();
+                    return accept;
+                }
+                return reject;
+            }
+
+            if root.show-about || root.adding-category || root.mode == UiShelfMode.drag {
                 return reject;
             }
 
@@ -1412,7 +1459,7 @@ export component ShelfWindow inherits Window {
             // Shelf layout. Drag mode keeps the search and tab rows and only swaps the card row
             // for the drop zone + Quick Send row.
             VerticalLayout {
-                visible: !root.show-about && !root.editor-open;
+                visible: !root.show-about;
                 padding-top: 12px + root.effective-top-inset;
                 padding-right: 12px;
                 padding-bottom: 12px;
@@ -2870,264 +2917,6 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            // Inline clip editor overlay (New clip / Edit clip / Rename title). Created only while open.
-            if root.editor-open : editor-overlay := Rectangle {
-                y: root.effective-top-inset;
-                width: 100%;
-                height: parent.height - root.effective-top-inset;
-                background: Theme.panel-bg;
-
-                private property <bool> body-editable: root.editor-mode == "new" || root.editor-mode == "edit";
-                private property <bool> can-save: !self.body-editable || root.editor-body != "";
-
-                function try-save() {
-                    if self.can-save {
-                        root.clip-editor-save(root.editor-mode, root.editor-item-id, root.editor-title, root.editor-body);
-                    }
-                }
-
-                TouchArea {}
-
-                VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-
-                    // Editor header
-                    HorizontalLayout {
-                        height: 24px;
-                        spacing: 8px;
-
-                        Text {
-                            text: root.editor-mode == "new" ? "New clip"
-                                : root.editor-mode == "edit" ? "Edit clip"
-                                : "Rename title";
-                            color: Theme.ink;
-                            font-family: Theme.font-sans;
-                            font-size: 13px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-
-                        if !root.vertical : Text {
-                            horizontal-stretch: 1;
-                            text: root.editor-mode == "rename"
-                                ? "Enter to save · Esc to cancel"
-                                : (root.mac-keys ? "⌘Enter to save · Esc to cancel" : "Ctrl+Enter to save · Esc to cancel");
-                            color: Theme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 10.5px;
-                            vertical-alignment: center;
-                            horizontal-alignment: right;
-                            overflow: elide;
-                        }
-
-                        if root.vertical : Rectangle { horizontal-stretch: 1; }
-
-                        Rectangle {
-                            width: 24px;
-                            height: 24px;
-                            border-radius: 12px;
-                            background: ed-close-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
-                            accessible-role: button;
-                            accessible-label: "Cancel";
-
-                            ed-close-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.clip-editor-cancel(); }
-                            }
-
-                            CloseIcon {
-                                x: 6px;
-                                y: 6px;
-                                width: 12px;
-                                height: 12px;
-                                icon-color: Theme.ink-2;
-                            }
-                        }
-                    }
-
-                    // Optional custom title field
-                    Rectangle {
-                        height: 30px;
-                        border-radius: Theme.radius-input;
-                        background: Theme.card-bg;
-                        border-width: 1px;
-                        border-color: ed-title-input.has-focus ? Theme.accent : Theme.card-border;
-
-                        if root.editor-title == "" : Text {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: 100%;
-                            text: root.editor-mode == "rename" ? "Custom title (leave blank to clear)" : "Title (optional)";
-                            color: Theme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        ed-title-input := TextInput {
-                            x: 10px;
-                            width: parent.width - 20px;
-                            height: 100%;
-                            text <=> root.editor-title;
-                            color: Theme.ink;
-                            selection-foreground-color: Theme.ink;
-                            selection-background-color: Theme.accent-tint;
-                            font-family: Theme.font-sans;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            single-line: true;
-                            init => {
-                                if root.editor-mode == "rename" {
-                                    self.focus();
-                                    self.select-all();
-                                }
-                            }
-                            accepted => {
-                                if root.editor-mode == "rename" {
-                                    editor-overlay.try-save();
-                                }
-                            }
-                            key-pressed(ev) => {
-                                if ev.text == Key.Escape {
-                                    root.clip-editor-cancel();
-                                    return accept;
-                                }
-                                if (ev.modifiers.control || ev.modifiers.meta) && ev.text == Key.Return {
-                                    editor-overlay.try-save();
-                                    return accept;
-                                }
-                                reject
-                            }
-                        }
-                    }
-
-                    // Body text field (for New clip / Edit clip)
-                    if editor-overlay.body-editable : Rectangle {
-                        vertical-stretch: 1;
-                        min-height: 54px;
-                        border-radius: Theme.radius-input;
-                        background: Theme.card-bg;
-                        border-width: 1px;
-                        border-color: ed-body-input.has-focus ? Theme.accent : Theme.card-border;
-                        clip: true;
-
-                        if root.editor-body == "" : Text {
-                            x: 10px;
-                            y: 8px;
-                            width: parent.width - 20px;
-                            text: "Type clip text…";
-                            color: Theme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 12px;
-                        }
-
-                        Flickable {
-                            x: 10px;
-                            y: 6px;
-                            width: parent.width - 20px;
-                            height: parent.height - 12px;
-                            content-width: self.width;
-                            content-height: max(self.height, ed-body-input.preferred-height + 8px);
-
-                            ed-body-input := TextInput {
-                                width: parent.width;
-                                height: max(parent.height, self.preferred-height);
-                                text <=> root.editor-body;
-                                color: Theme.ink;
-                                selection-foreground-color: Theme.ink;
-                                selection-background-color: Theme.accent-tint;
-                                font-family: Theme.font-sans;
-                                font-size: 12px;
-                                single-line: false;
-                                wrap: word-wrap;
-                                init => {
-                                    if root.editor-mode != "rename" {
-                                        self.focus();
-                                    }
-                                }
-                                key-pressed(ev) => {
-                                    if ev.text == Key.Escape {
-                                        root.clip-editor-cancel();
-                                        return accept;
-                                    }
-                                    if (ev.modifiers.control || ev.modifiers.meta) && ev.text == Key.Return {
-                                        editor-overlay.try-save();
-                                        return accept;
-                                    }
-                                    reject
-                                }
-                            }
-                        }
-                    }
-
-                    if !editor-overlay.body-editable : Rectangle { vertical-stretch: 1; }
-
-                    // Footer buttons: Cancel + Save
-                    HorizontalLayout {
-                        height: 28px;
-                        spacing: 8px;
-                        alignment: end;
-
-                        Rectangle {
-                            width: 68px;
-                            height: 28px;
-                            border-radius: 14px;
-                            background: ed-cancel-ta.has-hover ? Theme.tab-hover : Theme.tab-bg;
-                            accessible-role: button;
-                            accessible-label: "Cancel";
-
-                            ed-cancel-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.clip-editor-cancel(); }
-                            }
-
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "Cancel";
-                                color: Theme.tab-ink;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Rectangle {
-                            width: 72px;
-                            height: 28px;
-                            border-radius: 14px;
-                            background: !editor-overlay.can-save ? Theme.tab-bg
-                                : ed-save-ta.has-hover ? Theme.accent.brighter(0.1) : Theme.accent;
-                            opacity: editor-overlay.can-save ? 1 : 0.45;
-                            accessible-role: button;
-                            accessible-label: "Save";
-
-                            ed-save-ta := TouchArea {
-                                enabled: editor-overlay.can-save;
-                                mouse-cursor: self.enabled ? pointer : default;
-                                clicked => { editor-overlay.try-save(); }
-                            }
-
-                            Text {
-                                width: 100%;
-                                height: 100%;
-                                text: "Save";
-                                color: editor-overlay.can-save ? Theme.on-accent : Theme.ink-3;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-            }
-
             // About overlay (required Slint Royalty-Free AboutSlint widget)
             if root.show-about : AboutOverlay {
                 y: root.effective-top-inset;
@@ -3190,7 +2979,18 @@ export component ShelfWindow inherits Window {
                 y: root.edge == NotchEdge.bottom ? parent.height - self.height : 0px;
                 data: root.preview;
                 content: root.preview-content;
+                edit-title <=> root.preview-edit-title;
+                edit-body <=> root.preview-edit-body;
+                edit-initial-title: root.preview-edit-initial-title;
+                edit-initial-body: root.preview-edit-initial-body;
+                edit-confirm-discard <=> root.preview-edit-confirm-discard;
+                edit-focus-title: root.preview-edit-focus-title;
+                edit-focus-seq: root.preview-edit-focus-seq;
                 copy-clicked => { root.preview-copy(); }
+                copy-plain-clicked => { root.preview-copy-plain(); }
+                edit-clicked(focus-title) => { root.preview-edit(focus-title); }
+                edit-save(title, body) => { root.preview-edit-save(title, body); }
+                edit-cancel => { root.preview-edit-cancel(); }
                 reveal-clicked => { root.preview-reveal-file(); }
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
@@ -3349,7 +3149,7 @@ export component ShelfWindow inherits Window {
                         }
 
                         if !root.menu-card.secret-concealed : MenuRow {
-                            text: root.menu-card.kind == CardKind.text ? "Edit clip" : "Rename title";
+                            text: root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link ? "Edit clip" : "Rename";
                             clicked => {
                                 let id = root.menu-card.id;
                                 root.close-card-menu();

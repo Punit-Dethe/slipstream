@@ -14,19 +14,27 @@ use std::{
 
 use cloudwind_shelf_core::{
     fake::{FakeShelfApi, FakeStore},
-    ItemStore, Lane, NewItem, Origin, ShelfApi,
+    sqlite::{SqliteStore, DB_FILE_NAME, SHELF_DIR_NAME},
+    ItemStore, Lane, NewItem, Origin, Payload, ShelfApi,
 };
 use cloudwind_shelf_ui::{
-    preview::{CLOSE_MS, LINK_FAVICON, OPEN_MS},
+    preview::{CLOSE_MS, LINK_FAVICON, MAX_PREVIEW_CHARS, OPEN_MS},
     slint::{
         self,
         platform::{software_renderer::MinimalSoftwareWindow, Key, Platform, WindowAdapter, WindowEvent},
-        ComponentHandle, LogicalSize,
+        ComponentHandle, LogicalPosition, LogicalSize, Model,
     },
     ShelfController, ShelfWindow,
 };
 
 const NOW: u64 = 1_800_000_000;
+
+fn ensure_headless_platform() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = slint::platform::set_platform(Box::new(Headless));
+    });
+}
 
 struct Headless;
 
@@ -76,7 +84,7 @@ fn fit(ctrl: &ShelfController) {
 
 #[test]
 fn preview_panel_state_machine() {
-    slint::platform::set_platform(Box::new(Headless)).expect("headless platform");
+    ensure_headless_platform();
     let dir = scratch_dir();
     let big = dir.join("photo-4k.png");
     write_png(&big, 3840, 2160);
@@ -473,4 +481,296 @@ fn preview_panel_state_machine() {
     assert!(ctrl.preview_held_bytes() > 0);
 
     let _ = std::fs::remove_dir_all(&dir);
+    preview_sqlite_large_html_full_fetch_rich_badge_and_preview_editing();
+}
+
+struct SqliteTestApi {
+    store: Arc<dyn ItemStore>,
+    inner: FakeShelfApi,
+    plain_copies: std::sync::Mutex<Vec<cloudwind_shelf_core::ItemId>>,
+}
+
+impl SqliteTestApi {
+    fn new(store: Arc<dyn ItemStore>) -> Self {
+        Self {
+            store,
+            inner: FakeShelfApi::with_store(Arc::new(FakeStore::new()), vec![]),
+            plain_copies: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl ShelfApi for SqliteTestApi {
+    fn store(&self) -> Arc<dyn ItemStore> {
+        Arc::clone(&self.store)
+    }
+    fn devices(&self) -> Vec<cloudwind_shelf_core::Device> {
+        vec![]
+    }
+    fn subscribe_devices_with_wake(
+        &self,
+        wake: cloudwind_shelf_core::EventWake,
+    ) -> std::sync::mpsc::Receiver<()> {
+        self.inner.subscribe_devices_with_wake(wake)
+    }
+    fn send_to_device(
+        &self,
+        dev: &cloudwind_shelf_core::DeviceId,
+        items: &[cloudwind_shelf_core::ItemId],
+    ) -> cloudwind_shelf_core::Result<cloudwind_shelf_core::SendHandle> {
+        self.inner.send_to_device(dev, items)
+    }
+    fn send_progress(&self, h: &cloudwind_shelf_core::SendHandle) -> cloudwind_shelf_core::SendProgress {
+        self.inner.send_progress(h)
+    }
+    fn cancel_send(&self, h: &cloudwind_shelf_core::SendHandle) -> cloudwind_shelf_core::Result<()> {
+        self.inner.cancel_send(h)
+    }
+    fn promote(&self, id: &cloudwind_shelf_core::ItemId) -> cloudwind_shelf_core::Result<()> {
+        self.inner.promote(id)
+    }
+    fn delete(&self, id: &cloudwind_shelf_core::ItemId) -> cloudwind_shelf_core::Result<()> {
+        self.store.delete(id)
+    }
+    fn copy_to_clipboard(&self, id: &cloudwind_shelf_core::ItemId) -> cloudwind_shelf_core::Result<()> {
+        self.inner.copy_to_clipboard(id)
+    }
+    fn copy_as_plain_text(&self, id: &cloudwind_shelf_core::ItemId) -> cloudwind_shelf_core::Result<()> {
+        self.plain_copies.lock().unwrap().push(id.clone());
+        Ok(())
+    }
+    fn open(&self, id: &cloudwind_shelf_core::ItemId) {
+        self.inner.open(id)
+    }
+    fn reveal(&self, id: &cloudwind_shelf_core::ItemId) {
+        self.inner.reveal(id)
+    }
+    fn settings(&self) -> cloudwind_shelf_core::ShelfSettings {
+        self.inner.settings()
+    }
+}
+
+fn preview_sqlite_large_html_full_fetch_rich_badge_and_preview_editing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ItemStore> = Arc::new(
+        SqliteStore::open(&dir.path().join(DB_FILE_NAME), &dir.path().join(SHELF_DIR_NAME))
+            .unwrap(),
+    );
+
+    // 1. Large HTML rich clip (> 1,024 bytes so SQLite CARD_COLS truncates the card stub,
+    //    and > 20,000 chars so preview caps & chunks cleanly).
+    let long_html_plain: String = (1..=350)
+        .map(|i| format!("Section {i:03}: Quarterly launch highlights and rich-text layout verification paragraph."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(long_html_plain.len() > 25_000);
+    let html_item = store
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            long_html_plain.clone(),
+            Origin::pc(None),
+            NOW - 1,
+        ))
+        .unwrap();
+    store
+        .set_rich_formats(
+            &html_item.id,
+            Some(b"<h1>Quarterly launch</h1><p><b>Bold</b> and <i>italic</i></p>"),
+            None,
+        )
+        .unwrap();
+
+    // 2. RTF-only clip and HTML+RTF clip.
+    let rtf_item = store
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "Formatted memo from WordPad",
+            Origin::pc(None),
+            NOW - 2,
+        ))
+        .unwrap();
+    store
+        .set_rich_formats(&rtf_item.id, None, Some(br"{\rtf1\ansi {\b Bold} memo}"))
+        .unwrap();
+
+    // 3. Link clip (body URL + custom title editable in preview).
+    let link_item = store
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "https://slipstream.example.com/docs",
+            Origin::pc(None),
+            NOW - 3,
+        ))
+        .unwrap();
+
+    // 4. Non-previewable audio/PDF file (renameable via right-click -> preview editor).
+    let audio_path = dir.path().join("voice-note.mp3");
+    std::fs::write(&audio_path, b"ID3fakeaudio").unwrap();
+    let audio_item = store
+        .insert(NewItem::from_file(
+            Lane::Clipboard,
+            audio_path,
+            12,
+            "audio/mpeg",
+            None,
+            Origin::pc(None),
+            NOW - 4,
+        ))
+        .unwrap();
+
+    // 5. Image with custom title (title renders above media in preview).
+    let photo_path = dir.path().join("sunset.png");
+    write_png(&photo_path, 800, 600);
+    let photo_item = store
+        .insert(
+            NewItem::from_file(
+                Lane::Clipboard,
+                photo_path,
+                4096,
+                "image/png",
+                None,
+                Origin::pc(None),
+                NOW - 5,
+            )
+            .with_custom_title(Some("Golden Hour".into())),
+        )
+        .unwrap();
+
+    let api = Arc::new(SqliteTestApi::new(store.clone()));
+    let ctrl = ShelfController::attach_deterministic(
+        ShelfWindow::new().expect("window"),
+        api.clone() as Arc<dyn ShelfApi>,
+        NOW,
+    );
+    ctrl.set_reduced_motion(true);
+    ctrl.set_preview_double_click_interval(Duration::ZERO);
+    ctrl.select_tab("history");
+    fit(&ctrl);
+    let w = ctrl.window();
+    w.show().unwrap();
+
+    // Open the large HTML clip (index 0) with the eye icon: must fetch FULL text past SQLite's
+    // 1,024-byte card stub, cap at MAX_PREVIEW_CHARS, chunk into multiple Text items, and display "HTML" rich badge.
+    ctrl.preview_card(0);
+    let p = w.get_preview();
+    assert!(p.active && !p.editing);
+    assert_eq!(p.kind.as_str(), "text");
+    assert!(p.has_rich);
+    assert_eq!(p.rich_label.as_str(), "HTML");
+    assert!(p.can_edit);
+    assert_eq!(
+        p.body_text.chars().count(),
+        MAX_PREVIEW_CHARS,
+        "preview must fetch full text from SQLite, not the 1,024-byte card stub"
+    );
+    assert!(
+        p.text_chunks.row_count() >= 10,
+        "large preview text must be split into bounded chunks, got {}",
+        p.text_chunks.row_count()
+    );
+    assert!(p.note.contains("20,000"), "truncation note: {}", p.note);
+
+    // Clicking "Paste as plain text" in the preview header invokes card_copy_plain.
+    w.invoke_preview_copy_plain();
+    assert_eq!(
+        api.plain_copies.lock().unwrap().last(),
+        Some(&html_item.id)
+    );
+
+    // Wheel scrolling inside the large HTML preview executes without error or panic.
+    fit(&ctrl);
+    let body_pt = LogicalPosition::new(
+        w.get_shelf_canvas_width() / 2.0,
+        w.get_shelf_depth() + 8.0 + w.get_preview_panel_height() * 0.55,
+    );
+    for _ in 0..6 {
+        w.window().dispatch_event(WindowEvent::PointerScrolled {
+            position: body_pt,
+            delta_x: 0.0,
+            delta_y: -120.0,
+        });
+    }
+    assert!(ctrl.preview_open());
+
+    // Enter Edit mode from the preview header -> rename ONLY preserves rich HTML formatting!
+    w.invoke_preview_edit(true);
+    assert!(w.get_preview().editing);
+    assert!(w.get_preview().edit_body_editable);
+    assert_eq!(w.get_preview_edit_body().as_str(), long_html_plain.as_str());
+    w.set_preview_edit_title("Launch Notes".into());
+    w.invoke_try_preview_edit_save();
+    // Returned to view mode with updated title and preserved HTML badge!
+    let p = w.get_preview();
+    assert!(p.active && !p.editing);
+    assert_eq!(p.title.as_str(), "Launch Notes");
+    assert!(p.has_rich, "rename-only must preserve rich HTML format");
+    assert_eq!(p.rich_label.as_str(), "HTML");
+
+    // Now edit the body text of the RTF clip (index 1): rich formatting is cleared cleanly.
+    ctrl.click_card(1);
+    let p = w.get_preview();
+    assert_eq!(p.rich_label.as_str(), "RTF");
+    w.invoke_preview_edit(false);
+    assert!(w.get_preview().editing);
+    w.set_preview_edit_body("Edited plain memo".into());
+    w.invoke_try_preview_edit_save();
+    let p = w.get_preview();
+    assert!(p.active && !p.editing);
+    assert!(!p.has_rich, "editing body text must clear rich formatting");
+    assert_eq!(p.body_text.as_str(), "Edited plain memo");
+
+    // Edit a Link clip's URL and title inside the preview panel.
+    ctrl.click_card(2);
+    assert_eq!(w.get_preview().kind.as_str(), "link");
+    w.invoke_preview_edit(false);
+    assert!(w.get_preview().editing);
+    assert!(w.get_preview().edit_body_editable);
+    assert_eq!(
+        w.get_preview_edit_body().as_str(),
+        "https://slipstream.example.com/docs"
+    );
+    w.set_preview_edit_title("Slipstream Docs".into());
+    w.set_preview_edit_body("https://slipstream.example.com/v2/docs".into());
+    w.invoke_try_preview_edit_save();
+    let updated_link = store.get(&link_item.id).unwrap();
+    assert_eq!(updated_link.custom_title.as_deref(), Some("Slipstream Docs"));
+    assert_eq!(
+        updated_link.payload,
+        Payload::Url("https://slipstream.example.com/v2/docs".into())
+    );
+    assert_eq!(w.get_preview().title.as_str(), "Slipstream Docs");
+
+    // Rename a non-previewable audio file via right-click -> open_edit_clip (works even if previews are off!).
+    ctrl.set_previews_enabled(false);
+    w.invoke_open_edit_clip(audio_item.id.as_str().into());
+    let p = w.get_preview();
+    assert!(p.editing);
+    assert!(!p.edit_body_editable);
+    assert_eq!(p.kind.as_str(), "file");
+    assert_eq!(p.type_label.as_str(), "Audio");
+    w.set_preview_edit_title("Standup Recording".into());
+    w.invoke_try_preview_edit_save();
+    assert!(!w.get_preview().editing);
+    assert!(!ctrl.preview_open(), "non-previewable file closes preview after rename");
+    assert_eq!(
+        store.get(&audio_item.id).unwrap().custom_title.as_deref(),
+        Some("Standup Recording")
+    );
+    ctrl.set_previews_enabled(true);
+
+    // Image custom title displays in preview (above media) and can be renamed from preview.
+    ctrl.preview_card(4);
+    assert_eq!(w.get_preview().kind.as_str(), "image");
+    assert_eq!(w.get_preview().title.as_str(), "Golden Hour");
+    w.invoke_preview_edit(true);
+    assert!(w.get_preview().editing);
+    assert!(!w.get_preview().edit_body_editable);
+    w.set_preview_edit_title("Sunset Panorama".into());
+    w.invoke_try_preview_edit_save();
+    assert!(!w.get_preview().editing);
+    assert_eq!(w.get_preview().title.as_str(), "Sunset Panorama");
+    assert_eq!(
+        store.get(&photo_item.id).unwrap().custom_title.as_deref(),
+        Some("Sunset Panorama")
+    );
 }

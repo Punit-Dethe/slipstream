@@ -135,19 +135,21 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     assert_eq!(c2.title.as_str(), "Auth token");
     assert_eq!(c2.secret_label.as_str(), "Auth token");
 
-    // 2. Rename works for concealed secrets (opens in "rename" mode, never "edit" body mode)
-    //    and titles (both custom and default type titles) are searchable, never the secret value.
+    // 2. Rename works for concealed secrets: the preview editor opens title-only (no editable
+    //    body, value never loaded) and titles (both custom and default type titles) are
+    //    searchable, never the secret value.
     ctrl.window().invoke_open_edit_clip(api_key.id.0.as_str().into());
-    assert!(ctrl.window().get_editor_open());
-    assert_eq!(ctrl.window().get_editor_mode().as_str(), "rename");
-    assert_eq!(ctrl.window().get_editor_body().as_str(), "");
-    ctrl.window().invoke_clip_editor_save(
-        "rename".into(),
-        api_key.id.0.as_str().into(),
-        "Google API key".into(),
-        "".into(),
-    );
-    assert!(!ctrl.window().get_editor_open());
+    let p = ctrl.window().get_preview();
+    assert!(p.editing && !p.edit_is_new);
+    assert!(!p.edit_body_editable);
+    assert_eq!(p.kind.as_str(), "secret");
+    assert_eq!(p.type_label.as_str(), "API key");
+    assert_eq!(p.body_text.as_str(), "");
+    assert_eq!(ctrl.window().get_preview_edit_body().as_str(), "");
+    assert!(!p.edit_body_notice.contains("sk-test"));
+    ctrl.window().set_preview_edit_title("Google API key".into());
+    ctrl.window().invoke_try_preview_edit_save();
+    assert!(!ctrl.window().get_preview().editing);
     let renamed_card = ctrl.window().get_visible_cards().row_data(0).unwrap();
     assert_eq!(renamed_card.custom_title.as_str(), "Google API key");
     assert_eq!(renamed_card.secret_label.as_str(), "API key");
