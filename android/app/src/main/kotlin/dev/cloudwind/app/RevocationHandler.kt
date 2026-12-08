@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Handles PC-initiated revocation (`401 {"error":"device_revoked"}`):
  *  - Drops pairing credentials from [SecureStore] so no future LAN work runs.
- *  - Cancels all background WorkManager jobs (outbox and send) and stops Instant Receive.
+ *  - Cancels all WorkManager jobs (outbox, send, push sync) and stops any active wake service.
  *  - Purges all per-PC pending data (`filesDir/send_queue/`, `filesDir/shelf_queue/`, pending ops,
  *    incomplete `.part` cache files, and pending outbox MediaStore rows) so
  *    nothing from the old PC can leak to a newly paired PC.
@@ -31,7 +31,8 @@ object RevocationHandler {
         settings.clearDiscoveryRateLimit()
 
         SecureStore(app).clear()
-        InstantReceiveService.disable(app)
+        SlipstreamWakeService.stop(app)
+        SlipstreamPush.onUnpaired(app)
         OutboxScheduler.cancel(app)
         SendScheduler.cancel(app)
         SendQueue.clearAll(app)

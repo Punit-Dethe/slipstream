@@ -11,17 +11,52 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.work.ForegroundInfo
 
+/** Live progress snapshot rendered on a short-lived transfer foreground notification. */
+data class TransferProgress(
+    val title: String,
+    val text: String,
+    val progress: Int = 0,
+    val progressMax: Int = 0,
+    val indeterminate: Boolean = progressMax <= 0,
+) {
+    companion object {
+        const val PROGRESS_MAX = BatchProgressMath.PROGRESS_MAX
+
+        fun fileBytes(title: String, bytesDone: Long, totalBytes: Long, fallbackText: String): TransferProgress {
+            if (totalBytes <= 0L) {
+                return TransferProgress(title = title, text = fallbackText, indeterminate = true)
+            }
+            val clamped = bytesDone.coerceIn(0L, totalBytes)
+            val permille = ((clamped * PROGRESS_MAX.toLong()) / totalBytes).toInt().coerceIn(0, PROGRESS_MAX)
+            return TransferProgress(
+                title = title,
+                text = "${formatBytes(clamped)} of ${formatBytes(totalBytes)}",
+                progress = permille,
+                progressMax = PROGRESS_MAX,
+                indeterminate = false,
+            )
+        }
+    }
+}
+
 object Notifications {
     private const val TRANSFER_CHANNEL = "transfer_progress"
     private const val SEND_CHANNEL = "send_to_pc"
     private const val SEND_ID = 2
-    /** Foreground notification while a big file arrives from the PC. */
+    /** Foreground notification while receiving from the PC (SlipstreamWakeService / OutboxWorker). */
     const val RECEIVE_FG_ID = 3
+    /** Foreground notification while sending to the PC (SendWorker). */
     const val SEND_FG_ID = 4
 
     fun ensureChannel(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(TRANSFER_CHANNEL, "Transfer progress", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(
+            NotificationChannel(TRANSFER_CHANNEL, "Transfer progress", NotificationManager.IMPORTANCE_LOW).apply {
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+            },
+        )
         nm.createNotificationChannel(NotificationChannel(SEND_CHANNEL, "Send to PC", NotificationManager.IMPORTANCE_DEFAULT))
         // High importance = heads-up: what you send from the PC drops down from the top of the screen.
         nm.createNotificationChannel(
@@ -38,20 +73,65 @@ object Notifications {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun build(context: Context, text: String, done: Int, total: Int): Notification {
+    fun buildTransferNotification(
+        context: Context,
+        progress: TransferProgress,
+        id: Int,
+        deferShort: Boolean = false,
+    ): Notification {
         ensureChannel(context)
         return NotificationCompat.Builder(context, TRANSFER_CHANNEL)
             .setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("Slipstream")
-            .setContentText(if (total > 0) "$text (${done + 1}/$total)" else text)
+            .setContentTitle(progress.title)
+            .setContentText(progress.text)
+            .setContentIntent(openAppIntent(context, id))
             .setOngoing(true)
+            .setSilent(true)
             .setOnlyAlertOnce(true)
-            .setProgress(total, done, total == 0)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setProgress(progress.progressMax, progress.progress, progress.indeterminate)
+            .setForegroundServiceBehavior(
+                if (deferShort) {
+                    NotificationCompat.FOREGROUND_SERVICE_DEFERRED
+                } else {
+                    NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE
+                },
+            )
             .build()
     }
 
-    fun foreground(context: Context, text: String, done: Int, total: Int, id: Int) =
-        ForegroundInfo(id,build(context, text, done, total), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    fun updateTransferProgress(context: Context, id: Int, progress: TransferProgress) {
+        try {
+            val nmc = NotificationManagerCompat.from(context)
+            if (!nmc.areNotificationsEnabled()) return
+            nmc.notify(id, buildTransferNotification(context, progress, id, deferShort = false))
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS not granted; foreground notification keeps its initial state.
+        }
+    }
+
+    fun foreground(context: Context, text: String, done: Int, total: Int, id: Int): ForegroundInfo {
+        val progress = TransferProgress(
+            title = "Slipstream",
+            text = if (total > 0) "$text (${done + 1}/$total)" else text,
+            progress = done,
+            progressMax = total,
+            indeterminate = total <= 0,
+        )
+        return ForegroundInfo(
+            id,
+            buildTransferNotification(context, progress, id, deferShort = total <= 0),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
+    }
+
+    fun foregroundProgress(context: Context, progress: TransferProgress, id: Int, deferShort: Boolean = false) =
+        ForegroundInfo(
+            id,
+            buildTransferNotification(context, progress, id, deferShort = deferShort),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+        )
 
     /**
      * Posts or updates a single batch transfer notification in place under [model.notificationId].

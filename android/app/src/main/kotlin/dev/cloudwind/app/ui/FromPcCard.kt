@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.FromPcAction
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.PendingOutboxDownload
+import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.ReceivedEntry
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.Outbox
@@ -84,7 +85,12 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
             }
         }
         item(span = { GridItemSpan(maxLineSpan) }) {
-            SectionFootnote("Received files are saved to Downloads.")
+            val note = if (ui.pushWakeStatus == PushWakeStatus.NO_PLAY_SERVICES || ui.pushWakeStatus == PushWakeStatus.NOT_BUILT_IN) {
+                "Received files are saved to Downloads. Open Slipstream to receive new items from your PC."
+            } else {
+                "Received files are saved to Downloads."
+            }
+            SectionFootnote(note)
         }
     }
 

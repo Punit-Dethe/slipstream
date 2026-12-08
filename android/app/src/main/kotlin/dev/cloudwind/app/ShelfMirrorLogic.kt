@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Lightweight in-process change notifications so the foreground UI reacts immediately to mutations
- * from sync loops, Share sheet, Instant Receive, and workers without unconditional idle polling.
+ * from sync loops, Share sheet, and on-demand workers without unconditional idle polling.
  */
 object DataChangeBus {
     private val shelfSeq = AtomicLong(0L)

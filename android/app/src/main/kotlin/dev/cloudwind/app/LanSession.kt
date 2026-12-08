@@ -139,8 +139,7 @@ object LanSession {
         val localNet = network ?: Device.localNetwork(app)
         if (localNet == null && openSocket == null) return null
 
-        // Concurrent probes must create independent sockets on the Wi-Fi/Ethernet Network, even when
-        // InstantReceiveService passes a single-socket cancellation wrapper for its long-poll client.
+        // Concurrent probes must create independent sockets on the Wi-Fi/Ethernet Network.
         val probeSocketFactory: () -> Socket = if (localNet != null) {
             { localNet.socketFactory.createSocket() }
         } else {

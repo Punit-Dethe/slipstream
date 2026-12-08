@@ -5,9 +5,8 @@ import dev.cloudwind.core.LanDiscoveryRateLimiter
 
 import android.content.Context
 
-/** Non-secret preferences. Defaults are conservative: Wi-Fi only, new photos only. */
+/** Non-secret preferences. */
 class Settings(context: Context) {
-    private companion object { const val INSTANT_RECEIVE = "instant_receive" }
     private val sp = context.applicationContext.getSharedPreferences("cloudwind_settings", Context.MODE_PRIVATE)
 
     /** In-process change notifications (main thread). The caller must keep a strong reference to [l]. */
@@ -17,18 +16,10 @@ class Settings(context: Context) {
     fun removeChangeListener(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) =
         sp.unregisterOnSharedPreferenceChangeListener(l)
 
-    var instantReceive: Boolean
-        get() = sp.getBoolean(INSTANT_RECEIVE, false)
-        set(v) = sp.edit().putBoolean(INSTANT_RECEIVE, v).apply()
-
-    fun observeInstantReceive(onChanged: (Boolean) -> Unit): AutoCloseable {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
-            if (key == INSTANT_RECEIVE || key == null) onChanged(instantReceive)
-        }
-        sp.registerOnSharedPreferenceChangeListener(listener)
-        onChanged(instantReceive)
-        return AutoCloseable { sp.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
+    /** True once we have requested Android 13+ POST_NOTIFICATIONS permission after pairing. */
+    var notificationsPrompted: Boolean
+        get() = sp.getBoolean("notifications_prompted", false)
+        set(v) = sp.edit().putBoolean("notifications_prompted", v).apply()
 
     /** Whether direct home Wi-Fi transfers to the PC are enabled (default on). */
     /** Where the PC was last found on a home network, to try first next time. */

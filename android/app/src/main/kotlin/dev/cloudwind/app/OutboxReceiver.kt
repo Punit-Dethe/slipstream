@@ -13,12 +13,10 @@ import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
-import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
-import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import dev.cloudwind.core.LanClient
@@ -282,7 +280,7 @@ private class DownloadIntegrityException(message: String) : IOException(message)
  * text and links in the "From your PC" list plus a heads-up notification. Every item is acked only after it
  * is safely on the phone, and handled at most once (see [DeliveredIds]).
  *
- * One check at a time per process: the visible-app long-poll, the periodic worker and the post-share check
+ * One check at a time per process: the visible-app long-poll, FCM wake service, and on-demand worker
  * share [lock].
  */
 class OutboxReceiver(context: Context) {
@@ -318,6 +316,7 @@ class OutboxReceiver(context: Context) {
         waitSecs: Int,
         shouldStop: () -> Boolean = { false },
         onLargeDownload: () -> Unit = {},
+        onTransferProgress: ((TransferProgress) -> Boolean)? = null,
         connection: LanClient? = null,
     ): Outcome {
         if (!lock.tryLock()) return Outcome.Busy
@@ -341,7 +340,7 @@ class OutboxReceiver(context: Context) {
             }
             if (shouldStop()) return Outcome.Stopped
             dropOrphanPartials(items)
-            return process(lan, items, shouldStop, onLargeDownload)
+            return process(lan, items, shouldStop, onLargeDownload, onTransferProgress)
         } catch (_: LanRevoked) {
             RevocationHandler.handleRevoked(ctx)
             return Outcome.Revoked
@@ -381,7 +380,29 @@ class OutboxReceiver(context: Context) {
         }
     }
 
-    private fun process(lan: LanClient, items: List<OutboxItem>, shouldStop: () -> Boolean, onLargeDownload: () -> Unit): Outcome {
+    private fun emitBatchProgress(model: BatchNotificationModel, onTransferProgress: ((TransferProgress) -> Boolean)?) {
+        if (!model.isComplete && onTransferProgress?.invoke(
+                TransferProgress(
+                    title = model.title,
+                    text = model.text,
+                    progress = model.progress,
+                    progressMax = model.progressMax,
+                    indeterminate = model.progressMax <= 0,
+                ),
+            ) == true
+        ) {
+            return
+        }
+        Notifications.showBatchNotification(ctx, model)
+    }
+
+    private fun process(
+        lan: LanClient,
+        items: List<OutboxItem>,
+        shouldStop: () -> Boolean,
+        onLargeDownload: () -> Unit,
+        onTransferProgress: ((TransferProgress) -> Boolean)? = null,
+    ): Outcome {
         var received = 0
         var acknowledged = 0
         var deferred = 0
@@ -432,7 +453,17 @@ class OutboxReceiver(context: Context) {
                 val tracker = batchPlan?.tracker
                 if (tracker != null) {
                     touchedTrackers += tracker
-                    batchPlan.initialNotification?.let { Notifications.showBatchNotification(ctx, it) }
+                    batchPlan.initialNotification?.let { emitBatchProgress(it, onTransferProgress) }
+                }
+
+                var lastSingleProgressMs = 0L
+                val singleFileTitle = if (tracker == null && item.kind == Outbox.FILE) {
+                    "Receiving ${SendNaming.shortDisplayName(ReceivedNaming.sanitize(item.name), 28)}"
+                } else {
+                    null
+                }
+                if (singleFileTitle != null && onTransferProgress != null) {
+                    onTransferProgress(TransferProgress.fileBytes(singleFileTitle, 0L, item.size, "Saving to Downloads"))
                 }
 
                 val entry = try {
@@ -444,8 +475,18 @@ class OutboxReceiver(context: Context) {
                             shouldStop = shouldStop,
                             onLargeDownload = onLargeDownload,
                             onBytes = { downloaded ->
-                                tracker?.onItemBytes(item.id, downloaded, System.currentTimeMillis())?.let {
-                                    Notifications.showBatchNotification(ctx, it)
+                                val now = System.currentTimeMillis()
+                                if (tracker != null) {
+                                    tracker.onItemBytes(item.id, downloaded, now)?.let {
+                                        emitBatchProgress(it, onTransferProgress)
+                                    }
+                                } else if (singleFileTitle != null && onTransferProgress != null &&
+                                    now - lastSingleProgressMs >= BatchTransferTracker.DEFAULT_BYTE_THROTTLE_MS
+                                ) {
+                                    lastSingleProgressMs = now
+                                    onTransferProgress(
+                                        TransferProgress.fileBytes(singleFileTitle, downloaded, item.size, "Saving to Downloads"),
+                                    )
                                 }
                             },
                         )
@@ -460,7 +501,7 @@ class OutboxReceiver(context: Context) {
                 } catch (e: DownloadIntegrityException) {
                     store.noteFailure(item.id)
                     if (tracker != null) {
-                        Notifications.showBatchNotification(ctx, tracker.onItemFailed(item.id, System.currentTimeMillis()))
+                        emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
                     } else {
                         FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true)
                     }
@@ -469,7 +510,7 @@ class OutboxReceiver(context: Context) {
                 } catch (e: Exception) { // IOException, or MediaStore refusing something: try again next time
                     store.noteFailure(item.id)
                     if (tracker != null) {
-                        Notifications.showBatchNotification(ctx, tracker.onItemFailed(item.id, System.currentTimeMillis()))
+                        emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
                     } else if (e is NoSpace || store.shouldAnnounceFailure(item.id)) {
                         FromPcNotifications.showFailure(ctx, noSpace = e is NoSpace)
                     }
@@ -483,7 +524,7 @@ class OutboxReceiver(context: Context) {
                 doneOrGoneIds += item.id
                 received++
                 if (tracker != null) {
-                    Notifications.showBatchNotification(ctx, tracker.onItemDone(item.id, item.size, System.currentTimeMillis()))
+                    emitBatchProgress(tracker.onItemDone(item.id, item.size, System.currentTimeMillis()), onTransferProgress)
                 } else {
                     FromPcNotifications.show(ctx, entry, alert = shownSingle.isEmpty())
                     shownSingle += entry
@@ -502,7 +543,7 @@ class OutboxReceiver(context: Context) {
             if (touchedTrackers.isNotEmpty()) {
                 val hasMorePages = !interrupted && items.size >= Outbox.MAX_LISTED && acknowledged > 0
                 for (finalNotif in batchCoordinator.finalizePage(touchedTrackers, hasMorePages, interrupted, System.currentTimeMillis())) {
-                    Notifications.showBatchNotification(ctx, finalNotif)
+                    emitBatchProgress(finalNotif, onTransferProgress)
                 }
             }
             if (shownSingle.isNotEmpty()) FromPcNotifications.updateSummary(ctx)
@@ -678,26 +719,19 @@ class OutboxReceiver(context: Context) {
 }
 
 /**
- * The background half of receiving: a tiny periodic job
- * (charging, paused, Wi-Fi-for-big-files) apply. Off Wi-Fi it returns at once; on Wi-Fi it costs one handshake
- * and one `wait=0` request when nothing is waiting.
+ * On-demand transfer worker scheduler (no idle periodic polling).
+ * Used for deprioritized/refused FCM wakes, user-approved >100 MB downloads, interrupted downloads,
+ * and pending shelf-edit replays. Stops immediately when the transfer finishes.
  */
 object OutboxScheduler {
-    private const val PERIODIC = "cloudwind-outbox-periodic"
+    private const val LEGACY_PERIODIC = "cloudwind-outbox-periodic"
     private const val NOW = "cloudwind-outbox-now"
 
     // Requires Wi-Fi or Ethernet (no INTERNET capability required), so work queued off-Wi-Fi runs
     // promptly when the phone arrives on home Wi-Fi instead of finishing immediately with nothing done.
     private fun constraints() = Device.localNetworkConstraints()
 
-    fun schedule(context: Context) {
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-            PERIODIC, ExistingPeriodicWorkPolicy.UPDATE,
-            PeriodicWorkRequestBuilder<OutboxWorker>(15, TimeUnit.MINUTES).setConstraints(constraints()).build(),
-        )
-    }
-
-    /** Check as soon as Wi-Fi/Ethernet is available (e.g. after sharing into a category or backgrounding mid-download). */
+    /** Check as soon as Wi-Fi/Ethernet is available (e.g. deprioritized FCM wake, approved large file, or shelf edit). */
     fun checkSoon(context: Context) {
         WorkManager.getInstance(context).enqueueUniqueWork(
             NOW, ExistingWorkPolicy.APPEND_OR_REPLACE,
@@ -711,13 +745,20 @@ object OutboxScheduler {
 
     fun cancel(context: Context) {
         val wm = WorkManager.getInstance(context)
-        wm.cancelUniqueWork(PERIODIC); wm.cancelUniqueWork(NOW)
+        wm.cancelUniqueWork(LEGACY_PERIODIC); wm.cancelUniqueWork(NOW)
     }
 }
 
 class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-    override suspend fun getForegroundInfo(): ForegroundInfo =
-        Notifications.foreground(applicationContext, "Receiving from your PC…", 0, 0, id = Notifications.RECEIVE_FG_ID)
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        val pc = Settings(applicationContext).pcName ?: "your PC"
+        return Notifications.foregroundProgress(
+            applicationContext,
+            TransferProgress(title = "Receiving from $pc…", text = "Connecting over Wi-Fi", indeterminate = true),
+            id = Notifications.RECEIVE_FG_ID,
+            deferShort = true,
+        )
+    }
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val ctx = applicationContext
@@ -737,12 +778,28 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                     waitSecs = 0,
                     shouldStop = { isStopped },
                     onLargeDownload = {
-                        // Big files get a foreground run, while the daily allowance lasts.
-                        if (fgStart == 0L && budget.remainingMs() > 20 * 60_000L) {
+                        // Big files get a dataSync foreground run while the daily Android 15 allowance lasts.
+                        if (fgStart == 0L && budget.remainingMs() > 0L) {
                             try {
-                                setForegroundAsync(Notifications.foreground(ctx, "Receiving from your PC…", 0, 0, id = Notifications.RECEIVE_FG_ID)).get()
+                                val pc = Settings(ctx).pcName ?: "your PC"
+                                setForegroundAsync(
+                                    Notifications.foregroundProgress(
+                                        ctx,
+                                        TransferProgress(title = "Receiving from $pc…", text = "Saving to Downloads", indeterminate = true),
+                                        id = Notifications.RECEIVE_FG_ID,
+                                        deferShort = false,
+                                    ),
+                                ).get()
                                 fgStart = System.currentTimeMillis()
                             } catch (_: Exception) { /* not allowed right now: carry on in the background */ }
+                        }
+                    },
+                    onTransferProgress = { progress ->
+                        if (fgStart != 0L) {
+                            Notifications.updateTransferProgress(ctx, Notifications.RECEIVE_FG_ID, progress)
+                            true
+                        } else {
+                            false
                         }
                     },
                 )
@@ -754,15 +811,12 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         if (outcome == OutboxReceiver.Outcome.Revoked || outcome == OutboxReceiver.Outcome.Unpaired) {
             return@withContext Result.success()
         }
-        // Piggyback a single cheap shelf sync + pending-op replay on Wi-Fi (no thumbnails or files).
+        // Replay any pending user-initiated shelf edits while on Wi-Fi (only when pending ops exist).
         var shelfOutcome: ShelfSyncManager.Outcome? = null
-        if (!isStopped && Device.onLocalNetwork(ctx)) {
+        if (!isStopped && Device.onLocalNetwork(ctx) && ShelfDb(ctx).pendingCount() > 0) {
             shelfOutcome = ShelfSyncManager(ctx).syncOnce(waitSecs = 0, shouldStop = { isStopped })
             if (shelfOutcome == ShelfSyncManager.Outcome.Revoked) return@withContext Result.success()
         }
-        // The PC answered but replay stopped on a transient error: retry with WorkManager backoff. When the PC
-        // isn't on this Wi-Fi at all, don't: the periodic check covers it without back-off wakeups on a
-        // network where the PC will never appear.
         val pendingShelfRetry = shelfOutcome is ShelfSyncManager.Outcome.Synced && shelfOutcome.pendingRemaining > 0
         // Stopped mid-file, or pending shelf edits the PC couldn't take yet: retry with exponential backoff.
         if (outcome == OutboxReceiver.Outcome.Stopped || pendingShelfRetry) Result.retry() else Result.success()

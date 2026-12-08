@@ -1,6 +1,10 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.app.ui.pushWakeSettingsFootnote
+import dev.cloudwind.core.LanPushRegistration
+import dev.cloudwind.core.SlipstreamWake
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,10 +30,87 @@ class SlipstreamWakeServiceTest {
         assertEquals(WakeStep.GIVE_UP, wakeReceiveStep(OutboxReceiver.Outcome.Stopped, windowLeftMs = 5_000))
     }
 
+    @Test fun wakeStartRespectsPriorityAndAndroid15DataSyncBudget() {
+        assertEquals(
+            WakeStartStrategy.FOREGROUND_SERVICE,
+            wakeStartStrategy(highPriority = true, fgBudgetRemainingMs = SlipstreamWakeService.MIN_FG_BUDGET_MS),
+        )
+        assertEquals(
+            WakeStartStrategy.EXPEDITED_WORK,
+            wakeStartStrategy(highPriority = false, fgBudgetRemainingMs = 3_600_000L),
+        )
+        assertEquals(
+            WakeStartStrategy.EXPEDITED_WORK,
+            wakeStartStrategy(highPriority = true, fgBudgetRemainingMs = SlipstreamWakeService.MIN_FG_BUDGET_MS - 1),
+        )
+        assertEquals(
+            WakeStartStrategy.EXPEDITED_WORK,
+            wakeStartStrategy(highPriority = true, fgBudgetRemainingMs = 0L),
+        )
+    }
+
     @Test fun safetyTimeoutsAlwaysStopTheService() {
+        assertTrue(SlipstreamWakeService.GRACE_WINDOW_SECS in 1..5)
         assertTrue(SlipstreamWakeService.CONNECT_WINDOW_MS < SlipstreamWakeService.WORK_TIMEOUT_MS)
         assertTrue(SlipstreamWakeService.WORK_TIMEOUT_MS < SlipstreamWakeService.HARD_STOP_MS)
         assertTrue(SlipstreamWakeService.HARD_STOP_MS <= 11 * 60_000L)
+    }
+
+    @Test fun pushWakeStatusDegradesGracefullyWhenFcmUnavailable() {
+        assertEquals(
+            PushWakeStatus.NOT_BUILT_IN,
+            resolvePushWakeStatus(isBuiltIn = false, playServicesReady = true, notificationsEnabled = true),
+        )
+        assertEquals(
+            PushWakeStatus.NO_PLAY_SERVICES,
+            resolvePushWakeStatus(isBuiltIn = true, playServicesReady = false, notificationsEnabled = true),
+        )
+        assertEquals(
+            PushWakeStatus.NOTIFICATIONS_OFF,
+            resolvePushWakeStatus(isBuiltIn = true, playServicesReady = true, notificationsEnabled = false),
+        )
+        assertEquals(
+            PushWakeStatus.AVAILABLE,
+            resolvePushWakeStatus(isBuiltIn = true, playServicesReady = true, notificationsEnabled = true),
+        )
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.NO_PLAY_SERVICES).contains("Google Play services"))
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.NOT_BUILT_IN).contains("Open Slipstream"))
+        assertTrue(pushWakeSettingsFootnote(PushWakeStatus.AVAILABLE).contains("Nothing runs while idle"))
+    }
+
+    @Test fun pushSyncDetectsRotatedWithdrawnAndUnsupportedPcStates() {
+        val reg = LanPushRegistration(
+            fcm_token = "fcm-token-0123456789abcdef",
+            ticket = "A".repeat(43),
+        )
+        val reg2 = reg.copy(fcm_token = "fcm-token-9876543210fedcba", ticket = "B".repeat(43))
+        val synced1 = SlipstreamWake.registrationKey("dev-1", reg)
+
+        // Already synced: no work needed.
+        assertFalse(shouldSyncPushRegistration(true, 1, "dev-1", reg, synced1))
+        // Token rotated: must sync new token+ticket to PC.
+        assertTrue(shouldSyncPushRegistration(true, 1, "dev-1", reg2, synced1))
+        // Notifications turned off after syncing: must withdraw from PC.
+        assertTrue(shouldSyncPushRegistration(true, 1, "dev-1", null, synced1))
+        // Never synced and nothing desired: nothing to withdraw.
+        assertFalse(shouldSyncPushRegistration(true, 1, "dev-1", null, null))
+        // Unknown PC version (-1) with a desired registration: try syncing once.
+        assertTrue(shouldSyncPushRegistration(true, -1, "dev-1", reg, null))
+        // Confirmed older PC (version 0): don't keep retrying.
+        assertFalse(shouldSyncPushRegistration(true, 0, "dev-1", reg, null))
+        // Firebase not ready: never sync.
+        assertFalse(shouldSyncPushRegistration(false, 1, "dev-1", reg, null))
+    }
+
+    @Test fun singleFileTransferProgressComputesPermilleSafely() {
+        val half = TransferProgress.fileBytes("Receiving clip.mp4", 500_000_000L, 1_000_000_000L, "Saving")
+        assertFalse(half.indeterminate)
+        assertEquals(500, half.progress)
+        assertEquals(TransferProgress.PROGRESS_MAX, half.progressMax)
+
+        val unknown = TransferProgress.fileBytes("Receiving stream", 0L, 0L, "Saving to Downloads")
+        assertTrue(unknown.indeterminate)
+        assertEquals("Saving to Downloads", unknown.text)
     }
 
     @Test fun buildsWithoutGoogleServicesHavePushWakeOff() {

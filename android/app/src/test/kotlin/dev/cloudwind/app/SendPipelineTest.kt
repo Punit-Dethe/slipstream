@@ -252,32 +252,4 @@ class SendPipelineTest {
         assertEquals(ShelfSync.KIND_FILE, shelfKindForMime("application/pdf"))
         assertEquals(ShelfSync.KIND_FILE, shelfKindForMime(null))
     }
-
-    @Test
-    fun instant_receive_notification_title_formats_connected_waiting_and_fallback() {
-        assertEquals(
-            "Slipstream is connected to Studio PC",
-            instantReceiveNotificationTitle(connected = true, pcName = "Studio PC"),
-        )
-        assertEquals(
-            "Slipstream is connected to Studio PC",
-            instantReceiveNotificationTitle(connected = true, pcName = "  Studio PC  "),
-        )
-        assertEquals(
-            "Slipstream is connected to your PC",
-            instantReceiveNotificationTitle(connected = true, pcName = null),
-        )
-        assertEquals(
-            "Slipstream is connected to your PC",
-            instantReceiveNotificationTitle(connected = true, pcName = "   "),
-        )
-        assertEquals(
-            "Slipstream is waiting for Studio PC",
-            instantReceiveNotificationTitle(connected = false, pcName = "Studio PC"),
-        )
-        assertEquals(
-            "Slipstream is waiting for your PC",
-            instantReceiveNotificationTitle(connected = false, pcName = ""),
-        )
-    }
 }
