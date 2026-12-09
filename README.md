@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Your clipboard, collections, and devices — one gesture away.</strong><br>
-  A native screen-edge Shelf and instant Wi-Fi sharing for <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
+  A native screen-edge Shelf with local Wi-Fi sync & instant sharing for <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
 </p>
 
 <p align="center">
@@ -72,15 +72,17 @@ Copy an API key, password, auth token, private key, or credit card and Slipstrea
   <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="Slipstream top-docked Shelf showing masked API key, password, and auth token cards with expiry timers and Kept badges">
 </p>
 
-### Instant Sharing & Phone Companion (Android & iPhone)
-Drag any file, photo, link, or note to the edge of your screen and drop it onto **Quick Send** — it lands on your phone in seconds over your home Wi-Fi, or share straight from Android or iPhone back to your computer just as fast. Your shared collections stay synced both ways automatically, and on Android a lightweight push wake delivers items even when the app is closed — with **no always-on background service** draining your battery.
-
-<p align="center">
-  <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="Slipstream Shelf in drag mode showing the dashed Drop files here zone and the glowing Quick Send drop target for paired phones">
-</p>
+### Synced Across Your Devices & Quick Send (Android & iPhone)
+Keep your clipboard, saved clips, and collections synced two ways across your desktop, Android, and iPhone over your home Wi-Fi — no cloud account, no subscription, and no uploading your data to someone else's server. Pair once with a QR scan and your synced clips and collections stay up to date across your devices automatically, while **Private** collections and masked secrets stay strictly on your PC.
 
 <p align="center">
   <img src="docs/screenshots/readme/05_phone_companion.png" width="820" alt="Slipstream Phone Companion showing Home and All Clips synced with the exact same collections and cards from the desktop Shelf">
+</p>
+
+Need to send something over right away? Drag any file, photo, link, or note to the edge of your screen and drop it onto **Quick Send** — it lands on your phone in seconds over Wi-Fi, or share straight from Android or iPhone back to your computer just as fast. On Android, a lightweight push wake delivers items even when the app is closed — with **no always-on background service** draining your battery.
+
+<p align="center">
+  <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="Slipstream Shelf in drag mode showing the dashed Drop files here zone and the glowing Quick Send drop target for paired phones">
 </p>
 
 ### Built-In Grain (Speech-to-Text) Integration
