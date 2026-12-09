@@ -3627,7 +3627,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     // Generous breathing room around the hero top-docked Shelf so the sunlit meadow & sky shine!
     let variants_only = std::env::var_os("README_VARIANTS_ONLY").is_some();
     if !variants_only {
-        render_readme_to_png(&out_dir.join("01_hero_shelf.png"), wallpaper.as_ref(), ShelfEdge::Top, 380, 960, 0.48)?;
+        render_readme_to_png(&out_dir.join("01_hero_shelf.png"), wallpaper.as_ref(), ShelfEdge::Top, 300, 440, 0.44)?;
 
         // 02: Same top-docked Shelf with Instant Preview open for NASA Cosmic Cliffs (moderate crop)
         ctrl.preview_card(0);

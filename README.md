@@ -84,7 +84,7 @@ Drag any file, photo, link, or note to the edge of your screen and drop it onto 
 </p>
 
 ### Built-In Grain (Speech-to-Text) Integration
-**[Grain](https://github.com/Punit-Dethe/grain)** is our own fast, lightweight speech-to-text app — built with the same low-memory philosophy so it stays out of your way when you aren't using it. Slipstream connects to it out of the box: every dictation lands neatly in its own **Grain** collection, kept out of **All** by default so your clipboard stays tidy while every note remains instantly searchable, editable, and one shortcut away.
+Heavy voice dictation usually wrecks clipboard managers — hundreds of daily dictations quickly bury the links, images, and snippets you actually copied. Slipstream pairs natively with **[Grain](https://github.com/Punit-Dethe/grain)** (our equally tiny speech-to-text app) so every dictation routes straight into its own **Grain** collection and stays out of **All** by default. Your main clipboard stays clean, while every past dictation remains searchable, editable, and one `Tab` — or custom collection hotkey — away.
 
 ---
 
