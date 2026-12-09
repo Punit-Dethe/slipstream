@@ -1,0 +1,170 @@
+# Slipstream Features & Power-User Guide
+
+A complete reference for everything included in **Slipstream** — keyboard shortcuts, Paste Stack, rich formats, secrets protection, Grain integration, phone sync, and performance details.
+
+For a quick overview and downloads, see the main **[README](../README.md)**.
+
+---
+
+## Performance & Footprint (Windows)
+
+Slipstream is built in Rust with native OS hooks and Slint — no Electron, no bundled browser engine, and no background polling loops.
+
+Measured on **Windows x64** with every feature enabled on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
+
+| State | Private Working Set |
+| --- | --- |
+| **Idle (Shelf closed)** | **~0.7 MB** (~700 KB) |
+| **Shelf open** | **4–5 MB** |
+| **Normal scrolling** | **5–6 MB** |
+| **Extreme fast scrolling (2,000 items)** | **< 10 MB** *(peaks ~9–9.6 MB)* |
+| **Desktop window (Library / Send / Settings) when closed** | **0 MB** *(exits completely; tray agent stays ready)* |
+
+- **On-demand helpers:** Windows Shell file thumbnails and inline video playback run in short-lived helper processes that exit when done, keeping the resident tray agent flat.
+- **Smart idle trimming:** Memory is released automatically after the Shelf settles, after `Alt+Shift+V` pastes, and after push-wake requests.
+- **Zero idle hooks for Paste Stack:** Keyboard/foreground hooks for Paste Stack exist only while a stack is actively armed and tear down immediately when finished.
+
+---
+
+## Screen-Edge Shelf
+
+- **Edges & Styles:** Mount to the **Top, Bottom, Left, or Right** edge of any monitor (opens on the monitor under your cursor). Choose **Docked** (flush with the screen edge) or **Floating** (detached with rounded corners).
+- **Themes & Sizes:** **Dark**, **Light**, or **Match system** theme for the Shelf; **5 Shelf size tiers** (`XS`, `S`, `M`, `L`, `XL`), **4 card sizes** (`Small`, `Medium`, `Default`, `Large`), and live **text size** & **weight** controls.
+- **Multi-monitor & mixed DPI:** Full per-monitor DPI scaling and high-refresh-rate animation pacing across Windows, macOS, and Linux.
+- **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, mark a collection **Private** (never synced to phones), or assign dedicated shortcuts.
+- **Search & type filters:** Start typing as soon as the Shelf opens to search across text, titles, links, and filenames. Filter by **Text, Code, Links, Images, Videos, Files, and Colours**.
+- **Multi-select & drag anywhere:** Single-click selects a card; `Ctrl+click` or `Shift+click` selects multiple cards to copy or drag out together in on-screen order (images, videos, and files drop as real files; text, links, and colours drop as text).
+
+---
+
+## Keyboard Shortcuts & Fast Capture
+
+All global shortcuts can be recorded or cleared under **Desktop Settings → Shortcuts** (conflicts and reserved macOS chords are rejected before saving).
+
+### Global Shortcuts (work from any app)
+
+| Action | Windows / Linux | macOS | Notes |
+| --- | --- | --- | --- |
+| **Open / close Shelf** | `Ctrl+Shift+V` | `Ctrl+Shift+V` | Customizable; or hover screen edge |
+| **Capture selection to All** | `Alt+Shift+C` | `Ctrl+Option+C` | Saves selected text/files/image even if passive clipboard capture is off |
+| **Screenshot to All** | `Alt+Shift+S` | `Ctrl+Option+S` | Uses the native OS screenshot tool (`ms-screenclip` / `screencapture` / portal) |
+| **Paste last shortcut capture** | `Alt+Shift+V` | `Ctrl+Option+V` | Pastes the latest shortcut capture/screenshot even if you copied something else since |
+| **Pause / resume clipboard capture** | `Ctrl+Shift+Alt+P` | `Ctrl+Shift+Alt+P` | Stops the clipboard watcher completely while paused |
+| **Per-collection shortcuts** | Custom | Custom | Assign **Open**, **Capture**, or **Screenshot** hotkeys to any collection |
+
+- **Restore previous clipboard (optional, on by default):** After a capture or paste-last shortcut, Slipstream restores whatever was previously on your clipboard so your working clipboard stays untouched.
+- **Top-centre status notch:** Compact, non-focus-stealing confirmation (*Saved to All*, *Sent*, *Received*, batch progress ring) — click a saved notch to jump straight to that collection.
+
+### Inside the Shelf
+
+| Shortcut | Action |
+| --- | --- |
+| **Type anything** | Instant search across clips, titles, and URLs |
+| `Tab` / `Shift+Tab` | Cycle across collections |
+| `Arrow keys` | Move card selection |
+| `Enter` / Double-click | Copy & auto-paste into your previous app (copy-only in terminals/elevated apps) |
+| `Shift+Enter` | Paste and **keep the Shelf open** |
+| `Alt+Enter` | Paste as **plain text** (strips HTML/RTF formatting) |
+| `Ctrl+1` … `Ctrl+9` | Instant paste for the first 9 visible cards |
+| `Space` (or hover eye icon) | Toggle the **Preview panel** (and play/pause inline video when previewing video) |
+| `Alt+S` | Add/remove selected card in **Paste Stack** |
+| `Ctrl+N` (or `+` button) | Create a **new text clip** directly |
+| `Esc` | Close preview/menu first, then close the Shelf |
+
+---
+
+## Paste Stack
+
+Paste Stack lets you queue multiple clips and paste them back one by one using your normal `Ctrl+V` / `Cmd+V`.
+
+- **Collect mode:** Start Paste Stack via its shortcut or header pill, copy several items in a row across apps, and watch them queue live inside the Shelf (`#1`, `#2`, `#3`…).
+- **Pick from the Shelf:** Press `Alt+S` (or right-click → **Add to paste stack**) on existing cards — including concealed secrets.
+- **Sequential pasting:** While armed, every normal `Ctrl+V` / `Cmd+V` pastes the next item and automatically advances the queue. Pause, close, switch apps, or press `Esc` to disarm immediately.
+
+---
+
+## Rich Formats, Quick Transforms & Inline Editing
+
+- **Lazy HTML & RTF preservation:** Copied rich text keeps its **HTML** and **RTF** formatting (up to 2 MiB per clip) in a separate table that is never read during card browsing or scrolling — only when you paste.
+- **Paste as plain text:** Press `Alt+Enter` or choose **Copy as plain text** from the card menu to strip formatting.
+- **Quick transforms (right-click → Transform & copy):**
+  - **Text:** `UPPERCASE`, `lowercase`, `Title Case`, `Trim whitespace`, `Join lines`
+  - **Links:** `Strip tracking parameters` (removes `utm_*`, `fbclid`, `gclid`, X/Twitter tracking params, etc., while preserving functional query params like YouTube `v=`/`t=` and search `q=`)
+  - **Colours:** Copy directly as `HEX`, `RGB`, or `HSL`
+- **Inline editing & custom titles:** Edit any text clip right inside the Preview panel (`Ctrl+S` / `Ctrl+Enter` to save), rename any card with a custom searchable title, or create a brand-new clip with `+` / `Ctrl+N`.
+
+---
+
+## Instant Preview Panel
+
+Open with the hover **eye** icon or `Space` — slides out beside the Shelf without shifting the Shelf window:
+
+- **Images & SVGs:** Smooth wheel/pinch zoom up to 4× and drag-to-pan; SVGs show both rendered preview and source markup.
+- **Inline video playback:** Play/pause (`Space`), scrub bar, duration, and mute in an on-demand helper process.
+- **Colour swatches:** One-click copy in **HEX, RGB, CMYK, and HSL**.
+- **Link previews (opt-in, off by default):** Shows page thumbnail, title, description, and URL without sending cookies and never fetches localhost or private-network URLs.
+- **Quick actions:** Copy, Open, Show in folder, Edit, Rename, and Protect/Unprotect.
+
+---
+
+## Security, Secrets Protection & Excluded Apps
+
+Slipstream is designed to keep sensitive data safe without getting in your way:
+
+- **Automatic secret detection:** Detects **API keys, auth tokens, passwords, private keys, credit cards (Luhn-validated), database connection strings, sign-in magic links, and license keys** as you copy them.
+  - Sign-in links are stored as plain text so link previewers never fetch them.
+- **Concealed & OS-sealed storage:**
+  - Secret cards appear masked (`••••••••••••`) with their type badge and countdown timer — plaintext is stripped from the main SQLite table and FTS5 search index.
+  - Payloads are sealed with OS-backed encryption (**Windows DPAPI**, **macOS Keychain + ChaCha20-Poly1305**, **Linux Secret Service / `0600` key + ChaCha20-Poly1305**).
+- **OS unlock (Windows Hello / Touch ID):** Optionally require biometric/PIN unlock before revealing or copying a secret, with a convenient **60-second unlock session** so you aren't prompted repeatedly.
+- **Auto-expiry & Keep:** Concealed secrets auto-delete on schedule (`15m`, `1h`, `24h`, or `Never`) unless you explicitly mark one **Keep**. You can also manually **Protect / Unprotect** any clip.
+- **Never leaked over LAN or disk:** Concealed secrets are excluded from phone collection sync, copied with OS transient/concealed clipboard hints, and protected Quick Send payloads are kept off disk.
+- **Excluded apps:** Built-in password managers (1Password, Bitwarden, KeePass, KeePassXC, LastPass, etc.) are skipped automatically, and you can add any additional apps under **Settings → Clipboard → Excluded apps**.
+
+---
+
+## Phone Transfer, Shared Collections & Android Push Wake
+
+- **Quick Send:** Drag any file, image, video, text, or link to the screen edge and drop onto **Quick Send** — or drag any existing Shelf card straight to the Quick Send box that slides in on the opposite side.
+- **Batch transfers:** Sending many files shows a single calm progress notch on desktop and one grouped notification on Android.
+- **Offline queueing & resume:** If your phone is offline or leaves Wi-Fi, items queue locally (up to 7 days) and resume automatically using HTTP Range when it reconnects.
+- **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the **Quick Send** tab with an expiry countdown (`1h`–`7d`, default `24h`). Click **Save** (or drag onto **All** / any collection) to keep permanently.
+- **Two-way shared collections:** Custom collections sync two ways over pinned TLS on your home Wi-Fi (mark any collection **Private** to keep it PC-only; clipboard history always stays local on your computer).
+- **Android push wake (no always-on background service):** Sending from your PC sends a tiny stateless wake signal through Firebase Cloud Messaging to wake a closed Android app immediately into a short-lived transfer service, then exits — giving instant delivery without background battery drain. Only a wake ping passes through the relay; your files and clips always travel directly over your home Wi-Fi.
+- **iPhone (iOS 17+):** Native SwiftUI companion app with QR pairing, two-way Wi-Fi transfer, shared collections, and a Share-sheet extension (sideloaded via Sideloadly; standalone IPA included if your free Apple ID can't sign the Share extension).
+
+---
+
+## Grain Dictation Integration
+
+If you use **[Grain](https://github.com/Punit-Dethe/grain)** for voice dictation:
+
+- Dictations from Grain land automatically in a built-in **Grain** collection on the Shelf.
+- Kept out of **All** by default so your clipboard stream stays tidy while every dictation remains instantly searchable (toggleable under **Settings → Clipboard**).
+- Supports per-collection shortcuts (e.g., open the Grain collection with one hotkey).
+
+---
+
+## Data Storage, Backup & Troubleshooting
+
+- **Where data lives (Windows):** Settings and Shelf database are in `%USERPROFILE%\.config\cloudwind\`. Received files save to `%USERPROFILE%\Downloads\Cloudwind` (configurable in Settings).
+- **Uninstall safety:** Uninstalling removes the app and shortcuts only — it **never deletes your library, settings, or received files**.
+- **Manual backup:** Quit Slipstream from the tray, then copy `state/shelf.db` and `state/shelf/` together.
+- **Phone can't connect on Wi-Fi?**
+  - Confirm both devices are on the same Wi-Fi (not Guest Wi-Fi / client isolation).
+  - On Windows, set your home Wi-Fi profile to **Private** and make sure TCP port **47615** is allowed (the Windows installer offers a one-click Private firewall option).
+  - On Linux with `ufw`: `sudo ufw allow 47615/tcp`.
+  - On macOS, allow **Local Network** permission (and **Accessibility** if you want auto-paste).
+
+---
+
+## Coming Soon
+
+Planned additions on the roadmap while keeping the same sub-megabyte idle footprint:
+
+- **Image OCR:** Search and copy text straight out of screenshots and photos on your Shelf.
+- **More workflow & cross-device enhancements:** Continued polish across macOS, Linux, and iOS alongside deeper productivity tools.
+
+---
+
+Want to build from source, run tests, or inspect the architecture? See **[`DEVELOPMENT.md`](DEVELOPMENT.md)**.

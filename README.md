@@ -1,209 +1,149 @@
 <p align="center">
-  <img src="assets/brand/slipstream-icon-1024.png" width="88" alt="Slipstream logo">
+  <img src="assets/brand/slipstream-icon-1024.png" width="84" alt="Slipstream logo">
 </p>
 
-<h1 align="center">slipstream</h1>
+<h1 align="center">Slipstream</h1>
 
-**AirDrop meets clipboard manager for all your devices— fast two-way transfer and a screen-edge Shelf over your home Wi-Fi.**
-
-<p>
-  <img src="docs/screenshots/shelf/01_history_dark.png" width="796" alt="Slipstream pure-black screen-edge Shelf with Search, Favorites, Quick Send, All, and custom collections holding code, image, colour, text, and link cards">
+<p align="center">
+  <strong>Your clipboard, collections, and devices — one gesture away.</strong><br>
+  A native screen-edge Shelf and instant Wi-Fi sharing for <strong>Windows, macOS, Linux, Android, and iPhone</strong>.
 </p>
 
-Slipstream pairs your Windows PC and Android phone once over your local network — no cloud account required — so your clipboard, organized categories, and Quick Send transfers stay fast, private, and one gesture away. Dark UI only.
+<p align="center">
+  <a href="https://github.com/Punit-Dethe/slipstream/releases/latest"><strong>Download Latest →</strong></a>
+  &nbsp;·&nbsp;
+  <a href="docs/FEATURES.md"><strong>Full Feature Guide</strong></a>
+  &nbsp;·&nbsp;
+  <a href="docs/DEVELOPMENT.md"><strong>Build from Source</strong></a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/readme/01_hero_shelf.png" width="100%" alt="Slipstream top-docked Shelf showing NASA's Cosmic Cliffs nebula photo, a coral colour swatch, a Linear link, a masked API key, a Coldplay Spotify link preview, and a JSON file">
+</p>
+
+No cloud account. No subscription. No compromises — **native speed, polished UI, tiny RAM footprint, and every feature you actually use**, completely local.
 
 ---
 
-## Key Features
+## Built to Be Tiny
 
-### Screen-Edge Shelf (Windows)
+Most modern clipboard apps eat huge amounts of RAM just sitting quietly in your tray — and grow heavier the more you copy. Slipstream is built natively in Rust + Slint so it stays as light as, or lighter than, your OS's built-in clipboard, even when you save thousands of clips.
 
-A pure-black panel that anchors to the **top, bottom, left, or right** edge of your monitor. Hover at the screen edge, press `Ctrl+Shift+V` (customizable), or drag any file, image, text, or link straight to the edge to open it. Start typing to search right away; when the Shelf closes, your keyboard goes back to the app you were in.
-
-- **Clipboard history & collections:** Opt-in local clipboard history, Favorites, Quick Send arrivals, and custom collections — drag pills to reorder, right-click to pick a colour (6 muted or vivid shades), mark **private** (PC-only), or delete, with **+** pinned at the end.
-- **Search & type filters:** Instant search plus filter pills for Text, Code, Links, Images, **Videos**, Files, and Colours.
-- **Card sizes, typography & edge mounts:** Four card sizes (Small, Medium, Default, Large), live **Small / Medium / Large** text size and **Light / Regular / Bold** weight controls, and top/bottom/left/right edge mounts (left/right Shelves use a tidy two-row pill bar).
-- **Multi-select & drag anywhere:** click selects a card (the hover eye icon or `Space` previews it); Ctrl+click or Shift+click multiple cards to copy (`Enter` / `Ctrl+C`) or drag them out together in on-screen order — images, videos, and files drop as real files; text, links, and colours drop as plain text.
-- **Lightweight & instant:** Reopens in ~4 ms, keeps memory flat however far you scroll, and sits at ~0.2–0.4 MB when closed.
-- **Grain integration:** Dictations from Grain land in a built-in **Grain** collection (kept out of **All** by default; configurable in Settings).
+On Windows with every feature enabled (tested with ~2,000 items): **~0.7 MB** when closed, **~5–6 MB** during normal use, and **under 10 MB** even at peak during rapid scrolling.
 
 <details>
-  <summary>More Shelf views — Side-edge mount, Multi-select &amp; Collection colours</summary>
-  <p>
-    <img src="docs/screenshots/shelf/33_position_right.png" width="260" alt="Slipstream Shelf mounted vertically on the right edge with two-row pills">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/15g_multi_select_copy_pill.png" width="796" alt="Slipstream Shelf multi-select mode with numbered selection badges and Copy 3 action pill">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/46e2_category_pill_menu_color_expanded.png" width="796" alt="Slipstream collection pill right-click menu showing muted and vivid colour palette, Private toggle, and Delete">
-  </p>
+  <summary>See the 2,000-item Windows memory breakdown</summary>
+
+Measured on **Windows x64** with every feature enabled on a **2,000-item library** *(40% images — 20% 2K/4K, 50% ~1080p, 30% ≤720p — plus 60% links, files, and text)*:
+
+| State | Memory (Private Working Set) |
+| --- | --- |
+| **Idle (Shelf closed)** | **~0.7 MB** (~700 KB) |
+| **Shelf open** | **4–5 MB** |
+| **Normal scrolling** | **5–6 MB** |
+| **Extreme fast scrolling (2,000 items)** | **< 10 MB** *(peaks ~9–9.6 MB)* |
+
+Heavy tasks like file thumbnails and inline video playback run in short-lived helper processes that exit as soon as you're done, so the tray agent stays flat all day.
+
 </details>
 
-### Instant Preview Panel
+---
 
-Inspect any card right inside the Shelf without opening another app — **inline video playback** (play/pause with `Space`, scrubbing, time, and mute in an on-demand helper process that exits when closed), **zoomable/pannable images** (wheel or pinch to zoom, drag to pan), SVGs, multi-line text, link previews, and colour swatches with one-click copy in **HEX, RGB, CMYK, and HSL**.
+## What It Does
 
-<p>
-  <img src="docs/screenshots/shelf/50_preview_image_landscape.png" width="796" alt="Slipstream Shelf Preview Panel showing a landscape image with dimensions, file size, Copy, Open, and folder actions">
+### Screen-Edge Shelf & Instant Preview
+Rest your cursor at any screen edge, press `Ctrl+Shift+V`, or drag a file straight to the edge. Click a card to select it, or press `Space` (or the eye icon) to zoom images, play videos inline, edit text, or copy colour formats without opening another app.
+
+<p align="center">
+  <img src="docs/screenshots/readme/02_shelf_preview.png" width="820" alt="Slipstream top-docked Shelf with the Instant Preview panel open below showing a full-resolution image">
 </p>
 
-<details>
-  <summary>More preview panels — Inline video playback, Colour formats &amp; Link preview</summary>
-  <p>
-    <img src="docs/screenshots/shelf/55b_preview_video_playing.png" width="796" alt="Slipstream inline video player inside the Shelf preview panel with scrub bar, time, mute, Copy, and Open">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/52_preview_color.png" width="796" alt="Slipstream colour preview panel showing swatch and HEX, RGB, CMYK, and HSL values">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/59a_preview_link_thumbnail.png" width="796" alt="Slipstream link preview panel showing page thumbnail, title, description, and URL">
-  </p>
-</details>
+### Any Edge, Docked or Floating, Dark or Light
+Mount the Shelf to the **top, bottom, left, or right** edge of any monitor, switch between **Docked** and **Floating**, pick **Dark**, **Light**, or **Match system**, and choose from **5 sizes**.
 
-### Rich Colour & Link Cards
-
-Copied hex/RGB/HSL colours become clean visual colour swatches showing their HEX code (with full HEX/RGB/CMYK/HSL copy in the preview panel), and copied URLs can optionally display page titles, favicons, and preview thumbnails.
-
-<p>
-  <img src="docs/screenshots/shelf/31_color_cards.png" width="796" alt="Slipstream Shelf showing colour cards with HEX values">
+<p align="center">
+  <img src="docs/screenshots/readme/06_layouts.png" width="820" alt="Slipstream showing all four layouts on one screen: Top Docked Dark, Left Docked Light, Bottom Floating Light, and Right Floating Dark">
 </p>
 
-<p>
-  <img src="docs/screenshots/shelf/30_links_previewed_and_plain.png" width="796" alt="Slipstream Shelf showing link cards with page titles, preview thumbnails, and clean domain fallbacks">
+### Automatic Secrets Protection
+Copy an API key, password, auth token, private key, or credit card and Slipstream automatically masks it behind dots, encrypts it with your OS, keeps it out of phone sync, and auto-expires it on schedule — with optional **Windows Hello / Touch ID** unlock.
+
+<p align="center">
+  <img src="docs/screenshots/readme/04_secrets.png" width="820" alt="Slipstream top-docked Shelf showing masked API key, password, and auth token cards with expiry timers and Kept badges">
 </p>
 
-### Quick Send & Fast Two-Way LAN Transfer
+### Instant Sharing & Phone Companion (Android & iPhone)
+Drag any file, photo, link, or note to the edge of your screen and drop it onto **Quick Send** — it lands on your phone in seconds over your home Wi-Fi, or share straight from Android or iPhone back to your computer just as fast. Your shared collections stay synced both ways automatically, and on Android a lightweight push wake delivers items even when the app is closed — with **no always-on background service** draining your battery.
 
-Drag files, photos, text, or links to the screen edge and drop them onto the **Quick Send** tile to send straight to your paired phone over Wi-Fi — or share from any Android app directly to **Quick Send to PC** or **Add to category**.
-
-- **Drag a card to send:** Start dragging any card in the Shelf and the **Quick Send** box slides in on the opposite side — drop to send straight to your phone.
-- **Send and walk away:** Queue multiple sends and close the Shelf while transfers finish in the background. Subtle **Received / Sent / Added to queue / Couldn't send** notches slide in at the top without stealing keyboard focus.
-- **Automatic between paired devices:** Pair once with a QR code; transfers between paired devices are accepted automatically over pinned TLS on your LAN.
-- **Offline queueing & resume:** If your phone is offline, sends queue on your PC (up to 7 days) and download automatically when it reconnects.
-- **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the Quick Send tab with countdown badges (`1h` to `7d`, default `24h`) and a hover **Save to device** button to keep permanently.
-
-<p>
-  <img src="docs/screenshots/shelf/15_drag_mode_devices.png" width="796" alt="Slipstream Shelf Drag Mode with drop zone for collections and Quick Send target to your paired phone">
+<p align="center">
+  <img src="docs/screenshots/readme/07_quick_send.png" width="820" alt="Slipstream Shelf in drag mode showing the dashed Drop files here zone and the glowing Quick Send drop target for paired phones">
 </p>
 
-<details>
-  <summary>More Quick Send views — Drag card to send, Status notch &amp; Expiry timers</summary>
-  <p>
-    <img src="docs/screenshots/shelf/15h_card_drag_send_right.png" width="796" alt="Dragging a Shelf card reveals the Quick Send drop box on the opposite side">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/60_notch_received.png" width="480" alt="Compact non-focus-stealing Received from Pixel 8 status notch at the top of the screen">
-  </p>
-  <p>
-    <img src="docs/screenshots/shelf/02_quick_send_ttl.png" width="796" alt="Slipstream Quick Send tab showing items received from your phone with 23h expiry countdowns">
-  </p>
-</details>
-
-### Native Desktop App
-
-Open Slipstream from the system tray whenever you want a full window for **Library**, **Send**, and **Settings** (including QR pairing, paired-phone management, Shelf preferences, and clipboard retention). When you close the window, it exits completely to **0 MB** RAM while the lightweight background tray agent stays ready.
-
-<p>
-  <img src="docs/screenshots/desktop/library-grid.png" width="796" alt="Slipstream Desktop Library page with search, type filter pills, categories, and card grid">
+<p align="center">
+  <img src="docs/screenshots/readme/05_phone_companion.png" width="820" alt="Slipstream Phone Companion showing Home and All Clips synced with the exact same collections and cards from the desktop Shelf">
 </p>
 
-<details>
-  <summary>More Desktop views — Send, and Settings &amp; Pairing QR</summary>
-  <p>
-    <img src="docs/screenshots/desktop/01_send.png" width="796" alt="Slipstream Desktop Send page showing paired phones, drag-and-drop send box, outgoing transfer progress, and received files">
-  </p>
-  <p>
-    <img src="docs/screenshots/desktop/05_settings_viewport.png" width="796" alt="Slipstream Desktop Settings page with paired phones, LAN pairing QR code, and Shelf configuration">
-  </p>
-</details>
+### Built-In Grain (Speech-to-Text) Integration
+**[Grain](https://github.com/Punit-Dethe/grain)** is our own fast, lightweight speech-to-text app — built with the same low-memory philosophy so it stays out of your way when you aren't using it. Slipstream connects to it out of the box: every dictation lands neatly in its own **Grain** collection, kept out of **All** by default so your clipboard stays tidy while every note remains instantly searchable, editable, and one shortcut away.
 
-### Android Companion App
+---
 
-An OLED dark-mode Android app that mirrors your shared Shelf collections two ways over home Wi-Fi, shows **From your PC** arrivals with clean clip cards, adds a **Send** button to pick files straight to your PC (plus **+** inside any collection), includes a dedicated **Video** filter, and plugs directly into the Android **Share sheet** with **Quick Send to PC** and **Add to category**.
+## Built for Power Users
 
-<p>
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_home_dark.png" width="195" alt="Slipstream Android Home screen showing All Clips, Favorites, From your PC, shared Collections, Types including Video, and bottom-right Send button">
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_clips_grid_dark.png" width="195" alt="Slipstream Android All Clips 2-column grid with type filters and text, code, image, colour, link, video, and file cards">
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_clip_detail_dark.png" width="195" alt="Slipstream Android Clip Detail view with Copy to clipboard, Open, and Share actions">
-  <img src="android/app/src/test/snapshots/images/dev.cloudwind.app_ScreenshotTest_shelf_settings_dark.png" width="195" alt="Slipstream Android Settings showing Device Name, PC Pairing, Sync Clips Now, Instant receive, and Theme">
+Slipstream stays effortless on the surface without giving up any power-user workflows:
+
+<p align="center">
+  <img src="docs/screenshots/readme/03_paste_stack.png" width="820" alt="Slipstream top-docked live Paste Stack view showing three queued items numbered #1, #2, and #3">
 </p>
+
+- **Paste Stack:** Copy multiple items in a row and paste them back in order using normal `Ctrl+V` / `Cmd+V` — with a live Shelf queue and zero idle hooks.
+- **Instant keyboard flow & auto-paste:** Start typing on open to search, hit `Ctrl+1..9` for one-key paste, `Shift+Enter` to paste while keeping the Shelf open, `Tab` / `Shift+Tab` across collections, and auto-paste straight into your previous app.
+- **Fast global capture shortcuts:** Capture any selection (`Alt+Shift+C`), grab an OS screenshot straight to the Shelf (`Alt+Shift+S`), paste your last capture (`Alt+Shift+V`), or bind per-collection hotkeys — with optional automatic clipboard restore.
+- **Rich formats, plain-text paste & quick transforms:** Keeps HTML & RTF formatting lazily on disk, strips formatting with `Alt+Enter`, and transforms text (case, trim, join lines), strips URL tracking parameters, or converts colours right from the card menu.
+- **Multi-select & batch drag-and-drop:** `Ctrl+click` or `Shift+click` multiple cards to copy or drag them out together in on-screen order as real files or text.
+- **Inline editing, custom titles & manual clips:** Edit text clips right inside the Preview panel, rename any card for easy searching, or jot a new clip with `+` / `Ctrl+N`.
+- **Excluded apps, private collections & one-key pause:** Skips password managers automatically, lets you exclude any app you choose, keeps **Private** collections strictly on your PC, and pauses capture anytime with `Ctrl+Shift+Alt+P`.
+
+👉 **Want every shortcut, security detail, and workflow?** See **[`docs/FEATURES.md`](docs/FEATURES.md)**.
 
 ---
 
 ## Download & Install
 
-Grab the latest installers from **[GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest)**.
+Grab the latest builds from **[GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest)**:
 
-### Windows
+| Platform | How to install |
+| --- | --- |
+| **Windows 10/11 (x64)** | Run `slipstream-*-windows-x64-setup.exe` (per-user, no admin needed) or unzip the portable build. |
+| **macOS 12+ (Apple Silicon & Intel)**\* | Open the `.dmg`, drag **Slipstream** to Applications, then allow it under **Privacy & Security**. |
+| **Linux (x86_64)**\* | `sudo apt install ./slipstream-*-linux-x86_64.deb` on Ubuntu/Debian, or extract the `.tar.gz`. |
+| **Android 11+** | Open `slipstream-*-android.apk` on your phone and allow **Install unknown apps** if prompted. |
+| **iPhone (iOS 17+)**\* | Sideload `slipstream-*-ios-unsigned.ipa` with a free Apple ID and [Sideloadly](https://sideloadly.io). |
 
-1. Download **`slipstream-0.1.1-windows-x64-setup.exe`** (recommended) and run it.
-   - Installs per-user into `%LOCALAPPDATA%\Programs\Slipstream` — **no administrator privileges required** — and updates 0.1.0 in place while keeping your library and settings.
-   - Prefer a portable folder? Download **`slipstream-0.1.1-windows-x64-portable.zip`**, extract it anywhere, and double-click `cloudwind-app.exe`.
-2. **Windows SmartScreen notice:** Slipstream is not yet code-signed, so Windows Defender SmartScreen may display *"Windows protected your PC"*. Click **More info** → **Run anyway** to run the installer. You can verify the download against `SHA256SUMS.txt` on the release page first.
-3. Launch Slipstream at the end of setup. If Windows Firewall asks for permission, allow it on **Private networks** so your phone can reach your PC over Wi-Fi.
+<sub>\* Windows and Android are tested daily; macOS, Linux, and iOS are early-access builds verified in CI and simulators — <a href="https://github.com/Punit-Dethe/slipstream/issues">issues welcome</a>.</sub>
 
-### Android
-
-1. Download **`slipstream-0.1.1-android.apk`** on your phone from [GitHub Releases](https://github.com/Punit-Dethe/slipstream/releases/latest) and open it. It updates 0.1.0 in place and keeps your pairing.
-2. When prompted, allow **Install unknown apps** for your browser or file manager, then tap **Install**.
-3. Make sure your phone and PC are on the **same Wi-Fi network**.
-4. On your PC, open the Slipstream tray icon → **Settings** to display the pairing QR code.
-5. In the Android app, tap **Scan QR Code** (or **Settings → PC Pairing**) and scan the QR code on your PC.
-6. Allow **Notifications** so text and links sent from your PC appear with **Copy / Open / View** buttons. Optionally turn on **Settings → Instant receive** for seconds-fast delivery while the app is closed.
+**Pair your phone in 10 seconds:** Put both devices on the **same Wi-Fi**, open **Settings** in the desktop app, and scan the QR code from your phone.
 
 ---
 
 ## Privacy
 
-- **Local-first & LAN-only:** Clipboard history, Shelf categories, shared-category sync, Quick Send, and PC ↔ phone transfers run strictly over your local Wi-Fi using pinned TLS and per-device tokens. No cloud account is required.
-- **Cloud is for backup only:** Your clipboard, Shelf categories, and LAN transfers never pass through a cloud server.
-- **Respectful clipboard capture:** PC clipboard history is **off by default**, stays strictly on your PC (never synced to your phone), respects Windows clipboard exclusion formats, and ignores common password managers (1Password, Bitwarden, KeePass, KeePassXC, LastPass, and others). Press `Ctrl+Shift+Alt+P` at any time to pause or resume capture.
-- **Opt-in link previews:** **Off by default.** When enabled, previews are fetched without cookies and block localhost/private network addresses.
-- **Zero phone clipboard snooping:** The Android app never ships a keyboard (IME) and never reads your phone's clipboard in the background — items are added only when you explicitly share them to Slipstream.
-
----
-
-## System Requirements
-
-| Platform | Requirement |
-| --- | --- |
-| **Windows** | Windows 10 or Windows 11 (64-bit / x64) |
-| **Android** | Android 11 (API 30) or newer |
-| **Network** | Same Wi-Fi / LAN for pairing, Quick Send, and shared-category sync |
-
----
-
-## FAQ & Troubleshooting
-
-**My phone can't reach my PC on Wi-Fi.**
-- Confirm Slipstream is running in the Windows system tray and both devices are on the same Wi-Fi network.
-- Make sure Windows marks your home Wi-Fi as a **Private** network (Settings → Network & internet → Wi-Fi) and that Windows Firewall allows `cloudwind-app.exe` on Private networks.
-- Guest Wi-Fi networks and router AP/client isolation block device-to-device connections.
-- If your PC's local IP address changed and your phone can't reconnect, open **Settings** on your PC, show a fresh QR code, and re-pair (or assign a static/DHCP-reserved IP on your router).
-
-**Sends from my PC to my phone take a few minutes when the Android app is closed.**
-- By default, the Android app checks for waiting items every 15 minutes in the background to minimize battery use. For near-instant delivery while the app is closed, enable **Settings → Instant receive** in the Android app and set Slipstream's Android battery usage to **Unrestricted**.
-
-**Where is my data stored, and does uninstalling delete it?**
-- Settings and your Shelf database live in `%USERPROFILE%\.config\cloudwind`, and received files are saved to `%USERPROFILE%\Downloads\Cloudwind` (configurable in Settings).
-- Uninstalling Slipstream removes the program and shortcuts only — it **never deletes your data or received files**. Delete those folders manually if you want a clean slate.
-
-**How do I back up my Shelf?**
-- Quit Slipstream from the system tray so the database closes cleanly, then copy `%USERPROFILE%\.config\cloudwind\state\shelf.db` and `%USERPROFILE%\.config\cloudwind\state\shelf\` together.
+- **Local-first & LAN-only:** Your clipboard history, collections, and phone transfers stay on your devices over encrypted local Wi-Fi (pinned TLS). No account, no cloud storage of your files or clips.
+- **Battery-friendly Android wake:** When your PC sends to a closed Android phone, only a tiny anonymous wake ping passes through Firebase to wake the app — the actual transfer still happens directly over your Wi-Fi.
+- **Opt-in & respectful:** Clipboard history and link previews are off by default, password managers are skipped automatically, and mobile apps never read your phone's clipboard in the background.
 
 ---
 
 ## License & Acknowledgments
 
-Slipstream's source code is dual-licensed under **MIT OR Apache-2.0**.
+Dual-licensed under **MIT OR Apache-2.0**. Windows releases include `THIRD_PARTY_LICENSES.md`.
 
 **Shelf and Desktop UI built with [Slint](https://slint.dev).**
 
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" alt="Made with Slint" height="60"></a>
 
-Slint is used under the [Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md). Windows releases include `THIRD_PARTY_LICENSES.md` with the licenses of every bundled library.
+Slint is used under the [Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0](https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md).
 
 ---
 
-Looking to build from source, run tests, or inspect the architecture? See **[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)**.
+*More docs:* **[`docs/FEATURES.md`](docs/FEATURES.md)** (shortcuts, security, Grain, FAQ) · **[`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md)** (building from source & architecture)

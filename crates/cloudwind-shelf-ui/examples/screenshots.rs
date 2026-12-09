@@ -264,6 +264,10 @@ fn main() -> anyhow::Result<()> {
         if scale == "cards" {
             return card_redesign_shots(&out_dir);
         }
+        if scale == "readme" {
+            let readme_dir = out_dir.parent().unwrap_or(&out_dir).join("readme");
+            return readme_shots(&readme_dir);
+        }
         if scale == "grain" {
             let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
             let mut origin = Origin::pc(None);
@@ -1685,7 +1689,7 @@ fn main() -> anyhow::Result<()> {
             let store = Arc::new(FakeStore::new());
             store.insert(NewItem::from_text(
                 Lane::Clipboard,
-                "Background capture with neutral Clipboard source — shows the vector clipboard mark instead of a CL letter badge.",
+                "Background capture with neutral Clipboard source â€” shows the vector clipboard mark instead of a CL letter badge.",
                 neutral_clipboard(),
                 FIXED_NOW - 120,
             ))?;
@@ -1925,7 +1929,7 @@ fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     if right_only {
         return Ok(());
     }
-    // 60b: Mid-animation open frame (F5 — smooth slide + fade + slight scale at 70 ms).
+    // 60b: Mid-animation open frame (F5 â€” smooth slide + fade + slight scale at 70 ms).
     {
         let notch = StatusNotch::new()?;
         configure_status_notch(&notch, StatusNotice::Received, "Pixel 8", false);
@@ -2390,7 +2394,7 @@ fn video_shots(ctrl: &ShelfController, fake: &Rc<RefCell<FakeVideo>>, out_dir: &
     Ok(())
 }
 
-/// Appearance matrix shots: Dark & Light × Docked & Floating × Top & Left,
+/// Appearance matrix shots: Dark & Light Ã— Docked & Floating Ã— Top & Left,
 /// Extra Small & Extra Large size tiers, Light floating preview, Light drag/Quick Send,
 /// and Light floating status notch.
 fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
@@ -2865,7 +2869,7 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
             })),
             FIXED_NOW - 10,
         )
-        .with_custom_title(Some("Alpine Sunrise — Raw Export".into())),
+        .with_custom_title(Some("Alpine Sunrise â€” Raw Export".into())),
     )?;
 
     // 1: Normal text clip (for view + edit mode)
@@ -2890,7 +2894,7 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
     let large_html_plain: String = (1..=180)
         .map(|i| {
             format!(
-                "Section {i:02} — Quarterly Architecture Review\n\
+                "Section {i:02} â€” Quarterly Architecture Review\n\
                  Summary: Rich HTML clipboard content captured from the browser preserves bold, \
                  italics, headings, tables, and hyperlinks when pasted into Word or Google Docs. \
                  Use Paste as plain text from the header whenever you need unformatted prose."
@@ -3192,7 +3196,7 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
         render_edge_to_png(&out_dir.join(format!("98b_all_types_hover_ctrl_{suffix}.png")), light_bg, ShelfEdge::Top)?;
     }
 
-    // Scrolled right to show video, audio, json, zip, colour, secret — hover on colour swatch (no charcoal gradient!).
+    // Scrolled right to show video, audio, json, zip, colour, secret â€” hover on colour swatch (no charcoal gradient!).
     ctrl2.set_theme(ThemeMode::Dark);
     ctrl2.window().set_slint_pick_modifier_held(false);
     ctrl2.select_indices(&[]);
@@ -3209,6 +3213,726 @@ fn card_redesign_shots(out_dir: &Path) -> anyhow::Result<()> {
     ctrl2.set_card_size(CardSize::Large);
     mount(&ctrl2, ShelfEdge::Top, 1920.0, 1032.0);
     render_edge_to_png(&out_dir.join("98e_all_types_large.png"), false, ShelfEdge::Top)?;
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+/// High-resolution anti-aliased golden-hour alpine horizon PNG for README hero & preview shots.
+fn write_studio_landscape(dir: &Path, name: &str) -> anyhow::Result<PathBuf> {
+    let (w, h) = (1600u32, 900u32);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    let fw = w as f32;
+    let fh = h as f32;
+
+    let ridge = |nx: f32, base: f32, a1: f32, f1: f32, p1: f32, a2: f32, f2: f32, p2: f32, a3: f32, f3: f32, p3: f32| -> f32 {
+        base
+            + (nx * f1 + p1).sin() * a1
+            + (nx * f2 + p2).sin() * a2
+            + (nx * f3 + p3).sin() * a3
+    };
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0.0, 1.0);
+    let smoothstep = |e0: f32, e1: f32, x: f32| {
+        let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+
+    for y in 0..h {
+        let ny = y as f32 / fh;
+        for x in 0..w {
+            let nx = x as f32 / fw;
+
+            // Multi-stop golden-hour sky: deep twilight indigo -> soft lavender-blue -> warm apricot horizon
+            let (mut r, mut g, mut b) = if ny < 0.38 {
+                let t = ny / 0.38;
+                (lerp(36.0, 96.0, t), lerp(56.0, 118.0, t), lerp(108.0, 166.0, t))
+            } else {
+                let t = ((ny - 0.38) / 0.34).clamp(0.0, 1.0);
+                (lerp(96.0, 242.0, t), lerp(118.0, 186.0, t), lerp(166.0, 144.0, t))
+            };
+
+            // Warm sun halo just above the distant ridge
+            let sx = (nx - 0.67) * (fw / fh);
+            let sy = ny - 0.51;
+            let dist = (sx * sx + sy * sy).sqrt();
+            let halo = (-dist * 3.4).exp();
+            let disc = 1.0 - smoothstep(0.042, 0.056, dist);
+            r = lerp(r, 255.0, (halo * 0.45 + disc * 0.92).min(1.0));
+            g = lerp(g, 232.0, (halo * 0.38 + disc * 0.90).min(1.0));
+            b = lerp(b, 196.0, (halo * 0.25 + disc * 0.85).min(1.0));
+
+            // 4 layered misty mountain ridges with sub-pixel smoothstep anti-aliasing
+            let layers: [(f32, [f32; 3], [f32; 3]); 4] = [
+                (
+                    ridge(nx, 0.57, 0.060, 4.2, 0.4, 0.028, 9.5, 1.8, 0.011, 19.0, 0.7),
+                    [114.0, 116.0, 148.0],
+                    [156.0, 142.0, 160.0],
+                ),
+                (
+                    ridge(nx, 0.65, 0.055, 3.6, 2.2, 0.026, 8.2, 0.5, 0.010, 17.5, 2.4),
+                    [74.0, 84.0, 116.0],
+                    [102.0, 100.0, 128.0],
+                ),
+                (
+                    ridge(nx, 0.74, 0.050, 4.8, 4.1, 0.022, 10.4, 3.0, 0.009, 21.0, 1.1),
+                    [44.0, 56.0, 82.0],
+                    [62.0, 72.0, 96.0],
+                ),
+                (
+                    ridge(nx, 0.83, 0.042, 3.9, 1.0, 0.019, 8.8, 4.7, 0.008, 18.0, 3.3),
+                    [24.0, 34.0, 52.0],
+                    [34.0, 46.0, 66.0],
+                ),
+            ];
+
+            for (ry, top_col, bot_col) in layers {
+                let cov = smoothstep(ry - 0.0022, ry + 0.0022, ny);
+                if cov > 0.0 {
+                    let depth = ((ny - ry) / (1.0 - ry).max(0.05)).clamp(0.0, 1.0);
+                    let lr = lerp(top_col[0], bot_col[0], depth);
+                    let lg = lerp(top_col[1], bot_col[1], depth);
+                    let lb = lerp(top_col[2], bot_col[2], depth);
+                    r = lerp(r, lr, cov);
+                    g = lerp(g, lg, cov);
+                    b = lerp(b, lb, cov);
+                }
+            }
+
+            px.push(r.round().clamp(0.0, 255.0) as u8);
+            px.push(g.round().clamp(0.0, 255.0) as u8);
+            px.push(b.round().clamp(0.0, 255.0) as u8);
+            px.push(255);
+        }
+    }
+
+    let path = dir.join(name);
+    let mut enc = png::Encoder::new(BufWriter::new(File::create(&path)?), w, h);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(&px)?;
+    Ok(path)
+}
+
+/// Composite the Shelf (docked or floating on any edge) onto a wallpaper image or studio-grey fallback.
+fn render_readme_to_png(
+    path: &Path,
+    wallpaper: Option<&image::RgbaImage>,
+    edge: ShelfEdge,
+    pad_along: u32,
+    pad_opp: u32,
+    crop_y_bias: f32,
+) -> anyhow::Result<()> {
+    slint::platform::update_timers_and_animations();
+
+    let win = CURRENT_WINDOW
+        .with(|slot| slot.borrow().clone())
+        .expect("headless software window must exist");
+    let panel = win.size();
+
+    win.request_redraw();
+    let mut panel_buf = vec![
+        PremultipliedRgbaColor {
+            alpha: 0,
+            red: 0,
+            green: 0,
+            blue: 0,
+        };
+        (panel.width * panel.height) as usize
+    ];
+    win.draw_if_needed(|renderer| {
+        renderer.render(&mut panel_buf, panel.width as usize);
+    });
+
+    let (out_w, out_h, off_x, off_y) = match edge {
+        ShelfEdge::Top => (panel.width + pad_along * 2, panel.height + pad_opp, pad_along, 0),
+        ShelfEdge::Bottom => (panel.width + pad_along * 2, panel.height + pad_opp, pad_along, pad_opp),
+        ShelfEdge::Left => (panel.width + pad_opp, panel.height + pad_along * 2, 0, pad_along),
+        ShelfEdge::Right => (panel.width + pad_opp, panel.height + pad_along * 2, pad_opp, pad_along),
+    };
+    let mut out_rgba = vec![0u8; (out_w * out_h * 4) as usize];
+
+    if let Some(wp) = wallpaper {
+        let (sw, sh) = (wp.width() as f32, wp.height() as f32);
+        let (dw, dh) = (out_w as f32, out_h as f32);
+        // Scale to cover destination canvas
+        let scale = (dw / sw).max(dh / sh);
+        let scaled_w = sw * scale;
+        let scaled_h = sh * scale;
+        let offset_x = (scaled_w - dw) * 0.5;
+        let offset_y = (scaled_h - dh) * crop_y_bias.clamp(0.0, 1.0);
+
+        for y in 0..out_h {
+            let sy = ((y as f32 + offset_y) / scale).clamp(0.0, sh - 1.001);
+            let y0 = sy.floor() as u32;
+            let y1 = (y0 + 1).min(wp.height() - 1);
+            let fy = sy - y0 as f32;
+            for x in 0..out_w {
+                let sx = ((x as f32 + offset_x) / scale).clamp(0.0, sw - 1.001);
+                let x0 = sx.floor() as u32;
+                let x1 = (x0 + 1).min(wp.width() - 1);
+                let fx = sx - x0 as f32;
+
+                let p00 = wp.get_pixel(x0, y0).0;
+                let p10 = wp.get_pixel(x1, y0).0;
+                let p01 = wp.get_pixel(x0, y1).0;
+                let p11 = wp.get_pixel(x1, y1).0;
+
+                let idx = ((y * out_w + x) * 4) as usize;
+                for c in 0..3 {
+                    let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
+                    let bot = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
+                    let v = top * (1.0 - fy) + bot * fy;
+                    out_rgba[idx + c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+                out_rgba[idx + 3] = 255;
+            }
+        }
+    } else {
+        for y in 0..out_h {
+            let ny = y as f32 / out_h as f32;
+            for x in 0..out_w {
+                let nx = x as f32 / out_w as f32;
+                let dx = (nx - 0.5) * 1.4;
+                let dy = (ny - 0.35) * 1.15;
+                let radial = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.35) / 1.35;
+                let diag = (nx * 0.35 + ny * 0.65).clamp(0.0, 1.0);
+                let base = 228.0 - radial * 24.0 - diag * 18.0;
+                let idx = ((y * out_w + x) * 4) as usize;
+                out_rgba[idx] = (base - 2.0).round().clamp(0.0, 255.0) as u8;
+                out_rgba[idx + 1] = base.round().clamp(0.0, 255.0) as u8;
+                out_rgba[idx + 2] = (base + 5.0).round().clamp(0.0, 255.0) as u8;
+                out_rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    for y in 0..panel.height {
+        for x in 0..panel.width {
+            let p = panel_buf[(y * panel.width + x) as usize];
+            if p.alpha == 0 {
+                continue;
+            }
+            let ox = x + off_x;
+            let oy = y + off_y;
+            let idx = ((oy * out_w + ox) * 4) as usize;
+            let inv_a = 255u16 - p.alpha as u16;
+            let blend = |fg_pm: u8, bg: u8| -> u8 {
+                let v = fg_pm as u16 + (bg as u16 * inv_a + 127) / 255;
+                v.min(255) as u8
+            };
+            out_rgba[idx] = blend(p.red, out_rgba[idx]);
+            out_rgba[idx + 1] = blend(p.green, out_rgba[idx + 1]);
+            out_rgba[idx + 2] = blend(p.blue, out_rgba[idx + 2]);
+            out_rgba[idx + 3] = 255;
+        }
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), out_w, out_h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(&out_rgba)?;
+    println!("Saved {} ({}x{})", path.display(), out_w, out_h);
+    Ok(())
+}
+
+/// Curated, high-impact top-docked README showcase screenshots on a real desktop wallpaper.
+fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
+    use cloudwind_shelf_core::{Category, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL};
+
+    fs::create_dir_all(out_dir)?;
+    let tmp = std::env::temp_dir().join(format!("cloudwind-readme-shots-{}", std::process::id()));
+    fs::create_dir_all(&tmp)?;
+
+    let wallpaper = std::env::var_os("README_WALLPAPER")
+        .and_then(|p| image::open(p).ok())
+        .map(|img| img.to_rgba8());
+
+    let hero_photo = if let Some(src) = std::env::var_os("README_SPACE_IMG") {
+        let dst = tmp.join("carina-nebula.jpg");
+        fs::copy(src, &dst)?;
+        dst
+    } else {
+        write_studio_landscape(&tmp, "alpine-dusk.png")?
+    };
+    let hero_photo_len = fs::metadata(&hero_photo)?.len();
+    let hero_photo_mime = if hero_photo.extension().and_then(|e| e.to_str()) == Some("jpg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+
+    let spotify_img = if let Some(src) = std::env::var_os("README_SPOTIFY_IMG") {
+        let dst = tmp.join("coldplay-spotify.jpg");
+        fs::copy(src, &dst)?;
+        Some(dst)
+    } else {
+        None
+    };
+
+    let icon_dir = std::env::var_os("README_ICON_DIR").map(PathBuf::from);
+    let load_icon = |file: &str| -> Option<Arc<[u8]>> {
+        let dir = icon_dir.as_ref()?;
+        fs::read(dir.join(file)).ok().map(Arc::from)
+    };
+    let icon_chrome = load_icon("chrome.png");
+    let icon_spotify = load_icon("spotify.png");
+    let icon_finder = load_icon("finder.png");
+    let icon_vscode = load_icon("vscode.png");
+
+    let app_with = |name: &str, icon: &Option<Arc<[u8]>>| {
+        Origin::pc(Some(SourceApp {
+            name: name.into(),
+            key: Some(format!("readme:{}", name.to_lowercase())),
+            icon_png: icon.clone(),
+        }))
+    };
+
+    // --- 1 & 2: Hero Top-Docked Shelf (NASA space photo, warm coral colour, Linear link, masked API key, Coldplay Spotify preview, JSON file) + Preview ---
+    let store = Arc::new(FakeStore::new());
+    for (id, name, pos, color) in [
+        (CAT_PROMPTS, "Prompts", 1, Some(CATEGORY_COLORS_MUTED[0].hex)),
+        (CAT_COLORS, "Colors", 2, Some(CATEGORY_COLORS_TONAL[0].hex)),
+        (CAT_ASSETS, "Assets", 3, Some(CATEGORY_COLORS_MUTED[2].hex)),
+    ] {
+        store.upsert_category(Category {
+            id: CategoryId(id.into()),
+            name: name.into(),
+            position: pos,
+            color: color.map(str::to_owned),
+        })?;
+    }
+    // Add one Grain dictation so the Grain pill appears in the bar (kept out of All by default)
+    let mut grain_origin = Origin::pc(None);
+    grain_origin.grain_dictation_id = Some("readme-grain-1".into());
+    store.insert_grain_dictation(NewItem::from_text(
+        Lane::Clipboard,
+        "Send the updated release notes after lunch.",
+        grain_origin,
+        FIXED_NOW - 1200,
+    ))?;
+
+    // Background items in Quick Send & Prompts so every visible collection pill has realistic counts
+    store.insert(NewItem::from_text(
+        Lane::QuickSend,
+        "Boarding pass — gate B14, seat 12A",
+        Origin::device("Pixel 9"),
+        FIXED_NOW - 1800,
+    ))?;
+    store.insert(NewItem::from_text(
+        Lane::QuickSend,
+        "https://maps.example.com/coffee-roasters",
+        Origin::device("Pixel 9"),
+        FIXED_NOW - 1500,
+    ))?;
+    let p1 = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Summarize these meeting notes into 3 action items with owners.",
+        Origin::pc(None),
+        FIXED_NOW - 1400,
+    ))?;
+    store.set_category(&p1.id, Some(CategoryId(CAT_PROMPTS.into())))?;
+    let p2 = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Rewrite this paragraph so it reads clearly for a non-technical user.",
+        app_with("VS Code", &icon_vscode),
+        FIXED_NOW - 1300,
+    ))?;
+    store.set_category(&p2.id, Some(CategoryId(CAT_PROMPTS.into())))?;
+
+    // Card 6 (peeking on right edge): JSON file from macOS Finder
+    let json_item = store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        PathBuf::from("settings-schema.json"),
+        14_336,
+        "application/json",
+        None,
+        app_with("Finder", &icon_finder),
+        FIXED_NOW - 720,
+    ))?;
+    // Card 5: Rich link preview — Coldplay Spotify artist page (Spotify icon)
+    let spotify_link = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU",
+        app_with("Spotify", &icon_spotify),
+        FIXED_NOW - 480,
+    ))?;
+    store.set_link_meta(
+        &spotify_link.id,
+        Some(LinkMeta {
+            title: Some("Coldplay".into()),
+            image: spotify_img,
+            image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    store.set_category(&spotify_link.id, Some(CategoryId(CAT_ASSETS.into())))?;
+    // Card 4: Auto-detected secret API key (Chrome icon)
+    let mut hero_secret = NewItem::from_text(
+        Lane::Clipboard,
+        "sk-test-XXXX-1111-FAKE-DEMO-KEY",
+        app_with("Chrome", &icon_chrome),
+        FIXED_NOW - 300,
+    );
+    hero_secret.secret_kind = Some(SecretKind::ApiKey);
+    hero_secret.secret_concealed = true;
+    hero_secret.expires_at = Some(FIXED_NOW + 3480);
+    store.insert(hero_secret)?;
+    // Card 3: Link card with clean site title (Chrome icon)
+    let hero_link = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://linear.app/method",
+        app_with("Chrome", &icon_chrome),
+        FIXED_NOW - 180,
+    ))?;
+    store.set_link_meta(
+        &hero_link.id,
+        Some(LinkMeta {
+            title: Some("The Linear Method: practices for building software".into()),
+            image: None,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    // Card 2: Refined warm coral-terracotta colour swatch (Clipboard icon)
+    let color_item = store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "#E06D53",
+        Origin::pc(None),
+        FIXED_NOW - 90,
+    ))?;
+    store.set_category(&color_item.id, Some(CategoryId(CAT_COLORS.into())))?;
+    // Card 1: Iconic NASA JWST Cosmic Cliffs space photo (macOS Finder icon)
+    let photo_item = store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        hero_photo.clone(),
+        hero_photo_len,
+        hero_photo_mime,
+        None,
+        app_with("Finder", &icon_finder),
+        FIXED_NOW - 15,
+    ))?;
+    store.set_category(&photo_item.id, Some(CategoryId(CAT_ASSETS.into())))?;
+    let _ = store.set_favorite(&json_item.id, true);
+    let _ = store.set_favorite(&photo_item.id, true);
+
+    let ctrl = showcase(store.clone(), CardSize::Default)?;
+    ctrl.set_shelf_size(ShelfSize::Large);
+    ctrl.set_shelf_style(false, 0.0); // Top-docked!
+    ctrl.set_theme(ThemeMode::Dark);
+    mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    // Generous breathing room around the hero top-docked Shelf so the sunlit meadow & sky shine!
+    let variants_only = std::env::var_os("README_VARIANTS_ONLY").is_some();
+    if !variants_only {
+        render_readme_to_png(&out_dir.join("01_hero_shelf.png"), wallpaper.as_ref(), ShelfEdge::Top, 380, 960, 0.48)?;
+
+        // 02: Same top-docked Shelf with Instant Preview open for NASA Cosmic Cliffs (moderate crop)
+        ctrl.preview_card(0);
+        let ui = ctrl.window();
+        ui.window().set_size(LogicalSize::new(
+            ui.get_shelf_canvas_width(),
+            ui.get_shelf_canvas_height(),
+        ));
+        render_readme_to_png(&out_dir.join("02_shelf_preview.png"), wallpaper.as_ref(), ShelfEdge::Top, 200, 180, 0.45)?;
+        ctrl.close_preview();
+    }
+
+    if std::env::var_os("README_QUICKSEND").is_some() {
+        let qs_api = Arc::new(FakeShelfApi::with_store(
+            store.clone(),
+            cloudwind_shelf_core::fake::sample_devices(),
+        ));
+        let qs_ctrl = ShelfController::attach_deterministic(
+            screenshot_window()?,
+            qs_api as Arc<dyn ShelfApi>,
+            FIXED_NOW,
+        );
+        qs_ctrl.set_reduced_motion(true);
+        qs_ctrl.set_shelf_size(ShelfSize::Large);
+        qs_ctrl.set_shelf_style(false, 0.0);
+        qs_ctrl.set_theme(ThemeMode::Dark);
+        qs_ctrl.window().show()?;
+        qs_ctrl.select_tab("history");
+        qs_ctrl.set_mode(ShelfMode::Drag);
+        qs_ctrl.window().set_hovered_drop_target("quick-send".into());
+        mount(&qs_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("07_quick_send.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(());
+    }
+
+    if std::env::var_os("README_LAYOUTS").is_some() {
+        // Render all 4 layout/theme/style combinations onto ONE unified Meadow desktop canvas:
+        // Top: Docked Dark | Bottom: Floating Light | Left: Docked Light | Right: Floating Dark
+        let capture_panel = |c: &ShelfController| -> (u32, u32, Vec<PremultipliedRgbaColor>) {
+            slint::platform::update_timers_and_animations();
+            let win = CURRENT_WINDOW
+                .with(|slot| slot.borrow().clone())
+                .expect("headless software window must exist");
+            let sz = win.size();
+            win.request_redraw();
+            let mut buf = vec![
+                PremultipliedRgbaColor {
+                    alpha: 0,
+                    red: 0,
+                    green: 0,
+                    blue: 0,
+                };
+                (sz.width * sz.height) as usize
+            ];
+            win.draw_if_needed(|r| { r.render(&mut buf, sz.width as usize); });
+            let _ = c;
+            (sz.width, sz.height, buf)
+        };
+
+        // Top: Docked Dark (Small size so all 4 shelves sit comfortably on one 16:10 canvas with zero overlap)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::Small);
+        ctrl.set_shelf_style(false, 0.0);
+        mount(&ctrl, ShelfEdge::Top, 1600.0, 1000.0);
+        let (tw, th, tbuf) = capture_panel(&ctrl);
+
+        // Bottom: Floating Light
+        ctrl.set_theme(ThemeMode::Light);
+        ctrl.set_shelf_size(ShelfSize::Small);
+        ctrl.set_shelf_style(true, 14.0);
+        mount(&ctrl, ShelfEdge::Bottom, 1600.0, 1000.0);
+        let (bw, bh, bbuf) = capture_panel(&ctrl);
+
+        // Left: Docked Light (compact vertical column)
+        ctrl.set_theme(ThemeMode::Light);
+        ctrl.set_shelf_size(ShelfSize::ExtraSmall);
+        ctrl.set_shelf_style(false, 0.0);
+        mount(&ctrl, ShelfEdge::Left, 920.0, 1600.0);
+        let (lw, lh, lbuf) = capture_panel(&ctrl);
+
+        // Right: Floating Dark (compact vertical column)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::ExtraSmall);
+        ctrl.set_shelf_style(true, 14.0);
+        mount(&ctrl, ShelfEdge::Right, 920.0, 1600.0);
+        let (rw, rh, rbuf) = capture_panel(&ctrl);
+
+        // Size canvas cleanly so left/right columns clear top/bottom shelves with nice meadow breathing room
+        let horiz_w = tw.max(bw);
+        let side_w = lw.max(rw);
+        let out_w = (horiz_w + side_w * 2 + 240).max(2800);
+        let out_h = (th + bh + lh.max(rh) + 120).max(1760).min((out_w as f32 * 0.68) as u32);
+        // Ensure vertical height fits side columns with generous top/bottom margin
+        let out_h = out_h.max(lh.max(rh) + 220).max(th + bh + 480);
+
+        let mut out_rgba = vec![0u8; (out_w * out_h * 4) as usize];
+        if let Some(wp) = wallpaper.as_ref() {
+            let (sw, sh) = (wp.width() as f32, wp.height() as f32);
+            let (dw, dh) = (out_w as f32, out_h as f32);
+            let scale = (dw / sw).max(dh / sh);
+            let offset_x = (sw * scale - dw) * 0.5;
+            let offset_y = (sh * scale - dh) * 0.5;
+            for y in 0..out_h {
+                let sy = ((y as f32 + offset_y) / scale).clamp(0.0, sh - 1.001);
+                let y0 = sy.floor() as u32;
+                let y1 = (y0 + 1).min(wp.height() - 1);
+                let fy = sy - y0 as f32;
+                for x in 0..out_w {
+                    let sx = ((x as f32 + offset_x) / scale).clamp(0.0, sw - 1.001);
+                    let x0 = sx.floor() as u32;
+                    let x1 = (x0 + 1).min(wp.width() - 1);
+                    let fx = sx - x0 as f32;
+                    let p00 = wp.get_pixel(x0, y0).0;
+                    let p10 = wp.get_pixel(x1, y0).0;
+                    let p01 = wp.get_pixel(x0, y1).0;
+                    let p11 = wp.get_pixel(x1, y1).0;
+                    let idx = ((y * out_w + x) * 4) as usize;
+                    for c in 0..3 {
+                        let top = p00[c] as f32 * (1.0 - fx) + p10[c] as f32 * fx;
+                        let bot = p01[c] as f32 * (1.0 - fx) + p11[c] as f32 * fx;
+                        out_rgba[idx + c] = (top * (1.0 - fy) + bot * fy).round().clamp(0.0, 255.0) as u8;
+                    }
+                    out_rgba[idx + 3] = 255;
+                }
+            }
+        }
+
+        let blit = |dst: &mut [u8], pw: u32, ph: u32, pbuf: &[PremultipliedRgbaColor], ox: u32, oy: u32| {
+            for y in 0..ph {
+                let dy = y + oy;
+                if dy >= out_h { continue; }
+                for x in 0..pw {
+                    let dx = x + ox;
+                    if dx >= out_w { continue; }
+                    let p = pbuf[(y * pw + x) as usize];
+                    if p.alpha == 0 { continue; }
+                    let idx = ((dy * out_w + dx) * 4) as usize;
+                    let inv_a = 255u16 - p.alpha as u16;
+                    let blend = |fg_pm: u8, bg: u8| -> u8 {
+                        (fg_pm as u16 + (bg as u16 * inv_a + 127) / 255).min(255) as u8
+                    };
+                    dst[idx] = blend(p.red, dst[idx]);
+                    dst[idx + 1] = blend(p.green, dst[idx + 1]);
+                    dst[idx + 2] = blend(p.blue, dst[idx + 2]);
+                    dst[idx + 3] = 255;
+                }
+            }
+        };
+
+        // Top-center (Docked Dark)
+        blit(&mut out_rgba, tw, th, &tbuf, (out_w - tw) / 2, 0);
+        // Bottom-center (Floating Light)
+        blit(&mut out_rgba, bw, bh, &bbuf, (out_w - bw) / 2, out_h - bh);
+        // Left-center (Docked Light)
+        blit(&mut out_rgba, lw, lh, &lbuf, 0, (out_h - lh) / 2);
+        // Right-center (Floating Dark)
+        blit(&mut out_rgba, rw, rh, &rbuf, out_w - rw, (out_h - rh) / 2);
+
+        let out_path = out_dir.join("06_layouts.png");
+        let mut encoder = png::Encoder::new(BufWriter::new(File::create(&out_path)?), out_w, out_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&out_rgba)?;
+        println!("Saved {} ({}x{}) [top={}x{}, bot={}x{}, left={}x{}, right={}x{}]", out_path.display(), out_w, out_h, tw, th, bw, bh, lw, lh, rw, rh);
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(());
+    }
+
+    if std::env::var_os("README_VARIANTS").is_some() || variants_only {
+        // 06: Side (Right edge, Docked Dark)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::Medium);
+        ctrl.set_shelf_style(false, 0.0);
+        mount(&ctrl, ShelfEdge::Right, 1032.0, 1920.0);
+        render_readme_to_png(&out_dir.join("06_side_right_docked.png"), wallpaper.as_ref(), ShelfEdge::Right, 180, 1680, 0.50)?;
+
+        // 07: Top Floating (Dark)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::Large);
+        ctrl.set_shelf_style(true, 16.0);
+        mount(&ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("07_top_floating_dark.png"), wallpaper.as_ref(), ShelfEdge::Top, 380, 960, 0.48)?;
+
+        // 08: Bottom Docked (Dark)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::Large);
+        ctrl.set_shelf_style(false, 0.0);
+        mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("08_bottom_docked_dark.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+
+        // 09: Bottom Floating (Dark)
+        ctrl.set_theme(ThemeMode::Dark);
+        ctrl.set_shelf_size(ShelfSize::Large);
+        ctrl.set_shelf_style(true, 16.0);
+        mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("09_bottom_floating_dark.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+
+        // 10: Bottom Floating (Light)
+        ctrl.set_theme(ThemeMode::Light);
+        ctrl.set_shelf_size(ShelfSize::Large);
+        ctrl.set_shelf_style(true, 16.0);
+        mount(&ctrl, ShelfEdge::Bottom, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("10_bottom_floating_light.png"), wallpaper.as_ref(), ShelfEdge::Bottom, 380, 960, 0.48)?;
+    }
+
+    if variants_only {
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(());
+    }
+
+    // --- 3: Top-Docked Live Paste Stack (tighter crop, meadow horizon behind) ---
+    let stack_store = Arc::new(FakeStore::new());
+    let mut stack_ids = Vec::new();
+    let stack_entries = [
+        ("Release checklist", app_with("VS Code", &icon_vscode)),
+        ("Design review notes", Origin::pc(None)),
+        ("https://example.org/roadmap", app_with("Chrome", &icon_chrome)),
+    ];
+    for (idx, (text, origin)) in stack_entries.into_iter().enumerate() {
+        stack_ids.push(
+            stack_store
+                .insert(NewItem::from_text(
+                    Lane::Clipboard,
+                    text,
+                    origin,
+                    FIXED_NOW - 60 + idx as u64,
+                ))?
+                .id,
+        );
+    }
+    let stack_ctrl = showcase(stack_store, CardSize::Default)?;
+    stack_ctrl.set_shelf_style(false, 0.0);
+    stack_ctrl.set_theme(ThemeMode::Dark);
+    {
+        let stack = stack_ctrl.paste_stack();
+        let mut s = stack.lock().unwrap();
+        s.clear();
+        s.start_collecting();
+        s.on_copied(&stack_ids);
+    }
+    stack_ctrl.set_mode(ShelfMode::Stack);
+    stack_ctrl.sync_paste_stack();
+    mount(&stack_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+
+    // --- 4: Top-Docked Automatic Secrets Protection (tighter crop, meadow horizon behind) ---
+    let sec_store = Arc::new(FakeStore::new());
+    let make_sec = |val: &str,
+                    kind: SecretKind,
+                    age: u64,
+                    exp: Option<u64>,
+                    title: Option<&str>,
+                    origin: Origin| {
+        let mut item = NewItem::from_text(Lane::Clipboard, val, origin, FIXED_NOW - age);
+        item.secret_kind = Some(kind);
+        item.secret_concealed = true;
+        item.expires_at = exp.map(|s| FIXED_NOW + s);
+        item.custom_title = title.map(str::to_owned);
+        item
+    };
+    sec_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Release checklist: verify OS sealing and reveal window before tagging.",
+        app_with("VS Code", &icon_vscode),
+        FIXED_NOW - 900,
+    ))?;
+    sec_store.insert(make_sec(
+        "ghp_test_XXXX0000FAKE0000TOKEN0000000000",
+        SecretKind::AuthToken,
+        420,
+        None,
+        Some("Staging deploy token"),
+        app_with("VS Code", &icon_vscode),
+    ))?;
+    sec_store.insert(make_sec(
+        "FakeTestPw!XXXX-0000",
+        SecretKind::Password,
+        240,
+        Some(3360),
+        None,
+        app_with("Chrome", &icon_chrome),
+    ))?;
+    sec_store.insert(make_sec(
+        "sk-test-XXXX-1111-FAKE-DEFAULT-KEY",
+        SecretKind::ApiKey,
+        120,
+        Some(3480),
+        None,
+        app_with("Chrome", &icon_chrome),
+    ))?;
+    sec_store.insert(make_sec(
+        "sk-test-XXXX-0000-FAKE-GOOGLE-API-KEY-9999",
+        SecretKind::ApiKey,
+        30,
+        None,
+        Some("Google API key"),
+        app_with("Chrome", &icon_chrome),
+    ))?;
+    let sec_ctrl = showcase(sec_store, CardSize::Default)?;
+    sec_ctrl.set_shelf_size(ShelfSize::Medium);
+    sec_ctrl.set_shelf_style(false, 0.0);
+    sec_ctrl.set_theme(ThemeMode::Dark);
+    mount(&sec_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_readme_to_png(&out_dir.join("04_secrets.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())
