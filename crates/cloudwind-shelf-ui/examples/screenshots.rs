@@ -2127,6 +2127,7 @@ fn preview_shots(out_dir: &Path, scale: f32) -> anyhow::Result<()> {
                 description: Some(description.into()),
                 image: Some(image.clone()),
                 image_kind,
+                favicon: None,
                 fetched_at: FIXED_NOW,
             }),
         )?;
@@ -2936,6 +2937,7 @@ fn preview_edit_shots(out_dir: &Path) -> anyhow::Result<()> {
             ),
             image: Some(og.clone()),
             image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            favicon: None,
             fetched_at: FIXED_NOW,
         }),
     )?;
@@ -3489,6 +3491,47 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
             icon_png: icon.clone(),
         }))
     };
+
+    // --- 3: Top-Docked Live Paste Stack (tighter crop, meadow horizon behind) ---
+    let stack_only = std::env::var_os("README_STACK_ONLY").is_some();
+    if stack_only {
+        let stack_store = Arc::new(FakeStore::new());
+        let mut stack_ids = Vec::new();
+        let stack_entries = [
+            ("Release checklist", app_with("VS Code", &icon_vscode)),
+            ("#FF6B4A", Origin::pc(None)),
+            ("https://example.org/roadmap", app_with("Chrome", &icon_chrome)),
+            ("Design review notes", Origin::pc(None)),
+        ];
+        for (idx, (text, origin)) in stack_entries.into_iter().enumerate() {
+            stack_ids.push(
+                stack_store
+                    .insert(NewItem::from_text(
+                        Lane::Clipboard,
+                        text,
+                        origin,
+                        FIXED_NOW - 60 + idx as u64,
+                    ))?
+                    .id,
+            );
+        }
+        let stack_ctrl = showcase(stack_store, CardSize::Default)?;
+        stack_ctrl.set_shelf_style(false, 0.0);
+        stack_ctrl.set_theme(ThemeMode::Dark);
+        {
+            let stack = stack_ctrl.paste_stack();
+            let mut s = stack.lock().unwrap();
+            s.clear();
+            s.start_collecting();
+            s.on_copied(&stack_ids);
+        }
+        stack_ctrl.set_mode(ShelfMode::Stack);
+        stack_ctrl.sync_paste_stack();
+        mount(&stack_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+        render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 118, 0.42)?;
+        let _ = fs::remove_dir_all(&tmp);
+        return Ok(());
+    }
 
     // --- 1 & 2: Hero Top-Docked Shelf (NASA space photo, warm coral colour, Linear link, masked API key, Coldplay Spotify preview, JSON file) + Preview ---
     let store = Arc::new(FakeStore::new());

@@ -569,19 +569,19 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Colour: single copied value (hex or rgb) vertically centred; custom title when renamed ─
+    // ── Colour: RGB (or hex when renamed) directly above 2-line title (hex or custom) ────
     if root.is-color : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
-        alignment: center;
+        alignment: end;
         spacing: root.meta-spacing;
 
-        if data.custom-title != "" : Text {
-            text: data.title;
+        if data.custom-title != "" || data.subtitle != "" : Text {
+            text: data.custom-title != "" ? data.title : data.subtitle;
             color: root.meta-ink;
-            font-family: Theme.font-mono;
+            font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans;
             font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
             wrap: no-wrap;
@@ -594,12 +594,10 @@ export component ShelfCard inherits Rectangle {
             font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
             font-size: data.custom-title != "" ? CardMetrics.body-size : CardMetrics.body-size + 1px;
             font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(700);
-            wrap: data.custom-title != "" ? word-wrap : no-wrap;
+            wrap: word-wrap;
             overflow: elide;
-            height: data.custom-title != ""
-                ? min(self.preferred-height, root.line-budget(root.title-avail, 2))
-                : self.preferred-height;
-            vertical-alignment: center;
+            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            vertical-alignment: top;
         }
     }
 

@@ -375,38 +375,20 @@ pub struct ColorFormats {
 }
 
 impl ColorFormats {
-    /// Parse `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` (the `#` is optional), or `rgb(r, g, b)`.
+    /// Parse `#RGB`, `#RGBA`, `#RRGGBB` or `#RRGGBBAA` (the `#` is optional).
     pub fn from_hex(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        let (r, g, b, a) = if let Some(body) = trimmed.strip_prefix("rgb(").and_then(|s| s.strip_suffix(')')) {
-            let parts: Vec<&str> = if body.contains(',') {
-                body.split(',').map(str::trim).collect()
-            } else {
-                body.split_ascii_whitespace().collect()
-            };
-            if parts.len() != 3 {
-                return None;
-            }
-            (
-                parts[0].parse::<u8>().ok()?,
-                parts[1].parse::<u8>().ok()?,
-                parts[2].parse::<u8>().ok()?,
-                255,
-            )
-        } else {
-            let hex = trimmed.trim_start_matches('#');
-            if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return None;
-            }
-            let nibble = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|v| v * 17);
-            let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
-            match hex.len() {
-                3 => (nibble(0)?, nibble(1)?, nibble(2)?, 255),
-                4 => (nibble(0)?, nibble(1)?, nibble(2)?, nibble(3)?),
-                6 => (byte(0)?, byte(2)?, byte(4)?, 255),
-                8 => (byte(0)?, byte(2)?, byte(4)?, byte(6)?),
-                _ => return None,
-            }
+        let hex = raw.trim().trim_start_matches('#');
+        if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let nibble = |i: usize| u8::from_str_radix(&hex[i..=i], 16).ok().map(|v| v * 17);
+        let byte = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).ok();
+        let (r, g, b, a) = match hex.len() {
+            3 => (nibble(0)?, nibble(1)?, nibble(2)?, 255),
+            4 => (nibble(0)?, nibble(1)?, nibble(2)?, nibble(3)?),
+            6 => (byte(0)?, byte(2)?, byte(4)?, 255),
+            8 => (byte(0)?, byte(2)?, byte(4)?, byte(6)?),
+            _ => return None,
         };
         let (c, m, y, k) = rgb_to_cmyk(r, g, b);
         let (h, s, l) = rgb_to_hsl(r, g, b);

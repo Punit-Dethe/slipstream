@@ -233,17 +233,6 @@ pub(crate) fn normalize_color(s: &str) -> Option<String> {
     })
 }
 
-/// Preserve the user's copied colour format: hex inputs normalise to uppercase `#RRGGBB` /
-/// `#RRGGBBAA`, while `rgb(...)` inputs keep their trimmed RGB string verbatim.
-pub(crate) fn preserve_color_text(s: &str) -> Option<String> {
-    if let Some(hex) = normalize_hex(s) {
-        return Some(hex);
-    }
-    let trimmed = s.trim();
-    parse_rgb(trimmed)?;
-    Some(trimmed.to_owned())
-}
-
 fn parse_rgb(s: &str) -> Option<[u8; 3]> {
     let body = s.strip_prefix("rgb(")?.strip_suffix(')')?;
     fn channels<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<[u8; 3]> {

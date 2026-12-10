@@ -95,7 +95,7 @@ Heavy voice dictation usually wrecks clipboard managers — hundreds of daily di
 Slipstream stays effortless on the surface without giving up any power-user workflows:
 
 <p align="center">
-  <img src="docs/screenshots/readme/03_paste_stack.png" width="820" alt="Slipstream top-docked live Paste Stack view showing three queued items numbered #1, #2, and #3">
+  <img src="docs/screenshots/readme/03_paste_stack.png" width="820" alt="Slipstream top-docked live Paste Stack view showing four queued items numbered 1, 2, 3, and 4 with Add, Reverse, and Plain text controls">
 </p>
 
 - **Paste Stack:** Copy multiple items in a row and paste them back in order using normal `Ctrl+V` / `Cmd+V` — with a live Shelf queue and zero idle hooks.
