@@ -459,9 +459,9 @@ struct ControllerState {
     /// A category or Quick Send drop of locked concealed secret(s) awaiting drop-time OS auth.
     pending_secret_drop: Option<PendingSecretDrop>,
     toast_timer: Timer,
-    // Deleted items waiting out the Undo window: hidden from the shelf, removed from the store
-    // when the window ends (or the shelf hides, or another delete starts).
-    pending_delete: Vec<Item>,
+    // Deleted item batches waiting out the Undo window (LIFO stack): hidden from the shelf,
+    // removed from the store when the window ends or the shelf hides.
+    pending_delete: Vec<Vec<Item>>,
     undo_timer: Timer,
     suspended: bool,
     dragging: bool,
@@ -512,7 +512,20 @@ impl ControllerState {
     }
 
     fn pending_delete_ids(&self) -> Vec<ItemId> {
-        self.pending_delete.iter().map(|p| p.id.clone()).collect()
+        self.pending_delete
+            .iter()
+            .flat_map(|batch| batch.iter().map(|p| p.id.clone()))
+            .collect()
+    }
+
+    fn pending_delete_count(&self) -> usize {
+        self.pending_delete.iter().map(Vec::len).sum()
+    }
+
+    fn is_pending_delete(&self, id: &ItemId) -> bool {
+        self.pending_delete
+            .iter()
+            .any(|batch| batch.iter().any(|p| &p.id == id))
     }
 
     fn active_filter(&self) -> Option<cloudwind_shelf_core::LibraryFilter> {
@@ -811,7 +824,7 @@ impl ControllerState {
             usize::MAX,
             0,
         )?;
-        items.retain(|it| !self.pending_delete.iter().any(|p| p.id == it.id));
+        items.retain(|it| !self.is_pending_delete(&it.id));
         Ok(TypeFilter::ALL
             .into_iter()
             .filter(|tf| items.iter().any(|it| tf.matches(it)))
@@ -1889,10 +1902,21 @@ impl ControllerState {
     }
 
     fn toast(&self, window: &ShelfWindow, kind: ToastKind, message: impl Into<String>) {
-        window.set_toast_text(message.into().into());
-        window.set_toast_kind(kind.id().into());
-        window.set_toast_action(if kind == ToastKind::Deleted { "Undo" } else { "" }.into());
-        window.set_toast_shown(true);
+        let msg = message.into();
+        if window.get_toast_text().as_str() != msg.as_str() {
+            window.set_toast_text(msg.into());
+        }
+        let kind_id = kind.id();
+        if window.get_toast_kind().as_str() != kind_id {
+            window.set_toast_kind(kind_id.into());
+        }
+        let action = if kind == ToastKind::Deleted { "Undo" } else { "" };
+        if window.get_toast_action().as_str() != action {
+            window.set_toast_action(action.into());
+        }
+        if !window.get_toast_shown() {
+            window.set_toast_shown(true);
+        }
         let weak = window.as_weak();
         self.toast_timer
             .start(TimerMode::SingleShot, kind.duration(), move || {
@@ -1931,26 +1955,16 @@ impl ControllerState {
         }
     }
 
-    /// Hide `ids` now and delete them from the store when the Undo window ends.
-    fn soft_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, ids: Vec<ItemId>) {
-        let mut st = state_rc.borrow_mut();
-        // Only one delete is undoable at a time: the previous one becomes final.
-        st.commit_pending_delete(window);
-        let store = st.api.store();
-        let doomed: Vec<Item> = ids.iter().filter_map(|id| store.get(id)).collect();
-        if doomed.is_empty() {
-            st.show_error(window, "Could not remove the selected items");
-            return;
+    fn deleted_toast_message(total: usize, skipped_starred: bool) -> String {
+        match (total, skipped_starred) {
+            (1, false) => "Deleted".to_owned(),
+            (n, false) => format!("Deleted {n} items"),
+            (1, true) => "Deleted · starred kept".to_owned(),
+            (n, true) => format!("Deleted {n} items · starred kept"),
         }
-        let message = if doomed.len() == 1 {
-            "Deleted".to_owned()
-        } else {
-            format!("Deleted {} items", doomed.len())
-        };
-        st.pending_delete = doomed;
-        st.selection.clear();
-        st.reload_all(window);
-        st.toast(window, ToastKind::Deleted, message);
+    }
+
+    fn arm_undo_timer(st: &mut Self, state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow) {
         let weak_state = Rc::downgrade(state_rc);
         let weak_window = window.as_weak();
         st.undo_timer
@@ -1961,15 +1975,68 @@ impl ControllerState {
             });
     }
 
-    /// Make a pending delete final.
+    /// Hide `ids` now and delete them from the store when the Undo window ends.
+    /// Consecutive deletes within the Undo window stack so repeated Undo restores each batch
+    /// without flickering the toast. Starred items are protected and must be unstarred first.
+    fn soft_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, ids: Vec<ItemId>) {
+        let mut st = state_rc.borrow_mut();
+        let store = st.api.store();
+        let mut starred_count = 0usize;
+        let mut deletable = Vec::new();
+        for id in &ids {
+            if st.is_pending_delete(id) {
+                continue;
+            }
+            if let Some(item) = store.get(id) {
+                if item.favorite && item.lane != Lane::QuickSend {
+                    starred_count += 1;
+                } else {
+                    deletable.push(item);
+                }
+            }
+        }
+        if deletable.is_empty() {
+            if starred_count > 0 {
+                let pending_total = st.pending_delete_count();
+                if pending_total > 0 {
+                    // Keep the Undo toast alive while telling the user why the starred card stayed.
+                    let msg = if pending_total == 1 {
+                        "Deleted · unstar to delete".to_owned()
+                    } else {
+                        format!("Deleted {pending_total} items · unstar to delete")
+                    };
+                    st.toast(window, ToastKind::Deleted, msg);
+                    Self::arm_undo_timer(&mut st, state_rc, window);
+                } else {
+                    let msg = if starred_count == 1 {
+                        "Unstar to delete"
+                    } else {
+                        "Unstar items to delete"
+                    };
+                    st.show_toast(window, msg);
+                }
+            } else {
+                st.show_error(window, "Could not remove the selected items");
+            }
+            return;
+        }
+        st.pending_delete.push(deletable);
+        st.selection.clear();
+        st.reload_all(window);
+        let message = Self::deleted_toast_message(st.pending_delete_count(), starred_count > 0);
+        st.toast(window, ToastKind::Deleted, message);
+        Self::arm_undo_timer(&mut st, state_rc, window);
+    }
+
+    /// Make all pending deletes final.
     fn commit_pending_delete(&mut self, window: &ShelfWindow) {
         self.undo_timer.stop();
-        let pending = std::mem::take(&mut self.pending_delete);
-        if pending.is_empty() {
+        let batches = std::mem::take(&mut self.pending_delete);
+        if batches.is_empty() {
             return;
         }
         let mut failed = None;
-        for item in &pending {
+        for item in batches.iter().flatten() {
             self.preview.forget_secret(&item.id);
             self.paste_stack
                 .lock()
@@ -1985,15 +2052,23 @@ impl ControllerState {
         }
     }
 
-    /// Bring back the items of a pending delete.
-    fn undo_delete(&mut self, window: &ShelfWindow) -> bool {
-        self.undo_timer.stop();
-        if self.pending_delete.is_empty() {
+    /// Bring back the most recently deleted batch. If earlier batches remain in the Undo stack,
+    /// the toast stays open in place and extends the Undo window.
+    fn undo_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow) -> bool {
+        let mut st = state_rc.borrow_mut();
+        if st.pending_delete.pop().is_none() {
             return false;
         }
-        self.pending_delete.clear();
-        self.hide_toast(window);
-        self.reload_all(window);
+        st.reload_all(window);
+        let remaining = st.pending_delete_count();
+        if remaining == 0 {
+            st.undo_timer.stop();
+            st.hide_toast(window);
+        } else {
+            let message = Self::deleted_toast_message(remaining, false);
+            st.toast(window, ToastKind::Deleted, message);
+            Self::arm_undo_timer(&mut st, state_rc, window);
+        }
         true
     }
 
@@ -5052,7 +5127,7 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_toast_action_clicked(move || {
                 if let Some(w) = weak.upgrade() {
-                    st.borrow_mut().undo_delete(&w);
+                    ControllerState::undo_delete(&st, &w);
                 }
             });
         }
@@ -6031,8 +6106,8 @@ fn card_size_index(size: CardSize) -> i32 {
 }
 
 /// Take items waiting out the Undo window out of the tab counts too.
-fn discount_pending(counts: &mut Counts, pending: &[Item]) {
-    for it in pending {
+fn discount_pending(counts: &mut Counts, pending: &[Vec<Item>]) {
+    for it in pending.iter().flatten() {
         counts.all = counts.all.saturating_sub(1);
         match it.lane {
             Lane::QuickSend => counts.quick_send = counts.quick_send.saturating_sub(1),

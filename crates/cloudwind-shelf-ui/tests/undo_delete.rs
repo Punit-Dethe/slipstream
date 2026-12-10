@@ -74,21 +74,97 @@ fn delete_undo_and_card_size() {
     assert!(api.store().get(&ItemId(id.clone())).is_none());
     assert_eq!(w.get_total_card_count(), total - 1);
 
-    // A second delete makes the first final; hiding the shelf makes a pending one final.
+    // Consecutive deletes stack in the Undo window without dropping earlier deletes;
+    // pressing Undo repeatedly restores each one in LIFO order while keeping the toast up.
+    let count_before = w.get_total_card_count();
     let a = first_card_id(&ctrl);
     w.invoke_card_delete(a.clone().into());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted");
+    assert!(w.get_toast_shown());
     let b = first_card_id(&ctrl);
     w.invoke_card_delete(b.clone().into());
-    assert!(api.store().get(&ItemId(a)).is_none(), "previous delete committed");
-    assert!(api.store().get(&ItemId(b.clone())).is_some(), "latest still undoable");
+    assert_eq!(w.get_toast_text().as_str(), "Deleted 2 items");
+    assert!(w.get_toast_shown());
+    let c = first_card_id(&ctrl);
+    w.invoke_card_delete(c.clone().into());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted 3 items");
+    assert!(w.get_toast_shown());
+    assert_eq!(w.get_toast_action().as_str(), "Undo");
+    assert_eq!(w.get_total_card_count(), count_before - 3);
+    assert!(api.store().get(&ItemId(a.clone())).is_some(), "a still undoable");
+    assert!(api.store().get(&ItemId(b.clone())).is_some(), "b still undoable");
+    assert!(api.store().get(&ItemId(c.clone())).is_some(), "c still undoable");
+
+    // Undo 1: restores c, toast stays visible for the remaining 2.
+    w.invoke_toast_action_clicked();
+    assert!(ctrl.undo_pending());
+    assert!(w.get_toast_shown());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted 2 items");
+    assert_eq!(w.get_toast_action().as_str(), "Undo");
+    assert_eq!(w.get_total_card_count(), count_before - 2);
+
+    // Undo 2: restores b, toast stays visible for the remaining 1.
+    w.invoke_toast_action_clicked();
+    assert!(ctrl.undo_pending());
+    assert!(w.get_toast_shown());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted");
+    assert_eq!(w.get_toast_action().as_str(), "Undo");
+    assert_eq!(w.get_total_card_count(), count_before - 1);
+
+    // Undo 3: restores a, stack is empty and toast hides.
+    w.invoke_toast_action_clicked();
+    assert!(!ctrl.undo_pending());
+    assert!(!w.get_toast_shown());
+    assert_eq!(w.get_total_card_count(), count_before);
+    assert_eq!(first_card_id(&ctrl), a);
+
+    // Hiding the shelf commits all stacked pending deletes at once.
+    w.invoke_card_delete(a.clone().into());
+    w.invoke_card_delete(b.clone().into());
     ctrl.suspend();
-    assert!(api.store().get(&ItemId(b)).is_none(), "hiding ends the Undo window");
+    assert!(api.store().get(&ItemId(a)).is_none(), "hiding commits stacked delete a");
+    assert!(api.store().get(&ItemId(b)).is_none(), "hiding commits stacked delete b");
+    assert!(!ctrl.undo_pending());
     ctrl.resume();
 
     // Favoriting shows no toast: the star fills in place.
     let fav = first_card_id(&ctrl);
-    w.invoke_card_favorite(fav.into());
+    w.invoke_card_favorite(fav.clone().into());
     assert!(!w.get_toast_shown());
+
+    // Starred items cannot be deleted until unstarred.
+    let count_with_fav = w.get_total_card_count();
+    w.invoke_card_delete(fav.clone().into());
+    assert!(!ctrl.undo_pending(), "starred item must not be soft-deleted");
+    assert_eq!(w.get_total_card_count(), count_with_fav);
+    assert!(api.store().get(&ItemId(fav.clone())).is_some());
+    assert!(w.get_toast_shown());
+    assert_eq!(w.get_toast_text().as_str(), "Unstar to delete");
+
+    // Multi-select delete skips starred items and only deletes unstarred ones.
+    let second = w
+        .get_visible_cards()
+        .row_data(1)
+        .expect("a second card")
+        .id
+        .to_string();
+    w.invoke_card_clicked(fav.clone().into(), 0, true, false);
+    w.invoke_card_clicked(second.clone().into(), 1, true, false);
+    w.invoke_delete_selected_clicked();
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_total_card_count(), count_with_fav - 1);
+    assert_eq!(first_card_id(&ctrl), fav, "starred item remains visible");
+    assert_eq!(w.get_toast_text().as_str(), "Deleted · starred kept");
+    w.invoke_toast_action_clicked();
+    assert_eq!(w.get_total_card_count(), count_with_fav);
+
+    // Unstarring allows deletion again.
+    w.invoke_card_favorite(fav.clone().into());
+    w.invoke_card_delete(fav.clone().into());
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_total_card_count(), count_with_fav - 1);
+    w.invoke_toast_action_clicked();
+    assert_eq!(w.get_total_card_count(), count_with_fav);
 
     // Card size: the card row and the shelf grow and shrink across all four sizes.
     assert_eq!(ctrl.card_size(), CardSize::Default);

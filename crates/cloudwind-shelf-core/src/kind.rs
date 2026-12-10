@@ -253,19 +253,142 @@ fn parse_rgb(s: &str) -> Option<[u8; 3]> {
 // modifier can be searched on its own or immediately followed by a family name.
 pub(crate) const SEARCH_SEP: char = '\u{1f}';
 
-pub(crate) fn color_search_terms(value: &str) -> Option<String> {
-    let hex = normalize_color(value)?;
-    let channel = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f32 / 255.0;
-    let (r, g, b) = (channel(1), channel(3), channel(5));
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
+/// Minimum perceptual confidence for a color family to be indexed in `search_body`.
+const MIN_FAMILY_CONFIDENCE: f32 = 0.25;
+
+/// Composite ranking weights for color search queries (confidence, last-used, last-added).
+pub const COLOR_WEIGHT_CONFIDENCE: f32 = 0.70;
+pub const COLOR_WEIGHT_LAST_USED: f32 = 0.20;
+pub const COLOR_WEIGHT_LAST_ADDED: f32 = 0.10;
+
+/// Parsed color search query (e.g. `"green"`, `"light green"`, `"neon blue"`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColorQuery {
+    pub family: ColorFamily,
+    pub modifier: Option<ColorModifier>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorFamily {
+    Black, White, Grey, Brown, Red, Orange, Yellow, Lime, Green, Teal, Cyan, Blue, Purple, Pink,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorModifier {
+    Light, Dark, Pale, Pastel, Vivid, Neon,
+}
+
+const FAMILY_ALIASES: &[(ColorFamily, &[&str])] = &[
+    (ColorFamily::Black, &["black"]),
+    (ColorFamily::White, &["white"]),
+    (ColorFamily::Grey, &["grey", "gray"]),
+    (ColorFamily::Brown, &["brown"]),
+    (ColorFamily::Red, &["red"]),
+    (ColorFamily::Orange, &["orange"]),
+    (ColorFamily::Yellow, &["yellow"]),
+    (ColorFamily::Lime, &["lime"]),
+    (ColorFamily::Green, &["green"]),
+    (ColorFamily::Teal, &["teal"]),
+    (ColorFamily::Cyan, &["cyan", "aqua"]),
+    (ColorFamily::Blue, &["blue"]),
+    (ColorFamily::Purple, &["purple", "violet"]),
+    (ColorFamily::Pink, &["pink", "magenta"]),
+];
+
+impl ColorFamily {
+    fn aliases(self) -> &'static [&'static str] {
+        FAMILY_ALIASES[self as usize].1
+    }
+
+    fn parse(token: &str) -> Option<Self> {
+        let t = token.trim();
+        if t.is_empty() {
+            return None;
+        }
+        if let Some((fam, _)) = FAMILY_ALIASES.iter().find(|(_, a)| a.contains(&t)) {
+            return Some(*fam);
+        }
+        if t.len() >= 3 {
+            let mut hits = FAMILY_ALIASES
+                .iter()
+                .filter(|(_, a)| a.iter().any(|name| name.starts_with(t)))
+                .map(|(fam, _)| *fam);
+            let first = hits.next()?;
+            return hits.next().is_none().then_some(first);
+        }
+        None
+    }
+}
+
+/// Parse a search query if it names a color (optionally preceded by a shade/intensity modifier).
+pub fn parse_color_query(query: &str) -> Option<ColorQuery> {
+    let lower = query.trim().to_ascii_lowercase();
+    let mut parts = lower.split_ascii_whitespace();
+    let first = parts.next()?;
+    match (parts.next(), parts.next()) {
+        (None, None) => Some(ColorQuery { family: ColorFamily::parse(first)?, modifier: None }),
+        (Some(second), None) => Some(ColorQuery {
+            modifier: Some(match first {
+                "light" => ColorModifier::Light,
+                "dark" => ColorModifier::Dark,
+                "pale" => ColorModifier::Pale,
+                "pastel" => ColorModifier::Pastel,
+                "vivid" => ColorModifier::Vivid,
+                "neon" | "bright" => ColorModifier::Neon,
+                _ => return None,
+            }),
+            family: ColorFamily::parse(second)?,
+        }),
+        _ => None,
+    }
+}
+
+struct HslMetrics {
+    max: f32,
+    min: f32,
+    chroma: f32,
+    hue: f32,
+    saturation: f32,
+    lightness: f32,
+}
+
+/// Zero-allocation RGB parser for `#RGB`/`#RRGGBB`/`#RRGGBBAA` (falling back to `normalize_color` for `rgb(...)`).
+fn parse_rgb_fast(value: &str) -> Option<(u8, u8, u8)> {
+    let s = value.trim();
+    if let Some(hex) = s.strip_prefix('#') {
+        let b = hex.as_bytes();
+        let hex_nibble = |c: u8| match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        };
+        return match b.len() {
+            3 => Some((
+                hex_nibble(b[0])? * 17,
+                hex_nibble(b[1])? * 17,
+                hex_nibble(b[2])? * 17,
+            )),
+            6 | 8 => Some((
+                (hex_nibble(b[0])? << 4) | hex_nibble(b[1])?,
+                (hex_nibble(b[2])? << 4) | hex_nibble(b[3])?,
+                (hex_nibble(b[4])? << 4) | hex_nibble(b[5])?,
+            )),
+            _ => None,
+        };
+    }
+    let norm = normalize_color(s)?;
+    let ch = |i| u8::from_str_radix(&norm[i..i + 2], 16).ok();
+    Some((ch(1)?, ch(3)?, ch(5)?))
+}
+
+fn hsl_metrics(value: &str) -> Option<HslMetrics> {
+    let (r, g, b) = parse_rgb_fast(value)?;
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
     let chroma = max - min;
     let lightness = (max + min) * 0.5;
-    let saturation = if chroma == 0.0 {
-        0.0
-    } else {
-        chroma / (1.0 - (2.0 * lightness - 1.0).abs())
-    };
+    let saturation = if chroma == 0.0 { 0.0 } else { chroma / (1.0 - (2.0 * lightness - 1.0).abs()) };
     let hue = if chroma == 0.0 {
         0.0
     } else if max == r {
@@ -275,58 +398,151 @@ pub(crate) fn color_search_terms(value: &str) -> Option<String> {
     } else {
         ((r - g) / chroma + 4.0) * 60.0
     };
-    let families: &[&str] = if max <= 0.10 {
-        &["black"]
-    } else if min >= 0.93 {
-        &["white"]
-    } else if chroma <= 0.055 || saturation <= 0.12 {
-        &["grey", "gray"]
-    } else if (12.0..55.0).contains(&hue) && lightness < 0.40 {
-        &["brown"]
-    } else {
-        &[match hue {
-            h if !(15.0..345.0).contains(&h) && lightness >= 0.72 => "pink",
-            h if !(15.0..345.0).contains(&h) => "red",
-            h if h < 44.0 => "orange",
-            h if h < 70.0 => "yellow",
-            h if h < 155.0 => "green",
-            h if h < 190.0 && lightness < 0.45 => "teal",
-            h if h < 198.0 => "cyan",
-            h if h < 255.0 => "blue",
-            h if h < 315.0 => "purple",
-            _ => "pink",
-        }]
+    Some(HslMetrics { max, min, chroma, hue, saturation, lightness })
+}
+
+#[inline]
+fn ramp(v: f32, lo: f32, hi: f32) -> f32 {
+    ((v - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+/// Trapezoidal membership on the 360° hue circle (`1.0` in `[core_lo, core_hi]`, linear falloff to `soft_*`).
+fn hue_band(hue: f32, soft_lo: f32, core_lo: f32, core_hi: f32, soft_hi: f32) -> f32 {
+    let cw = |from: f32, to: f32| (to - from).rem_euclid(360.0);
+    if cw(core_lo, hue) <= cw(core_lo, core_hi) {
+        return 1.0;
+    }
+    let left = cw(soft_lo, core_lo);
+    if left > 0.0 && cw(soft_lo, hue) <= left {
+        return (cw(soft_lo, hue) / left).clamp(0.0, 1.0);
+    }
+    let right = cw(core_hi, soft_hi);
+    if right > 0.0 && cw(core_hi, hue) <= right {
+        return (1.0 - cw(core_hi, hue) / right).clamp(0.0, 1.0);
+    }
+    0.0
+}
+
+fn family_confidence(m: &HslMetrics, family: ColorFamily) -> f32 {
+    match family {
+        ColorFamily::Black => return if m.max <= 0.10 { 1.0 } else if m.max < 0.22 { 0.25 + 0.75 * (1.0 - ramp(m.max, 0.10, 0.22)) } else { 0.0 },
+        ColorFamily::White => return if m.min >= 0.93 { 1.0 } else if m.min > 0.82 { 0.25 + 0.75 * ramp(m.min, 0.82, 0.93) } else { 0.0 },
+        ColorFamily::Grey => {
+            if m.max <= 0.10 || m.min >= 0.93 { return 0.0; }
+            return if m.chroma <= 0.055 || m.saturation <= 0.12 { 1.0 } else if m.saturation < 0.20 { 0.25 + 0.60 * (1.0 - ramp(m.saturation, 0.12, 0.20)) } else { 0.0 };
+        }
+        _ => {}
+    }
+    if m.max <= 0.10 || m.min >= 0.93 || m.chroma <= 0.055 || m.saturation <= 0.12 {
+        return 0.0;
+    }
+    let sat_gate = 0.55 + 0.45 * ramp(m.saturation, 0.12, 0.22);
+    let raw = match family {
+        ColorFamily::Brown => hue_band(m.hue, 8.0, 14.0, 45.0, 56.0) * (1.0 - ramp(m.lightness, 0.38, 0.48)),
+        ColorFamily::Red => hue_band(m.hue, 326.0, 346.0, 14.0, 32.0) * if m.lightness >= 0.72 { 0.55 } else { 1.0 },
+        ColorFamily::Orange => hue_band(m.hue, 8.0, 18.0, 42.0, 54.0) * if m.lightness < 0.38 { 0.55 } else { 1.0 },
+        ColorFamily::Yellow => hue_band(m.hue, 35.0, 46.0, 66.0, 92.0) * if m.lightness < 0.38 { 0.50 } else { 1.0 },
+        ColorFamily::Lime => hue_band(m.hue, 56.0, 70.0, 108.0, 132.0) * if m.lightness < 0.30 { 0.65 } else { 1.0 },
+        ColorFamily::Green => hue_band(m.hue, 62.0, 86.0, 154.0, 194.0),
+        ColorFamily::Teal => hue_band(m.hue, 140.0, 156.0, 188.0, 204.0) * if m.lightness < 0.52 { 1.0 } else { 0.70 },
+        ColorFamily::Cyan => hue_band(m.hue, 155.0, 172.0, 198.0, 218.0) * if m.lightness >= 0.35 { 1.0 } else { 0.70 },
+        ColorFamily::Blue => hue_band(m.hue, 172.0, 198.0, 254.0, 278.0),
+        ColorFamily::Purple => hue_band(m.hue, 238.0, 258.0, 308.0, 328.0),
+        ColorFamily::Pink => hue_band(m.hue, 296.0, 312.0, 346.0, 12.0)
+            .max(hue_band(m.hue, 336.0, 346.0, 14.0, 24.0) * ramp(m.lightness, 0.65, 0.75)),
+        ColorFamily::Black | ColorFamily::White | ColorFamily::Grey => unreachable!(),
     };
-    let is_extreme_neutral = matches!(families[0], "black" | "white");
+    (raw * sat_gate).clamp(0.0, 1.0)
+}
+
+fn modifier_fit(m: &HslMetrics, modifier: ColorModifier) -> f32 {
+    match modifier {
+        ColorModifier::Light => 0.25 + 0.75 * ramp(m.lightness, 0.45, 0.65),
+        ColorModifier::Dark => 0.25 + 0.75 * (1.0 - ramp(m.lightness, 0.36, 0.55)),
+        ColorModifier::Pale | ColorModifier::Pastel => 0.25 + 0.75 * ramp(m.lightness, 0.55, 0.70),
+        ColorModifier::Vivid | ColorModifier::Neon => {
+            if m.saturation >= 0.72 && (0.35..=0.75).contains(&m.lightness) {
+                1.0
+            } else {
+                0.25 + 0.75 * ramp(m.saturation, 0.45, 0.72)
+            }
+        }
+    }
+}
+
+/// Perceptual confidence `[0.0, 1.0]` that `value` matches `query`.
+pub fn color_query_confidence(value: &str, query: ColorQuery) -> f32 {
+    let Some(m) = hsl_metrics(value) else { return 0.0 };
+    let fam = family_confidence(&m, query.family);
+    if fam < MIN_FAMILY_CONFIDENCE {
+        return 0.0;
+    }
+    query.modifier.map_or(fam, |mod_| fam * modifier_fit(&m, mod_))
+}
+
+/// Blend a `[0, 1]` confidence score with last-used (20%, 24h half-life) and last-added (10%, 72h half-life).
+pub fn blend_color_rank(confidence: f32, created_at: u64, last_used_at: Option<u64>, now: u64) -> f32 {
+    let used = last_used_at.map_or(0.0, |t| 1.0 / (1.0 + now.saturating_sub(t) as f32 / 86_400.0));
+    let added = 1.0 / (1.0 + now.saturating_sub(created_at) as f32 / 259_200.0);
+    COLOR_WEIGHT_CONFIDENCE * confidence + COLOR_WEIGHT_LAST_USED * used + COLOR_WEIGHT_LAST_ADDED * added
+}
+
+/// Composite ranking score for a colour item matching `query`.
+pub fn color_search_rank(value: &str, query: ColorQuery, created_at: u64, last_used_at: Option<u64>, now: u64) -> f32 {
+    blend_color_rank(color_query_confidence(value, query), created_at, last_used_at, now)
+}
+
+pub(crate) fn color_search_terms(value: &str) -> Option<String> {
+    let m = hsl_metrics(value)?;
+    let mut buf = [(ColorFamily::Black, 0.0f32); 14];
+    let mut len = 0usize;
+    for &(fam, _) in FAMILY_ALIASES {
+        let conf = family_confidence(&m, fam);
+        if conf >= MIN_FAMILY_CONFIDENCE {
+            buf[len] = (fam, conf);
+            len += 1;
+        }
+    }
+    if len == 0 {
+        return None;
+    }
+    let matched = &mut buf[..len];
+    matched.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let primary = matched[0].0;
+    let is_extreme_neutral = matches!(primary, ColorFamily::Black | ColorFamily::White);
     let shade = if is_extreme_neutral {
         ""
-    } else if lightness >= 0.69 {
+    } else if m.lightness >= 0.69 {
         "light"
-    } else if lightness <= 0.35 {
+    } else if m.lightness <= 0.35 {
         "dark"
     } else {
         ""
     };
-    let intensity: &[&str] = if families.len() > 1 || is_extreme_neutral {
+    let intensity: &[&str] = if is_extreme_neutral || matches!(primary, ColorFamily::Grey) {
         &[]
-    } else if lightness >= 0.72 {
+    } else if m.lightness >= 0.72 {
         &["pale", "pastel"]
-    } else if saturation >= 0.72 && lightness >= 0.35 {
-        &["vivid"]
+    } else if m.saturation >= 0.72 && m.lightness >= 0.35 {
+        &["vivid", "neon"]
     } else {
         &[]
     };
+
     let mut terms = String::new();
-    for family in families {
-        for modifier in std::iter::once(shade).chain(intensity.iter().copied()) {
-            if !terms.is_empty() {
-                terms.push(SEARCH_SEP);
+    for &(fam, _) in matched.iter() {
+        for alias in fam.aliases() {
+            for modifier in std::iter::once(shade).chain(intensity.iter().copied()) {
+                if !terms.is_empty() {
+                    terms.push(SEARCH_SEP);
+                }
+                if !modifier.is_empty() {
+                    terms.push_str(modifier);
+                    terms.push(' ');
+                }
+                terms.push_str(alias);
             }
-            if !modifier.is_empty() {
-                terms.push_str(modifier);
-                terms.push(' ');
-            }
-            terms.push_str(family);
         }
     }
     Some(terms)
@@ -359,7 +575,7 @@ mod tests {
 
     #[test]
     fn color_search_families_and_modifiers() {
-        for (value, expected) in [
+        for (value, required) in [
             ("#000", &["black"][..]),
             ("#fff", &["white"][..]),
             ("#808080", &["grey", "gray"][..]),
@@ -367,17 +583,57 @@ mod tests {
             ("#ff0000", &["red", "vivid red"][..]),
             ("#00008b", &["dark blue"][..]),
             ("#98fb98", &["light green", "pale green", "pastel green"][..]),
-            ("#008080", &["dark teal"][..]),
+            ("#008080", &["dark teal", "dark green", "dark blue"][..]),
             ("#ffa500", &["orange", "vivid orange"][..]),
             ("#8b4513", &["dark brown"][..]),
             ("#1e1e2e", &["dark blue"][..]),
             ("rgb(211, 211, 211)", &["light grey", "light gray"][..]),
         ] {
             let terms = color_search_terms(value).unwrap();
-            assert_eq!(terms.split(SEARCH_SEP).collect::<Vec<_>>(), expected, "{value}");
+            let list: Vec<&str> = terms.split(SEARCH_SEP).collect();
+            for req in required {
+                assert!(list.contains(req), "{value}: expected `{req}` in {list:?}");
+            }
         }
         assert_eq!(detect_kind("rgb(211 211 211)"), Kind::Color);
         assert_eq!(detect_kind("rgb(211, 256, 211)"), Kind::Text);
+    }
+
+    #[test]
+    fn overlapping_color_boundaries_and_composite_ranking() {
+        // Lime (~82°) matches green, lime, and yellow.
+        let lime = "#A3E635";
+        let lime_terms = color_search_terms(lime).unwrap();
+        assert!(lime_terms.contains("green"), "lime should match green: {lime_terms}");
+        assert!(lime_terms.contains("lime"), "lime should match lime: {lime_terms}");
+        assert!(lime_terms.contains("yellow"), "lime should match yellow: {lime_terms}");
+
+        // Neon cyan-blue (~182°) matches blue, cyan, and green.
+        let aqua = "#00F5FF";
+        let aqua_terms = color_search_terms(aqua).unwrap();
+        assert!(aqua_terms.contains("blue"), "aqua should match blue: {aqua_terms}");
+        assert!(aqua_terms.contains("green"), "aqua should match green: {aqua_terms}");
+
+        // Ranking: pure green > recently-used lime > unused lime > unused teal.
+        let now = 1_800_000_000;
+        let q = parse_color_query("green").expect("green is a color query");
+        let pure_green = color_search_rank("#22C55E", q, now - 48 * 3600, None, now);
+        let used_lime = color_search_rank("#B5E61D", q, now - 24 * 3600, Some(now - 300), now);
+        let unused_lime = color_search_rank("#B5E61D", q, now - 24 * 3600, None, now);
+        let unused_teal = color_search_rank("#008080", q, now - 24 * 3600, None, now);
+
+        assert!(
+            pure_green > used_lime,
+            "pure green ({pure_green}) should outrank recently-used lime ({used_lime})"
+        );
+        assert!(
+            used_lime > unused_lime,
+            "recently-used lime ({used_lime}) should outrank unused lime ({unused_lime})"
+        );
+        assert!(
+            unused_lime > unused_teal,
+            "unused lime ({unused_lime}) should outrank borderline teal ({unused_teal})"
+        );
     }
 
     #[test]

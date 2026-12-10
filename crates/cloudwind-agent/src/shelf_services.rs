@@ -763,10 +763,14 @@ fn link_event_handler(
                             debug_log(|| format!("link preview image for {} skipped: {err}", host()));
                         }
                         let image = meta.image.clone();
+                        let favicon = meta.favicon.clone();
                         if store.set_link_meta(&item, Some(meta)).is_err() {
-                            // The item was deleted while fetching: do not leave its image behind.
+                            // The item was deleted while fetching: do not leave its images behind.
                             if let Some(image) = image {
                                 store.discard_blob(&image);
+                            }
+                            if let Some(favicon) = favicon {
+                                store.discard_blob(&favicon);
                             }
                         }
                     }

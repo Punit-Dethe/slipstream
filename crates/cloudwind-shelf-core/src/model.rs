@@ -230,6 +230,9 @@ pub struct LinkMeta {
     pub image: Option<PathBuf>,
     #[serde(default)]
     pub image_kind: LinkImageKind,
+    /// Optional cached favicon on disk when `image` is a preview thumbnail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favicon: Option<PathBuf>,
     /// When the metadata was fetched (Unix seconds).
     pub fetched_at: u64,
 }
@@ -261,6 +264,9 @@ pub struct Item {
     pub origin: Origin,
     /// Unix seconds.
     pub created_at: u64,
+    /// Unix seconds when this item was last copied/used from the shelf (for search ranking).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
     /// Unix seconds; `None` = permanent.
     pub expires_at: Option<u64>,
     pub favorite: bool,
@@ -308,6 +314,7 @@ impl Item {
             payload: n.payload,
             origin: n.origin,
             created_at: n.created_at,
+            last_used_at: None,
             expires_at: n.expires_at,
             favorite: n.favorite,
             has_rich: false,

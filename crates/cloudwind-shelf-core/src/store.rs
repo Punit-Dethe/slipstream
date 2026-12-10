@@ -218,6 +218,10 @@ pub trait ItemStore: Send + Sync {
             .map(|r| (r.html.is_some(), r.rtf.is_some()))
             .unwrap_or((false, false))
     }
+    /// Record that an item was recently copied/used from the shelf (for search ranking).
+    fn touch_used(&self, _id: &ItemId, _now: u64) -> Result<()> {
+        Ok(())
+    }
     fn delete(&self, id: &ItemId) -> Result<()>;
     /// Categories sorted by `position`, then name.
     fn categories(&self) -> Vec<Category>;

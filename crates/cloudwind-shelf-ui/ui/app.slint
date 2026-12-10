@@ -3532,6 +3532,8 @@ export component ShelfWindow inherits Window {
                         MenuRow {
                             text: root.menu-sel-n > 0 ? "Delete " + root.menu-sel-n + " items"
                                 : root.menu-card.secret-concealed ? "Delete secret" : "Delete";
+                            enabled: root.menu-sel-n > 0 || !root.menu-card.favorite;
+                            detail: root.menu-sel-n == 0 && root.menu-card.favorite ? "Starred" : "";
                             danger: true;
                             clicked => {
                                 let id = root.menu-card.id;

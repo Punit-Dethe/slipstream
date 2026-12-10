@@ -269,7 +269,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Link with preview: single elided title line over the smooth bottom-up fade ───────
+    // ── Link with preview: favicon (or globe fallback) + single elided title line ────────
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -277,18 +277,44 @@ export component ShelfCard inherits Rectangle {
         height: root.content-h;
         alignment: end;
 
-        Text {
-            text: data.custom-title != "" ? data.custom-title
-                : (data.subtitle != "" ? data.subtitle
-                : (data.title != "" ? data.title : "Home page"));
-            color: Theme.on-media;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(600);
-            wrap: no-wrap;
-            overflow: elide;
+        HorizontalLayout {
+            spacing: 5px;
+            alignment: start;
             height: root.line;
-            vertical-alignment: center;
+
+            Rectangle {
+                width: root.link-logo;
+                height: self.width;
+                y: (root.line - self.height) / 2;
+
+                if data.has-link-favicon : Image {
+                    width: 100%;
+                    height: 100%;
+                    source: data.link-favicon;
+                    image-fit: contain;
+                }
+
+                if !data.has-link-favicon : GlobeIcon {
+                    width: 100%;
+                    height: 100%;
+                    icon-color: Theme.globe-stroke-on-media;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: data.custom-title != "" ? data.custom-title
+                    : (data.subtitle != "" ? data.subtitle
+                    : (data.title != "" ? data.title : "Home page"));
+                color: Theme.on-media;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.body-size;
+                font-weight: CardMetrics.weight(600);
+                wrap: no-wrap;
+                overflow: elide;
+                height: root.line;
+                vertical-alignment: center;
+            }
         }
     }
 
@@ -851,7 +877,7 @@ export component ShelfCard inherits Rectangle {
                 ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
                 : transparent;
 
-            OverlayButton {
+            if !data.favorite : OverlayButton {
                 x: root.delete-button-x;
                 y: 6px;
                 on-media: root.dark-hover-band;

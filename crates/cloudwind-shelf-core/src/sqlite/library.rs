@@ -3,6 +3,8 @@
 
 use std::{collections::HashMap, sync::Arc};
 
+use super::from_db;
+
 use rusqlite::{
     params, params_from_iter,
     types::{Value, ValueRef},
@@ -213,6 +215,41 @@ impl SqliteStore {
         self.observe(res, false)
     }
 
+    /// Return `(seq, id)` pairs matching `filter_sql`/`args`, ranked by perceptual colour
+    /// confidence + last-used recency + last-added recency for `color_query`.
+    /// Only reads the `text` column for `ptype = 'hex'` rows (never loads large text blobs)
+    /// and parses hex strings zero-copy directly from SQLite's row buffer.
+    fn ranked_color_rows(
+        conn: &rusqlite::Connection,
+        filter_sql: &str,
+        args: &[Value],
+        color_query: crate::kind::ColorQuery,
+    ) -> Result<Vec<(i64, ItemId)>> {
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "SELECT seq, id, CASE WHEN ptype = 'hex' THEN text ELSE NULL END, created_at, last_used_at
+                 FROM items {filter_sql} {ORDER_NEWEST}"
+            ))
+            .db()?;
+        let now = crate::now_secs();
+        let mut scored: Vec<(i64, ItemId, f32)> = Vec::new();
+        let mut rows = stmt.query(params_from_iter(args.iter())).db()?;
+        while let Some(row) = rows.next().db()? {
+            let seq: i64 = row.get(0).db()?;
+            let id = ItemId(row.get::<_, String>(1).db()?);
+            let created_at = from_db(row.get::<_, i64>(3).db()?);
+            let last_used_at = row.get::<_, Option<i64>>(4).db()?.map(from_db);
+            let score = match row.get_ref(2).db()?.as_str_or_null().ok().flatten() {
+                Some(hex) => crate::kind::color_search_rank(hex, color_query, created_at, last_used_at, now),
+                None => crate::kind::blend_color_rank(0.55, created_at, last_used_at, now),
+            };
+            scored.push((seq, id, score));
+        }
+        // Stable sort preserves ORDER_NEWEST tie-breaking when scores are equal.
+        scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+        Ok(scored.into_iter().map(|(seq, id, _)| (seq, id)).collect())
+    }
+
     /// Newest-first items matching `filter` without running a separate `COUNT(*)` query.
     pub fn library_items(
         &self,
@@ -221,8 +258,26 @@ impl SqliteStore {
         offset: usize,
     ) -> Result<Vec<crate::Item>> {
         let (filter_sql, mut args) = self.build_filter_sql(filter)?;
+        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Vec<crate::Item>> {
             let conn = self.lock();
+            if let Some(cq) = color_query {
+                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+                let end = offset.saturating_add(limit).min(ranked.len());
+                if offset >= end {
+                    return Ok(Vec::new());
+                }
+                let mut stmt = conn
+                    .prepare_cached(&format!("SELECT {COLS} FROM items WHERE seq = ?1"))
+                    .db()?;
+                let mut out = Vec::with_capacity(end - offset);
+                for (seq, _) in &ranked[offset..end] {
+                    if let Some(item) = stmt.query_row([*seq], row_to_item).optional().db()? {
+                        out.push(item);
+                    }
+                }
+                return Ok(out);
+            }
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -437,6 +492,18 @@ impl SqliteStore {
 
             let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let conn = self.lock();
+            if let Some(cq) = crate::kind::parse_color_query(&needle) {
+                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+                let total = ranked.len();
+                let end = offset.saturating_add(limit).min(total);
+                let page_seqs: Vec<i64> = if offset < end {
+                    ranked[offset..end].iter().map(|(seq, _)| *seq).collect()
+                } else {
+                    Vec::new()
+                };
+                let items = Self::fetch_cards_by_seqs(&conn, &page_seqs)?;
+                return Ok(LibraryPage { total, items });
+            }
             if is_search {
                 // Single pass over search matches (avoids running FTS5 / instr() twice for
                 // COUNT(*) + SELECT). Collects only the `limit` rowids inside [offset..offset+limit].
@@ -528,6 +595,16 @@ impl SqliteStore {
             }
             let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let conn = self.lock();
+            if let Some(cq) = crate::kind::parse_color_query(&needle) {
+                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+                let end = offset.saturating_add(limit).min(ranked.len());
+                let page_seqs: Vec<i64> = if offset < end {
+                    ranked[offset..end].iter().map(|(seq, _)| *seq).collect()
+                } else {
+                    Vec::new()
+                };
+                return Self::fetch_cards_by_seqs(&conn, &page_seqs);
+            }
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -584,8 +661,18 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Vec<ItemId>> {
             let conn = self.lock();
+            if let Some(cq) = color_query {
+                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+                let end = offset.saturating_add(limit).min(ranked.len());
+                return Ok(if offset < end {
+                    ranked[offset..end].iter().map(|(_, id)| id.clone()).collect()
+                } else {
+                    Vec::new()
+                });
+            }
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -614,8 +701,13 @@ impl SqliteStore {
         exclude_ids: &[ItemId],
     ) -> Result<Option<usize>> {
         let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Option<usize>> {
             let conn = self.lock();
+            if let Some(cq) = color_query {
+                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+                return Ok(ranked.iter().position(|(_, row_id)| row_id == id));
+            }
             let joiner = if filter_sql.is_empty() { "WHERE" } else { "AND" };
             let mut probe_args = args.clone();
             probe_args.push(Value::Text(id.0.clone()));
@@ -863,6 +955,62 @@ mod tests {
         let second = store.library_page(&f, 2, 2).unwrap();
         assert_eq!((second.total, second.items.len()), (5, 2));
         assert_eq!(second.items[0].id, ids[2]);
+    }
+
+    #[test]
+    fn color_search_ranks_by_confidence_last_used_and_recency() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let now = crate::now_secs();
+
+        // Older pure green, newer lime green, and newest teal.
+        let pure_green = store
+            .insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#22C55E",
+                Origin::pc(None),
+                now.saturating_sub(48 * 3600),
+            ))
+            .unwrap()
+            .id;
+        let lime = store
+            .insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#B5E61D",
+                Origin::pc(None),
+                now.saturating_sub(24 * 3600),
+            ))
+            .unwrap()
+            .id;
+        let teal = store
+            .insert(NewItem::from_text(
+                Lane::Clipboard,
+                "#008080",
+                Origin::pc(None),
+                now.saturating_sub(3600),
+            ))
+            .unwrap()
+            .id;
+
+        let filter = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: None,
+            search: "green".into(),
+        };
+        let page = store.library_cards_page(&filter, 10, 0, &[]).unwrap();
+        let ids: Vec<crate::ItemId> = page.items.iter().map(|it| it.id.clone()).collect();
+        assert_eq!(ids.len(), 3, "pure green, lime, and teal all match green");
+        assert_eq!(ids[0], pure_green, "pure green ranks first by colour confidence");
+        assert_eq!(ids[1], lime);
+        assert_eq!(ids[2], teal);
+
+        // Using teal recently boosts it above unused lime, while pure green still leads.
+        store.touch_used(&teal, now).unwrap();
+        let page_after = store.library_cards_page(&filter, 10, 0, &[]).unwrap();
+        let ids_after: Vec<crate::ItemId> = page_after.items.iter().map(|it| it.id.clone()).collect();
+        assert_eq!(ids_after[0], pure_green, "pure green still leads");
+        assert_eq!(ids_after[1], teal, "recently used teal climbs above unused lime");
+        assert_eq!(ids_after[2], lime);
     }
 
     #[test]

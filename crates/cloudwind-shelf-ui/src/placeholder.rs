@@ -30,6 +30,10 @@ pub(crate) enum DecodeKey {
         preview: Option<PathBuf>,
         fallback: Option<PathBuf>,
     },
+    LinkFavicon {
+        id: ItemId,
+        path: PathBuf,
+    },
     Icon(Arc<[u8]>),
 }
 
@@ -42,6 +46,17 @@ impl DecodeKey {
             _ => return None,
         }
         Some(Self::thumb(item))
+    }
+
+    fn link_favicon(item: &Item) -> Option<Self> {
+        if item.kind != Kind::Link {
+            return None;
+        }
+        let path = item.link_meta.as_ref()?.favicon.as_ref()?;
+        Some(Self::LinkFavicon {
+            id: item.id.clone(),
+            path: path.clone(),
+        })
     }
 
     fn thumb(item: &Item) -> Self {
@@ -58,6 +73,14 @@ impl DecodeKey {
     pub(crate) fn matches(&self, item: &Item) -> bool {
         match self {
             Self::Thumb { id, .. } => *id == item.id && *self == Self::thumb(item),
+            Self::LinkFavicon { id, path } => {
+                *id == item.id
+                    && item
+                        .link_meta
+                        .as_ref()
+                        .and_then(|m| m.favicon.as_ref())
+                        == Some(path)
+            }
             Self::Icon(bytes) => {
                 item.origin
                     .app
@@ -73,6 +96,9 @@ impl DecodeKey {
             Self::Thumb {
                 preview, fallback, ..
             } => decode_thumb_buffer(preview.as_deref(), fallback.as_deref()).map(Pixels::opaque_as_rgb),
+            Self::LinkFavicon { path, .. } => {
+                decode_thumb_buffer(Some(path.as_path()), None).map(Pixels::opaque_as_rgb)
+            }
             Self::Icon(bytes) => decode_png_buffer(bytes).map(Pixels::Rgba),
         }
     }
@@ -297,6 +323,9 @@ impl ThumbnailCache {
         let decoded = result.buffer.map(Pixels::into_image);
         match result.key {
             DecodeKey::Icon(bytes) => self.insert_icon(bytes, decoded.map(|(image, _)| image)),
+            key @ DecodeKey::LinkFavicon { .. } => {
+                self.insert_thumb(key, decoded);
+            }
             key => {
                 let decoded = decoded.or_else(|| fallback_artwork(item));
                 self.insert_thumb(key, decoded);
@@ -309,7 +338,10 @@ impl ThumbnailCache {
     /// rasters the shelf holds depend on the window size, not on how far it was scrolled.
     pub(crate) fn retain_window(&mut self, items: &[Item]) {
         if !self.thumbs.is_empty() {
-            let keys: HashSet<DecodeKey> = items.iter().filter_map(DecodeKey::artwork).collect();
+            let keys: HashSet<DecodeKey> = items
+                .iter()
+                .flat_map(|it| DecodeKey::artwork(it).into_iter().chain(DecodeKey::link_favicon(it)))
+                .collect();
             self.thumbs.retain(|key, _| keys.contains(key));
             self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
         }
@@ -337,6 +369,11 @@ impl ThumbnailCache {
                     }
                 );
                 if decodable && !self.thumbs.contains_key(&key) {
+                    self.queue_decode_with(key, false);
+                }
+            }
+            if let Some(key) = DecodeKey::link_favicon(item) {
+                if !self.thumbs.contains_key(&key) {
                     self.queue_decode_with(key, false);
                 }
             }
@@ -389,6 +426,24 @@ impl ThumbnailCache {
             key.decode().map(Pixels::into_image)
         };
         let decoded = decoded.or_else(|| fallback_artwork(item));
+        let image = decoded.as_ref().map(|(image, _)| image.clone());
+        self.insert_thumb(key, decoded);
+        image
+    }
+
+    /// Return cached website favicon for a link preview card, or schedule a decode.
+    pub fn get_or_load_link_favicon(&mut self, item: &Item) -> Option<Image> {
+        let key = DecodeKey::link_favicon(item)?;
+        if let Some(entry) = self.thumbs.get_mut(&key) {
+            self.use_seq += 1;
+            entry.last_used = self.use_seq;
+            return entry.image.clone();
+        }
+        let decoded = if self.queue_decode(key.clone()) {
+            return None;
+        } else {
+            key.decode().map(Pixels::into_image)
+        };
         let image = decoded.as_ref().map(|(image, _)| image.clone());
         self.insert_thumb(key, decoded);
         image

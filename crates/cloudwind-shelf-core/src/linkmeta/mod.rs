@@ -398,6 +398,7 @@ fn worker(
                     description: f.description,
                     image: f.image,
                     image_kind: f.image_kind,
+                    favicon: f.favicon,
                     fetched_at: crate::now_secs(),
                 }),
                 f.image_error,

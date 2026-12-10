@@ -97,7 +97,7 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed"
+            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at"
         )
     };
 }
@@ -323,6 +323,7 @@ fn decode_item(
                 .transpose()?,
         },
         created_at: from_db(r.get(o + 13)?),
+        last_used_at: r.get::<_, Option<i64>>(o + 31)?.map(from_db),
         expires_at: r.get::<_, Option<i64>>(o + 14)?.map(from_db),
         favorite: r.get(o + 15)?,
         has_rich: r.get::<_, i64>(o + 26)? != 0,
@@ -338,6 +339,7 @@ fn decode_item(
                 } else {
                     crate::LinkImageKind::Preview
                 },
+                favicon: r.get::<_, Option<String>>(o + 30)?.map(PathBuf::from),
                 description: r.get(o + 24)?,
             })
         } else {
@@ -405,6 +407,7 @@ struct Cols<'a> {
     sha256: Option<&'a str>,
     thumb: Option<&'a str>,
     link_image: Option<&'a str>,
+    link_favicon: Option<&'a str>,
 }
 
 impl<'a> Cols<'a> {
@@ -419,6 +422,7 @@ impl<'a> Cols<'a> {
             sha256: None,
             thumb: opt_path_str(it.thumb.as_ref())?,
             link_image: opt_path_str(it.link_meta.as_ref().and_then(|m| m.image.as_ref()))?,
+            link_favicon: opt_path_str(it.link_meta.as_ref().and_then(|m| m.favicon.as_ref()))?,
         };
         match &it.payload {
             Payload::File {
@@ -1057,8 +1061,8 @@ impl SqliteStore {
     ) -> Result<()> {
         let mut stmt = conn
             .prepare(
-                "SELECT file_path, thumb, link_image FROM items
-                 WHERE file_path IS NOT NULL OR thumb IS NOT NULL OR link_image IS NOT NULL",
+                "SELECT file_path, thumb, link_image, link_favicon FROM items
+                 WHERE file_path IS NOT NULL OR thumb IS NOT NULL OR link_image IS NOT NULL OR link_favicon IS NOT NULL",
             )
             .db()?;
         let mut rows = stmt.query([]).db()?;
@@ -1066,7 +1070,7 @@ impl SqliteStore {
             if candidates.is_empty() && flat.is_empty() {
                 return Ok(());
             }
-            for idx in 0..3 {
+            for idx in 0..4 {
                 if let Some(path) = row.get::<_, Option<String>>(idx).db()? {
                     let path = Path::new(&path);
                     let protected =
@@ -1228,7 +1232,8 @@ impl SqliteStore {
                         dedupe_key=?23, search_body=?24, is_code=?25,
                         thumb_bytes=?26, link_image_bytes=?27, app_key=?28,
                         link_image_kind=?29, link_description=?30, grain_dictation_id=?31,
-                        custom_title=?32, secret_kind=?33, secret_concealed=?34
+                        custom_title=?32, secret_kind=?33, secret_concealed=?34,
+                        link_favicon=?35, last_used_at=?36
                      WHERE id=?1",
                     params![
                         item.id.0,
@@ -1265,6 +1270,8 @@ impl SqliteStore {
                         item.custom_title,
                         item.secret_kind.map(|k| k.as_str()),
                         item.secret_concealed,
+                        c.link_favicon,
+                        item.last_used_at.map(to_db),
                     ],
                 )
                 .db()?;
@@ -1369,11 +1376,12 @@ impl SqliteStore {
             item.link_meta = meta;
             let link = item.link_meta.as_ref();
             let link_image = opt_path_str(link.and_then(|m| m.image.as_ref()))?;
+            let link_favicon = opt_path_str(link.and_then(|m| m.favicon.as_ref()))?;
             let body = search_body(&item);
             tx.execute(
                 "UPDATE items SET link_present=?2, link_title=?3, link_image=?4,
                     link_fetched_at=?5, search_body=?6, link_image_bytes=?7,
-                    link_image_kind=?8, link_description=?9
+                    link_image_kind=?8, link_description=?9, link_favicon=?10
                  WHERE id=?1",
                 params![
                     id.0,
@@ -1385,6 +1393,7 @@ impl SqliteStore {
                     self.preview_size(link.and_then(|m| m.image.as_deref())),
                     link.is_some_and(|m| m.image_kind == crate::LinkImageKind::Favicon),
                     link.and_then(|m| m.description.as_deref()),
+                    link_favicon,
                 ],
             )
             .db()?;
@@ -1502,6 +1511,9 @@ impl SqliteStore {
             if let Some(img) = it.link_meta.as_ref().and_then(|m| m.image.as_ref()) {
                 paths.push(img);
             }
+            if let Some(fav) = it.link_meta.as_ref().and_then(|m| m.favicon.as_ref()) {
+                paths.push(fav);
+            }
             self.remove_owned_paths(conn, paths);
         }
     }
@@ -1511,7 +1523,7 @@ impl SqliteStore {
             let Some(s) = p.to_str() else { continue };
             let still_used = conn
                 .query_row(
-                    "SELECT 1 FROM items WHERE file_path = ?1 OR thumb = ?1 OR link_image = ?1 LIMIT 1",
+                    "SELECT 1 FROM items WHERE file_path = ?1 OR thumb = ?1 OR link_image = ?1 OR link_favicon = ?1 LIMIT 1",
                     [s],
                     |_| Ok(()),
                 )
@@ -2583,6 +2595,19 @@ impl ItemStore for SqliteStore {
             }
         }
         (has_html, has_rtf)
+    }
+
+    fn touch_used(&self, id: &ItemId, now: u64) -> Result<()> {
+        let res = (|| {
+            let conn = self.lock();
+            conn.execute(
+                "UPDATE items SET last_used_at = ?1 WHERE id = ?2",
+                params![to_db(now), id.0],
+            )
+            .db()?;
+            Ok(())
+        })();
+        self.observe(res, true)
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {

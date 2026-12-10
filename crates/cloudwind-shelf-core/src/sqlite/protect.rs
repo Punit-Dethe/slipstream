@@ -313,6 +313,7 @@ impl SqliteStore {
                                 thumb = NULL, thumb_bytes = NULL, link_present = 0,
                                 link_title = NULL, link_image = NULL, link_fetched_at = NULL,
                                 link_description = NULL, link_image_kind = 0,
+                                link_favicon = NULL,
                                 link_image_bytes = NULL, dedupe_key = NULL, is_code = 0,
                                 has_rich = 0, search_body = ?2, secret_kind = ?3,
                                 secret_concealed = 1

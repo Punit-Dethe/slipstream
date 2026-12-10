@@ -821,7 +821,9 @@ impl ShelfApi for AgentShelfApi {
             }
             Payload::Hex(text) => cloudwind_platform::set_clipboard_text(&text),
         };
-        result.map_err(clipboard_error)
+        result.map_err(clipboard_error)?;
+        let _ = self.store().touch_used(id, cloudwind_shelf_core::now_secs());
+        Ok(())
     }
 
     fn copy_as_plain_text(&self, id: &ItemId) -> Result<()> {
@@ -849,7 +851,9 @@ impl ShelfApi for AgentShelfApi {
                 cloudwind_platform::set_clipboard_text(&text)
             }
         };
-        result.map_err(clipboard_error)
+        result.map_err(clipboard_error)?;
+        let _ = self.store().touch_used(id, cloudwind_shelf_core::now_secs());
+        Ok(())
     }
 
     fn copy_transformed(&self, id: &ItemId, transform: TransformKind) -> Result<()> {
@@ -994,8 +998,12 @@ impl ShelfApi for AgentShelfApi {
             let clip = cloudwind_shelf_core::combine_for_clipboard(&items, now, |id, path| {
                 self.file_path(id, path.to_path_buf())
             })?;
-            return cloudwind_platform::set_clipboard_mixed(clip.text.as_deref(), &clip.files)
-                .map_err(clipboard_error);
+            cloudwind_platform::set_clipboard_mixed(clip.text.as_deref(), &clip.files)
+                .map_err(clipboard_error)?;
+            for item in &items {
+                let _ = store.touch_used(&item.id, now);
+            }
+            return Ok(());
         }
         // One prompt unlocks every concealed card of this multi-selection.
         let refs: Vec<&Item> = items.iter().collect();

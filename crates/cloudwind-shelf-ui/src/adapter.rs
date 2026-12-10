@@ -647,6 +647,12 @@ pub fn item_to_card_data(
         (Some(_), Some(_)) => LinkArtwork::Favicon,
         _ => LinkArtwork::Globe,
     };
+    let link_favicon = if link_artwork == LinkArtwork::Preview {
+        thumbs.get_or_load_link_favicon(item)
+    } else {
+        None
+    };
+    let has_link_favicon = link_favicon.is_some();
     let secret_label_str = if item.secret_concealed {
         item.secret_kind.map(|k| k.label()).unwrap_or("Secret")
     } else {
@@ -806,6 +812,8 @@ pub fn item_to_card_data(
         file_ext: file_ext.into(),
         file_family: file_family_id.into(),
         link_artwork,
+        has_link_favicon,
+        link_favicon: link_favicon.unwrap_or_default(),
         link_description: link.and_then(|m| m.description.as_deref()).unwrap_or("").into(),
         size_text: size_text.into(),
         relative_time: format_relative_time(item.created_at, now).into(),
@@ -1110,10 +1118,12 @@ mod link_card_tests {
                 description: Some("Page summary".into()),
                 image,
                 image_kind: kind,
+                favicon: None,
                 fetched_at: 1,
             });
             let card = item_to_card_data(&item, 0, 1, false, false, (0, 0, 0), &mut thumbs);
             assert_eq!(card.link_artwork, artwork);
+            assert!(!card.has_link_favicon);
             assert_eq!(card.link_description.as_str(), "Page summary");
             assert_eq!(card.title.as_str(), title);
             assert_eq!(card.subtitle.as_str(), subtitle);
@@ -1123,6 +1133,30 @@ mod link_card_tests {
                 assert_eq!(pixels.as_bytes(), &[40, 80, 255, 255, 0, 0, 0, 0]);
             }
         }
+
+        // A rendered preview card with a cached website favicon exposes both preview and favicon.
+        let preview_path = dir.path().join("preview.png");
+        let fav_path = dir.path().join("fav.png");
+        let mut preview_img = image::RgbaImage::new(2, 1);
+        preview_img.put_pixel(0, 0, image::Rgba([20, 120, 200, 255]));
+        preview_img.put_pixel(1, 0, image::Rgba([20, 120, 200, 255]));
+        preview_img.save(&preview_path).unwrap();
+        let mut fav_img = image::RgbaImage::new(2, 1);
+        fav_img.put_pixel(0, 0, image::Rgba([40, 80, 255, 255]));
+        fav_img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
+        fav_img.save(&fav_path).unwrap();
+        item.link_meta = Some(LinkMeta {
+            title: Some("Rendered Page".into()),
+            description: None,
+            image: Some(preview_path),
+            image_kind: LinkImageKind::Preview,
+            favicon: Some(fav_path),
+            fetched_at: 2,
+        });
+        let card = item_to_card_data(&item, 0, 1, false, false, (0, 0, 0), &mut thumbs);
+        assert_eq!(card.link_artwork, LinkArtwork::Preview);
+        assert!(card.has_link_favicon);
+        assert_eq!(card.link_favicon.size().width, 2);
     }
 }
 

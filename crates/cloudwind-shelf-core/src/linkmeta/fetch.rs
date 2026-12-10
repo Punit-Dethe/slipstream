@@ -91,6 +91,7 @@ pub(crate) struct Fetched {
     pub description: Option<String>,
     pub image: Option<PathBuf>,
     pub image_kind: LinkImageKind,
+    pub favicon: Option<PathBuf>,
     /// Why the preview image is missing although the page named one (debug logging only).
     pub image_error: Option<LinkError>,
 }
@@ -283,6 +284,7 @@ fn fetch_youtube(
         description: meta.description.as_deref().and_then(html::clean_text),
         image: None,
         image_kind: LinkImageKind::Preview,
+        favicon: None,
         image_error: None,
     };
     let static_thumb = youtube.static_thumbnail();
@@ -354,6 +356,7 @@ fn fetch_page(
         description: meta.best_description().map(str::to_owned),
         image: None,
         image_kind: LinkImageKind::Preview,
+        favicon: None,
         image_error: None,
     };
     if !cfg.fetch_images {
@@ -371,28 +374,50 @@ fn fetch_page(
         .filter(|b| matches!(b.scheme(), "http" | "https"))
         .unwrap_or_else(|| page_url.clone());
     let mut remaining = cfg.clone();
-    for (img_ref, kind) in preview.into_iter().map(|url| (url, LinkImageKind::Preview))
-        .chain(icon.into_iter().map(|url| (url, LinkImageKind::Favicon))) {
+    if let Some(preview_ref) = preview {
         let started = Instant::now();
         let attempt = LinkPreviewConfig {
-            image_timeout: if kind == LinkImageKind::Preview && icon.is_some() {
+            image_timeout: if icon.is_some() {
                 remaining.image_timeout / 2
             } else {
                 remaining.image_timeout
             },
             ..remaining.clone()
         };
-        match fetch_image(client, &attempt, writer, file_stem, &base, &page_url, img_ref, cancelled) {
+        match fetch_image(client, &attempt, writer, file_stem, &base, &page_url, preview_ref, cancelled) {
             Ok(image) => {
                 out.image = Some(image);
-                out.image_kind = kind;
+                out.image_kind = LinkImageKind::Preview;
                 out.image_error = None;
-                break;
             }
             Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
             Err(error) => out.image_error = Some(error),
         }
         remaining.image_timeout = remaining.image_timeout.saturating_sub(started.elapsed());
+    }
+    if let Some(icon_ref) = icon {
+        if out.image.is_some() {
+            // Preview succeeded: also fetch the website favicon for the preview card title row.
+            if !remaining.image_timeout.is_zero() {
+                let fav_stem = format!("{file_stem}-favicon");
+                match fetch_image(client, &remaining, writer, &fav_stem, &base, &page_url, icon_ref, cancelled) {
+                    Ok(fav) => out.favicon = Some(fav),
+                    Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
+                    Err(_) => {}
+                }
+            }
+        } else {
+            // No preview image (or preview failed): fall back to using the favicon as the main image.
+            match fetch_image(client, &remaining, writer, file_stem, &base, &page_url, icon_ref, cancelled) {
+                Ok(image) => {
+                    out.image = Some(image);
+                    out.image_kind = LinkImageKind::Favicon;
+                    out.image_error = None;
+                }
+                Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
+                Err(error) => out.image_error = Some(error),
+            }
+        }
     }
     Ok(out)
 }

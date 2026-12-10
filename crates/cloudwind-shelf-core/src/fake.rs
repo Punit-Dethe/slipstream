@@ -392,6 +392,14 @@ impl ItemStore for FakeStore {
             .unwrap_or((false, false))
     }
 
+    fn touch_used(&self, id: &ItemId, now: u64) -> Result<()> {
+        let mut st = self.lock();
+        if let Ok(item) = st.find_mut(id) {
+            item.last_used_at = Some(now);
+        }
+        Ok(())
+    }
+
     fn delete(&self, id: &ItemId) -> Result<()> {
         let mut st = self.lock();
         let before = st.items.len();
