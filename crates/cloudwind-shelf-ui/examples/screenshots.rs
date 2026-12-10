@@ -3483,6 +3483,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let icon_spotify = load_icon("spotify.png");
     let icon_finder = load_icon("finder.png");
     let icon_vscode = load_icon("vscode.png");
+    let icon_notion = load_icon("notion.png");
 
     let app_with = |name: &str, icon: &Option<Arc<[u8]>>| {
         Origin::pc(Some(SourceApp {
@@ -3500,7 +3501,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s1 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-            app_with("VS Code", &icon_vscode),
+            app_with("Notion", &icon_notion),
             FIXED_NOW - 120,
         ))?;
         let s2 = stack_store.insert(NewItem::from_file(
@@ -3530,7 +3531,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
         let s4 = stack_store.insert(NewItem::from_text(
             Lane::Clipboard,
             "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-            app_with("Chrome", &icon_chrome),
+            app_with("Notion", &icon_notion),
             FIXED_NOW - 15,
         ))?;
         let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
@@ -3906,7 +3907,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s1 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
-        app_with("VS Code", &icon_vscode),
+        app_with("Notion", &icon_notion),
         FIXED_NOW - 120,
     ))?;
     let s2 = stack_store.insert(NewItem::from_file(
@@ -3936,7 +3937,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let s4 = stack_store.insert(NewItem::from_text(
         Lane::Clipboard,
         "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
-        app_with("Chrome", &icon_chrome),
+        app_with("Notion", &icon_notion),
         FIXED_NOW - 15,
     ))?;
     let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
