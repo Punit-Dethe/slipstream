@@ -649,7 +649,7 @@ impl SqliteStore {
             rows.collect::<rusqlite::Result<_>>().db()?
         };
         tx.execute(
-            "UPDATE items SET category = NULL WHERE category = ?1",
+            "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE category = ?1",
             [&id.0],
         )
         .db()?;

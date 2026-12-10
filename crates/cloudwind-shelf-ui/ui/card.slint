@@ -22,6 +22,7 @@ import { CardData, CardKind, LinkArtwork } from "types.slint";
 import { Theme, CardMetrics } from "theme.slint";
 import {
     CheckIcon,
+    CloseIcon,
     ExportIcon,
     StarIcon,
     PlayIcon,
@@ -92,6 +93,11 @@ export component ShelfCard inherits Rectangle {
     in property <string> shortcut-hint: "";
     // Brief "Copied" confirmation pill shown right after copying this card.
     in property <bool> copied: false;
+    // True when rendered inside the live Paste Stack view (drag reorders, top-left removes from stack).
+    in property <bool> in-stack: false;
+    in property <bool> stack-vertical: false;
+    // True while this specific card is being dragged to reorder in Stack mode.
+    in property <bool> stack-grabbed: false;
 
     callback card-clicked(id: string, index: int, ctrl: bool, shift: bool);
     // Hover eye icon: open (or close) this card's preview. A plain click selects; double-click copies.
@@ -103,6 +109,9 @@ export component ShelfCard inherits Rectangle {
     // `align-right`: the menu's right edge goes at x instead of its left edge.
     callback menu-requested(id: string, x: length, y: length, align-right: bool);
     callback drag-started(id: string);
+    callback stack-drag-start(index: int);
+    callback stack-drag-move(delta: length);
+    callback stack-drag-end(commit: bool);
 
     out property <bool> hovered: card-ta.has-hover;
     // Selected (a click, arrow keys, Ctrl/Shift+click). The order badge shows only for 2+.
@@ -123,7 +132,7 @@ export component ShelfCard inherits Rectangle {
     private property <length> star-x: root.width - 6px - CardMetrics.button;
     out property <length> save-button-x: root.star-x;
     out property <length> preview-button-x:
-        (!data.is-quick-send || data.show-save-button)
+        ((!root.in-stack && !data.is-quick-send) || data.show-save-button)
             ? root.star-x - root.action-step
             : root.star-x;
 
@@ -175,12 +184,19 @@ export component ShelfCard inherits Rectangle {
     private property <bool> drag-fired: false;
     private property <length> down-x: 0px;
     private property <length> down-y: 0px;
+    private property <length> down-abs: 0px;
 
     width: CardMetrics.width;
     height: CardMetrics.height;
     border-radius: Theme.radius-card;
     clip: true;
     background: root.is-color ? data.swatch-color : root.surface;
+    drop-shadow-blur: root.stack-grabbed ? 20px : 0px;
+    drop-shadow-offset-y: root.stack-grabbed ? 8px : 0px;
+    drop-shadow-color: root.stack-grabbed ? #00000066 : transparent;
+    animate drop-shadow-blur { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate drop-shadow-offset-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+    animate drop-shadow-color { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
     animate background { duration: Theme.anim-fast; }
 
@@ -553,19 +569,19 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Colour: RGB (or hex when renamed) directly above 2-line title (hex or custom) ────
+    // ── Colour: single copied value (hex or rgb) vertically centred; custom title when renamed ─
     if root.is-color : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
-        alignment: end;
+        alignment: center;
         spacing: root.meta-spacing;
 
-        if data.custom-title != "" || data.subtitle != "" : Text {
-            text: data.custom-title != "" ? data.title : data.subtitle;
+        if data.custom-title != "" : Text {
+            text: data.title;
             color: root.meta-ink;
-            font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans;
+            font-family: Theme.font-mono;
             font-size: CardMetrics.label-size;
             font-weight: CardMetrics.weight(600);
             wrap: no-wrap;
@@ -578,10 +594,12 @@ export component ShelfCard inherits Rectangle {
             font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
             font-size: data.custom-title != "" ? CardMetrics.body-size : CardMetrics.body-size + 1px;
             font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(700);
-            wrap: word-wrap;
+            wrap: data.custom-title != "" ? word-wrap : no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
+            height: data.custom-title != ""
+                ? min(self.preferred-height, root.line-budget(root.title-avail, 2))
+                : self.preferred-height;
+            vertical-alignment: center;
         }
     }
 
@@ -695,10 +713,46 @@ export component ShelfCard inherits Rectangle {
                 vertical-alignment: center;
             }
         }
+
+        // Paste Stack position badge (1, 2, 3…) anchored cleanly in the bottom-right footer:
+        // never obstructs card content, never fades on hover/drag, and stays crisp on every surface.
+        if data.stack-order > 0 : Rectangle {
+            private property <bool> is-next: data.stack-order == 1;
+            private property <bool> on-dark-surface: root.is-media-bg || (root.is-color && !root.light-swatch);
+            horizontal-stretch: 0;
+            height: max(18px, root.footer-h + 2px);
+            width: max(self.height, stack-pos-text.preferred-width + 10px);
+            y: (root.footer-h - self.height) / 2;
+            border-radius: self.height / 2;
+            background: self.is-next
+                ? (root.light-swatch ? Theme.stack-next-light-swatch-bg
+                    : self.on-dark-surface ? Theme.stack-next-media-bg : Theme.stack-next-bg)
+                : (root.light-swatch ? Theme.stack-pos-light-swatch-bg
+                    : self.on-dark-surface ? Theme.stack-pos-media-bg : Theme.stack-pos-bg);
+            border-width: self.is-next ? 0px : 1px;
+            border-color: root.light-swatch ? Theme.stack-pos-light-swatch-border
+                : self.on-dark-surface ? Theme.stack-pos-media-border : Theme.stack-pos-border;
+
+            stack-pos-text := Text {
+                width: 100%;
+                height: 100%;
+                text: data.stack-order;
+                color: parent.is-next
+                    ? (root.light-swatch ? Theme.stack-next-light-swatch-fg
+                        : parent.on-dark-surface ? Theme.stack-next-media-fg : Theme.stack-next-fg)
+                    : (root.light-swatch ? Theme.stack-pos-light-swatch-fg
+                        : parent.on-dark-surface ? Theme.stack-pos-media-fg : Theme.stack-pos-fg);
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.meta-size + 0.5px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
     }
 
     // Corner shade behind a resting favorite star or resting Saved/Saving badge on artwork.
-    if ((data.favorite && !data.is-quick-send) || (data.is-quick-send && data.show-save-button && data.save-state != ""))
+    if ((!root.in-stack && data.favorite && !data.is-quick-send) || (data.is-quick-send && data.show-save-button && data.save-state != ""))
         && !root.show-actions && root.is-media-bg : Rectangle {
         private property <length> r: CardMetrics.button * 2.1;
         x: root.width - self.r;
@@ -749,33 +803,6 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Paste Stack order badge (1, 2, 3…), visually distinct from blue circular multi-select:
-    // rounded amber square/pill sitting at top-left (shifted right if multi-selected).
-    if data.stack-order > 0 : Rectangle {
-        x: root.has-order ? 7px + (root.footer-h + 6px) + 4px : 7px;
-        y: 7px;
-        width: max(self.height, stack-order-text.preferred-width + 10px);
-        height: root.footer-h + 4px;
-        border-radius: 5px;
-        background: Theme.orange;
-        border-width: 1px;
-        border-color: Theme.card-focus-keyline;
-        opacity: 1 - root.overlay-op;
-        visible: self.opacity > 0.01;
-
-        stack-order-text := Text {
-            width: 100%;
-            height: 100%;
-            text: "#" + data.stack-order;
-            color: #ffffff;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.hint-size + 0.5px;
-            font-weight: 750;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
-    }
-
     // Brief "Copied" confirmation pill (only instantiated on the just-copied card).
     if root.copied : Rectangle {
         x: 7px;
@@ -811,7 +838,15 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    if root.focus-visible || root.selected : Rectangle {
+    if root.stack-grabbed : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Theme.card-focus-border;
+    }
+
+    if root.focus-visible || root.selected || root.stack-grabbed : Rectangle {
         x: 2px;
         y: 2px;
         width: root.width - 4px;
@@ -825,7 +860,7 @@ export component ShelfCard inherits Rectangle {
     card-ta := TouchArea {
         width: 100%;
         height: 100%;
-        mouse-cursor: pointer;
+        mouse-cursor: root.stack-grabbed ? grabbing : pointer;
 
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
@@ -833,16 +868,36 @@ export component ShelfCard inherits Rectangle {
                 root.drag-fired = false;
                 root.down-x = self.mouse-x;
                 root.down-y = self.mouse-y;
-            } else if ev.kind == PointerEventKind.move && root.pointer-down && !root.drag-fired {
-                // Controller gates concealed secrets against the live unlock session before
-                // starting any drag (locked cards and expired grants remain protected).
-                if abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
-                    root.drag-fired = true;
-                    root.pointer-down = false;
-                    root.drag-started(data.id);
+                root.down-abs = root.stack-vertical
+                    ? (root.absolute-position.y + self.mouse-y)
+                    : (root.absolute-position.x + self.mouse-x);
+            } else if ev.kind == PointerEventKind.move && root.pointer-down {
+                if !root.drag-fired {
+                    // In Stack mode, dragging past 6px starts live drag-to-reorder; in Normal mode
+                    // it starts an OS drag-out (gated by the controller for concealed secrets).
+                    if abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
+                        root.drag-fired = true;
+                        if root.in-stack {
+                            root.stack-drag-start(data.model-index);
+                            let cur = root.stack-vertical
+                                ? (root.absolute-position.y + self.mouse-y)
+                                : (root.absolute-position.x + self.mouse-x);
+                            root.stack-drag-move(cur - root.down-abs);
+                        } else {
+                            root.pointer-down = false;
+                            root.drag-started(data.id);
+                        }
+                    }
+                } else if root.in-stack {
+                    let cur = root.stack-vertical
+                        ? (root.absolute-position.y + self.mouse-y)
+                        : (root.absolute-position.x + self.mouse-x);
+                    root.stack-drag-move(cur - root.down-abs);
                 }
             } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
-                if root.pointer-down && !root.drag-fired {
+                if root.in-stack && root.drag-fired {
+                    root.stack-drag-end(true);
+                } else if root.pointer-down && !root.drag-fired {
                     // First plain click selects; second rapid click (double-click) copies via the
                     // controller. Ctrl/Cmd+click toggles, Shift+click selects a range.
                     root.card-clicked(data.id, data.model-index,
@@ -858,6 +913,9 @@ export component ShelfCard inherits Rectangle {
                     false
                 );
             } else if ev.kind == PointerEventKind.cancel {
+                if root.in-stack && root.drag-fired {
+                    root.stack-drag-end(false);
+                }
                 root.pointer-down = false;
                 root.drag-fired = false;
             }
@@ -877,15 +935,22 @@ export component ShelfCard inherits Rectangle {
                 ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
                 : transparent;
 
-            if !data.favorite : OverlayButton {
+            if root.in-stack || !data.favorite : OverlayButton {
                 x: root.delete-button-x;
                 y: 6px;
                 on-media: root.dark-hover-band;
                 on-light-swatch: root.light-swatch;
-                label: data.secret-concealed ? "Delete secret" : "Delete";
+                label: root.in-stack ? "Remove from stack" : (data.secret-concealed ? "Delete secret" : "Delete");
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-                TrashIcon {
+                if root.in-stack : CloseIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: CardMetrics.button-icon - 2px;
+                    height: CardMetrics.button-icon - 2px;
+                    icon-color: root.hover-icon-ink;
+                }
+                if !root.in-stack : TrashIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
@@ -931,8 +996,8 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // The star keeps one spot at top-right: outline on hover, filled in place when favorited.
-        if !data.is-quick-send && (root.show-actions || data.favorite || root.star-op > 0) : Rectangle {
+        // The star keeps one spot at top-right in Normal mode (hidden inside Paste Stack).
+        if !root.in-stack && !data.is-quick-send && (root.show-actions || data.favorite || root.star-op > 0) : Rectangle {
             x: root.star-x;
             y: 6px;
             width: CardMetrics.button;

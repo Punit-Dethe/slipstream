@@ -1896,25 +1896,35 @@ fn source_app_key_persists_and_legacy_hidden_rows_remain_visible() {
     });
     let zen = s.insert(zen.in_category(Some("cat-notes".into()))).unwrap();
 
-    // Simulate a legacy database row written with hidden_from_history = 1 by an older build.
-    s.lock()
-        .execute(
-            "UPDATE items SET hidden_from_history = 1 WHERE id = ?1",
-            [&zen.id.0],
-        )
-        .unwrap();
+    // Categorized rows with hidden_from_history = 1 stay hidden from All/History while
+    // remaining intact inside their category.
+    s.set_hidden_from_history(&zen.id, true).unwrap();
 
     let loaded = s.get(&zen.id).unwrap();
     assert_eq!(
         loaded.origin.app.as_ref().and_then(|a| a.key.as_deref()),
         Some(r"exe:c:\program files\zen browser\zen.exe")
     );
-    assert_eq!(s.counts().clipboard, 1);
-    assert_eq!(s.list(&Query::Lane(Lane::Clipboard), 10, 0).len(), 1);
+    assert_eq!(s.counts().clipboard, 0);
+    assert_eq!(s.counts().category(&"cat-notes".into()), 1);
+    assert_eq!(s.list(&Query::Lane(Lane::Clipboard), 10, 0).len(), 0);
     assert_eq!(
         s.library_page(&LibraryFilter { tab: LibraryTab::History, ..Default::default() }, 10, 0)
             .unwrap()
             .total,
+        0
+    );
+    assert_eq!(
+        s.library_page(
+            &LibraryFilter {
+                tab: LibraryTab::Category("cat-notes".into()),
+                ..Default::default()
+            },
+            10,
+            0
+        )
+        .unwrap()
+        .total,
         1
     );
 }

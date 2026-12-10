@@ -564,10 +564,23 @@ impl Host {
         });
         // The pill's Pause ends collect mode (keeping the queue); its x empties the stack.
         ui.on_stack_disarm(|| {
-            Timer::single_shot(Duration::ZERO, super::paste_stack_host::stop);
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear);
         });
         ui.on_stack_clear(|| {
             Timer::single_shot(Duration::ZERO, super::paste_stack_host::clear);
+        });
+        ui.on_stack_mutated(|| {
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::restage_front);
+        });
+        ui.on_stack_open_shelf(|| {
+            let _ = slint::invoke_from_event_loop(|| {
+                with_host(|host| {
+                    host.report(host.expand_from_stack(true));
+                });
+            });
+        });
+        ui.on_stack_paste_item(|_| {
+            Timer::single_shot(Duration::ZERO, super::paste_stack_host::on_out_of_turn_copy);
         });
         ui.on_secret_auth_started(|| {
             with_host(|host| {

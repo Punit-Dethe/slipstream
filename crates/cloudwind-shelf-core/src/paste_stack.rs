@@ -39,6 +39,7 @@ pub struct PasteStack {
     queue: VecDeque<ItemId>,
     armed_target: Option<String>,
     collecting: bool,
+    plain_text: bool,
 }
 
 impl PasteStack {
@@ -134,6 +135,24 @@ impl PasteStack {
         self.queue.clear();
         self.armed_target = None;
         self.collecting = false;
+        self.plain_text = false;
+    }
+
+    /// Whether the stack should stage text items as plain text (stripping HTML/RTF formatting).
+    pub fn plain_text(&self) -> bool {
+        self.plain_text
+    }
+
+    /// Toggle plain-text staging mode and return the new state.
+    pub fn toggle_plain_text(&mut self) -> bool {
+        self.plain_text = !self.plain_text;
+        self.plain_text
+    }
+
+    /// Flip the order of all queued items (FIFO <-> LIFO) and return the new front item, if any.
+    pub fn reverse(&mut self) -> Option<ItemId> {
+        self.queue.make_contiguous().reverse();
+        self.queue.front().cloned()
     }
 
     /// Arm the stack for `target_app_id` and return the first item to stage onto the clipboard.
@@ -204,6 +223,7 @@ impl PasteStack {
             None => {
                 self.collecting = false;
                 self.armed_target = None;
+                self.plain_text = false;
                 CollectPaste::Finished
             }
         }
@@ -461,5 +481,29 @@ mod tests {
         s.start_collecting();
         assert!(s.disarm());
         assert!(!s.is_collecting());
+    }
+
+    #[test]
+    fn reverse_and_plain_text() {
+        let mut s = PasteStack::new();
+        s.enqueue(id("a"));
+        s.enqueue(id("b"));
+        s.enqueue(id("c"));
+        s.start_collecting();
+
+        // Reverse flips FIFO -> LIFO and returns the new front.
+        assert_eq!(s.reverse(), Some(id("c")));
+        assert_eq!(s.items().cloned().collect::<Vec<_>>(), vec![id("c"), id("b"), id("a")]);
+
+        // Plain-text toggle resets when cleared.
+        assert!(!s.plain_text());
+        assert!(s.toggle_plain_text());
+        assert!(s.plain_text());
+
+        s.clear();
+        assert!(s.is_empty());
+        assert!(!s.is_collecting());
+        assert!(!s.is_armed());
+        assert!(!s.plain_text());
     }
 }

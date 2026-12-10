@@ -38,7 +38,7 @@ import {
     TransformIcon,
     EditIcon,
     StackIcon,
-    PauseIcon,
+    ReverseIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -453,6 +453,7 @@ export component ShelfWindow inherits Window {
     // Paste Stack state (driven by Rust ShelfController)
     in property <int> stack-count: 0;
     in property <bool> stack-armed: false;
+    in-out property <bool> stack-plain-text: false;
     in property <string> app-version: "0.1.2";
     pure callback about-icon() -> image;
     in property <bool> native-host: false;
@@ -533,9 +534,9 @@ export component ShelfWindow inherits Window {
     out property <length> side-width: clamp(min(root.work-depth - 40px - root.near-offset, root.max-side-width), 160px, root.side-target-width);
 
     // Normal/Drag: 110px of chrome (search, tabs, padding) + cutout + one card row.
-    // Stack: 54px of compact chrome (header bar + padding; search & tab rows hidden) + cutout + same card row.
+    // Stack: 60px of compact chrome (header bar + padding + lift clearance; search & tab rows hidden) + cutout + same card row.
     out property <length> shelf-height:
-        (root.is-stack ? 54px : 110px) + root.effective-top-inset + root.row-card-height;
+        (root.is-stack ? 60px : 110px) + root.effective-top-inset + root.row-card-height;
     out property <bool> search-row-visible: !root.is-stack;
     out property <bool> tab-row-visible: !root.is-stack;
     // The preview panel (ui/preview.slint) grows the canvas away from the edge by
@@ -578,8 +579,8 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(8 + (root.menu-can-open ? 1 : 0))
-        : MenuMetrics.page-height(8
+        ? MenuMetrics.page-height(7 + (root.menu-can-open ? 1 : 0))
+        : MenuMetrics.page-height(7
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
             + (root.menu-card.can-save ? 1 : 0));
@@ -1021,12 +1022,21 @@ export component ShelfWindow inherits Window {
     callback stack-toggle-card(id: string);
     // Alt+S: queue the selection (or the focused card) in on-screen order and arm at once.
     callback stack-add-selection();
-    // Right-click "Create stack": queue this card (or its selection) and arm, like Alt+S.
+    // Right-click "Create stack" / "Add to stack": queue this card (or its selection) and go live.
     callback stack-create(id: string);
     callback stack-arm();
-    // The pill's Arm button while armed: pause (the queue stays).
+    // Kept for compatibility with tests/hosts; Option A closes & clears on Esc / × instead of pausing.
     callback stack-disarm();
     callback stack-clear();
+    callback stack-reverse();
+    callback stack-toggle-plain-text();
+    // Expand the live Stack bar back into the full Shelf so the user can pick more history items.
+    callback stack-open-shelf();
+    callback stack-move(from: int, to: int);
+    // Fired after in-stack removal or reorder so native hosts immediately restage the new front item.
+    callback stack-mutated();
+    // Double-click any card inside the live Stack view to paste/stage it out of turn.
+    callback stack-paste-item(id: string);
 
     public function sync-palette() {
         // Every theme renders the black notch palette; kept for API compatibility.
@@ -1136,6 +1146,35 @@ export component ShelfWindow inherits Window {
 
     in-out property <int> reorder-source: -1;
     in-out property <int> reorder-target: -1;
+    in-out property <int> stack-drag-source: -1;
+    in-out property <int> stack-drag-target: -1;
+    in-out property <length> stack-drag-delta: 0px;
+    private property <int> stack-settle-index: -1;
+    private property <length> stack-settle-offset: 0px;
+    private property <bool> stack-settle-animate: false;
+    private property <bool> stack-settle-active: false;
+
+    stack-settle-start-timer := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.stack-settle-animate = true;
+            root.stack-settle-offset = 0px;
+            stack-settle-clear-timer.running = true;
+        }
+    }
+
+    stack-settle-clear-timer := Timer {
+        interval: 210ms;
+        running: false;
+        triggered => {
+            self.running = false;
+            root.stack-settle-active = false;
+            root.stack-settle-index = -1;
+            root.stack-settle-animate = false;
+        }
+    }
     in-out property <length> reorder-width: 0px;
     in-out property <length> reorder-left: 0px;
     in-out property <length> reorder-pointer: 0px;
@@ -1462,7 +1501,7 @@ export component ShelfWindow inherits Window {
                     return accept;
                 }
                 if root.mode == UiShelfMode.stack {
-                    root.stack-disarm();
+                    root.stack-clear();
                     return accept;
                 }
                 root.request-close();
@@ -1631,14 +1670,34 @@ export component ShelfWindow inherits Window {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        spacing: 6px;
+                        spacing: 0px;
 
                         StackIcon {
                             horizontal-stretch: 0;
                             y: 5px;
                             width: 14px;
                             height: 14px;
-                            icon-color: Theme.stack-armed-ink;
+                            icon-color: Theme.ink;
+                        }
+
+                        if root.stack-count > 0 : Rectangle {
+                            horizontal-stretch: 0;
+                            width: 5px;
+                        }
+
+                        if root.stack-count > 0 : Text {
+                            horizontal-stretch: 0;
+                            text: root.stack-count;
+                            color: Theme.ink;
+                            font-family: Theme.font-sans;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            width: 10px;
                         }
 
                         Text {
@@ -1647,32 +1706,14 @@ export component ShelfWindow inherits Window {
                             color: Theme.ink;
                             font-family: Theme.font-sans;
                             font-size: 11.5px;
-                            font-weight: 700;
+                            font-weight: 600;
                             vertical-alignment: center;
                             overflow: elide;
                         }
 
-                        if root.stack-count > 0 : Rectangle {
+                        if root.stack-status-note != "" : Rectangle {
                             horizontal-stretch: 0;
-                            y: 3px;
-                            width: max(18px, stack-hdr-count.preferred-width + 10px);
-                            height: 18px;
-                            border-radius: 9px;
-                            background: Theme.stack-armed-bg;
-                            border-width: 1px;
-                            border-color: Theme.stack-armed-border;
-
-                            stack-hdr-count := Text {
-                                width: 100%;
-                                height: 100%;
-                                text: root.stack-count;
-                                color: Theme.stack-armed-ink;
-                                font-family: Theme.font-sans;
-                                font-size: 10.5px;
-                                font-weight: 750;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
+                            width: 8px;
                         }
 
                         if root.stack-status-note != "" : Text {
@@ -1692,42 +1733,115 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Pause (keeps queue, ends collect mode) and Clear (empties queue and closes).
+                    // Add from shelf, Reverse order, Plain text toggle, and Close & clear.
                     HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 4px;
 
                         Rectangle {
                             y: 1px;
-                            width: stack-pause-row.preferred-width;
+                            width: stack-add-row.preferred-width;
                             height: 22px;
                             border-radius: 11px;
-                            background: stack-pause-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                            background: stack-add-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
                             animate background { duration: Theme.anim-fast; }
                             accessible-role: button;
-                            accessible-label: "Pause paste stack";
-                            accessible-action-default => { root.stack-disarm(); }
+                            accessible-label: "Add items from shelf";
+                            accessible-action-default => { root.stack-open-shelf(); }
 
-                            stack-pause-ta := TouchArea {
+                            stack-add-ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.stack-disarm(); }
+                                clicked => { root.stack-open-shelf(); }
                             }
 
-                            stack-pause-row := HorizontalLayout {
+                            stack-add-row := HorizontalLayout {
                                 padding-left: 7px;
                                 padding-right: 8px;
                                 spacing: 4px;
 
-                                PauseIcon {
+                                PlusIcon {
                                     y: 5.5px;
                                     width: 11px;
                                     height: 11px;
-                                    icon-color: Theme.ink-2;
+                                    icon-color: Theme.ink;
                                 }
 
                                 if !root.vertical : Text {
-                                    text: "Pause";
-                                    color: Theme.ink-2;
+                                    text: "Add";
+                                    color: Theme.ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.stack-count > 1 : Rectangle {
+                            y: 1px;
+                            width: stack-rev-row.preferred-width;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: stack-rev-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                            animate background { duration: Theme.anim-fast; }
+                            accessible-role: button;
+                            accessible-label: "Reverse stack order";
+                            accessible-action-default => { root.stack-reverse(); }
+
+                            stack-rev-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stack-reverse(); }
+                            }
+
+                            stack-rev-row := HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                ReverseIcon {
+                                    y: 5px;
+                                    width: 12px;
+                                    height: 12px;
+                                    icon-color: Theme.ink;
+                                }
+
+                                if !root.vertical : Text {
+                                    text: "Reverse";
+                                    color: Theme.ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: 1px;
+                            width: stack-plain-row.preferred-width;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: root.stack-plain-text
+                                ? (stack-plain-ta.has-hover ? Theme.tab-active-hover : Theme.tab-active-bg)
+                                : (stack-plain-ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
+                            animate background { duration: Theme.anim-fast; }
+                            accessible-role: button;
+                            accessible-label: root.stack-plain-text ? "Paste as plain text: on" : "Paste as plain text: off";
+                            accessible-action-default => { root.stack-toggle-plain-text(); }
+
+                            stack-plain-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stack-toggle-plain-text(); }
+                            }
+
+                            stack-plain-row := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: root.vertical ? "Txt" : "Plain text";
+                                    color: root.stack-plain-text ? Theme.tab-active-fg : Theme.ink;
                                     font-family: Theme.font-sans;
                                     font-size: 10.5px;
                                     font-weight: 600;
@@ -1744,7 +1858,7 @@ export component ShelfWindow inherits Window {
                             background: stack-close-ta.has-hover ? Theme.chip-hover : transparent;
                             animate background { duration: Theme.anim-fast; }
                             accessible-role: button;
-                            accessible-label: "Clear paste stack";
+                            accessible-label: "Close and clear paste stack";
                             accessible-action-default => { root.stack-clear(); }
 
                             stack-close-ta := TouchArea {
@@ -1757,7 +1871,7 @@ export component ShelfWindow inherits Window {
                                 y: 6px;
                                 width: 10px;
                                 height: 10px;
-                                icon-color: stack-close-ta.has-hover ? Theme.ink : Theme.ink-2;
+                                icon-color: stack-close-ta.has-hover ? Theme.ink : Theme.tab-ink;
                             }
                         }
                     }
@@ -2004,8 +2118,8 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Paste Stack: [icon N Stack] [×], shown while ≥1 item is queued. Alt+S
-                    // queues the selection and arms in one go; the button re-arms or pauses.
+                    // Paste Stack return/add pill shown in Normal mode while a stack is live.
+                    // With items selected, clicking queues all selected cards and returns to Stack (like Alt+S).
                     if root.stack-count > 0 && root.mode == UiShelfMode.normal : HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 4px;
@@ -2015,21 +2129,22 @@ export component ShelfWindow inherits Window {
                             width: arm-row.preferred-width;
                             height: 24px;
                             border-radius: 12px;
-                            background: root.stack-armed
-                                ? (arm-ta.has-hover ? Theme.stack-armed-hover : Theme.stack-armed-bg)
-                                : (arm-ta.has-hover ? Theme.stack-arm-hover : Theme.stack-arm-bg);
-                            border-width: root.stack-armed ? 1px : 0px;
-                            border-color: Theme.stack-armed-border;
+                            background: root.selected-count > 0
+                                ? (arm-ta.has-hover ? Theme.tab-active-hover : Theme.tab-active-bg)
+                                : (arm-ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
+                            border-width: root.selected-count > 0 ? 0px : 1px;
+                            border-color: Theme.chip-active-border;
                             accessible-role: button;
-                            accessible-label: root.stack-armed ? "Pause paste stack, " + root.stack-count + " items"
-                                : "Arm paste stack, " + root.stack-count + " items (Alt+S)";
+                            accessible-label: root.selected-count > 0
+                                ? "Add " + root.selected-count + " selected items to paste stack (Alt+S)"
+                                : "Return to live paste stack, " + root.stack-count + " items (Alt+S)";
                             animate background { duration: Theme.anim-fast; }
 
                             arm-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    if root.stack-armed {
-                                        root.stack-disarm();
+                                    if root.selected-count > 0 {
+                                        root.stack-add-selection();
                                     } else {
                                         root.stack-arm();
                                     }
@@ -2041,32 +2156,28 @@ export component ShelfWindow inherits Window {
                                 padding-right: 11px;
                                 spacing: 5px;
 
-                                if root.stack-armed && arm-ta.has-hover : PauseIcon {
-                                    y: 6px;
-                                    width: 12px;
-                                    height: 12px;
-                                    icon-color: Theme.stack-armed-ink;
-                                }
-                                if !root.stack-armed || !arm-ta.has-hover : StackIcon {
+                                StackIcon {
                                     y: 5px;
                                     width: 14px;
                                     height: 14px;
-                                    icon-color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
+                                    icon-color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
                                 }
-                                Text {
+                                if root.selected-count == 0 : Text {
                                     text: root.stack-count;
-                                    color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
+                                    color: Theme.ink;
                                     font-family: Theme.font-sans;
                                     font-size: 12px;
-                                    font-weight: 800;
+                                    font-weight: 700;
                                     vertical-alignment: center;
                                 }
                                 Text {
-                                    text: root.stack-armed ? (arm-ta.has-hover ? "Pause" : "Armed") : "Stack";
-                                    color: root.stack-armed ? Theme.stack-armed-ink : Theme.stack-arm-ink;
+                                    text: root.selected-count > 0
+                                        ? "Add " + root.selected-count + " to stack"
+                                        : "Stack";
+                                    color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
                                     font-family: Theme.font-sans;
                                     font-size: 11.5px;
-                                    font-weight: 700;
+                                    font-weight: 600;
                                     vertical-alignment: center;
                                 }
                             }
@@ -2761,20 +2872,50 @@ export component ShelfWindow inherits Window {
                             }
 
                             for card in root.visible-cards : ShelfCard {
-                                private property <length> along: root.list-pad + card.model-index * root.card-stride - root.card-scroll-x;
+                                private property <bool> is-stack-grabbed:
+                                    root.is-stack && root.stack-drag-source >= 0 && card.model-index == root.stack-drag-source;
+                                private property <bool> is-stack-settling:
+                                    root.is-stack && root.stack-settle-active && card.model-index == root.stack-settle-index;
+                                // Sibling cards glide smoothly to open a live drop gap while dragging.
+                                private property <length> stack-gap-offset:
+                                    !root.is-stack || root.stack-drag-source < 0 || self.is-stack-grabbed ? 0px :
+                                    (root.stack-drag-source < root.stack-drag-target
+                                        && card.model-index > root.stack-drag-source
+                                        && card.model-index <= root.stack-drag-target) ? -root.card-stride :
+                                    (root.stack-drag-source > root.stack-drag-target
+                                        && card.model-index >= root.stack-drag-target
+                                        && card.model-index < root.stack-drag-source) ? root.card-stride : 0px;
+                                animate stack-gap-offset { duration: 200ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+                                // Dropped card smoothly glides from its release offset into its exact slot.
+                                private property <length> stack-settle-x: self.is-stack-settling ? root.stack-settle-offset : 0px;
+                                animate stack-settle-x {
+                                    duration: root.stack-settle-animate ? 180ms : 0ms;
+                                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                                }
+                                private property <length> grab-lift:
+                                    self.is-stack-grabbed || (self.is-stack-settling && !root.stack-settle-animate) ? -5px : 0px;
+                                animate grab-lift {
+                                    duration: self.is-stack-settling && !root.stack-settle-animate ? 0ms : 160ms;
+                                    easing: cubic-bezier(0.22, 1, 0.36, 1);
+                                }
+
+                                private property <length> base-along: root.list-pad + card.model-index * root.card-stride - root.card-scroll-x;
+                                private property <length> along: self.is-stack-grabbed
+                                    ? self.base-along + root.stack-drag-delta
+                                    : self.base-along + self.stack-gap-offset + self.stack-settle-x;
                                 // An arriving card rises into place from across the scroll axis.
                                 private property <length> arrive: root.arrival-pending && root.arriving-item == card.id ? 11px : 0px;
+                                animate arrive { duration: Theme.anim-med; easing: ease-out; }
                                 // A pasted stack card lifts and fades out one at a time before remaining cards shift.
                                 private property <bool> is-stack-exiting: root.stack-exit-active && root.exiting-stack-item == card.id;
                                 private property <length> exit-shift: self.is-stack-exiting ? -16px : 0px;
-                                x: root.vertical ? self.arrive + self.exit-shift : self.along;
-                                y: root.vertical ? self.along : max(0px, (parent.height - self.height) / 2) + self.arrive + self.exit-shift;
+                                animate exit-shift { duration: Theme.anim-fast; easing: ease-out; }
+                                z: self.is-stack-grabbed || self.is-stack-settling ? 10 : 0;
+                                x: root.vertical ? self.arrive + self.exit-shift + self.grab-lift : self.along;
+                                y: root.vertical ? self.along : max(0px, (parent.height - self.height) / 2) + self.arrive + self.exit-shift + self.grab-lift;
                                 width: root.card-width;
                                 height: root.card-height;
                                 opacity: self.is-stack-exiting ? 0 : (root.arrival-pending && root.arriving-item == card.id ? 0 : 1);
-                                // Cross-axis animates for arrival/exit; along-axis glides smoothly in Stack mode.
-                                animate x { duration: root.vertical ? Theme.anim-med : (root.is-stack ? Theme.anim-fast : 0ms); easing: ease-out; }
-                                animate y { duration: root.vertical ? (root.is-stack ? Theme.anim-fast : 0ms) : Theme.anim-med; easing: ease-out; }
                                 animate opacity { duration: self.is-stack-exiting ? Theme.anim-fast : Theme.anim-med; easing: ease-out; }
                                 data: card;
                                 shortcut-hint: root.show-pick-hints
@@ -2785,6 +2926,9 @@ export component ShelfWindow inherits Window {
                                 copied: root.copied-card-id != "" && root.copied-card-id == card.id;
                                 menu-open: root.category-menu-open && root.category-menu-item-id == card.id;
                                 focus-visible: root.keyboard-nav && card.focused;
+                                in-stack: root.is-stack;
+                                stack-vertical: root.vertical;
+                                stack-grabbed: self.is-stack-grabbed || (self.is-stack-settling && !root.stack-settle-animate);
 
                                 card-clicked(id, idx, ctrl, shift) => {
                                     root.keyboard-nav = false;
@@ -2806,6 +2950,47 @@ export component ShelfWindow inherits Window {
                                 }
                                 drag-started(id) => {
                                     root.card-drag-started(id);
+                                }
+                                stack-drag-start(idx) => {
+                                    stack-settle-start-timer.running = false;
+                                    stack-settle-clear-timer.running = false;
+                                    root.stack-settle-active = false;
+                                    root.stack-settle-index = -1;
+                                    root.stack-settle-offset = 0px;
+                                    root.stack-settle-animate = false;
+                                    root.stack-drag-source = idx;
+                                    root.stack-drag-target = idx;
+                                    root.stack-drag-delta = 0px;
+                                }
+                                stack-drag-move(delta) => {
+                                    let min-d = -root.stack-drag-source * root.card-stride - 24px;
+                                    let max-d = max(0, root.stack-count - 1 - root.stack-drag-source) * root.card-stride + 24px;
+                                    let clamped = clamp(delta, min-d, max-d);
+                                    root.stack-drag-delta = clamped;
+                                    let steps = Math.round(clamped / max(1px, root.card-stride));
+                                    root.stack-drag-target = clamp(root.stack-drag-source + steps, 0, max(0, root.stack-count - 1));
+                                }
+                                stack-drag-end(commit) => {
+                                    let from = root.stack-drag-source;
+                                    let to = root.stack-drag-target;
+                                    let delta = root.stack-drag-delta;
+                                    let moved = commit && from >= 0 && to >= 0 && to != from;
+                                    let settle-idx = moved ? to : from;
+                                    let residual = moved ? delta - (to - from) * root.card-stride : delta;
+                                    root.stack-settle-animate = false;
+                                    root.stack-settle-index = settle-idx;
+                                    root.stack-settle-offset = residual;
+                                    root.stack-settle-active = settle-idx >= 0;
+                                    root.stack-drag-source = -1;
+                                    root.stack-drag-target = -1;
+                                    root.stack-drag-delta = 0px;
+                                    if moved {
+                                        root.stack-move(from, to);
+                                    }
+                                    if settle-idx >= 0 {
+                                        stack-settle-clear-timer.running = false;
+                                        stack-settle-start-timer.running = true;
+                                    }
                                 }
                             }
                         }
@@ -3484,26 +3669,25 @@ export component ShelfWindow inherits Window {
                             EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
+                        // Unified Paste-style Stack action: creates a live stack when none is active,
+                        // or adds/removes in the active stack without an unarmed middle state.
                         MenuRow {
-                            text: "Create stack";
-                            detail: "Alt+S";
+                            text: root.stack-armed
+                                ? (root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to stack"
+                                    : root.menu-card.stack-order > 0 ? "Remove from stack" : "Add to stack")
+                                : (root.menu-sel-n > 0 ? "Create stack (" + root.menu-sel-n + ")" : "Create stack");
+                            detail: root.stack-armed && root.menu-sel-n == 0 && root.menu-card.stack-order > 0 ? "" : "Alt+S";
                             clicked => {
                                 let id = root.menu-card.id;
+                                let remove = root.stack-armed && root.menu-sel-n == 0 && root.menu-card.stack-order > 0;
                                 root.close-card-menu();
-                                root.stack-create(id);
+                                if remove {
+                                    root.stack-toggle-card(id);
+                                } else {
+                                    root.stack-create(id);
+                                }
                             }
-                            StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
-                        }
-
-                        MenuRow {
-                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to paste stack"
-                                : root.menu-card.stack-order > 0 ? "Remove from paste stack" : "Add to paste stack";
-                            clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.stack-toggle-card(id);
-                            }
-                            StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.orange; }
+                            StackIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         MenuRow {

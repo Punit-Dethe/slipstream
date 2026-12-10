@@ -84,7 +84,7 @@ impl SqliteStore {
 
     fn build_tab_clause(tab: &LibraryTab, clauses: &mut Vec<String>, args: &mut Vec<Value>) {
         match tab {
-            LibraryTab::History => clauses.push("lane = 'clipboard'".into()),
+            LibraryTab::History => clauses.push("lane = 'clipboard' AND hidden_from_history = 0".into()),
             LibraryTab::QuickSend => clauses.push("lane = 'quick_send'".into()),
             LibraryTab::Favorites => clauses.push("favorite = 1 AND lane = 'clipboard'".into()),
             LibraryTab::All => {}
@@ -374,6 +374,9 @@ impl SqliteStore {
             _ => return Ok(None),
         };
         let mut clauses: Vec<String> = vec!["lane = ?1".into()];
+        if filter.tab == LibraryTab::History {
+            clauses.push("hidden_from_history = 0".into());
+        }
         let mut args: Vec<Value> = vec![Value::Text(lane.into()), Value::Text(needle.to_owned())];
         if let Some(kind) = filter.kind {
             let mut marks = Vec::new();
@@ -1011,6 +1014,58 @@ mod tests {
         assert_eq!(ids_after[0], pure_green, "pure green still leads");
         assert_eq!(ids_after[1], teal, "recently used teal climbs above unused lime");
         assert_eq!(ids_after[2], lime);
+    }
+
+    #[test]
+    fn hidden_from_history_keeps_item_in_category_and_restores_on_uncategorize() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteStore::open_in_memory(dir.path()).unwrap();
+        let cat = Category {
+            id: "work".into(),
+            name: "Work".into(),
+            position: 0,
+            color: None,
+        };
+        store.upsert_category(cat).unwrap();
+        let item = store
+            .insert(NewItem::from_text(
+                Lane::Clipboard,
+                "important snippet",
+                Origin::pc(None),
+                1_000,
+            ))
+            .unwrap();
+        store.set_category(&item.id, Some("work".into())).unwrap();
+
+        // Hide from All (History): absent from History & clipboard count, present in Work.
+        store.set_hidden_from_history(&item.id, true).unwrap();
+        let hist = store
+            .library_page(&LibraryFilter { tab: LibraryTab::History, ..Default::default() }, 10, 0)
+            .unwrap();
+        assert_eq!(hist.total, 0);
+        let work = store
+            .library_page(
+                &LibraryFilter {
+                    tab: LibraryTab::Category("work".into()),
+                    ..Default::default()
+                },
+                10,
+                0,
+            )
+            .unwrap();
+        assert_eq!(work.total, 1);
+        assert_eq!(work.items[0].id, item.id);
+        let counts = store.try_counts_snapshot().unwrap();
+        assert_eq!(counts.clipboard, 0);
+        assert_eq!(counts.category(&"work".into()), 1);
+
+        // Deleting the category restores hidden_from_history = false so the item is never orphaned.
+        store.delete_category(&"work".into()).unwrap();
+        let hist_after = store
+            .library_page(&LibraryFilter { tab: LibraryTab::History, ..Default::default() }, 10, 0)
+            .unwrap();
+        assert_eq!(hist_after.total, 1);
+        assert!(!hist_after.items[0].hidden_from_history);
     }
 
     #[test]

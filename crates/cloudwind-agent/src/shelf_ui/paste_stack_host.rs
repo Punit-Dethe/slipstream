@@ -65,6 +65,9 @@ struct Session {
     /// Accessibility): copies still collect, pastes do not advance.
     _guard: Option<PasteWatchGuard>,
     staged: Option<(ItemId, u32)>,
+    /// Clipboard sequence of an out-of-turn double-click copy: the next paste delivers that
+    /// item without popping the front, then automatically restages the front item.
+    out_of_turn_sequence: Option<u32>,
     preparing_secret: Option<ItemId>,
     paste_pending: bool,
     latest_copy_sequence: u32,
@@ -168,6 +171,7 @@ pub(super) fn start() {
             generation,
             _guard: guard,
             staged: None,
+            out_of_turn_sequence: None,
             preparing_secret: None,
             paste_pending: false,
             latest_copy_sequence: 0,
@@ -183,19 +187,12 @@ pub(super) fn start() {
     refresh(&hooks);
 }
 
-/// End collect mode, keeping the queued items (the shortcut again, or the shelf's Pause).
+/// End collect mode and clear the stack (pure Paste model: closing the stack clears it).
 pub(super) fn stop() {
-    let was = lock(&stack()).stop_collecting();
-    end_session();
-    if let Some(hooks) = hooks() {
-        if was {
-            (hooks.show_stack_shelf)(None);
-        }
-        (hooks.sync_shelf)();
-    }
+    clear();
 }
 
-/// Empty the stack and end collect mode (the stack bar's or shelf pill's x).
+/// Empty the stack and end collect mode (the stack bar's x, Esc, or shortcut again).
 pub(super) fn clear() {
     lock(&stack()).clear();
     end_session();
@@ -203,6 +200,42 @@ pub(super) fn clear() {
         (hooks.show_stack_shelf)(None);
         (hooks.sync_shelf)();
     }
+}
+
+/// Re-stage the current front item after an in-stack mutation (remove card, reorder, reverse,
+/// or plain-text toggle).
+pub(super) fn restage_front() {
+    let Some(hooks) = hooks() else { return };
+    if !is_collecting() {
+        return;
+    }
+    let front = lock(&stack()).front().cloned();
+    let generation = SESSION.with_borrow_mut(|slot| {
+        let session = slot.as_mut()?;
+        session.out_of_turn_sequence = None;
+        if front.is_none() {
+            session.staged = None;
+            session.preparing_secret = None;
+            session.stage_failed = false;
+            return None;
+        }
+        Some(session.generation)
+    });
+    if let (Some(generation), Some(id)) = (generation, front) {
+        stage(&hooks, generation, id);
+    }
+    refresh(&hooks);
+}
+
+/// Remember an out-of-turn double-click copy inside the live Stack view so the next Ctrl+V
+/// pastes that item without popping the front, and then automatically restages the front.
+pub(super) fn on_out_of_turn_copy() {
+    let seq = clipboard_sequence() as u32;
+    SESSION.with_borrow_mut(|slot| {
+        if let Some(session) = slot.as_mut() {
+            session.out_of_turn_sequence = Some(seq);
+        }
+    });
 }
 
 /// The normal shelf closed: bring the live Stack Shelf back while collecting.
@@ -276,9 +309,18 @@ fn refresh(hooks: &Hooks) {
 /// Stage through the normal clipboard API. Secret verification can display an OS dialog, so
 /// run it off the UI thread and write the result only while this item is still at the front.
 fn stage(hooks: &Hooks, generation: u64, id: ItemId) {
-    let secret = hooks.api.store().get(&id).filter(|item| item.secret_concealed);
+    let item = hooks.api.store().get(&id);
+    let secret = item.as_ref().filter(|it| it.secret_concealed).cloned();
     let Some(secret) = secret else {
-        let written = hooks.api.copy_to_clipboard(&id).is_ok();
+        let plain = lock(&stack()).plain_text();
+        let is_text = item
+            .as_ref()
+            .is_some_and(|it| matches!(it.kind, cloudwind_shelf_core::Kind::Text | cloudwind_shelf_core::Kind::Link));
+        let written = if plain && is_text {
+            hooks.api.copy_as_plain_text(&id).is_ok()
+        } else {
+            hooks.api.copy_to_clipboard(&id).is_ok()
+        };
         mark_staged(generation, id, written, clipboard_sequence() as u32);
         return;
     };
@@ -367,6 +409,22 @@ fn on_paste_event(generation: u64, event: PasteWatchEvent, sequence: u32) {
     if hooks().is_some_and(|hooks| (hooks.shelf_open)()) {
         return;
     }
+    // If the user double-clicked a card out of turn, let this Ctrl+V paste that item without
+    // popping the front, then restage the front item after the target app reads the clipboard.
+    let was_out_of_turn = SESSION.with_borrow_mut(|slot| {
+        let session = slot.as_mut().filter(|s| s.generation == generation)?;
+        let expected = session.out_of_turn_sequence?;
+        if expected == 0 || expected == sequence {
+            session.out_of_turn_sequence = None;
+            Some(true)
+        } else {
+            None
+        }
+    });
+    if was_out_of_turn == Some(true) {
+        Timer::single_shot(PASTE_ADVANCE_DELAY, restage_front);
+        return;
+    }
     let front = lock(&stack()).front().cloned();
     let advance_ready = SESSION.with_borrow_mut(|slot| {
         slot.as_mut()
@@ -431,6 +489,7 @@ mod tests {
             generation: 1,
             _guard: None,
             staged: None,
+            out_of_turn_sequence: None,
             preparing_secret: None,
             paste_pending: false,
             latest_copy_sequence: 0,

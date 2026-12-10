@@ -156,6 +156,7 @@ impl FakeStore {
         for item in &mut st.items {
             if item.category.as_ref() == Some(id) {
                 item.category = None;
+                item.hidden_from_history = false;
                 moved.push(item.id.clone());
             }
         }
@@ -269,7 +270,19 @@ impl ItemStore for FakeStore {
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()> {
         let mut st = self.lock();
         st.check_category(&c)?;
-        st.find_mut(id)?.category = c;
+        let item = st.find_mut(id)?;
+        if c.is_none() {
+            item.hidden_from_history = false;
+        }
+        item.category = c;
+        st.emit(ShelfEvent::Changed(id.clone()));
+        st.emit(ShelfEvent::CountsChanged);
+        Ok(())
+    }
+
+    fn set_hidden_from_history(&self, id: &ItemId, hidden: bool) -> Result<()> {
+        let mut st = self.lock();
+        st.find_mut(id)?.hidden_from_history = hidden;
         st.emit(ShelfEvent::Changed(id.clone()));
         st.emit(ShelfEvent::CountsChanged);
         Ok(())

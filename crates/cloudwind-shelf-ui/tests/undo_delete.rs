@@ -166,6 +166,59 @@ fn delete_undo_and_card_size() {
     w.invoke_toast_action_clicked();
     assert_eq!(w.get_total_card_count(), count_with_fav);
 
+    // Categorized item deleted from All is hidden from All but stays inside its category.
+    let cat_id = api
+        .store()
+        .categories()
+        .first()
+        .expect("a seed category")
+        .id
+        .clone();
+    let cat_tab = cat_id.0.clone();
+    let cat_item = first_card_id(&ctrl);
+    api.set_category(&ItemId(cat_item.clone()), Some(cat_id.clone()))
+        .unwrap();
+    ctrl.refresh();
+    let hist_before = w.get_history_count();
+    let cat_before = api.store().counts().category(&cat_id);
+
+    w.invoke_card_delete(cat_item.clone().into());
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_toast_text().as_str(), "Removed from All · kept in category");
+    assert_eq!(w.get_history_count(), hist_before - 1);
+    // Even during Undo window, switching to the category still shows the item.
+    ctrl.select_tab(&cat_tab);
+    assert_eq!(w.get_total_card_count(), cat_before as i32);
+    // Undo restores it back to All.
+    w.invoke_toast_action_clicked();
+    ctrl.select_tab("history");
+    assert_eq!(w.get_history_count(), hist_before);
+
+    // Deleting from All and committing hides it from All while preserving it in its category.
+    w.invoke_card_delete(cat_item.clone().into());
+    ctrl.commit_pending_delete();
+    assert_eq!(w.get_history_count(), hist_before - 1);
+    let stored = api.store().get(&ItemId(cat_item.clone())).expect("kept in store");
+    assert!(stored.hidden_from_history);
+    assert_eq!(stored.category.as_ref(), Some(&cat_id));
+
+    // Inside the category: starring blocks deletion; unstarring lets Delete remove it completely.
+    ctrl.select_tab(&cat_tab);
+    assert_eq!(w.get_total_card_count(), cat_before as i32);
+    w.invoke_card_favorite(cat_item.clone().into());
+    w.invoke_card_delete(cat_item.clone().into());
+    assert!(!ctrl.undo_pending(), "starred item inside category must not delete");
+    assert_eq!(w.get_toast_text().as_str(), "Unstar to delete");
+    assert_eq!(w.get_total_card_count(), cat_before as i32);
+
+    w.invoke_card_favorite(cat_item.clone().into());
+    w.invoke_card_delete(cat_item.clone().into());
+    assert!(ctrl.undo_pending());
+    assert_eq!(w.get_toast_text().as_str(), "Deleted");
+    ctrl.commit_pending_delete();
+    assert!(api.store().get(&ItemId(cat_item)).is_none(), "deleted from category");
+    ctrl.select_tab("history");
+
     // Card size: the card row and the shelf grow and shrink across all four sizes.
     assert_eq!(ctrl.card_size(), CardSize::Default);
     let default = (w.get_card_width(), w.get_shelf_height());

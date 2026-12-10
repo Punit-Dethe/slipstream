@@ -148,13 +148,14 @@ export global Theme {
     out property <color> card-hint-bg: is-light ? #0000000f : #ffffff14;
     out property <color> card-hint-ink: is-light ? #464650 : #ebebf5a6;
 
-    // Favorite star: bright gold on dark surfaces / artwork, rich amber-gold on white cards.
-    out property <color> star-on: is-light ? #c88a04 : #f2c14e;
-    out property <color> star-on-media: #f2c14e;
-    out property <color> star-on-light-swatch: #c88a04;
-    out property <color> star-off: is-light ? #141418cc : #ffffffe0;
-    out property <color> star-off-media: #ffffffe0;
-    out property <color> star-off-light-swatch: #141418cc;
+    // Favorite star: cohesive monochrome (crisp solid white on dark/media, deep charcoal on light;
+    // soft translucent outline when unstarred so the starred state reads clearly without clashing).
+    out property <color> star-on: is-light ? #141418 : #ffffff;
+    out property <color> star-on-media: #ffffff;
+    out property <color> star-on-light-swatch: #141418;
+    out property <color> star-off: is-light ? #14141880 : #ffffff99;
+    out property <color> star-off-media: #ffffffcc;
+    out property <color> star-off-light-swatch: #14141899;
     out property <color> corner-shade: #00000099;
     out property <color> corner-shade-mid: #0000002e;
     out property <color> corner-shade-light: #00000033;
@@ -283,22 +284,40 @@ export global Theme {
     out property <color> orange: is-light ? #a64b00 : #ff9f0a;
     out property <color> orange-tint: is-light ? #a64b001f : #ff9f0a29;
     out property <color> orange-border: is-light ? #a64b0048 : #ff9f0a48;
-    // Paste Stack Arm button: a solid amber key with dark ink in both themes; armed it turns
-    // into an amber outline. The count pill beside it is a hairline outline.
-    out property <color> stack-arm-bg: is-light ? #f5b100 : #ffb32e;
-    out property <color> stack-arm-hover: is-light ? #e6a400 : #ffc355;
-    out property <color> stack-arm-ink: #1f1500;
-    out property <color> stack-armed-bg: is-light ? #f5b10026 : #ffb32e24;
-    out property <color> stack-armed-hover: is-light ? #f5b1003d : #ffb32e38;
-    out property <color> stack-armed-border: is-light ? #b07a00 : #ffb32e;
-    out property <color> stack-armed-ink: is-light ? #7a4f00 : #ffc355;
+    // Paste Stack order badges in card footers: high-contrast monochrome (no amber/yellow).
+    // Position #1 ("next to paste") uses solid high-contrast fill; #2+ uses a crisp translucent pill.
+    out property <color> stack-next-bg: is-light ? #18181c : #ffffff;
+    out property <color> stack-next-fg: is-light ? #ffffff : #000000;
+    out property <color> stack-next-media-bg: #ffffff;
+    out property <color> stack-next-media-fg: #000000;
+    out property <color> stack-next-light-swatch-bg: #141418;
+    out property <color> stack-next-light-swatch-fg: #ffffff;
+    out property <color> stack-pos-bg: is-light ? #00000012 : #ffffff1f;
+    out property <color> stack-pos-border: is-light ? #00000024 : #ffffff30;
+    out property <color> stack-pos-fg: is-light ? #141418 : #f5f5f7;
+    out property <color> stack-pos-media-bg: #0000008c;
+    out property <color> stack-pos-media-border: #ffffff38;
+    out property <color> stack-pos-media-fg: #ffffff;
+    out property <color> stack-pos-light-swatch-bg: #0000001c;
+    out property <color> stack-pos-light-swatch-border: #0000002e;
+    out property <color> stack-pos-light-swatch-fg: #141418;
+    // Active monochrome header pill hover (slightly softened from tab-active-bg).
+    out property <color> tab-active-hover: is-light ? #2c2c34 : #e5e5ea;
+    // Legacy Paste Stack tokens retained for compatibility with external references.
+    out property <color> stack-arm-bg: is-light ? #18181c : #ffffff;
+    out property <color> stack-arm-hover: is-light ? #2c2c34 : #e5e5ea;
+    out property <color> stack-arm-ink: is-light ? #ffffff : #000000;
+    out property <color> stack-armed-bg: is-light ? #e2e2e8 : #1f1f1f;
+    out property <color> stack-armed-hover: is-light ? #d4d4dc : #2b2b2b;
+    out property <color> stack-armed-border: is-light ? #00000026 : #ffffff29;
+    out property <color> stack-armed-ink: is-light ? #141418 : #f5f5f7;
     out property <color> red: is-light ? #c81e1e : #ff453a;
     out property <color> red-tint: is-light ? #c81e1e1c : #ff453a29;
     out property <color> red-border: is-light ? #c81e1e48 : #ff453a48;
     out property <color> red-border-mid: is-light ? #c81e1e66 : #ff453a66;
     out property <color> red-border-strong: is-light ? #c81e1e99 : #ff453a99;
 
-    out property <color> star-gold: is-light ? #c88a04 : #f2c14e;
+    out property <color> star-gold: is-light ? #141418 : #ffffff;
 
     // Status notch badge states (queued / error)
     out property <color> status-queued-bg: is-light ? #0066dc1c : #28344b;

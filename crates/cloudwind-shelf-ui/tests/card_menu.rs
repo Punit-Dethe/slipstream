@@ -282,19 +282,19 @@ fn right_click_open_and_show_in_folder_dispatch_real_ids_for_every_item_type() {
     ui.invoke_preview_reveal_file();
     assert_eq!(api.calls().last(), Some(&FakeCall::Reveal(video.id.clone())));
 
-    // Protected file: rows are Copy secret, Rename title, Keep, Open, Create stack, Paste stack,
-    // Move to category; Show in folder is NOT present, so row 6 opens the Move submenu
+    // Protected file: rows are Copy secret, Rename title, Keep, Open, Create stack,
+    // Move to category; Show in folder is NOT present, so row 5 opens the Move submenu
     // and NEVER calls api.reveal.
     let reveals_before = api
         .calls()
         .iter()
         .filter(|c| matches!(c, FakeCall::Reveal(_)))
         .count();
-    click_menu_row(slot_of(&protected_file.id.0), 6);
+    click_menu_row(slot_of(&protected_file.id.0), 5);
     assert_eq!(
         ui.get_category_menu_page().as_str(),
         "categories",
-        "protected file row 6 must be Move to category (no Show in folder row)"
+        "protected file row 5 must be Move to category (no Show in folder row)"
     );
     assert_eq!(
         api.calls()

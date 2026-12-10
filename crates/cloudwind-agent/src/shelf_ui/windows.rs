@@ -1084,10 +1084,12 @@ impl DesktopWindow {
         ui.on_request_text_focus(|| {
             with_window(DesktopWindow::activate);
         });
-        // The pill's Pause: end collect mode, keeping the queue.
-        ui.on_stack_disarm(|| queue(|_| super::paste_stack_host::stop()));
-        // The pill's x: empty the stack and end collect mode.
+        // Close & clear the stack (Esc, ×, or shortcut again).
+        ui.on_stack_disarm(|| queue(|_| super::paste_stack_host::clear()));
         ui.on_stack_clear(|| queue(|_| super::paste_stack_host::clear()));
+        ui.on_stack_mutated(|| queue(|_| super::paste_stack_host::restage_front()));
+        ui.on_stack_open_shelf(|| queue(|host| host.reveal(Reveal::Browse)));
+        ui.on_stack_paste_item(|_| queue(|_| super::paste_stack_host::on_out_of_turn_copy()));
         ui.on_secret_auth_started(|| {
             with_window(|window| {
                 // Promote hover-opened shelf to engaged so moving the mouse to Windows Hello
@@ -1231,12 +1233,17 @@ impl DesktopWindow {
                 (MonitorChoice::UnderCursor, false)
             }
         };
-        if !was_shown {
-            // Remember the app the shelf opens over, for keyboard paste-back.
+        if !was_shown || (was_stack && !stack) {
+            // Remember the app the shelf opens over (or the app the user was pasting into
+            // before clicking "+ Add" in the compact Stack shelf), for keyboard paste-back.
             let own = self.hwnd() as isize;
-            self.previous_app.replace(
-                cloudwind_platform::selection::foreground().filter(|app| app.id != own),
-            );
+            if let Some(app) =
+                cloudwind_platform::selection::foreground().filter(|app| app.id != own)
+            {
+                self.previous_app.replace(Some(app));
+            } else if !was_shown {
+                self.previous_app.replace(None);
+            }
         }
         if let Some((size, text_size, text_weight, style, appearance, shelf_size)) =
             with_host(|host| {
@@ -1311,6 +1318,10 @@ impl DesktopWindow {
             self.focus_search();
         } else if hotkey {
             self.activate();
+        } else if was_stack && !stack {
+            // Clicking "+ Add" expands from non-activating Stack mode into Normal mode:
+            // activate the shelf so Ctrl/Shift multi-select, Alt+S, and keyboard nav work at once.
+            self.activate_from_stack();
         }
         Ok(())
     }
@@ -1609,6 +1620,23 @@ impl DesktopWindow {
         self.arrival_idle.set(None);
         self.auth_grace_until.set(None);
         self.ui().set_keyboard_active(true);
+        HOVER_STATE.set_engaged(self.is_engaged());
+    }
+
+    fn activate_from_stack(&self) {
+        if !self.visibility.is_open() {
+            return;
+        }
+        self.surface.raise();
+        let current = foreground();
+        if current != self.hwnd() {
+            let _ = activate_foreground(self.hwnd(), current, true);
+        }
+        self.arrival_idle.set(None);
+        self.auth_grace_until.set(None);
+        let focused = foreground() == self.hwnd();
+        self.ui().set_keyboard_active(focused);
+        self.ui().invoke_focus_cards();
         HOVER_STATE.set_engaged(self.is_engaged());
     }
 

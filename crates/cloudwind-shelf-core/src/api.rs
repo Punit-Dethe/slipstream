@@ -561,6 +561,11 @@ pub trait ShelfApi: Send + Sync {
         self.store().set_category(id, category)
     }
 
+    /// Hide or restore a categorized item in "All" (History) while keeping it in its category.
+    fn set_hidden_from_history(&self, id: &ItemId, hidden: bool) -> Result<()> {
+        self.store().set_hidden_from_history(id, hidden)
+    }
+
     /// Edit a text item's body text and/or any item's custom title.
     fn update_item(
         &self,

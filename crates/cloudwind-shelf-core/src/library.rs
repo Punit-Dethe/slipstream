@@ -35,7 +35,7 @@ impl LibraryTab {
 
     pub fn matches(&self, item: &Item) -> bool {
         match self {
-            LibraryTab::History => item.lane == Lane::Clipboard,
+            LibraryTab::History => item.lane == Lane::Clipboard && !item.hidden_from_history,
             LibraryTab::Favorites => item.favorite,
             LibraryTab::All => true,
             LibraryTab::QuickSend => item.lane == Lane::QuickSend,

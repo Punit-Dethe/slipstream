@@ -405,6 +405,14 @@ enum PendingSecretDrop {
     },
 }
 
+/// One item waiting out the Undo window.
+struct PendingDelete {
+    item: Item,
+    /// When `true`, deleting a categorized item from "All" (History) only hides it from
+    /// "All" while keeping it inside its category.
+    hide_from_history_only: bool,
+}
+
 struct ControllerState {
     api: Arc<dyn ShelfApi>,
     clock: Box<dyn Fn() -> u64>,
@@ -460,8 +468,8 @@ struct ControllerState {
     pending_secret_drop: Option<PendingSecretDrop>,
     toast_timer: Timer,
     // Deleted item batches waiting out the Undo window (LIFO stack): hidden from the shelf,
-    // removed from the store when the window ends or the shelf hides.
-    pending_delete: Vec<Vec<Item>>,
+    // removed from the store (or hidden from All) when the window ends or the shelf hides.
+    pending_delete: Vec<Vec<PendingDelete>>,
     undo_timer: Timer,
     suspended: bool,
     dragging: bool,
@@ -512,9 +520,15 @@ impl ControllerState {
     }
 
     fn pending_delete_ids(&self) -> Vec<ItemId> {
+        let in_history = self.active_tab == ActiveTab::History;
         self.pending_delete
             .iter()
-            .flat_map(|batch| batch.iter().map(|p| p.id.clone()))
+            .flat_map(|batch| {
+                batch
+                    .iter()
+                    .filter(move |p| !p.hide_from_history_only || in_history)
+                    .map(|p| p.item.id.clone())
+            })
             .collect()
     }
 
@@ -522,10 +536,22 @@ impl ControllerState {
         self.pending_delete.iter().map(Vec::len).sum()
     }
 
-    fn is_pending_delete(&self, id: &ItemId) -> bool {
-        self.pending_delete
-            .iter()
-            .any(|batch| batch.iter().any(|p| &p.id == id))
+    fn pending_all_hide_from_history(&self) -> bool {
+        !self.pending_delete.is_empty()
+            && self
+                .pending_delete
+                .iter()
+                .flatten()
+                .all(|p| p.hide_from_history_only)
+    }
+
+    fn is_pending_hidden_in_tab(&self, id: &ItemId, tab: &ActiveTab) -> bool {
+        let in_history = *tab == ActiveTab::History;
+        self.pending_delete.iter().any(|batch| {
+            batch
+                .iter()
+                .any(|p| &p.item.id == id && (!p.hide_from_history_only || in_history))
+        })
     }
 
     fn active_filter(&self) -> Option<cloudwind_shelf_core::LibraryFilter> {
@@ -824,7 +850,7 @@ impl ControllerState {
             usize::MAX,
             0,
         )?;
-        items.retain(|it| !self.is_pending_delete(&it.id));
+        items.retain(|it| !self.is_pending_hidden_in_tab(&it.id, tab));
         Ok(TypeFilter::ALL
             .into_iter()
             .filter(|tf| items.iter().any(|it| tf.matches(it)))
@@ -1443,9 +1469,13 @@ impl ControllerState {
     /// order (never introducing a second queue). While a confirmed paste is animating out, the
     /// popped front card stays visually at slot 0 for ~150 ms before remaining cards shift.
     fn reload_stack_items(&mut self, window: &ShelfWindow) {
-        let (ids, armed) = {
+        let (ids, armed, plain_text) = {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
-            (stack.items().cloned().collect::<Vec<_>>(), stack.is_armed())
+            (
+                stack.items().cloned().collect::<Vec<_>>(),
+                stack.is_armed(),
+                stack.plain_text(),
+            )
         };
         let count = ids.len().min(i32::MAX as usize) as i32;
         if window.get_stack_count() != count {
@@ -1453,6 +1483,9 @@ impl ControllerState {
         }
         if window.get_stack_armed() != armed {
             window.set_stack_armed(armed);
+        }
+        if window.get_stack_plain_text() != plain_text {
+            window.set_stack_plain_text(plain_text);
         }
         let store = self.api.store();
         let mut items = Vec::with_capacity(ids.len() + usize::from(self.stack_exiting.is_some()));
@@ -1521,15 +1554,22 @@ impl ControllerState {
     }
 
     fn sync_paste_stack_ui(&mut self, window: &ShelfWindow) {
-        let (count, armed) = {
+        let (count, armed, plain_text) = {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
-            (stack.len().min(i32::MAX as usize) as i32, stack.is_armed())
+            (
+                stack.len().min(i32::MAX as usize) as i32,
+                stack.is_armed(),
+                stack.plain_text(),
+            )
         };
         if window.get_stack_count() != count {
             window.set_stack_count(count);
         }
         if window.get_stack_armed() != armed {
             window.set_stack_armed(armed);
+        }
+        if window.get_stack_plain_text() != plain_text {
+            window.set_stack_plain_text(plain_text);
         }
         if self.stack_view_active {
             self.reload_stack_items(window);
@@ -1599,6 +1639,9 @@ impl ControllerState {
             window.set_exiting_stack_item("".into());
             window.set_arrival_pending(false);
             window.set_arriving_item("".into());
+            window.set_stack_drag_source(-1);
+            window.set_stack_drag_target(-1);
+            window.set_stack_drag_delta(0.0);
             window.set_mode(target.into());
             st.reload_all(window);
         }
@@ -1955,12 +1998,21 @@ impl ControllerState {
         }
     }
 
-    fn deleted_toast_message(total: usize, skipped_starred: bool) -> String {
-        match (total, skipped_starred) {
-            (1, false) => "Deleted".to_owned(),
-            (n, false) => format!("Deleted {n} items"),
-            (1, true) => "Deleted · starred kept".to_owned(),
-            (n, true) => format!("Deleted {n} items · starred kept"),
+    fn deleted_toast_message(total: usize, skipped_starred: bool, history_only: bool) -> String {
+        if history_only {
+            match (total, skipped_starred) {
+                (1, false) => "Removed from All · kept in category".to_owned(),
+                (n, false) => format!("Removed {n} from All · kept in category"),
+                (1, true) => "Removed from All · starred kept".to_owned(),
+                (n, true) => format!("Removed {n} from All · starred kept"),
+            }
+        } else {
+            match (total, skipped_starred) {
+                (1, false) => "Deleted".to_owned(),
+                (n, false) => format!("Deleted {n} items"),
+                (1, true) => "Deleted · starred kept".to_owned(),
+                (n, true) => format!("Deleted {n} items · starred kept"),
+            }
         }
     }
 
@@ -1975,23 +2027,31 @@ impl ControllerState {
             });
     }
 
-    /// Hide `ids` now and delete them from the store when the Undo window ends.
+    /// Hide `ids` now and delete them from the store (or hide categorized items from "All"
+    /// when deleting in the History tab) when the Undo window ends.
     /// Consecutive deletes within the Undo window stack so repeated Undo restores each batch
-    /// without flickering the toast. Starred items are protected and must be unstarred first.
+    /// without flickering the toast. Starred items are protected everywhere and must be unstarred first.
     fn soft_delete(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow, ids: Vec<ItemId>) {
         let mut st = state_rc.borrow_mut();
         let store = st.api.store();
+        let active_tab = st.active_tab.clone();
+        let in_history_tab = active_tab == ActiveTab::History;
         let mut starred_count = 0usize;
         let mut deletable = Vec::new();
         for id in &ids {
-            if st.is_pending_delete(id) {
+            if st.is_pending_hidden_in_tab(id, &active_tab) {
                 continue;
             }
             if let Some(item) = store.get(id) {
                 if item.favorite && item.lane != Lane::QuickSend {
                     starred_count += 1;
                 } else {
-                    deletable.push(item);
+                    let hide_from_history_only =
+                        in_history_tab && item.lane == Lane::Clipboard && item.category.is_some();
+                    deletable.push(PendingDelete {
+                        item,
+                        hide_from_history_only,
+                    });
                 }
             }
         }
@@ -2023,7 +2083,11 @@ impl ControllerState {
         st.pending_delete.push(deletable);
         st.selection.clear();
         st.reload_all(window);
-        let message = Self::deleted_toast_message(st.pending_delete_count(), starred_count > 0);
+        let message = Self::deleted_toast_message(
+            st.pending_delete_count(),
+            starred_count > 0,
+            st.pending_all_hide_from_history(),
+        );
         st.toast(window, ToastKind::Deleted, message);
         Self::arm_undo_timer(&mut st, state_rc, window);
     }
@@ -2036,13 +2100,19 @@ impl ControllerState {
             return;
         }
         let mut failed = None;
-        for item in batches.iter().flatten() {
-            self.preview.forget_secret(&item.id);
+        for pending in batches.iter().flatten() {
+            if pending.hide_from_history_only {
+                if let Err(err) = self.api.set_hidden_from_history(&pending.item.id, true) {
+                    failed = Some(err);
+                }
+                continue;
+            }
+            self.preview.forget_secret(&pending.item.id);
             self.paste_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove_item(&item.id);
-            if let Err(err) = self.api.delete(&item.id) {
+                .remove_item(&pending.item.id);
+            if let Err(err) = self.api.delete(&pending.item.id) {
                 failed = Some(err);
             }
         }
@@ -2065,7 +2135,11 @@ impl ControllerState {
             st.undo_timer.stop();
             st.hide_toast(window);
         } else {
-            let message = Self::deleted_toast_message(remaining, false);
+            let message = Self::deleted_toast_message(
+                remaining,
+                false,
+                st.pending_all_hide_from_history(),
+            );
             st.toast(window, ToastKind::Deleted, message);
             Self::arm_undo_timer(&mut st, state_rc, window);
         }
@@ -3228,6 +3302,9 @@ impl ShelfController {
     pub fn suspend(&self) {
         self.window.set_reorder_source(-1);
         self.window.set_reorder_target(-1);
+        self.window.set_stack_drag_source(-1);
+        self.window.set_stack_drag_target(-1);
+        self.window.set_stack_drag_delta(0.0);
         let mut state = self.state.borrow_mut();
         state.last_card_click = None;
         state.clear_copied_flash(&self.window);
@@ -4073,6 +4150,34 @@ impl ShelfController {
                                     },
                                 );
                             if is_double_click {
+                                if s.stack_view_active {
+                                    // Inside the live Paste Stack view, double-clicking a card
+                                    // stages/pastes that item out of turn without closing the stack.
+                                    s.last_card_click = None;
+                                    let plain = shift
+                                        || s.paste_stack
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .plain_text();
+                                    let is_text = s
+                                        .item_by_id(&clicked_id)
+                                        .is_some_and(|it| matches!(it.kind, Kind::Text | Kind::Link));
+                                    let res = if plain && is_text {
+                                        s.api.copy_as_plain_text(&clicked_id)
+                                    } else {
+                                        s.api.copy_to_clipboard(&clicked_id)
+                                    };
+                                    match res {
+                                        Ok(()) => {
+                                            s.flash_copied_card(&w, &clicked_id);
+                                            let out_id = clicked_id.0.clone();
+                                            drop(s);
+                                            w.invoke_stack_paste_item(out_id.into());
+                                        }
+                                        Err(err) => s.show_error(&w, err.to_string()),
+                                    }
+                                    return;
+                                }
                                 // Double-click copies via the exact same path as Enter (auto-paste
                                 // where applicable, shelf-close behaviour, and secret auth rules).
                                 // Shift+double-click copies as plain text (matching Shift+Enter).
@@ -4474,13 +4579,31 @@ impl ShelfController {
             });
         }
 
-        // Delete single card
+        // Delete single card (in Stack mode: remove from Stack only, never delete from History).
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
             window.on_card_delete(move |id| {
                 if let Some(w) = weak.upgrade() {
-                    ControllerState::soft_delete(&st, &w, vec![ItemId(id.to_string())]);
+                    let item_id = ItemId(id.to_string());
+                    let in_stack = {
+                        let mut s = st.borrow_mut();
+                        if s.stack_view_active {
+                            s.paste_stack
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove_item(&item_id);
+                            s.reload_stack_items(&w);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if in_stack {
+                        w.invoke_stack_mutated();
+                    } else {
+                        ControllerState::soft_delete(&st, &w, vec![item_id]);
+                    }
                 }
             });
         }
@@ -5596,6 +5719,80 @@ impl ShelfController {
                 }
             });
         }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_reverse(move || {
+                if let Some(w) = weak.upgrade() {
+                    {
+                        let mut s = st.borrow_mut();
+                        s.paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .reverse();
+                        s.sync_paste_stack_ui(&w);
+                    }
+                    w.invoke_stack_mutated();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_toggle_plain_text(move || {
+                if let Some(w) = weak.upgrade() {
+                    {
+                        let mut s = st.borrow_mut();
+                        let plain = s
+                            .paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .toggle_plain_text();
+                        w.set_stack_plain_text(plain);
+                        s.sync_paste_stack_ui(&w);
+                    }
+                    w.invoke_stack_mutated();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_stack_move(move |from, to| {
+                if let Some(w) = weak.upgrade() {
+                    let moved = if from >= 0 && to >= 0 {
+                        let mut s = st.borrow_mut();
+                        let ok = s
+                            .paste_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .move_item(from as usize, to as usize);
+                        if ok {
+                            s.sync_paste_stack_ui(&w);
+                        }
+                        ok
+                    } else {
+                        false
+                    };
+                    if moved {
+                        w.invoke_stack_mutated();
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            // Standalone/test default for "+ Add": expand back to Normal shelf while keeping
+            // the live stack intact. Native hosts override this to activate/expand the window.
+            window.on_stack_open_shelf(move || {
+                if let Some(w) = weak.upgrade() {
+                    if st.borrow().stack_view_active {
+                        ControllerState::leave_stack_mode(&st, &w, ShelfMode::Normal);
+                    }
+                }
+            });
+        }
 
         {
             let st = Rc::clone(state);
@@ -6106,12 +6303,23 @@ fn card_size_index(size: CardSize) -> i32 {
 }
 
 /// Take items waiting out the Undo window out of the tab counts too.
-fn discount_pending(counts: &mut Counts, pending: &[Vec<Item>]) {
-    for it in pending.iter().flatten() {
+fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
+    for p in pending.iter().flatten() {
+        let it = &p.item;
+        if p.hide_from_history_only {
+            if !it.hidden_from_history {
+                counts.clipboard = counts.clipboard.saturating_sub(1);
+            }
+            continue;
+        }
         counts.all = counts.all.saturating_sub(1);
         match it.lane {
             Lane::QuickSend => counts.quick_send = counts.quick_send.saturating_sub(1),
-            Lane::Clipboard => counts.clipboard = counts.clipboard.saturating_sub(1),
+            Lane::Clipboard => {
+                if !it.hidden_from_history {
+                    counts.clipboard = counts.clipboard.saturating_sub(1);
+                }
+            }
         }
         if it.lane == Lane::Clipboard && it.favorite {
             counts.favorites = counts.favorites.saturating_sub(1);

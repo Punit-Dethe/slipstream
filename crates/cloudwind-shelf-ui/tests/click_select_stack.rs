@@ -453,4 +453,66 @@ fn click_selects_space_previews_alt_s_arms() {
     ctrl.step_stack_exit_for_test();
     assert!(finished_flag.get(), "completion fires when final card exits");
     assert_eq!(w.get_total_card_count(), 0);
+
+    // Pure Paste parity controls: remove-from-stack never deletes from History, Reverse flips
+    // order, Move reorders, Plain text toggles, and Paste All copies all remaining items & exits.
+    let item_c = api
+        .store()
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "stack parity c",
+            Origin::pc(None),
+            NOW + 30,
+        ))
+        .unwrap();
+    {
+        let mut st = shared_stack.lock().unwrap();
+        st.enqueue(item_a.id.clone());
+        st.enqueue(item_b.id.clone());
+        st.enqueue(item_c.id.clone());
+        st.start_collecting();
+    }
+    ctrl.set_reduced_motion(true);
+    ctrl.set_mode(cloudwind_shelf_ui::ShelfMode::Stack);
+    assert_eq!(w.get_stack_count(), 3);
+    assert_eq!(card_id(&ctrl, 0), item_a.id);
+    assert_eq!(card_id(&ctrl, 2), item_c.id);
+
+    // Reverse order flips [a, b, c] -> [c, b, a].
+    w.invoke_stack_reverse();
+    assert_eq!(card_id(&ctrl, 0), item_c.id);
+    assert_eq!(card_id(&ctrl, 1), item_b.id);
+    assert_eq!(card_id(&ctrl, 2), item_a.id);
+
+    // Drag-reorder moves index 2 (a) to index 0 -> [a, c, b].
+    w.invoke_stack_move(2, 0);
+    assert_eq!(card_id(&ctrl, 0), item_a.id);
+    assert_eq!(card_id(&ctrl, 1), item_c.id);
+    assert_eq!(card_id(&ctrl, 2), item_b.id);
+
+    // Hover remove inside Stack mode removes ONLY from the Stack — History keeps the item.
+    w.invoke_card_delete(item_c.id.0.clone().into());
+    assert!(!ctrl.undo_pending(), "removing from stack must not soft-delete from History");
+    assert!(api.store().get(&item_c.id).is_some(), "item stays in History");
+    assert_eq!(w.get_stack_count(), 2);
+    assert_eq!(card_id(&ctrl, 0), item_a.id);
+    assert_eq!(card_id(&ctrl, 1), item_b.id);
+
+    // Plain-text toggle updates the UI property.
+    assert!(!w.get_stack_plain_text());
+    w.invoke_stack_toggle_plain_text();
+    assert!(w.get_stack_plain_text());
+
+    // "+ Add" expands back into the Normal shelf while keeping the live stack intact so the
+    // user can pick more history items and append them.
+    w.invoke_stack_open_shelf();
+    assert_eq!(w.get_mode(), UiShelfMode::Normal);
+    assert_eq!(w.get_stack_count(), 2);
+    assert!(w.get_stack_armed());
+
+    // Close & clear empties the stack and resets plain-text mode.
+    w.invoke_stack_clear();
+    assert_eq!(w.get_stack_count(), 0);
+    assert!(!w.get_stack_armed());
+    assert!(!w.get_stack_plain_text());
 }

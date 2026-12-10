@@ -37,9 +37,11 @@ export component StarIcon inherits Rectangle {
         viewbox-height: 24;
         fill: root.filled ? root.icon-color : transparent;
         stroke: root.icon-color;
-        stroke-width: 1.35px;
+        stroke-width: root.filled ? 1.0px : 1.45px;
+        stroke-line-cap: round;
         stroke-line-join: round;
-        commands: "M 12 3 L 14.8 8.6 L 21 9.5 L 16.5 13.9 L 17.6 20.1 L 12 17.1 L 6.4 20.1 L 7.5 13.9 L 3 9.5 L 9.2 8.6 Z";
+        // Symmetrically sculpted 5-point star with softly rounded tips and cushioned valleys.
+        commands: "M 11.45 4.43 Q 12.0 3.2 12.55 4.43 L 14.27 8.24 Q 14.56 8.88 15.26 8.96 L 19.41 9.41 Q 20.75 9.56 19.75 10.47 L 16.66 13.27 Q 16.14 13.74 16.28 14.43 L 17.13 18.52 Q 17.41 19.84 16.24 19.17 L 12.61 17.10 Q 12.0 16.75 11.39 17.10 L 7.76 19.17 Q 6.59 19.84 6.87 18.52 L 7.72 14.43 Q 7.86 13.74 7.34 13.27 L 4.25 10.47 Q 3.25 9.56 4.59 9.41 L 8.74 8.96 Q 9.44 8.88 9.73 8.24 Z";
     }
 }
 
@@ -843,5 +845,26 @@ export component StackIcon inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: "M 12 4 L 21 8.5 L 12 13 L 3 8.5 Z M 3 13 L 12 17.5 L 21 13 M 3 17 L 12 21.5 L 21 17";
+    }
+}
+
+export component ReverseIcon inherits Rectangle {
+    in property <color> icon-color: Theme.ink;
+    width: 12px;
+    height: 12px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 4 8 H 20 M 16 4 L 20 8 L 16 12 M 20 16 H 4 M 8 12 L 4 16 L 8 20";
     }
 }

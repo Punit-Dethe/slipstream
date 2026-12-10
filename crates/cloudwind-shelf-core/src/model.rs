@@ -4,7 +4,7 @@ use std::{fmt, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::kind::{detect_kind, kind_for_file, normalize_color};
+use crate::kind::{detect_kind, kind_for_file, preserve_color_text};
 
 /// What an item is. The card design and the drag-out format follow from this.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -274,6 +274,9 @@ pub struct Item {
     #[serde(default)]
     pub has_rich: bool,
     pub category: Option<CategoryId>,
+    /// When `true`, this categorized item was removed from "All" (History) while staying in its category.
+    #[serde(default)]
+    pub hidden_from_history: bool,
     /// Cached thumbnail file, if any.
     pub thumb: Option<PathBuf>,
     /// Title + preview image, only if the user opted in.
@@ -319,6 +322,7 @@ impl Item {
             favorite: n.favorite,
             has_rich: false,
             category: n.category,
+            hidden_from_history: false,
             thumb: n.thumb,
             link_meta: None,
             custom_title: normalize_custom_title(n.custom_title),
@@ -378,7 +382,7 @@ impl NewItem {
         let kind = detect_kind(&text);
         let payload = match kind {
             Kind::Link => Payload::Url(text.trim().to_owned()),
-            Kind::Color => Payload::Hex(normalize_color(&text).expect("detect_kind said Color")),
+            Kind::Color => Payload::Hex(preserve_color_text(&text).expect("detect_kind said Color")),
             _ => Payload::Text(text),
         };
         Self {
@@ -526,6 +530,9 @@ mod tests {
         let c = NewItem::from_text(Lane::Clipboard, " #0080ff ", o.clone(), 1);
         assert_eq!(c.kind, Kind::Color);
         assert_eq!(c.payload, Payload::Hex("#0080FF".into()));
+        let r = NewItem::from_text(Lane::Clipboard, " rgb(0, 128, 255) ", o.clone(), 1);
+        assert_eq!(r.kind, Kind::Color);
+        assert_eq!(r.payload, Payload::Hex("rgb(0, 128, 255)".into()));
         let t = NewItem::from_text(Lane::Clipboard, "  hello  ", o, 1);
         assert_eq!(t.payload, Payload::Text("  hello  ".into()));
     }

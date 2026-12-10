@@ -97,7 +97,7 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at"
+            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at, hidden_from_history"
         )
     };
 }
@@ -328,6 +328,7 @@ fn decode_item(
         favorite: r.get(o + 15)?,
         has_rich: r.get::<_, i64>(o + 26)? != 0,
         category: r.get::<_, Option<String>>(o + 16)?.map(CategoryId),
+        hidden_from_history: r.get::<_, bool>(o + 32)?,
         thumb: r.get::<_, Option<String>>(o + 17)?.map(PathBuf::from),
         link_meta: if link_present {
             Some(LinkMeta {
@@ -1233,7 +1234,7 @@ impl SqliteStore {
                         thumb_bytes=?26, link_image_bytes=?27, app_key=?28,
                         link_image_kind=?29, link_description=?30, grain_dictation_id=?31,
                         custom_title=?32, secret_kind=?33, secret_concealed=?34,
-                        link_favicon=?35, last_used_at=?36
+                        link_favicon=?35, last_used_at=?36, hidden_from_history=?37
                      WHERE id=?1",
                     params![
                         item.id.0,
@@ -1272,6 +1273,7 @@ impl SqliteStore {
                         item.secret_concealed,
                         c.link_favicon,
                         item.last_used_at.map(to_db),
+                        item.hidden_from_history,
                     ],
                 )
                 .db()?;
@@ -1551,6 +1553,10 @@ impl SqliteStore {
             let conn = self.lock();
             let (filter, arg): (&str, Option<Box<dyn ToSql>>) = match q {
                 Query::All => ("", None),
+                Query::Lane(Lane::Clipboard) => (
+                    "WHERE lane = 'clipboard' AND hidden_from_history = 0",
+                    None,
+                ),
                 Query::Lane(l) => ("WHERE lane = ?3", Some(Box::new(l.as_str()))),
                 Query::Category(c) => ("WHERE category = ?3", Some(Box::new(c.0.clone()))),
                 Query::Favorites => ("WHERE favorite = 1 AND lane = 'clipboard'", None),
@@ -1593,7 +1599,7 @@ impl SqliteStore {
             let mut c = conn.query_row(
                 "SELECT COUNT(*) FILTER (WHERE ?1 OR grain_dictation_id IS NULL),
                         COUNT(*) FILTER (WHERE lane = 'quick_send'),
-                        COUNT(*) FILTER (WHERE lane = 'clipboard' AND (?1 OR grain_dictation_id IS NULL)),
+                        COUNT(*) FILTER (WHERE lane = 'clipboard' AND hidden_from_history = 0 AND (?1 OR grain_dictation_id IS NULL)),
                         COUNT(*) FILTER (WHERE favorite AND lane = 'clipboard')
                  FROM items",
                 [!self.hide_grain_in(&crate::LibraryTab::All)],
@@ -2326,7 +2332,7 @@ impl ItemStore for SqliteStore {
                             dup.created_at = item.created_at;
                             let order = next_order(&tx)?;
                             tx.execute(
-                                "UPDATE items SET created_at = ?1, refreshed_order = ?2 WHERE id = ?3",
+                                "UPDATE items SET created_at = ?1, refreshed_order = ?2, hidden_from_history = 0 WHERE id = ?3",
                                 params![to_db(dup.created_at), order, dup.id.0],
                             )
                             .db()?;
@@ -2367,10 +2373,36 @@ impl ItemStore for SqliteStore {
         let res = (|| {
             let conn = self.lock();
             check_category(&conn, &c)?;
-            let n = conn
-                .execute(
+            let n = if c.is_some() {
+                conn.execute(
                     "UPDATE items SET category = ?1 WHERE id = ?2",
                     params![c.as_ref().map(|c| &c.0), id.0],
+                )
+                .db()?
+            } else {
+                // Moving an item back out of a category always restores it to All/History.
+                conn.execute(
+                    "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE id = ?1",
+                    params![id.0],
+                )
+                .db()?
+            };
+            if n == 0 {
+                return Err(ShelfError::ItemNotFound(id.0.clone()));
+            }
+            self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+            Ok(())
+        })();
+        self.observe(res, true)
+    }
+
+    fn set_hidden_from_history(&self, id: &ItemId, hidden: bool) -> Result<()> {
+        let res = (|| {
+            let conn = self.lock();
+            let n = conn
+                .execute(
+                    "UPDATE items SET hidden_from_history = ?1 WHERE id = ?2",
+                    params![hidden, id.0],
                 )
                 .db()?;
             if n == 0 {

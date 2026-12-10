@@ -14,7 +14,7 @@ use crate::{
     format::{
         elide_one_line, extract_domain, file_extension_badge, file_family, format_relative_time,
         format_size, format_ttl_countdown, item_primary_text,
-        link_path_display, parse_hex_rgba, rgb_label, source_badge_info, source_glyph,
+        link_path_display, parse_hex_rgba, source_badge_info, source_glyph,
         use_dark_text_on_color,
     },
     placeholder::ThumbnailCache,
@@ -723,16 +723,13 @@ pub fn item_to_card_data(
                 };
                 (domain, page_title, String::new(), String::new(), String::new())
             }
-            (Kind::Color, Payload::Hex(hex)) => {
-                let rgb = parse_hex_rgba(hex).map(rgb_label).unwrap_or_default();
-                (
-                    hex.clone(),
-                    rgb,
-                    String::new(),
-                    String::new(),
-                    String::new(),
-                )
-            }
+            (Kind::Color, Payload::Hex(value)) => (
+                value.clone(),
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
             _ => (
                 item_primary_text(item),
                 String::new(),

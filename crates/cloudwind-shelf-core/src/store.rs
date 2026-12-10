@@ -54,7 +54,7 @@ impl Query {
     /// `Search` differently (FTS5), but every other variant must match this exactly.
     pub fn matches(&self, item: &Item) -> bool {
         match self {
-            Query::Lane(l) => item.lane == *l,
+            Query::Lane(l) => item.lane == *l && (*l != Lane::Clipboard || !item.hidden_from_history),
             Query::Category(c) => item.category.as_ref() == Some(c),
             Query::Favorites => item.lane == Lane::Clipboard && item.favorite,
             Query::All => true,
@@ -119,7 +119,11 @@ impl Counts {
             c.all += 1;
             match it.lane {
                 Lane::QuickSend => c.quick_send += 1,
-                Lane::Clipboard => c.clipboard += 1,
+                Lane::Clipboard => {
+                    if !it.hidden_from_history {
+                        c.clipboard += 1;
+                    }
+                }
             }
             if it.lane == Lane::Clipboard && it.favorite {
                 c.favorites += 1;
@@ -217,6 +221,10 @@ pub trait ItemStore: Send + Sync {
         self.get_rich_formats(id)
             .map(|r| (r.html.is_some(), r.rtf.is_some()))
             .unwrap_or((false, false))
+    }
+    /// Hide or restore a categorized item in "All" (History) without removing it from its category.
+    fn set_hidden_from_history(&self, _id: &ItemId, _hidden: bool) -> Result<()> {
+        Ok(())
     }
     /// Record that an item was recently copied/used from the shelf (for search ranking).
     fn touch_used(&self, _id: &ItemId, _now: u64) -> Result<()> {

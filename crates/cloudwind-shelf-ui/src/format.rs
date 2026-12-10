@@ -89,31 +89,46 @@ pub fn format_ttl_countdown(item: &Item, now: u64) -> Option<String> {
     }
 }
 
-/// Parse `#RGB`, `#RRGGBB`, or `#RRGGBBAA` into `(r, g, b, a)`.
+/// Parse `#RGB`, `#RRGGBB`, `#RRGGBBAA`, or integer `rgb(r, g, b)` / `rgb(r g b)` into `(r, g, b, a)`.
 pub fn parse_hex_rgba(hex: &str) -> Option<(u8, u8, u8, u8)> {
-    let raw = hex.trim().strip_prefix('#')?;
-    match raw.len() {
-        3 => {
-            let r = u8::from_str_radix(&raw[0..1], 16).ok()? * 17;
-            let g = u8::from_str_radix(&raw[1..2], 16).ok()? * 17;
-            let b = u8::from_str_radix(&raw[2..3], 16).ok()? * 17;
-            Some((r, g, b, 255))
-        }
-        6 => {
-            let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
-            Some((r, g, b, 255))
-        }
-        8 => {
-            let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
-            let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
-            let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
-            let a = u8::from_str_radix(&raw[6..8], 16).ok()?;
-            Some((r, g, b, a))
-        }
-        _ => None,
+    let trimmed = hex.trim();
+    if let Some(raw) = trimmed.strip_prefix('#') {
+        return match raw.len() {
+            3 => {
+                let r = u8::from_str_radix(&raw[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&raw[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&raw[2..3], 16).ok()? * 17;
+                Some((r, g, b, 255))
+            }
+            6 => {
+                let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+                Some((r, g, b, 255))
+            }
+            8 => {
+                let r = u8::from_str_radix(&raw[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&raw[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&raw[4..6], 16).ok()?;
+                let a = u8::from_str_radix(&raw[6..8], 16).ok()?;
+                Some((r, g, b, a))
+            }
+            _ => None,
+        };
     }
+    let body = trimmed.strip_prefix("rgb(")?.strip_suffix(')')?;
+    let mut parts = if body.contains(',') {
+        body.split(',').map(str::trim).collect::<Vec<_>>()
+    } else {
+        body.split_ascii_whitespace().collect::<Vec<_>>()
+    };
+    if parts.len() != 3 {
+        return None;
+    }
+    let b = parts.pop()?.parse::<u8>().ok()?;
+    let g = parts.pop()?.parse::<u8>().ok()?;
+    let r = parts.pop()?.parse::<u8>().ok()?;
+    Some((r, g, b, 255))
 }
 
 /// Composite an RGBA foreground over an opaque RGB background and decide whether dark text
