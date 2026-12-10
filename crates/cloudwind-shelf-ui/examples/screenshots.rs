@@ -3496,25 +3496,44 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     let stack_only = std::env::var_os("README_STACK_ONLY").is_some();
     if stack_only {
         let stack_store = Arc::new(FakeStore::new());
-        let mut stack_ids = Vec::new();
-        let stack_entries = [
-            ("Release checklist", app_with("VS Code", &icon_vscode)),
-            ("#FF6B4A", Origin::pc(None)),
-            ("https://example.org/roadmap", app_with("Chrome", &icon_chrome)),
-            ("Design review notes", Origin::pc(None)),
-        ];
-        for (idx, (text, origin)) in stack_entries.into_iter().enumerate() {
-            stack_ids.push(
-                stack_store
-                    .insert(NewItem::from_text(
-                        Lane::Clipboard,
-                        text,
-                        origin,
-                        FIXED_NOW - 60 + idx as u64,
-                    ))?
-                    .id,
-            );
-        }
+        // Cohesive 4-step Paste Stack story: Title -> Carina Nebula image -> NASA article link -> Description.
+        let s1 = stack_store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
+            app_with("VS Code", &icon_vscode),
+            FIXED_NOW - 120,
+        ))?;
+        let s2 = stack_store.insert(NewItem::from_file(
+            Lane::Clipboard,
+            hero_photo.clone(),
+            hero_photo_len,
+            hero_photo_mime,
+            None,
+            Origin::pc(None),
+            FIXED_NOW - 90,
+        ))?;
+        let s3 = stack_store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
+            app_with("Chrome", &icon_chrome),
+            FIXED_NOW - 60,
+        ))?;
+        stack_store.set_link_meta(
+            &s3.id,
+            Some(LinkMeta {
+                title: Some("Cosmic Cliffs, Glittering Landscape of Star Birth".into()),
+                image: None,
+                fetched_at: FIXED_NOW,
+                ..Default::default()
+            }),
+        )?;
+        let s4 = stack_store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
+            app_with("Chrome", &icon_chrome),
+            FIXED_NOW - 15,
+        ))?;
+        let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
         let stack_ctrl = showcase(stack_store, CardSize::Default)?;
         stack_ctrl.set_shelf_style(false, 0.0);
         stack_ctrl.set_theme(ThemeMode::Dark);
@@ -3884,24 +3903,43 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     // --- 3: Top-Docked Live Paste Stack (tighter crop, meadow horizon behind) ---
     let stack_store = Arc::new(FakeStore::new());
-    let mut stack_ids = Vec::new();
-    let stack_entries = [
-        ("Release checklist", app_with("VS Code", &icon_vscode)),
-        ("Design review notes", Origin::pc(None)),
-        ("https://example.org/roadmap", app_with("Chrome", &icon_chrome)),
-    ];
-    for (idx, (text, origin)) in stack_entries.into_iter().enumerate() {
-        stack_ids.push(
-            stack_store
-                .insert(NewItem::from_text(
-                    Lane::Clipboard,
-                    text,
-                    origin,
-                    FIXED_NOW - 60 + idx as u64,
-                ))?
-                .id,
-        );
-    }
+    let s1 = stack_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Cosmic Cliffs in the Carina Nebula: Webb's Deepest View of Star Birth",
+        app_with("VS Code", &icon_vscode),
+        FIXED_NOW - 120,
+    ))?;
+    let s2 = stack_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        hero_photo.clone(),
+        hero_photo_len,
+        hero_photo_mime,
+        None,
+        Origin::pc(None),
+        FIXED_NOW - 90,
+    ))?;
+    let s3 = stack_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://science.nasa.gov/asset/webb/cosmic-cliffs-carina-nebula",
+        app_with("Chrome", &icon_chrome),
+        FIXED_NOW - 60,
+    ))?;
+    stack_store.set_link_meta(
+        &s3.id,
+        Some(LinkMeta {
+            title: Some("Cosmic Cliffs, Glittering Landscape of Star Birth".into()),
+            image: None,
+            fetched_at: FIXED_NOW,
+            ..Default::default()
+        }),
+    )?;
+    let s4 = stack_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "Captured by the James Webb Space Telescope, this glittering edge of NGC 3324 reveals towering peaks of gas and dust sculpted by ultraviolet radiation.",
+        app_with("Chrome", &icon_chrome),
+        FIXED_NOW - 15,
+    ))?;
+    let stack_ids = vec![s1.id, s2.id, s3.id, s4.id];
     let stack_ctrl = showcase(stack_store, CardSize::Default)?;
     stack_ctrl.set_shelf_style(false, 0.0);
     stack_ctrl.set_theme(ThemeMode::Dark);
@@ -3915,7 +3953,7 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     stack_ctrl.set_mode(ShelfMode::Stack);
     stack_ctrl.sync_paste_stack();
     mount(&stack_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
-    render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+    render_readme_to_png(&out_dir.join("03_paste_stack.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 118, 0.42)?;
 
     // --- 4: Top-Docked Automatic Secrets Protection (tighter crop, meadow horizon behind) ---
     let sec_store = Arc::new(FakeStore::new());
