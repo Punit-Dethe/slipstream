@@ -54,6 +54,8 @@ enum Command {
     Drag,
     /// The Paste Stack shortcut (see [`ShelfUiHandle::toggle_paste_stack`]).
     PasteStack,
+    /// Pin the shelf open for live customization preview, or release it.
+    KeepOpen(bool),
 }
 
 pub(crate) struct SlintShelfUi;
@@ -88,6 +90,10 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn toggle_paste_stack(&self) {
         native::dispatch(Command::PasteStack);
+    }
+
+    fn set_keep_open(&self, enabled: bool) {
+        native::dispatch(Command::KeepOpen(enabled));
     }
 
     fn hover_window_state(&self) -> HoverWindowState {

@@ -131,6 +131,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Toggle => host.reveal(Reveal::Browse),
         Command::Drag => host.reveal(Reveal::Drag),
         Command::PasteStack => host.paste_stack_shortcut(),
+        Command::KeepOpen(enabled) => host.set_keep_open(enabled),
     });
 }
 
@@ -166,6 +167,7 @@ impl DesktopShelf {
                 notch_scheduler: RefCell::new(StatusNotchScheduler::new()),
                 notch_generation: Cell::new(0),
                 capture_targets: RefCell::new(CaptureTargets::default()),
+                keep_open: Cell::new(false),
             }));
         });
         super::paste_stack_host::install(super::paste_stack_host::Hooks {
@@ -284,6 +286,8 @@ struct Host {
     notch_generation: Cell<u64>,
     /// Which collection a "Saved to <name>" notch opens when clicked.
     capture_targets: RefCell<CaptureTargets>,
+    /// True while the user has "Keep Shelf open" toggled on in Settings for live customization.
+    keep_open: Cell<bool>,
 }
 
 impl Host {
@@ -304,19 +308,29 @@ impl Host {
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
-            let (size, style, appearance, shelf_breadth, text_size_delta, text_weight, card_tone, show_previews) =
-                self.runtime.with_shelf_settings(|s| {
-                    (
-                        s.card_size,
-                        s.style,
-                        s.appearance,
-                        s.effective_shelf_breadth(),
-                        s.effective_card_text_size_delta(),
-                        s.effective_card_text_weight(),
-                        s.effective_card_tone(),
-                        s.show_previews,
-                    )
-                });
+            let (
+                size,
+                style,
+                appearance,
+                shelf_breadth,
+                text_size_delta,
+                text_weight,
+                card_tone,
+                shelf_bg_tone,
+                show_previews,
+            ) = self.runtime.with_shelf_settings(|s| {
+                (
+                    s.card_size,
+                    s.style,
+                    s.appearance,
+                    s.effective_shelf_breadth(),
+                    s.effective_card_text_size_delta(),
+                    s.effective_card_text_weight(),
+                    s.effective_card_tone(),
+                    s.effective_shelf_bg_tone(),
+                    s.show_previews,
+                )
+            });
             window.apply_shelf_appearance(
                 size,
                 style,
@@ -325,6 +339,7 @@ impl Host {
                 text_size_delta,
                 text_weight,
                 card_tone,
+                shelf_bg_tone,
             );
             window.controller.set_previews_enabled(show_previews);
         }
@@ -445,7 +460,19 @@ impl Host {
         }
     }
 
+    fn set_keep_open(&self, enabled: bool) {
+        self.keep_open.set(enabled);
+        if enabled {
+            if !self.is_shown() {
+                self.reveal(Reveal::Browse);
+            }
+        } else if self.is_shown() {
+            self.hide();
+        }
+    }
+
     fn hide(&self) {
+        self.keep_open.set(false);
         self.pending.take();
         if let Some(window) = self.window.borrow().as_ref() {
             window.hide();
@@ -1252,21 +1279,29 @@ impl DesktopWindow {
                 self.previous_app.replace(None);
             }
         }
-        if let Some((size, style, appearance, shelf_breadth, text_size_delta, text_weight, card_tone)) =
-            with_host(|host| {
-                host.runtime.with_shelf_settings(|s| {
-                    (
-                        s.card_size,
-                        s.style,
-                        s.appearance,
-                        s.effective_shelf_breadth(),
-                        s.effective_card_text_size_delta(),
-                        s.effective_card_text_weight(),
-                        s.effective_card_tone(),
-                    )
-                })
+        if let Some((
+            size,
+            style,
+            appearance,
+            shelf_breadth,
+            text_size_delta,
+            text_weight,
+            card_tone,
+            shelf_bg_tone,
+        )) = with_host(|host| {
+            host.runtime.with_shelf_settings(|s| {
+                (
+                    s.card_size,
+                    s.style,
+                    s.appearance,
+                    s.effective_shelf_breadth(),
+                    s.effective_card_text_size_delta(),
+                    s.effective_card_text_weight(),
+                    s.effective_card_tone(),
+                    s.effective_shelf_bg_tone(),
+                )
             })
-        {
+        }) {
             self.apply_shelf_appearance(
                 size,
                 style,
@@ -1275,6 +1310,7 @@ impl DesktopWindow {
                 text_size_delta,
                 text_weight,
                 card_tone,
+                shelf_bg_tone,
             );
         }
         if !was_shown || drag {
@@ -1502,6 +1538,7 @@ impl DesktopWindow {
         text_size_delta: i16,
         text_weight: u16,
         card_tone: u8,
+        shelf_bg_tone: u8,
     ) {
         let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
         let theme_changed = self.controller.theme() != theme;
@@ -1512,12 +1549,15 @@ impl DesktopWindow {
             .controller
             .set_card_typography(text_size_delta, text_weight);
         let tone_changed = self.controller.set_card_tone(card_tone);
+        let bg_tone_changed = self.controller.set_shelf_bg_tone(shelf_bg_tone);
         let floating = style == ShelfStyle::Floating;
         let layout_changed = self.controller.card_size() != size
             || self.controller.shelf_breadth() != shelf_breadth
             || self.controller.shelf_floating() != floating;
         if !layout_changed {
-            if (theme_changed || typo_changed || tone_changed) && self.visibility.is_mapped() {
+            if (theme_changed || typo_changed || tone_changed || bg_tone_changed)
+                && self.visibility.is_mapped()
+            {
                 self.ui().window().request_redraw();
             }
             return;
@@ -1874,8 +1914,9 @@ impl DesktopWindow {
             }
             return;
         }
+        let keep_open = with_host(|host| host.keep_open.get()).unwrap_or(false);
         if should_hide_on_focus_loss(
-            drag || stack,
+            drag || stack || keep_open,
             self.paste_in_flight.get(),
             in_auth_grace,
             input.mouse,
@@ -1887,7 +1928,7 @@ impl DesktopWindow {
         }
         let cursor = cursor_position();
         let inside = cursor.is_some_and(|point| unsafe { WindowFromPoint(point) } == self.hwnd());
-        if !drag && !stack {
+        if !drag && !stack && !keep_open {
             // An outside press can start an OLE drag into the already open shelf.
             // Dismiss on release if no native drag has switched it into drop mode.
             if input.mouse & !previous.mouse != 0 && cursor.is_some() && !inside {
@@ -1898,11 +1939,13 @@ impl DesktopWindow {
                 return;
             }
         }
-        if let Some(deadline) = self.arrival_idle.get() {
-            if inside {
-                self.arrival_idle.set(Some(Instant::now() + ARRIVAL_IDLE));
-            } else if !self.outside_press.get() && Instant::now() >= deadline {
-                self.hide();
+        if !keep_open {
+            if let Some(deadline) = self.arrival_idle.get() {
+                if inside {
+                    self.arrival_idle.set(Some(Instant::now() + ARRIVAL_IDLE));
+                } else if !self.outside_press.get() && Instant::now() >= deadline {
+                    self.hide();
+                }
             }
         }
         if drag && !self.drop_pending.get() {

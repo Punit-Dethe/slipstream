@@ -136,6 +136,8 @@ pub(super) fn dispatch(command: Command) {
                 }),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
+                Command::KeepOpen(true) => host.show(ShowReason::Hotkey),
+                Command::KeepOpen(false) => host.hide(),
             };
             host.report(result);
         });
@@ -339,6 +341,7 @@ impl Host {
                     settings.effective_card_text_weight(),
                 );
                 controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
@@ -916,6 +919,7 @@ impl Host {
             settings.effective_card_text_weight(),
         );
         controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
@@ -1052,6 +1056,7 @@ impl Host {
             settings.effective_card_text_weight(),
         );
         controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);

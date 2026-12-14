@@ -103,6 +103,9 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.
     fn toggle_paste_stack(&self) {}
+    /// Pin the shelf open (suppressing focus-loss/outside-click dismiss) for live appearance
+    /// customization in Settings, or release it.
+    fn set_keep_open(&self, _enabled: bool) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]

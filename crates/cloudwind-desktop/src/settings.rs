@@ -108,6 +108,8 @@ struct ShelfPayload {
     card_text_weight: u16,
     #[serde(default = "default_card_tone")]
     card_tone: u8,
+    #[serde(default)]
+    shelf_bg_tone: u8,
     // Configs and agents from before the setting existed mean "on".
     #[serde(default = "default_true")]
     show_previews: bool,
@@ -364,6 +366,39 @@ pub fn attach(window: &MainWindow, api: Api) {
                 w.global::<SettingsState>().set_card_tone(clamped as i32);
             }
             patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_tone": clamped } }), "Card surface updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_shelf_bg_tone(move |tone| {
+            let clamped = tone.clamp(0, 4) as u8;
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_bg_tone(clamped as i32);
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_bg_tone": clamped } }), "Shelf background updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_keep_shelf_open(move |enabled| {
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_keep_shelf_open(enabled);
+            }
+            let (weak, api) = (weak.clone(), api.clone());
+            thread::spawn(move || {
+                let res: anyhow::Result<serde_json::Value> = api.post(
+                    "/api/shelf/keep-open",
+                    &serde_json::json!({ "enabled": enabled }),
+                );
+                if let Err(err) = res {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.global::<SettingsState>().set_keep_shelf_open(false);
+                        }
+                        crate::notifications::show(&weak, &format!("{err}"), true);
+                    });
+                }
+            });
         });
     }
     {
@@ -944,6 +979,7 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_card_text_size_delta(text_delta as i32);
             s.set_card_text_weight(text_weight as i32);
             s.set_card_tone(shelf.card_tone.min(2) as i32);
+            s.set_shelf_bg_tone(shelf.shelf_bg_tone.min(4) as i32);
             update_typography_readouts(&s, card_size_norm, text_delta, text_weight);
             s.set_show_previews(shelf.show_previews);
             s.set_clipboard_capture(shelf.clipboard_capture);

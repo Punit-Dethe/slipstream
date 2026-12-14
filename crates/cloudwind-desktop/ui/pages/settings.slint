@@ -93,6 +93,10 @@ export global SettingsState {
     in-out property <string> card-text-weight-readout: "Weight 400 (Default) — double-click to reset";
     // Dark-mode card surface tone: 0 = Dark, 1 = Balanced, 2 = Graphite
     in-out property <int> card-tone: 2;
+    // Dark-mode shelf background tone: 0 = Black, 1 = Pitch, 2 = Obsidian, 3 = Onyx, 4 = Charcoal
+    in-out property <int> shelf-bg-tone: 0;
+    // Live preview pin: keeps the Shelf open while customizing appearance in Settings.
+    in-out property <bool> keep-shelf-open: false;
     in-out property <bool> show-previews: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
@@ -144,6 +148,8 @@ export global SettingsState {
     callback set-card-text-size(int);
     callback set-card-text-weight(int);
     callback set-card-tone(int);
+    callback set-shelf-bg-tone(int);
+    callback set-keep-shelf-open(bool);
     callback set-show-previews(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
@@ -720,6 +726,9 @@ export component SettingsPage inherits Rectangle {
                 active: SettingsState.category == category;
                 clicked => {
                     SettingsState.recording = false;
+                    if category != "Shelf" && SettingsState.keep-shelf-open {
+                        SettingsState.set-keep-shelf-open(false);
+                    }
                     SettingsState.category = category;
                     scroll.content-y = 0px;
                 }
@@ -745,8 +754,7 @@ export component SettingsPage inherits Rectangle {
             if SettingsState.category == "General": DevicesSection { container-width: root.width; identity-only: true; }
 
             if SettingsState.category == "Shelf": VerticalLayout {
-                spacing: 10px;
-                SectionHeader { title: "Behavior and appearance"; }
+                spacing: 14px;
 
                 if SettingsState.shelf-health-banner != "" : ProblemBar {
                     message: SettingsState.shelf-health-banner;
@@ -765,310 +773,365 @@ export component SettingsPage inherits Rectangle {
                     }
                 }
 
-                if SettingsState.shelf-available: SurfaceCard {
-                    VerticalLayout {
-                        SettingRow {
-                            title: "Enable Shelf";
-                            subtitle: "Screen-edge panel for clipboard history, categories, and Quick Send.";
-                            ToggleSwitch {
-                                checked: SettingsState.shelf-enabled;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-shelf-enabled(v); }
-                            }
-                        }
-                        Hairline { }
+                // ── Section 1: Behavior & triggers ────────────────────────────────────────
+                if SettingsState.shelf-available: VerticalLayout {
+                    spacing: 10px;
+                    SectionHeader { title: "Behavior"; }
 
-                        SettingRow {
-                            title: "Position";
-                            subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
-                                ? "Screen edge the Shelf opens from. Left and right show a vertical column."
-                                : "This Wayland session opens the Shelf as a floating window (edge docking is unavailable).";
-                            if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    if SettingsState.shelf-allow-top : SegChoice { label: "Top"; active: SettingsState.shelf-position == "top"; clicked => { SettingsState.set-shelf-position("top"); } }
-                                    if SettingsState.shelf-allow-bottom : SegChoice { label: "Bottom"; active: SettingsState.shelf-position == "bottom"; clicked => { SettingsState.set-shelf-position("bottom"); } }
-                                    if SettingsState.shelf-allow-left : SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
-                                    if SettingsState.shelf-allow-right : SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
-                                }
-                            }
-                            if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
-                                text: "Floating";
-                                tone: "neutral";
-                                y: (parent.height - self.height) / 2;
-                            }
-                        }
-                        Hairline { }
-
-                        if SettingsState.supports-drag-zone: SettingRow {
-                            title: "Drag hot zone";
-                            subtitle: "Drag a file, text, or link to the Shelf's screen edge to drop into Shelf.";
-                            ToggleSwitch {
-                                checked: SettingsState.hot-zone-enabled;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
-                            }
-                        }
-                        if SettingsState.supports-drag-zone: Hairline { }
-
-                        if SettingsState.supports-hover: SettingRow {
-                            title: "Open on hover";
-                            subtitle: "Rest the pointer at the screen edge to open the Shelf.";
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: "Quick"; color: Theme.ink-2; font-size: 11.5px; vertical-alignment: center; }
-                                Slider {
-                                    width: 112px;
-                                    minimum: 80;
-                                    maximum: 1000;
-                                    step: 10;
-                                    value: SettingsState.hover-open-delay-ms;
-                                    enabled: SettingsState.hover-open-enabled;
-                                    accessible-label: "Hover delay";
-                                    released(value) => { SettingsState.save-hover-delay(round(value)); }
-                                }
-                                Text { text: "Slow"; color: Theme.ink-2; font-size: 11.5px; vertical-alignment: center; }
+                    SurfaceCard {
+                        VerticalLayout {
+                            SettingRow {
+                                title: "Enable Shelf";
+                                subtitle: "Screen-edge panel for clipboard history, categories, and Quick Send.";
                                 ToggleSwitch {
-                                    checked: SettingsState.hover-open-enabled;
+                                    checked: SettingsState.shelf-enabled;
                                     y: (parent.height - self.height) / 2;
-                                    toggled(v) => { SettingsState.set-hover-open-enabled(v); }
+                                    toggled(v) => { SettingsState.set-shelf-enabled(v); }
                                 }
                             }
-                        }
-                        Hairline { }
+                            Hairline { }
 
-                        SettingRow {
-                            title: "Auto-reveal on arrival";
-                            subtitle: "Slide the Shelf in briefly when a Quick Send item arrives from your phone.";
-                            ToggleSwitch {
-                                checked: SettingsState.auto-reveal;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-auto-reveal(v); }
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Style";
-                            subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
-                                ? "Docked attaches flush to the screen edge; Floating detaches with rounded corners."
-                                : "This Wayland session always uses the Floating style.";
-                            if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Docked"; active: SettingsState.shelf-style == "docked"; clicked => { SettingsState.set-shelf-style("docked"); } }
-                                    SegChoice { label: "Floating"; active: SettingsState.shelf-style == "floating"; clicked => { SettingsState.set-shelf-style("floating"); } }
-                                }
-                            }
-                            if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
-                                text: "Floating";
-                                tone: "neutral";
-                                y: (parent.height - self.height) / 2;
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Theme";
-                            subtitle: "Applies to the Shelf only. The desktop app stays dark.";
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Dark"; active: SettingsState.shelf-appearance == "dark"; clicked => { SettingsState.set-shelf-appearance("dark"); } }
-                                    SegChoice { label: "Light"; active: SettingsState.shelf-appearance == "light"; clicked => { SettingsState.set-shelf-appearance("light"); } }
-                                    SegChoice { label: "Match system"; active: SettingsState.shelf-appearance == "system"; clicked => { SettingsState.set-shelf-appearance("system"); } }
-                                }
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Card surface";
-                            subtitle: "Choose how light or dark cards sit against the dark Shelf.";
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Dark"; active: SettingsState.card-tone == 0; clicked => { SettingsState.set-card-tone(0); } }
-                                    SegChoice { label: "Balanced"; active: SettingsState.card-tone == 1; clicked => { SettingsState.set-card-tone(1); } }
-                                    SegChoice { label: "Graphite"; active: SettingsState.card-tone == 2; clicked => { SettingsState.set-card-tone(2); } }
-                                }
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Shelf breadth";
-                            subtitle: "Slide left for shorter or right for longer along the screen edge (double-click to reset).";
-                            HorizontalLayout {
-                                spacing: 14px;
-                                alignment: end;
-                                VerticalLayout {
-                                    alignment: center;
-                                    BreadthSlider {
-                                        value <=> SettingsState.shelf-breadth;
-                                        committed(v) => { SettingsState.set-shelf-breadth(v); }
-                                    }
-                                }
-                                ShelfAppearancePreview {
-                                    edge: SettingsState.shelf-position;
-                                    floating: SettingsState.shelf-style == "floating"
-                                        || !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right);
-                                    appearance: SettingsState.shelf-appearance;
-                                    shelf-breadth: SettingsState.shelf-breadth;
-                                }
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Card size";
-                            subtitle: "Choose how much room each card takes.";
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Small"; active: SettingsState.card-size == "small"; clicked => { SettingsState.set-card-size("small"); } }
-                                    SegChoice { label: "Default"; active: SettingsState.card-size == "default"; clicked => { SettingsState.set-card-size("default"); } }
-                                    SegChoice { label: "Large"; active: SettingsState.card-size == "large"; clicked => { SettingsState.set-card-size("large"); } }
-                                }
-                            }
-                        }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Text size";
-                            subtitle: SettingsState.card-text-size-readout;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                alignment: end;
-                                Rectangle {
+                            SettingRow {
+                                title: "Show previews";
+                                subtitle: "Preview an item when you click its card.";
+                                ToggleSwitch {
+                                    checked: SettingsState.show-previews;
                                     y: (parent.height - self.height) / 2;
-                                    height: 24px;
-                                    min-width: 60px;
-                                    border-radius: 6px;
+                                    toggled(v) => { SettingsState.set-show-previews(v); }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Position";
+                                subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
+                                    ? "Screen edge the Shelf opens from. Left and right show a vertical column."
+                                    : "This Wayland session opens the Shelf as a floating window (edge docking is unavailable).";
+                                if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
                                     background: Theme.card-surface-subtle;
                                     border-width: 1px;
-                                    border-color: #ffffff12;
+                                    border-color: #ffffff10;
                                     HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        if SettingsState.shelf-allow-top : SegChoice { label: "Top"; active: SettingsState.shelf-position == "top"; clicked => { SettingsState.set-shelf-position("top"); } }
+                                        if SettingsState.shelf-allow-bottom : SegChoice { label: "Bottom"; active: SettingsState.shelf-position == "bottom"; clicked => { SettingsState.set-shelf-position("bottom"); } }
+                                        if SettingsState.shelf-allow-left : SegChoice { label: "Left"; active: SettingsState.shelf-position == "left"; clicked => { SettingsState.set-shelf-position("left"); } }
+                                        if SettingsState.shelf-allow-right : SegChoice { label: "Right"; active: SettingsState.shelf-position == "right"; clicked => { SettingsState.set-shelf-position("right"); } }
+                                    }
+                                }
+                                if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
+                                    text: "Floating";
+                                    tone: "neutral";
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            Hairline { }
+
+                            if SettingsState.supports-drag-zone: SettingRow {
+                                title: "Drag hot zone";
+                                subtitle: "Drag a file, text, or link to the Shelf's screen edge to drop into Shelf.";
+                                ToggleSwitch {
+                                    checked: SettingsState.hot-zone-enabled;
+                                    y: (parent.height - self.height) / 2;
+                                    toggled(v) => { SettingsState.set-hot-zone-enabled(v); }
+                                }
+                            }
+                            if SettingsState.supports-drag-zone: Hairline { }
+
+                            if SettingsState.supports-hover: SettingRow {
+                                title: "Open on hover";
+                                subtitle: "Rest the pointer at the screen edge to open the Shelf.";
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Quick"; color: Theme.ink-2; font-size: 11.5px; vertical-alignment: center; }
+                                    Slider {
+                                        width: 112px;
+                                        minimum: 80;
+                                        maximum: 1000;
+                                        step: 10;
+                                        value: SettingsState.hover-open-delay-ms;
+                                        enabled: SettingsState.hover-open-enabled;
+                                        accessible-label: "Hover delay";
+                                        released(value) => { SettingsState.save-hover-delay(round(value)); }
+                                    }
+                                    Text { text: "Slow"; color: Theme.ink-2; font-size: 11.5px; vertical-alignment: center; }
+                                    ToggleSwitch {
+                                        checked: SettingsState.hover-open-enabled;
+                                        y: (parent.height - self.height) / 2;
+                                        toggled(v) => { SettingsState.set-hover-open-enabled(v); }
+                                    }
+                                }
+                            }
+                            if SettingsState.supports-hover: Hairline { }
+
+                            SettingRow {
+                                title: "Auto-reveal on arrival";
+                                subtitle: "Slide the Shelf in briefly when a Quick Send item arrives from your phone.";
+                                ToggleSwitch {
+                                    checked: SettingsState.auto-reveal;
+                                    y: (parent.height - self.height) / 2;
+                                    toggled(v) => { SettingsState.set-auto-reveal(v); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── Section 2: Customization (appearance + sizing + live preview toggle) ──
+                if SettingsState.shelf-available: VerticalLayout {
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        SectionHeader { title: "Customization"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            Text {
+                                text: "Keep Shelf open";
+                                color: SettingsState.keep-shelf-open ? Theme.ink : Theme.ink-2;
+                                font-family: Theme.font-sans;
+                                font-size: 12px;
+                                font-weight: 500;
+                                vertical-alignment: center;
+                            }
+                            ToggleSwitch {
+                                checked: SettingsState.keep-shelf-open;
+                                y: (parent.height - self.height) / 2;
+                                toggled(v) => { SettingsState.set-keep-shelf-open(v); }
+                            }
+                        }
+                    }
+
+                    SurfaceCard {
+                        VerticalLayout {
+                            SettingRow {
+                                title: "Style";
+                                subtitle: (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right)
+                                    ? "Docked attaches flush to the screen edge; Floating detaches with rounded corners."
+                                    : "This Wayland session always uses the Floating style.";
+                                if (SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegChoice { label: "Docked"; active: SettingsState.shelf-style == "docked"; clicked => { SettingsState.set-shelf-style("docked"); } }
+                                        SegChoice { label: "Floating"; active: SettingsState.shelf-style == "floating"; clicked => { SettingsState.set-shelf-style("floating"); } }
+                                    }
+                                }
+                                if !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right) : StatusPill {
+                                    text: "Floating";
+                                    tone: "neutral";
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Theme";
+                                subtitle: "Applies to the Shelf only. The desktop app stays dark.";
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegChoice { label: "Dark"; active: SettingsState.shelf-appearance == "dark"; clicked => { SettingsState.set-shelf-appearance("dark"); } }
+                                        SegChoice { label: "Light"; active: SettingsState.shelf-appearance == "light"; clicked => { SettingsState.set-shelf-appearance("light"); } }
+                                        SegChoice { label: "Match system"; active: SettingsState.shelf-appearance == "system"; clicked => { SettingsState.set-shelf-appearance("system"); } }
+                                    }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Shelf background";
+                                subtitle: "Tune how pure black or subtly grey the dark Shelf shell looks.";
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegChoice { label: "Black"; active: SettingsState.shelf-bg-tone == 0; clicked => { SettingsState.set-shelf-bg-tone(0); } }
+                                        SegChoice { label: "Pitch"; active: SettingsState.shelf-bg-tone == 1; clicked => { SettingsState.set-shelf-bg-tone(1); } }
+                                        SegChoice { label: "Obsidian"; active: SettingsState.shelf-bg-tone == 2; clicked => { SettingsState.set-shelf-bg-tone(2); } }
+                                        SegChoice { label: "Onyx"; active: SettingsState.shelf-bg-tone == 3; clicked => { SettingsState.set-shelf-bg-tone(3); } }
+                                        SegChoice { label: "Charcoal"; active: SettingsState.shelf-bg-tone == 4; clicked => { SettingsState.set-shelf-bg-tone(4); } }
+                                    }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Card surface";
+                                subtitle: "Choose how light or dark cards sit against the dark Shelf.";
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegChoice { label: "Dark"; active: SettingsState.card-tone == 0; clicked => { SettingsState.set-card-tone(0); } }
+                                        SegChoice { label: "Balanced"; active: SettingsState.card-tone == 1; clicked => { SettingsState.set-card-tone(1); } }
+                                        SegChoice { label: "Graphite"; active: SettingsState.card-tone == 2; clicked => { SettingsState.set-card-tone(2); } }
+                                    }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Card size";
+                                subtitle: "Choose how much room each card takes.";
+                                Rectangle {
+                                    height: 30px;
+                                    border-radius: 9px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff10;
+                                    HorizontalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        SegChoice { label: "Small"; active: SettingsState.card-size == "small"; clicked => { SettingsState.set-card-size("small"); } }
+                                        SegChoice { label: "Default"; active: SettingsState.card-size == "default"; clicked => { SettingsState.set-card-size("default"); } }
+                                        SegChoice { label: "Large"; active: SettingsState.card-size == "large"; clicked => { SettingsState.set-card-size("large"); } }
+                                    }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Shelf breadth";
+                                subtitle: "Slide left for shorter or right for longer along the screen edge (double-click to reset).";
+                                HorizontalLayout {
+                                    spacing: 14px;
+                                    alignment: end;
+                                    VerticalLayout {
                                         alignment: center;
-                                        Text {
-                                            text: SettingsState.card-text-size-badge;
-                                            color: Theme.ink;
-                                            font-family: Theme.font-mono;
-                                            font-size: 11.5px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
+                                        BreadthSlider {
+                                            value <=> SettingsState.shelf-breadth;
+                                            committed(v) => { SettingsState.set-shelf-breadth(v); }
+                                        }
+                                    }
+                                    ShelfAppearancePreview {
+                                        edge: SettingsState.shelf-position;
+                                        floating: SettingsState.shelf-style == "floating"
+                                            || !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right);
+                                        appearance: SettingsState.shelf-appearance;
+                                        shelf-breadth: SettingsState.shelf-breadth;
+                                    }
+                                }
+                            }
+                            Hairline { }
+
+                            SettingRow {
+                                title: "Text size";
+                                subtitle: SettingsState.card-text-size-readout;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 24px;
+                                        min-width: 60px;
+                                        border-radius: 6px;
+                                        background: Theme.card-surface-subtle;
+                                        border-width: 1px;
+                                        border-color: #ffffff12;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            alignment: center;
+                                            Text {
+                                                text: SettingsState.card-text-size-badge;
+                                                color: Theme.ink;
+                                                font-family: Theme.font-mono;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        SteppedSlider {
+                                            min-val: -10;
+                                            max-val: 10;
+                                            step: 5;
+                                            default-val: 0;
+                                            left-label: "Smaller";
+                                            default-label: "Default";
+                                            right-label: "Larger";
+                                            accessible-name: "Card text size";
+                                            value <=> SettingsState.card-text-size-delta;
+                                            changed-step(v) => { SettingsState.set-card-text-size(v); }
                                         }
                                     }
                                 }
-                                VerticalLayout {
-                                    alignment: center;
-                                    SteppedSlider {
-                                        min-val: -10;
-                                        max-val: 10;
-                                        step: 5;
-                                        default-val: 0;
-                                        left-label: "Smaller";
-                                        default-label: "Default";
-                                        right-label: "Larger";
-                                        accessible-name: "Card text size";
-                                        value <=> SettingsState.card-text-size-delta;
-                                        changed-step(v) => { SettingsState.set-card-text-size(v); }
-                                    }
-                                }
                             }
-                        }
-                        Hairline { }
+                            Hairline { }
 
-                        SettingRow {
-                            title: "Text weight";
-                            subtitle: SettingsState.card-text-weight-readout;
-                            HorizontalLayout {
-                                spacing: 10px;
-                                alignment: end;
-                                Rectangle {
-                                    y: (parent.height - self.height) / 2;
-                                    height: 24px;
-                                    min-width: 60px;
-                                    border-radius: 6px;
-                                    background: Theme.card-surface-subtle;
-                                    border-width: 1px;
-                                    border-color: #ffffff12;
-                                    HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
+                            SettingRow {
+                                title: "Text weight";
+                                subtitle: SettingsState.card-text-weight-readout;
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    alignment: end;
+                                    Rectangle {
+                                        y: (parent.height - self.height) / 2;
+                                        height: 24px;
+                                        min-width: 60px;
+                                        border-radius: 6px;
+                                        background: Theme.card-surface-subtle;
+                                        border-width: 1px;
+                                        border-color: #ffffff12;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            alignment: center;
+                                            Text {
+                                                text: SettingsState.card-text-weight-badge;
+                                                color: Theme.ink;
+                                                font-family: Theme.font-mono;
+                                                font-size: 11.5px;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    VerticalLayout {
                                         alignment: center;
-                                        Text {
-                                            text: SettingsState.card-text-weight-badge;
-                                            color: Theme.ink;
-                                            font-family: Theme.font-mono;
-                                            font-size: 11.5px;
-                                            font-weight: 600;
-                                            vertical-alignment: center;
+                                        SteppedSlider {
+                                            min-val: 300;
+                                            max-val: 500;
+                                            step: 50;
+                                            default-val: 400;
+                                            left-label: "Lighter";
+                                            default-label: "Default";
+                                            right-label: "Bolder";
+                                            accessible-name: "Card text weight";
+                                            value <=> SettingsState.card-text-weight;
+                                            changed-step(v) => { SettingsState.set-card-text-weight(v); }
                                         }
                                     }
                                 }
-                                VerticalLayout {
-                                    alignment: center;
-                                    SteppedSlider {
-                                        min-val: 300;
-                                        max-val: 500;
-                                        step: 50;
-                                        default-val: 400;
-                                        left-label: "Lighter";
-                                        default-label: "Default";
-                                        right-label: "Bolder";
-                                        accessible-name: "Card text weight";
-                                        value <=> SettingsState.card-text-weight;
-                                        changed-step(v) => { SettingsState.set-card-text-weight(v); }
-                                    }
-                                }
                             }
                         }
-                        Hairline { }
-
-                        SettingRow {
-                            title: "Show previews";
-                            subtitle: "Preview an item when you click its card.";
-                            ToggleSwitch {
-                                checked: SettingsState.show-previews;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-show-previews(v); }
-                            }
-                        }
-                        Hairline { }
-
                     }
                 }
             }

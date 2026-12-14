@@ -79,6 +79,8 @@ export global Theme {
     in-out property <bool> reduced-motion: false;
     // Dark-mode card surface tone: 0 = Dark (#16171a), 1 = Balanced (#1a1b1e), 2 = Graphite (#1e1f22).
     in-out property <int> card-tone: 2;
+    // Dark-mode shelf background tone: 0 = Black (#000000), 1 = Pitch (#040405), 2 = Obsidian (#07080a), 3 = Onyx (#0a0b0e), 4 = Charcoal (#0d0e12).
+    in-out property <int> shelf-bg-tone: 0;
 
     out property <bool> is-light: variant == ShelfTheme.light;
     out property <bool> is-oled: !is-light;
@@ -143,8 +145,14 @@ export global Theme {
     out property <length> radius-input: 9px;
     out property <length> radius-menu: 12px;
 
-    // Surfaces (dark: pure black body with lifted greys; light: cool neutral shell with white cards)
-    out property <color> panel-bg: is-light ? #f2f2f6 : #000000;
+    // Surfaces (dark: 5-step Black -> Charcoal shell with lifted greys; light: cool neutral shell with white cards)
+    out property <color> panel-bg: is-light ? #f2f2f6 : (
+        shelf-bg-tone == 4 ? #0d0e12 :
+        shelf-bg-tone == 3 ? #0a0b0e :
+        shelf-bg-tone == 2 ? #07080a :
+        shelf-bg-tone == 1 ? #040405 :
+        #000000
+    );
     out property <color> panel-border: is-light ? #00000018 : #ffffff10;
     out property <color> floating-border: is-light ? #0000001f : #ffffff22;
     out property <color> floating-shadow: is-light ? #00000026 : #00000078;
@@ -360,11 +368,11 @@ export global Theme {
     out property <color> video-btn-pressed: #ffffff2e;
     out property <color> video-seek-track: #ffffff3d;
 
-    // Scroller edge-fade gradient stops (panel surface RGB)
-    out property <color> fade-solid: is-light ? #f2f2f6 : #000000;
-    out property <color> fade-mid: is-light ? #f2f2f6cc : #000000c8;
-    out property <color> fade-soft: is-light ? #f2f2f659 : #00000055;
-    out property <color> fade-clear: is-light ? #f2f2f600 : #00000000;
+    // Scroller edge-fade gradient stops (derived from panel-bg so all 4 dark shelf tones blend seamlessly)
+    out property <color> fade-solid: panel-bg;
+    out property <color> fade-mid: panel-bg.with-alpha(is-light ? 0.80 : 0.78);
+    out property <color> fade-soft: panel-bg.with-alpha(is-light ? 0.35 : 0.33);
+    out property <color> fade-clear: panel-bg.with-alpha(0.0);
 
     out property <color> card-surface-subtle: is-light ? #e6e6ec : #111113;
 

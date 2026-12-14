@@ -191,6 +191,7 @@ pub struct ShelfSettingsPatch {
     card_text_size_delta: Option<i16>,
     card_text_weight: Option<u16>,
     card_tone: Option<u8>,
+    shelf_bg_tone: Option<u8>,
     /// Global open-all / capture / screenshot / paste-stack shortcuts; an empty string turns one off.
     open_all_hotkey: Option<String>,
     capture_hotkey: Option<String>,
@@ -290,6 +291,9 @@ impl ShelfSettingsPatch {
         }
         if let Some(tone) = self.card_tone {
             s.card_tone = tone.min(2);
+        }
+        if let Some(bg_tone) = self.shelf_bg_tone {
+            s.shelf_bg_tone = bg_tone.min(4);
         }
         s.detect_secrets = self.detect_secrets.unwrap_or(s.detect_secrets);
         s.require_auth_for_secrets = self

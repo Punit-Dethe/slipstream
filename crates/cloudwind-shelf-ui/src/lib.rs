@@ -6585,6 +6585,18 @@ impl ShelfController {
         true
     }
 
+    /// Apply dark-mode shelf background tone (`0` = Black, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    /// Returns `true` if the value changed.
+    pub fn set_shelf_bg_tone(&self, tone: u8) -> bool {
+        let clamped = tone.min(4) as i32;
+        let theme = self.window.global::<Theme>();
+        if theme.get_shelf_bg_tone() == clamped {
+            return false;
+        }
+        theme.set_shelf_bg_tone(clamped);
+        true
+    }
+
     /// Apply the card size (Small / Default / Large). The shelf re-lays out at once in
     /// both row (top/bottom) and column (left/right) layouts; the host resizes and re-places its
     /// window to the new `shelf-canvas-width` / `shelf-canvas-height`.

@@ -107,6 +107,8 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
+                Command::KeepOpen(true) => host.show(cursor, false, None),
+                Command::KeepOpen(false) => host.hide(),
             };
             host.report(result);
         });
@@ -265,6 +267,7 @@ impl Host {
                     settings.effective_card_text_weight(),
                 );
                 controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
                 if self.visibility.is_open() {
@@ -790,6 +793,7 @@ impl Host {
             settings.effective_card_text_weight(),
         );
         controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),
@@ -941,6 +945,7 @@ impl Host {
             settings.effective_card_text_weight(),
         );
         controller.set_card_tone(settings.effective_card_tone());
+        controller.set_shelf_bg_tone(settings.effective_shelf_bg_tone());
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),

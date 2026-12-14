@@ -390,6 +390,9 @@ pub struct ShelfSettings {
     /// Dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite/default).
     #[serde(default = "default_card_tone")]
     pub card_tone: u8,
+    /// Dark-mode shelf background tone (`0` = Black/default, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    #[serde(default)]
+    pub shelf_bg_tone: u8,
     /// Global "open the shelf on All" chord. Empty turns it off (off by default).
     pub open_all_hotkey: String,
     /// Global "capture the selection into All" chord. Empty turns it off. Works even while
@@ -484,6 +487,7 @@ impl Default for ShelfSettings {
             card_text_size_delta: 0,
             card_text_weight: DEFAULT_CARD_TEXT_WEIGHT,
             card_tone: DEFAULT_CARD_TONE,
+            shelf_bg_tone: DEFAULT_SHELF_BG_TONE,
             open_all_hotkey: String::new(),
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
@@ -520,10 +524,16 @@ impl ShelfSettings {
     pub fn effective_card_tone(&self) -> u8 {
         self.card_tone.min(2)
     }
+
+    /// Effective dark-mode shelf background tone (`0` = Black, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    pub fn effective_shelf_bg_tone(&self) -> u8 {
+        self.shelf_bg_tone.min(4)
+    }
 }
 
 pub const DEFAULT_CARD_TEXT_WEIGHT: u16 = 400;
 pub const DEFAULT_CARD_TONE: u8 = 2;
+pub const DEFAULT_SHELF_BG_TONE: u8 = 0;
 
 fn default_card_text_weight() -> u16 {
     DEFAULT_CARD_TEXT_WEIGHT

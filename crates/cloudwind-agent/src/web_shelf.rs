@@ -415,6 +415,21 @@ pub(crate) fn handle(
             };
             write_response(&mut stream, status, JSON, b"");
         }
+        ("POST", ["keep-open"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                enabled: bool,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            let shelf_enabled = runtime.with_shelf_settings(|settings| settings.enabled);
+            match runtime.shelf_ui.get() {
+                Some(ui) if shelf_enabled || !req.enabled => {
+                    ui.set_keep_open(req.enabled);
+                    send_json(&mut stream, &json!({ "enabled": req.enabled }));
+                }
+                _ => write_response(&mut stream, "503 Service Unavailable", JSON, b""),
+            }
+        }
         ("GET", ["items"]) => list(&mut stream, &api, &store, query),
         ("POST", ["items"]) => {
             #[derive(Deserialize)]
