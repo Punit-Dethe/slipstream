@@ -426,6 +426,7 @@ fn seed_store(dir: &Path, now: u64) -> anyhow::Result<Arc<FakeStore>> {
                         None
                     },
                     image_kind: LinkImageKind::Preview,
+                    favicon: None,
                     fetched_at: ts,
                 }),
             )?;

@@ -75,6 +75,7 @@ fn long_category_menu_extends_scrolls_and_releases_canvas() {
             id: i.to_string().into(),
             name: format!("Category {}", i + 1).into(),
             count: 0,
+            checked: false,
         })
         .collect::<Vec<_>>();
     ui.set_categories(ModelRc::new(VecModel::from(categories)));

@@ -619,6 +619,7 @@ mod bench {
                         } else {
                             LinkImageKind::Favicon
                         },
+                        favicon: None,
                         fetched_at: at,
                     }),
                 );

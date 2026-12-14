@@ -595,6 +595,7 @@ mod harness {
                         } else {
                             cloudwind_shelf_core::LinkImageKind::Favicon
                         },
+                        favicon: None,
                         fetched_at: created_at,
                     }),
                 )?;
