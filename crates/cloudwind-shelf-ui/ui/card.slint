@@ -280,14 +280,14 @@ export component ShelfCard inherits Rectangle {
         image-fit: cover;
     }
 
-    // ── Link-preview artwork: balanced concentric inset container with light grey hairline ──
+    // ── Link-preview artwork: thin 4px concentric inset container with light grey hairline ──
     if root.is-link-preview : Rectangle {
-        private property <length> bezel: CardMetrics.size == 0 ? 6px : CardMetrics.size == 2 ? 8px : 7px;
+        private property <length> bezel: 4px;
         x: self.bezel;
         y: self.bezel;
         width: root.width - self.bezel * 2;
         height: max(24px, root.content-bottom - root.line - self.bezel - 6px);
-        border-radius: max(5px, root.border-radius - self.bezel);
+        border-radius: max(4px, root.border-radius - self.bezel);
         clip: true;
         background: #000000;
 
