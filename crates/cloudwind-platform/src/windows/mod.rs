@@ -49,7 +49,7 @@ pub(crate) use clipboard_write::{
 };
 pub(crate) use hotkey::{register_global_hotkey, HotkeyGuardInner};
 mod input;
-pub(crate) use clipboard::{read_now as read_clipboard_now, restore_transient, save_for_restore, SavedClipboard};
+pub(crate) use clipboard::read_now as read_clipboard_now;
 pub(crate) use hotkey::{arm_clipboard, ClipboardArmInner};
 pub(crate) use input::{
     activate_window, clipboard_sequence, foreground, foreground_id, held_modifiers,

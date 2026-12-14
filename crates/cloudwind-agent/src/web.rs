@@ -741,11 +741,6 @@ mod tests {
         assert_eq!(get(&settings_url)["shelf"]["hover_open_enabled"], true);
         assert_eq!(get(&settings_url)["shelf"]["card_size"], "default");
         assert_eq!(get(&settings_url)["shelf"]["show_previews"], true);
-        assert_eq!(get(&settings_url)["shelf"]["restore_clipboard_after_capture"], true);
-        assert_eq!(
-            get(&settings_url)["shelf"]["paste_last_capture_hotkey"],
-            cloudwind_shelf_core::DEFAULT_PASTE_LAST_CAPTURE_HOTKEY
-        );
         assert_eq!(
             get(&settings_url)["shelf"]["hover_open_delay_ms"],
             cloudwind_shelf_core::DEFAULT_HOVER_OPEN_DELAY_MS
@@ -762,10 +757,8 @@ mod tests {
                 "shelf": {
                     "hotkey": "Alt+Space", "hot_zone_edge": "left",
                     "hover_open_enabled": false, "hover_open_delay_ms": 50,
-                    "retention": {"clipboard_max_items": 42}, "card_size": "large", "text_size": "large", "text_weight": "bold",
+                    "retention": {"clipboard_max_items": 42}, "card_size": "large",
                     "show_previews": false,
-                    "restore_clipboard_after_capture": false,
-                    "paste_last_capture_hotkey": "Alt+V",
                     "style": "floating", "appearance": "system", "shelf_size": "extra_large",
                 }
             }))
@@ -774,11 +767,7 @@ mod tests {
             .unwrap();
         assert_eq!(updated["shelf"]["hot_zone_edge"], "left");
         assert_eq!(updated["shelf"]["card_size"], "large");
-        assert_eq!(updated["shelf"]["text_size"], "large");
-        assert_eq!(updated["shelf"]["text_weight"], "bold");
         assert_eq!(updated["shelf"]["show_previews"], false);
-        assert_eq!(updated["shelf"]["restore_clipboard_after_capture"], false);
-        assert_eq!(updated["shelf"]["paste_last_capture_hotkey"], "Alt+V");
         assert_eq!(updated["shelf"]["style"], "floating");
         assert_eq!(updated["shelf"]["appearance"], "system");
         assert_eq!(updated["shelf"]["shelf_size"], "extra_large");
@@ -796,11 +785,7 @@ mod tests {
         let reloaded = crate::load(&config).unwrap().0.shelf;
         assert!(!reloaded.hover_open_enabled);
         assert_eq!(reloaded.card_size, cloudwind_shelf_core::CardSize::Large);
-        assert_eq!(reloaded.text_size, cloudwind_shelf_core::ShelfTextSize::Large);
-        assert_eq!(reloaded.text_weight, cloudwind_shelf_core::ShelfTextWeight::Bold);
         assert!(!reloaded.show_previews);
-        assert!(!reloaded.restore_clipboard_after_capture);
-        assert_eq!(reloaded.paste_last_capture_hotkey, "Alt+V");
         assert_eq!(reloaded.style, cloudwind_shelf_core::ShelfStyle::Floating);
         assert_eq!(reloaded.appearance, cloudwind_shelf_core::ShelfAppearance::System);
         assert_eq!(reloaded.shelf_size, cloudwind_shelf_core::ShelfSize::ExtraLarge);
@@ -819,17 +804,17 @@ mod tests {
         assert!(patch()
             .send_json(json!({"shelf": {"position": "middle"}}))
             .is_err());
-        // Card size API accepts all four sizes plus legacy "medium" (mapped to Default),
+        // Card size API accepts all three sizes plus legacy "compact"/"medium" (mapped to Default),
         // and rejects unknown values with 400.
         let compact = patch()
             .send_json(json!({"shelf": {"card_size": "compact"}}))
             .unwrap()
             .into_json::<Value>()
             .unwrap();
-        assert_eq!(compact["shelf"]["card_size"], "compact");
+        assert_eq!(compact["shelf"]["card_size"], "default");
         assert_eq!(
             crate::load(&config).unwrap().0.shelf.card_size,
-            cloudwind_shelf_core::CardSize::Medium
+            cloudwind_shelf_core::CardSize::Default
         );
         let legacy_medium = patch()
             .send_json(json!({"shelf": {"card_size": "medium"}}))

@@ -329,8 +329,7 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     assert_eq!(c0.secret_label.as_str(), "API key");
     assert_eq!(c0.body_text.as_str(), "");
     assert!(!c0.title.contains("sk-test") && !c0.title.contains('•'));
-    assert!(!c0.secret_kept);
-    assert!(c0.ttl_text.contains("Expires in"));
+    assert_eq!(c0.ttl_text.as_str(), "", "secrets never display auto-expiry countdowns");
 
     let c1 = cards.row_data(1).unwrap();
     assert_eq!(c1.title.as_str(), "Password");
@@ -409,7 +408,7 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     let pv = ctrl.window().get_preview();
     assert!(pv.secret_revealed);
     assert_eq!(pv.body_text.as_str(), fake_api_val);
-    assert!(pv.secret_countdown.starts_with("Hides in "));
+    assert!(pv.secret_countdown.starts_with("Hiding in "));
     assert!(ctrl.is_secret_revealed_at(&api_key.id, t0));
 
     // Close preview and reopen within 60s -> stays revealed without re-auth!
@@ -436,7 +435,7 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     ctrl.advance_secret_reveal_at(t0 + Duration::from_secs(15));
     let pv = ctrl.window().get_preview();
     assert!(pv.secret_revealed);
-    assert_eq!(pv.secret_countdown.as_str(), "Hides in 45s");
+    assert_eq!(pv.secret_countdown.as_str(), "Hiding in 45s");
 
     // After 60s -> auto-hides and wipes plaintext from preview and cache.
     ctrl.advance_secret_reveal_at(t0 + Duration::from_secs(60));
@@ -514,24 +513,12 @@ fn secret_card_title_rename_search_reveal_window_keep_and_auth_hooks() {
     assert!(!ctrl.preview_open());
     assert!(!ctrl.is_secret_revealed_at(&pw.id, Instant::now()));
 
-    // 6. Keep (don't expire) toggles on and off, updates indicator + preview, and survives sweep.
-    ctrl.window()
-        .invoke_card_secret_keep(api_key.id.0.as_str().into(), true);
-    let kept_card = ctrl.window().get_visible_cards().row_data(0).unwrap();
-    assert!(kept_card.secret_kept);
-    assert_eq!(kept_card.ttl_text.as_str(), "");
-    // Sweep far past the original expiry: kept secret stays, unkept secrets expire.
-    assert_eq!(store.sweep(NOW + 7200, &RetentionPolicy::default()), 2);
-    assert!(store.get(&api_key.id).is_some(), "kept secret must survive expiry");
-    assert!(store.get(&pw.id).is_none());
-    assert!(store.get(&tok.id).is_none());
-
-    // Toggle Keep back off restores auto-expiry.
-    ctrl.window()
-        .invoke_card_secret_keep(api_key.id.0.as_str().into(), false);
-    let unkept_card = ctrl.window().get_visible_cards().row_data(0).unwrap();
-    assert!(!unkept_card.secret_kept);
-    assert!(store.get(&api_key.id).unwrap().expires_at.is_some());
+    // 6. Concealed secrets never auto-expire: sweeping past 30 days evicts only the 1 ordinary
+    //    clipboard item while keeping every concealed secret permanently intact.
+    assert_eq!(store.sweep(NOW + 30 * 86_400, &RetentionPolicy::default()), 1);
+    assert!(store.get(&api_key.id).is_some(), "secret must never auto-expire");
+    assert!(store.get(&pw.id).is_some(), "secret must never auto-expire");
+    assert!(store.get(&tok.id).is_some(), "secret must never auto-expire");
 
     // 7. Closing the shelf ends an active reveal window early.
     let t2 = Instant::now();
@@ -874,11 +861,14 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
         "viewing collection must never unseal secrets"
     );
 
-    //    - Right-click Move to category and multi-select move work without auth too.
+    //    - Right-click category toggle and multi-select drag work without auth too
+    //      (adding to another collection preserves existing collection memberships).
     ctrl.select_tab("history");
     w.invoke_card_move_to_category(secret.id.0.as_str().into(), "personal".into());
     assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
-    assert_eq!(store.get(&secret.id).unwrap().category, Some(CategoryId("personal".into())));
+    let toggled = store.get(&secret.id).unwrap();
+    assert!(toggled.has_category(&CategoryId("personal".into())));
+    assert!(toggled.has_category(&CategoryId("work".into())));
     assert!(!api.secret_unlocked(&secret.id));
 
     ctrl.drop_cards_on_target(
@@ -886,9 +876,9 @@ fn unlocked_secret_drag_to_category_and_quick_send_keeps_locked_protected() {
         "work",
     );
     assert_eq!(auth_prompts.load(Ordering::SeqCst), 0);
-    assert_eq!(store.get(&secret.id).unwrap().category, Some(CategoryId("work".into())));
-    assert_eq!(store.get(&protected_file.id).unwrap().category, Some(CategoryId("work".into())));
-    assert_eq!(store.get(&normal.id).unwrap().category, Some(CategoryId("work".into())));
+    assert!(store.get(&secret.id).unwrap().has_category(&CategoryId("work".into())));
+    assert!(store.get(&protected_file.id).unwrap().has_category(&CategoryId("work".into())));
+    assert!(store.get(&normal.id).unwrap().has_category(&CategoryId("work".into())));
     assert!(!api.secret_unlocked(&secret.id));
     assert!(!api.secret_unlocked(&protected_file.id));
 

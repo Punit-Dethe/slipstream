@@ -400,7 +400,6 @@ impl AgentShelfApi {
         let policy = self.runtime.with_shelf_settings(|s| CapturePolicy {
             enabled: true,
             detect_secrets: s.detect_secrets,
-            secret_auto_expire_secs: s.secret_auto_expire_secs,
             ..Default::default()
         });
         match execute_capture_in_category(
@@ -491,6 +490,20 @@ impl ShelfApi for AgentShelfApi {
     fn set_category(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
         let _settings = self.runtime.lock_settings();
         self.categorize(id, category)
+    }
+
+    fn add_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        let _settings = self.runtime.lock_settings();
+        let store = self.bridge.store();
+        if self.is_temporary_quick_send(id)? {
+            return store.save_quick_send(id, Some(category.clone()), cloudwind_shelf_core::now_secs());
+        }
+        store.add_category(id, category)
+    }
+
+    fn remove_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        let _settings = self.runtime.lock_settings();
+        self.bridge.store().remove_category(id, category)
     }
 
     fn update_item(
@@ -956,31 +969,6 @@ impl ShelfApi for AgentShelfApi {
 
     fn end_secret_sessions(&self) {
         self.secret_sessions.end_all();
-    }
-
-    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
-        let _settings = self.runtime.lock_settings();
-        let item = self
-            .bridge
-            .store()
-            .try_get_item(id)?
-            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if !item.secret_concealed {
-            return Err(ShelfError::InvalidInput(
-                "Only secret items can toggle Keep".into(),
-            ));
-        }
-        let expires_at = if keep {
-            None
-        } else {
-            let secs = self
-                .runtime
-                .with_shelf_settings(|s| s.secret_auto_expire_secs)
-                .or(cloudwind_shelf_core::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
-                .unwrap_or(3600);
-            Some(cloudwind_shelf_core::now_secs().saturating_add(secs))
-        };
-        self.bridge.store().set_expires_at(id, expires_at)
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

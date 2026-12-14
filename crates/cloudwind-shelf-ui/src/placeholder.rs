@@ -13,15 +13,44 @@ use std::{
     thread,
 };
 
-use cloudwind_shelf_core::{thumbs::MAX_THUMBNAIL_DIMENSION, Item, ItemId, Kind, Payload};
+use cloudwind_shelf_core::{
+    thumbs::MAX_THUMBNAIL_DIMENSION, Item, ItemId, Kind, LinkImageKind, LinkMeta, Payload,
+};
 use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
 const THUMB_W: u32 = 288;
 const THUMB_H: u32 = 224;
+const SVG_THUMB_DIM: u32 = 112;
+const DEFAULT_FAVICON_PX: u32 = 36;
+const DEFAULT_SOURCE_ICON_PX: u32 = 16;
+const MAX_FAVICON_SOURCE_DIM: u32 = 256;
 const MAX_CACHED_THUMBS: usize = 32;
 const MAX_CACHED_THUMB_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CACHED_ICONS: usize = 64;
 const MAX_PREVIEW_PNG_BYTES: usize = 512 * 1024;
+
+/// Whether `item` is an SVG file or copied `<svg>` markup eligible for the SVG card treatment.
+pub fn is_svg_item(item: &Item) -> bool {
+    if item.secret_concealed {
+        return false;
+    }
+    match (&item.kind, &item.payload) {
+        (Kind::Image | Kind::File, Payload::File { name, mime, .. }) => {
+            crate::preview::is_svg_file(name, mime)
+        }
+        (Kind::Text, Payload::Text(text)) => crate::preview::looks_like_svg(text),
+        _ => false,
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum DecodeKey {
@@ -33,30 +62,107 @@ pub(crate) enum DecodeKey {
     LinkFavicon {
         id: ItemId,
         path: PathBuf,
+        target_px: u32,
+        is_light: bool,
+        explicit_theme_variant: bool,
     },
-    Icon(Arc<[u8]>),
+    SvgFile {
+        id: ItemId,
+        path: PathBuf,
+    },
+    SvgMarkup {
+        id: ItemId,
+        hash: u64,
+        markup: Arc<str>,
+    },
+    Icon {
+        bytes: Arc<[u8]>,
+        target_px: u32,
+        is_light: bool,
+    },
+}
+
+/// Choose the best on-disk favicon path for `meta` in the active theme, along with whether it
+/// comes from an explicit dual-theme dark/light pair (so contrast auto-inversion should leave it
+/// untouched).
+pub(crate) fn pick_link_favicon_path(meta: &LinkMeta, is_light: bool) -> Option<(&Path, bool)> {
+    match meta.image_kind {
+        LinkImageKind::Favicon => {
+            let light = meta.image.as_deref().filter(|p| p.is_file());
+            let dark = meta.favicon.as_deref().filter(|p| p.is_file());
+            if is_light {
+                match (light, dark) {
+                    (Some(l), Some(_)) => Some((l, true)),
+                    (Some(l), None) => Some((l, false)),
+                    (None, Some(d)) => Some((d, false)),
+                    (None, None) => None,
+                }
+            } else {
+                match (dark, light) {
+                    (Some(d), _) => Some((d, true)),
+                    (None, Some(l)) => Some((l, false)),
+                    (None, None) => None,
+                }
+            }
+        }
+        LinkImageKind::Preview => meta
+            .favicon
+            .as_deref()
+            .filter(|p| p.is_file())
+            .map(|p| (p, false)),
+    }
 }
 
 impl DecodeKey {
     /// The artwork key for `item`, or `None` for kinds that never show artwork.
-    fn artwork(item: &Item) -> Option<Self> {
-        match item.kind {
-            Kind::Image | Kind::Video => {}
-            Kind::Link if item.link_meta.as_ref().is_some_and(|m| m.image.is_some()) => {}
-            _ => return None,
+    fn artwork(item: &Item, is_light: bool, favicon_px: u32) -> Option<Self> {
+        if let Some(svg_key) = Self::svg(item) {
+            return Some(svg_key);
         }
-        Some(Self::thumb(item))
+        match item.kind {
+            Kind::Image | Kind::Video => Some(Self::thumb(item)),
+            Kind::Link => {
+                let meta = item.link_meta.as_ref()?;
+                match meta.image_kind {
+                    LinkImageKind::Preview if meta.image.is_some() => Some(Self::thumb(item)),
+                    LinkImageKind::Favicon => {
+                        let (path, explicit_theme_variant) = pick_link_favicon_path(meta, is_light)?;
+                        Some(Self::LinkFavicon {
+                            id: item.id.clone(),
+                            path: path.to_path_buf(),
+                            target_px: favicon_px.clamp(16, 128),
+                            is_light,
+                            explicit_theme_variant,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
-    fn link_favicon(item: &Item) -> Option<Self> {
-        if item.kind != Kind::Link {
+    fn svg(item: &Item) -> Option<Self> {
+        if !is_svg_item(item) {
             return None;
         }
-        let path = item.link_meta.as_ref()?.favicon.as_ref()?;
-        Some(Self::LinkFavicon {
-            id: item.id.clone(),
-            path: path.clone(),
-        })
+        match &item.payload {
+            Payload::File { path, .. } => Some(Self::SvgFile {
+                id: item.id.clone(),
+                path: path.clone(),
+            }),
+            Payload::Text(text) => {
+                if text.len() as u64 > crate::preview::MAX_SVG_BYTES {
+                    return None;
+                }
+                Some(Self::SvgMarkup {
+                    id: item.id.clone(),
+                    hash: fnv1a_64(text.as_bytes()),
+                    markup: Arc::from(text.as_str()),
+                })
+            }
+            _ => None,
+        }
     }
 
     fn thumb(item: &Item) -> Self {
@@ -73,15 +179,28 @@ impl DecodeKey {
     pub(crate) fn matches(&self, item: &Item) -> bool {
         match self {
             Self::Thumb { id, .. } => *id == item.id && *self == Self::thumb(item),
-            Self::LinkFavicon { id, path } => {
+            Self::LinkFavicon {
+                id,
+                path,
+                is_light,
+                ..
+            } => {
                 *id == item.id
                     && item
                         .link_meta
                         .as_ref()
-                        .and_then(|m| m.favicon.as_ref())
-                        == Some(path)
+                        .and_then(|m| pick_link_favicon_path(m, *is_light))
+                        .is_some_and(|(p, _)| p == path.as_path())
             }
-            Self::Icon(bytes) => {
+            Self::SvgFile { id, path } => {
+                *id == item.id
+                    && matches!(&item.payload, Payload::File { path: p, .. } if p == path)
+            }
+            Self::SvgMarkup { id, hash, .. } => {
+                *id == item.id
+                    && matches!(&item.payload, Payload::Text(t) if fnv1a_64(t.as_bytes()) == *hash)
+            }
+            Self::Icon { bytes, .. } => {
                 item.origin
                     .app
                     .as_ref()
@@ -91,15 +210,34 @@ impl DecodeKey {
         }
     }
 
-    fn decode(&self) -> Option<Pixels> {
+    fn decode(&self) -> (Option<Pixels>, bool) {
         match self {
             Self::Thumb {
-                preview, fallback, ..
-            } => decode_thumb_buffer(preview.as_deref(), fallback.as_deref()).map(Pixels::opaque_as_rgb),
-            Self::LinkFavicon { path, .. } => {
-                decode_thumb_buffer(Some(path.as_path()), None).map(Pixels::opaque_as_rgb)
-            }
-            Self::Icon(bytes) => decode_png_buffer(bytes).map(Pixels::Rgba),
+                preview,
+                fallback,
+                ..
+            } => (
+                decode_thumb_buffer(preview.as_deref(), fallback.as_deref())
+                    .map(Pixels::opaque_as_rgb),
+                false,
+            ),
+            Self::LinkFavicon {
+                path,
+                target_px,
+                is_light,
+                explicit_theme_variant,
+                ..
+            } => (
+                decode_favicon_buffer(path, *target_px, *is_light, *explicit_theme_variant),
+                false,
+            ),
+            Self::SvgFile { path, .. } => decode_svg_file_buffer(path),
+            Self::SvgMarkup { markup, .. } => decode_svg_bytes_buffer(markup.as_bytes()),
+            Self::Icon {
+                bytes,
+                target_px,
+                is_light,
+            } => (decode_source_icon_buffer(bytes, *target_px, *is_light), false),
         }
     }
 }
@@ -145,11 +283,13 @@ struct CachedThumb {
     image: Option<Image>,
     bytes: usize,
     last_used: u64,
+    svg_dark_canvas: bool,
 }
 
 pub(crate) struct DecodedThumb {
     pub(crate) key: DecodeKey,
     buffer: Option<Pixels>,
+    svg_dark_canvas: bool,
 }
 
 #[derive(Default)]
@@ -189,8 +329,8 @@ impl AsyncThumbDecoder {
                     }
                     queue.jobs.pop().unwrap()
                 };
-                let buffer = key.decode();
-                if tx.send(DecodedThumb { key, buffer }).is_err() {
+                let (buffer, svg_dark_canvas) = key.decode();
+                if tx.send(DecodedThumb { key, buffer, svg_dark_canvas }).is_err() {
                     return;
                 }
                 on_ready();
@@ -255,6 +395,9 @@ pub struct ThumbnailCache {
     thumbs: HashMap<DecodeKey, CachedThumb>,
     thumb_bytes: usize,
     use_seq: u64,
+    is_light: bool,
+    favicon_px: u32,
+    source_icon_px: u32,
     icons: HashMap<Arc<[u8]>, Option<Image>>,
     async_decoder: Option<AsyncThumbDecoder>,
     on_async_ready: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -272,10 +415,53 @@ impl ThumbnailCache {
             thumbs: HashMap::new(),
             thumb_bytes: 0,
             use_seq: 0,
+            is_light: false,
+            favicon_px: DEFAULT_FAVICON_PX,
+            source_icon_px: DEFAULT_SOURCE_ICON_PX,
             icons: HashMap::new(),
             async_decoder: None,
             on_async_ready: None,
         }
+    }
+
+    /// Update the exact physical pixel side for card favicons (`CardMetrics.center-icon * scale`)
+    /// so Slint's software renderer blits 1:1 without nearest-neighbor stair-stepping.
+    pub(crate) fn set_favicon_px(&mut self, px: u32) -> bool {
+        let clamped = px.clamp(16, 128);
+        if self.favicon_px == clamped {
+            return false;
+        }
+        self.favicon_px = clamped;
+        self.thumbs
+            .retain(|key, _| !matches!(key, DecodeKey::LinkFavicon { .. }));
+        self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
+        true
+    }
+
+    /// Update the exact physical pixel side for footer source-app icons (`CardMetrics.icon * scale`)
+    /// so Slint's software renderer blits 1:1 with premultiplied Lanczos3 resampling.
+    pub(crate) fn set_source_icon_px(&mut self, px: u32) -> bool {
+        let clamped = px.clamp(12, 64);
+        if self.source_icon_px == clamped {
+            return false;
+        }
+        self.source_icon_px = clamped;
+        self.icons.clear();
+        true
+    }
+
+    /// Update the active shelf theme so favicons and monochrome source app icons pick their
+    /// dark/light variant or contrast adaptation. Evicts cached favicons & source icons on flip.
+    pub(crate) fn set_light_theme(&mut self, is_light: bool) -> bool {
+        if self.is_light == is_light {
+            return false;
+        }
+        self.is_light = is_light;
+        self.thumbs
+            .retain(|key, _| !matches!(key, DecodeKey::LinkFavicon { .. }));
+        self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
+        self.icons.clear();
+        true
     }
 
     /// Enable off-UI-thread thumbnail decoding. `on_ready` is invoked from the worker thread when
@@ -322,13 +508,13 @@ impl ThumbnailCache {
     pub(crate) fn install_decoded(&mut self, result: DecodedThumb, item: &Item) {
         let decoded = result.buffer.map(Pixels::into_image);
         match result.key {
-            DecodeKey::Icon(bytes) => self.insert_icon(bytes, decoded.map(|(image, _)| image)),
-            key @ DecodeKey::LinkFavicon { .. } => {
-                self.insert_thumb(key, decoded);
+            DecodeKey::Icon { bytes, .. } => self.insert_icon(bytes, decoded.map(|(image, _)| image)),
+            key @ (DecodeKey::SvgFile { .. } | DecodeKey::SvgMarkup { .. }) => {
+                self.insert_thumb(key, decoded, result.svg_dark_canvas);
             }
             key => {
                 let decoded = decoded.or_else(|| fallback_artwork(item));
-                self.insert_thumb(key, decoded);
+                self.insert_thumb(key, decoded, false);
             }
         }
     }
@@ -338,9 +524,11 @@ impl ThumbnailCache {
     /// rasters the shelf holds depend on the window size, not on how far it was scrolled.
     pub(crate) fn retain_window(&mut self, items: &[Item]) {
         if !self.thumbs.is_empty() {
+            let is_light = self.is_light;
+            let favicon_px = self.favicon_px;
             let keys: HashSet<DecodeKey> = items
                 .iter()
-                .flat_map(|it| DecodeKey::artwork(it).into_iter().chain(DecodeKey::link_favicon(it)))
+                .filter_map(|item| DecodeKey::artwork(item, is_light, favicon_px))
                 .collect();
             self.thumbs.retain(|key, _| keys.contains(key));
             self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
@@ -358,8 +546,10 @@ impl ThumbnailCache {
         if self.on_async_ready.is_none() {
             return;
         }
+        let is_light = self.is_light;
+        let favicon_px = self.favicon_px;
         for item in items {
-            if let Some(key) = DecodeKey::artwork(item) {
+            if let Some(key) = DecodeKey::artwork(item, is_light, favicon_px) {
                 let decodable = !matches!(
                     &key,
                     DecodeKey::Thumb {
@@ -372,14 +562,17 @@ impl ThumbnailCache {
                     self.queue_decode_with(key, false);
                 }
             }
-            if let Some(key) = DecodeKey::link_favicon(item) {
-                if !self.thumbs.contains_key(&key) {
-                    self.queue_decode_with(key, false);
-                }
-            }
             if let Some(bytes) = source_icon(item) {
                 if !self.icons.contains_key(bytes) {
-                    self.queue_decode_with(DecodeKey::Icon(Arc::clone(bytes)), false);
+                    let target_px = self.source_icon_px;
+                    self.queue_decode_with(
+                        DecodeKey::Icon {
+                            bytes: Arc::clone(bytes),
+                            target_px,
+                            is_light,
+                        },
+                        false,
+                    );
                 }
             }
         }
@@ -405,13 +598,21 @@ impl ThumbnailCache {
     /// Return cached artwork or schedule a decode. Screenshots use the same decoder
     /// synchronously to make the final card pixels deterministic.
     pub fn get_or_load(&mut self, item: &Item) -> Option<Image> {
-        let key = DecodeKey::artwork(item)?;
+        self.get_or_load_with_canvas(item).0
+    }
+
+    /// Return cached artwork plus whether an SVG item prefers a dark preview canvas.
+    pub fn get_or_load_with_canvas(&mut self, item: &Item) -> (Option<Image>, bool) {
+        let Some(key) = DecodeKey::artwork(item, self.is_light, self.favicon_px) else {
+            return (None, false);
+        };
         if let Some(entry) = self.thumbs.get_mut(&key) {
             self.use_seq += 1;
             entry.last_used = self.use_seq;
-            return entry.image.clone();
+            return (entry.image.clone(), entry.svg_dark_canvas);
         }
-        let decoded = if matches!(
+        let is_svg = matches!(key, DecodeKey::SvgFile { .. } | DecodeKey::SvgMarkup { .. });
+        let (decoded, svg_dark_canvas) = if matches!(
             &key,
             DecodeKey::Thumb {
                 preview: None,
@@ -419,44 +620,38 @@ impl ThumbnailCache {
                 ..
             }
         ) {
-            None
+            (None, false)
         } else if self.queue_decode(key.clone()) {
-            return None;
+            return (None, false);
         } else {
-            key.decode().map(Pixels::into_image)
+            let (px, dark) = key.decode();
+            (px.map(Pixels::into_image), dark)
         };
-        let decoded = decoded.or_else(|| fallback_artwork(item));
-        let image = decoded.as_ref().map(|(image, _)| image.clone());
-        self.insert_thumb(key, decoded);
-        image
-    }
-
-    /// Return cached website favicon for a link preview card, or schedule a decode.
-    pub fn get_or_load_link_favicon(&mut self, item: &Item) -> Option<Image> {
-        let key = DecodeKey::link_favicon(item)?;
-        if let Some(entry) = self.thumbs.get_mut(&key) {
-            self.use_seq += 1;
-            entry.last_used = self.use_seq;
-            return entry.image.clone();
-        }
-        let decoded = if self.queue_decode(key.clone()) {
-            return None;
+        let decoded = if is_svg {
+            decoded
         } else {
-            key.decode().map(Pixels::into_image)
+            decoded.or_else(|| fallback_artwork(item))
         };
         let image = decoded.as_ref().map(|(image, _)| image.clone());
-        self.insert_thumb(key, decoded);
-        image
+        self.insert_thumb(key, decoded, svg_dark_canvas);
+        (image, svg_dark_canvas)
     }
 
     pub fn get_or_decode_icon(&mut self, bytes: &Arc<[u8]>) -> Option<Image> {
         if let Some(image) = self.icons.get(bytes) {
             return image.clone();
         }
-        if self.queue_decode(DecodeKey::Icon(Arc::clone(bytes))) {
+        let target_px = self.source_icon_px;
+        let is_light = self.is_light;
+        if self.queue_decode(DecodeKey::Icon {
+            bytes: Arc::clone(bytes),
+            target_px,
+            is_light,
+        }) {
             return None;
         }
-        let image = decode_png_image(bytes);
+        let image = decode_source_icon_buffer(bytes, target_px, is_light)
+            .map(|px| px.into_image().0);
         self.insert_icon(Arc::clone(bytes), image.clone());
         image
     }
@@ -468,7 +663,12 @@ impl ThumbnailCache {
         self.icons.insert(bytes, image);
     }
 
-    fn insert_thumb(&mut self, key: DecodeKey, decoded: Option<(Image, usize)>) {
+    fn insert_thumb(
+        &mut self,
+        key: DecodeKey,
+        decoded: Option<(Image, usize)>,
+        svg_dark_canvas: bool,
+    ) {
         let (image, bytes) = match decoded {
             Some((image, bytes)) => (Some(image), bytes),
             None => (None, 0),
@@ -501,6 +701,7 @@ impl ThumbnailCache {
                 image,
                 bytes,
                 last_used: self.use_seq,
+                svg_dark_canvas,
             },
         );
     }
@@ -549,6 +750,307 @@ fn decode_thumb_buffer(
         thumb.width(),
         thumb.height(),
     ))
+}
+
+fn decode_source_icon_buffer(bytes: &[u8], target_px: u32, is_light: bool) -> Option<Pixels> {
+    let raw = decode_png_buffer(bytes)?;
+    let (w, h) = (raw.width(), raw.height());
+    let img = image::RgbaImage::from_raw(w, h, raw.as_bytes().to_vec())?;
+    let prepared = prepare_favicon(img, target_px, is_light, false);
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        prepared.as_raw(),
+        prepared.width(),
+        prepared.height(),
+    );
+    Some(Pixels::opaque_as_rgb(buf))
+}
+
+fn decode_favicon_buffer(
+    path: &Path,
+    target_px: u32,
+    is_light: bool,
+    explicit_theme_variant: bool,
+) -> Option<Pixels> {
+    if !path.is_file() {
+        return None;
+    }
+    // Use `decode_thumbnail` (not nearest-neighbor `decode_png_rows`) so high-res PNGs and
+    // multi-frame `.ico` files decode at full sharpness before premultiplied resampling.
+    let img = cloudwind_shelf_core::thumbs::decode_thumbnail(path, MAX_FAVICON_SOURCE_DIM).ok()?;
+    let prepared = prepare_favicon(img, target_px, is_light, explicit_theme_variant);
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        prepared.as_raw(),
+        prepared.width(),
+        prepared.height(),
+    );
+    Some(Pixels::opaque_as_rgb(buf))
+}
+
+/// Prepare a decoded favicon for crisp 1:1 software rendering:
+/// 1. Adapts single-variant transparent monochrome silhouettes to Dark/Light card ink.
+/// 2. Resamples in premultiplied-alpha space (Lanczos3/CatmullRom) directly to `target_px × target_px`
+///    so Slint's software renderer blits 1:1 without nearest-neighbor stair-stepping or dark edge fringes.
+/// 3. Applies smooth anti-aliased SDF rounded corners ONLY to opaque square tiles (leaving
+///    transparent logos like Google's circle or YouTube's play button completely unclipped).
+pub(crate) fn prepare_favicon(
+    mut img: image::RgbaImage,
+    target_px: u32,
+    is_light: bool,
+    explicit_theme_variant: bool,
+) -> image::RgbaImage {
+    let target = target_px.clamp(12, 128);
+    let is_opaque_tile = favicon_transparent_fraction(&img) < 0.04;
+    adapt_favicon_for_theme(&mut img, is_light, explicit_theme_variant);
+
+    let (src_w, src_h) = (img.width().max(1), img.height().max(1));
+    let scale = (target as f32 / src_w as f32).min(target as f32 / src_h as f32);
+    let dst_w = ((src_w as f32 * scale).round() as u32).clamp(1, target);
+    let dst_h = ((src_h as f32 * scale).round() as u32).clamp(1, target);
+
+    let mut resized = if dst_w == src_w && dst_h == src_h {
+        img
+    } else {
+        resize_premultiplied_rgba(&img, dst_w, dst_h)
+    };
+
+    if is_opaque_tile {
+        apply_aa_rounded_corners(&mut resized, (target as f32 * 0.22).clamp(2.5, 20.0));
+    }
+
+    if dst_w == target && dst_h == target {
+        return resized;
+    }
+    let mut canvas = image::RgbaImage::new(target, target);
+    let ox = (target - dst_w) / 2;
+    let oy = (target - dst_h) / 2;
+    image::imageops::overlay(&mut canvas, &resized, i64::from(ox), i64::from(oy));
+    canvas
+}
+
+fn favicon_transparent_fraction(px: &image::RgbaImage) -> f64 {
+    let raw = px.as_raw();
+    let total = raw.len() / 4;
+    if total == 0 {
+        return 0.0;
+    }
+    let transparent = raw.chunks_exact(4).filter(|p| p[3] < 16).count();
+    transparent as f64 / total as f64
+}
+
+fn resize_premultiplied_rgba(
+    src: &image::RgbaImage,
+    dst_w: u32,
+    dst_h: u32,
+) -> image::RgbaImage {
+    let mut premul = src.clone();
+    for p in premul.as_mut().chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else if a < 255 {
+            p[0] = ((u16::from(p[0]) * a + 127) / 255) as u8;
+            p[1] = ((u16::from(p[1]) * a + 127) / 255) as u8;
+            p[2] = ((u16::from(p[2]) * a + 127) / 255) as u8;
+        }
+    }
+    let downscaling = src.width() > dst_w || src.height() > dst_h;
+    let filter = if downscaling && (src.width() > dst_w * 2 || src.height() > dst_h * 2) {
+        image::imageops::FilterType::Lanczos3
+    } else {
+        image::imageops::FilterType::CatmullRom
+    };
+    let mut out = image::imageops::resize(&premul, dst_w, dst_h, filter);
+    for p in out.as_mut().chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else if a < 255 {
+            for c in &mut p[..3] {
+                // Clamp premultiplied channel <= alpha before un-premultiplying to suppress filter overshoot.
+                let clamped = u16::from(*c).min(a);
+                *c = ((clamped * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Apply smooth 1px anti-aliased rounded corners to an opaque square icon tile.
+fn apply_aa_rounded_corners(img: &mut image::RgbaImage, radius: f32) {
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    let r = radius.min(w * 0.5).min(h * 0.5);
+    let half_w = w * 0.5;
+    let half_h = h * 0.5;
+    let inner_x = (half_w - r).max(0.0);
+    let inner_y = (half_h - r).max(0.0);
+    for (x, y, p) in img.enumerate_pixels_mut() {
+        let dx = (x as f32 + 0.5 - half_w).abs() - inner_x;
+        let dy = (y as f32 + 0.5 - half_h).abs() - inner_y;
+        if dx <= 0.0 || dy <= 0.0 {
+            continue;
+        }
+        let dist = (dx * dx + dy * dy).sqrt() - r;
+        if dist >= 0.5 {
+            p[3] = 0;
+        } else if dist > -0.5 {
+            let cov = (0.5 - dist).clamp(0.0, 1.0);
+            p[3] = (f32::from(p[3]) * cov).round() as u8;
+        }
+    }
+}
+
+/// Automatically adapt single-variant transparent monochrome favicons so dark brand silhouettes
+/// (e.g., black GitHub/Vercel/Apple/X/Notion icons) stay crisp on dark `#202124` cards, and
+/// pure-white transparent silhouettes stay crisp on light `#FFFFFF` cards.
+///
+/// Leaves explicit dark/light pairs, colorful brand logos, opaque app tiles, and bicolor
+/// badges (such as a dark rounded square with a white glyph inside) untouched.
+pub(crate) fn adapt_favicon_for_theme(
+    px: &mut image::RgbaImage,
+    is_light: bool,
+    explicit_theme_variant: bool,
+) {
+    if explicit_theme_variant {
+        return;
+    }
+    let raw = px.as_raw();
+    let total_pixels = raw.len() / 4;
+    if total_pixels == 0 {
+        return;
+    }
+
+    let lin = |c: u8| -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+
+    let mut transparent_count = 0usize;
+    let mut weight_sum = 0.0f64;
+    let mut lum_sum = 0.0f64;
+    let mut chroma_sum = 0.0f64;
+    let mut dark_weight = 0.0f64;
+    let mut bright_weight = 0.0f64;
+
+    for p in raw.chunks_exact(4) {
+        let a = p[3];
+        if a < 16 {
+            transparent_count += 1;
+            continue;
+        }
+        if a < 24 {
+            continue;
+        }
+        let w = f64::from(a) / 255.0;
+        let max_c = p[0].max(p[1]).max(p[2]);
+        let min_c = p[0].min(p[1]).min(p[2]);
+        let chroma = f64::from(max_c - min_c) / 255.0;
+        let lum = 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2]);
+        weight_sum += w;
+        lum_sum += lum * w;
+        chroma_sum += chroma * w;
+        if lum < 0.30 {
+            dark_weight += w;
+        } else if lum > 0.55 {
+            bright_weight += w;
+        }
+    }
+
+    if weight_sum <= 0.0 {
+        return;
+    }
+    let transparent_frac = transparent_count as f64 / total_pixels as f64;
+    if transparent_frac < 0.04 {
+        // Opaque tile (already owns its own background plate): keep exact brand art.
+        return;
+    }
+    let avg_chroma = chroma_sum / weight_sum;
+    if avg_chroma >= 0.14 {
+        // Colorful logo (Google, Figma, YouTube, Slack, etc.): never desaturate or invert.
+        return;
+    }
+    let avg_lum = lum_sum / weight_sum;
+    let bright_frac = bright_weight / weight_sum;
+    let dark_frac = dark_weight / weight_sum;
+
+    if !is_light && avg_lum < 0.25 && bright_frac < 0.08 {
+        // Dark monochrome silhouette on transparent background -> lift to crisp silver-white
+        // for dark mode cards (`#202124`), preserving subtle anti-aliased shading.
+        for p in px.as_mut().chunks_exact_mut(4) {
+            if p[3] == 0 {
+                continue;
+            }
+            for c in &mut p[..3] {
+                *c = (242.0 - f64::from(*c) * 0.85).round().clamp(24.0, 242.0) as u8;
+            }
+        }
+    } else if is_light && avg_lum > 0.72 && dark_frac < 0.08 {
+        // Pure-white monochrome silhouette on transparent background -> darken to crisp charcoal
+        // for light mode cards (`#FFFFFF`).
+        for p in px.as_mut().chunks_exact_mut(4) {
+            if p[3] == 0 {
+                continue;
+            }
+            for c in &mut p[..3] {
+                *c = ((255.0 - f64::from(*c)) * 0.85 + 24.0)
+                    .round()
+                    .clamp(24.0, 232.0) as u8;
+            }
+        }
+    }
+}
+
+fn decode_svg_file_buffer(path: &Path) -> (Option<Pixels>, bool) {
+    let Ok(bytes) = crate::preview::read_capped(path, crate::preview::MAX_SVG_BYTES) else {
+        return (None, false);
+    };
+    decode_svg_bytes_buffer(&bytes)
+}
+
+fn decode_svg_bytes_buffer(bytes: &[u8]) -> (Option<Pixels>, bool) {
+    let Ok(thumb) = crate::preview::rasterize_svg(bytes, SVG_THUMB_DIM, SVG_THUMB_DIM) else {
+        return (None, false);
+    };
+    let dark_canvas = svg_prefers_dark_canvas(thumb.as_raw());
+    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+        thumb.as_raw(),
+        thumb.width(),
+        thumb.height(),
+    );
+    (Some(Pixels::Rgba(buf)), dark_canvas)
+}
+
+/// Inspect non-transparent rasterized SVG pixels and pick a dark card canvas when the SVG ink is
+/// predominantly light (so white/pastel icons stay crisp instead of disappearing on `#F5F5F3`).
+fn svg_prefers_dark_canvas(rgba: &[u8]) -> bool {
+    let lin = |c: u8| -> f64 {
+        let s = f64::from(c) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let mut weight_sum = 0.0f64;
+    let mut lum_sum = 0.0f64;
+    for px in rgba.chunks_exact(4) {
+        let a = px[3];
+        if a < 24 {
+            continue;
+        }
+        let w = f64::from(a) / 255.0;
+        let lum = 0.2126 * lin(px[0]) + 0.7152 * lin(px[1]) + 0.0722 * lin(px[2]);
+        weight_sum += w;
+        lum_sum += lum * w;
+    }
+    weight_sum > 0.0 && (lum_sum / weight_sum) > 0.58
 }
 
 fn load_small_png_buffer(path: &Path) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
@@ -1017,5 +1519,154 @@ mod tests {
         cache.retain_window(&items[2..4]);
         assert_eq!(cache.cached_thumb_bytes(), 2 * 64 * 40 * 3);
         assert_eq!(cache.len(), 2);
+    }
+
+    fn write_rgba_png(path: &Path, width: u32, height: u32, pixels: &[u8]) {
+        let file = std::fs::File::create(path).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(pixels)
+            .unwrap();
+    }
+
+    #[test]
+    fn monochrome_favicons_adapt_to_theme_while_colorful_and_bicolor_stay_untouched() {
+        // Transparent black silhouette (e.g. GitHub/Vercel logo): half transparent, half black.
+        let mut black_logo = image::RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([10, 10, 12, 255])
+            }
+        });
+        let mut black_in_light = black_logo.clone();
+        adapt_favicon_for_theme(&mut black_logo, false, false);
+        assert!(
+            black_logo.get_pixel(12, 8)[0] > 210,
+            "black monochrome icon lifts to light ink in dark mode: {:?}",
+            black_logo.get_pixel(12, 8)
+        );
+        assert_eq!(black_logo.get_pixel(2, 8)[3], 0, "transparency preserved");
+        adapt_favicon_for_theme(&mut black_in_light, true, false);
+        assert_eq!(
+            black_in_light.get_pixel(12, 8)[0],
+            10,
+            "black monochrome icon stays dark in light mode"
+        );
+
+        // Transparent white silhouette: darkens in light mode, stays bright in dark mode.
+        let mut white_logo = image::RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([250, 250, 250, 255])
+            }
+        });
+        let mut white_in_dark = white_logo.clone();
+        adapt_favicon_for_theme(&mut white_logo, true, false);
+        assert!(
+            white_logo.get_pixel(12, 8)[0] < 60,
+            "white monochrome icon darkens in light mode: {:?}",
+            white_logo.get_pixel(12, 8)
+        );
+        adapt_favicon_for_theme(&mut white_in_dark, false, false);
+        assert_eq!(white_in_dark.get_pixel(12, 8)[0], 250);
+
+        // Colorful logo stays untouched in both themes.
+        let mut colorful = image::RgbaImage::from_fn(16, 16, |x, _| {
+            if x < 8 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([24, 119, 242, 255])
+            }
+        });
+        adapt_favicon_for_theme(&mut colorful, false, false);
+        assert_eq!(colorful.get_pixel(12, 8), &image::Rgba([24, 119, 242, 255]));
+
+        // Bicolor rounded tile (transparent corners + black body + white glyph inside) stays untouched.
+        let mut badge = image::RgbaImage::from_fn(16, 16, |x, y| {
+            if (x == 0 || x == 15) && (y == 0 || y == 15) {
+                image::Rgba([0, 0, 0, 0])
+            } else if (5..=10).contains(&x) && (5..=10).contains(&y) {
+                image::Rgba([255, 255, 255, 255])
+            } else {
+                image::Rgba([12, 12, 14, 255])
+            }
+        });
+        adapt_favicon_for_theme(&mut badge, false, false);
+        assert_eq!(badge.get_pixel(2, 2), &image::Rgba([12, 12, 14, 255]));
+        assert_eq!(badge.get_pixel(8, 8), &image::Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn theme_switch_swaps_explicit_dark_and_light_favicon_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let light_path = dir.path().join("link-1.png");
+        let dark_path = dir.path().join("link-1-dark.png");
+        // Light icon is crimson, dark icon is sky blue so we can distinguish exact variant picked.
+        let light_px: Vec<u8> = [200u8, 40, 40, 255].repeat(16);
+        let dark_px: Vec<u8> = [40u8, 160, 240, 255].repeat(16);
+        write_rgba_png(&light_path, 4, 4, &light_px);
+        write_rgba_png(&dark_path, 4, 4, &dark_px);
+
+        let mut item = Item::from_new(
+            "link-themed".into(),
+            NewItem::from_text(Lane::Clipboard, "https://themed.example/", Origin::pc(None), 1),
+        );
+        item.link_meta = Some(LinkMeta {
+            title: Some("Themed".into()),
+            description: None,
+            image: Some(light_path),
+            image_kind: LinkImageKind::Favicon,
+            favicon: Some(dark_path),
+            fetched_at: 1,
+        });
+
+        let mut cache = ThumbnailCache::new();
+        // Default Dark mode picks dark_path (sky blue).
+        let dark_img = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
+        let p = dark_img.as_slice()[dark_img.as_slice().len() / 2];
+        assert_eq!((p.r, p.g, p.b), (40, 160, 240));
+
+        // Flipping to Light mode evicts cached favicons and picks light_path (crimson).
+        assert!(cache.set_light_theme(true));
+        let light_img = cache.get_or_load(&item).unwrap().to_rgba8().unwrap();
+        let p = light_img.as_slice()[light_img.as_slice().len() / 2];
+        assert_eq!((p.r, p.g, p.b), (200, 40, 40));
+    }
+
+    #[test]
+    fn premultiplied_favicon_resample_has_no_dark_edge_fringe_and_rounds_opaque_tiles() {
+        // Pure bright red circle on transparent black `(0, 0, 0, 0)`: premultiplied resampling
+        // must keep semi-transparent edge pixels bright red (never muddied toward dark red/black).
+        let src = image::RgbaImage::from_fn(32, 32, |x, y| {
+            let dx = x as f32 - 15.5;
+            let dy = y as f32 - 15.5;
+            if dx * dx + dy * dy <= 14.0 * 14.0 {
+                image::Rgba([255, 20, 20, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let out = prepare_favicon(src, 34, false, false);
+        assert_eq!(out.dimensions(), (34, 34));
+        for p in out.pixels() {
+            if p[3] > 20 && p[3] < 240 {
+                assert!(
+                    p[0] >= 220,
+                    "semi-transparent edge pixel must stay bright red without black fringe: {p:?}"
+                );
+            }
+        }
+
+        // Opaque square tile gets smooth anti-aliased transparent corners.
+        let opaque = image::RgbaImage::from_pixel(64, 64, image::Rgba([60, 120, 220, 255]));
+        let rounded = prepare_favicon(opaque, 36, false, false);
+        assert_eq!(rounded.get_pixel(0, 0)[3], 0, "corner clipped smoothly");
+        assert_eq!(rounded.get_pixel(18, 18)[3], 255, "center stays opaque");
     }
 }

@@ -13,9 +13,6 @@ use crate::{Result, ShelfError};
 /// clipboard capture bounded and instant.
 const MAX_SCAN_BYTES: usize = 64 * 1024;
 
-/// Default auto-expiry for newly captured concealed secrets (1 hour).
-pub const DEFAULT_SECRET_AUTO_EXPIRE_SECS: Option<u64> = Some(3600);
-
 /// Classification of a detected secret.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

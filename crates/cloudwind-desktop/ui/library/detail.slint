@@ -209,7 +209,7 @@ export component DetailPanel inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: d.secret-kept ? "Protected · Kept" : "Encrypted at rest · Verify to reveal";
+                        text: "Encrypted at rest · Verify to reveal";
                         color: Theme.ink-3;
                         font-size: 11.5px;
                         horizontal-alignment: center;
@@ -455,7 +455,7 @@ export component DetailPanel inherits Rectangle {
             }
             if d.ttl != "" : VerticalLayout {
                 spacing: 4px;
-                MetaLabel { text: d.secret-concealed ? "AUTO-EXPIRE" : "QUICK SEND"; }
+                MetaLabel { text: "QUICK SEND"; }
                 MetaValue { text: d.ttl; color: Theme.orange; }
             }
 

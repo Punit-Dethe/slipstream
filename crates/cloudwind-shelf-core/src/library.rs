@@ -39,7 +39,7 @@ impl LibraryTab {
             LibraryTab::Favorites => item.favorite,
             LibraryTab::All => true,
             LibraryTab::QuickSend => item.lane == Lane::QuickSend,
-            LibraryTab::Category(c) => item.category.as_ref() == Some(c),
+            LibraryTab::Category(c) => item.has_category(c),
         }
     }
 }
@@ -154,46 +154,154 @@ pub struct LibraryPage {
     pub items: Vec<Item>,
 }
 
-/// Cheap heuristic: does this clipboard text look like source code or a shell command?
+/// Cheap heuristic: does this clipboard text look like source code, structured data (JSON/CSS/HTML/SQL),
+/// or a shell command?
 pub fn looks_like_code(text: &str) -> bool {
     const LINE_STARTS: &[&str] = &[
-        "fn ", "pub ", "let ", "const ", "var ", "def ", "class ", "import ", "from ", "use ",
-        "function ", "return ", "if (", "for (", "while (", "#include", "#define", "package ",
-        "public ", "private ", "struct ", "impl ", "async ", "export ", "SELECT ", "select ",
-        "$ ", "git ", "cargo ", "npm ", "npx ", "pip ", "cd ", "sudo ", "<?php", "<!DOCTYPE",
-        "@media", "#!/",
+        "fn ", "pub ", "let ", "const ", "var ", "def ", "class ", "import ", "use ",
+        "function ", "func ", "return ", "if (", "if !", "for (", "while (", "match ",
+        "#include", "#define", "#[", "#![", "package ", "namespace ", "using ",
+        "public ", "private ", "protected ", "struct ", "enum ", "impl ", "trait ",
+        "interface ", "type ", "async ", "await ", "export ", "defer ", "elif ",
+        "except ", "catch ", "finally", "try:", "else:", "SELECT ", "INSERT ", "UPDATE ",
+        "DELETE ", "CREATE ", "ALTER ", "WITH ", "$ ", "git ", "cargo ", "npm ", "npx ",
+        "pnpm ", "yarn ", "pip ", "uv ", "docker ", "kubectl ", "curl ", "ssh ", "cd ",
+        "sudo ", "<?php", "<!DOCTYPE", "<!doctype", "@media", "@import", "@keyframes", "#!/",
     ];
+    const SQL_VERBS: &[&str] = &[
+        "SELECT ", "INSERT ", "UPDATE ", "DELETE ", "CREATE ", "ALTER ", "WITH ",
+    ];
+    const SQL_CLAUSES: &[&str] = &[
+        "FROM ", "WHERE ", "JOIN ", "LEFT ", "RIGHT ", "INNER ", "OUTER ", "ON ",
+        "GROUP BY", "ORDER BY", "HAVING ", "LIMIT ", "OFFSET ", "VALUES", "SET ",
+        "AND ", "OR ", "UNION",
+    ];
+
     let text = text.trim();
     if text.is_empty() || text.len() > 200_000 {
         return false;
     }
+
+    // Fast path: JSON object or array (single-line or pretty-printed).
+    if ((text.starts_with('{') && text.ends_with('}'))
+        || (text.starts_with('[') && text.ends_with(']')))
+        && (text.contains("\":") || text.contains("\" :"))
+    {
+        return true;
+    }
+
+    let first_non_empty = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+    let first_upper: String = first_non_empty.chars().take(16).collect::<String>().to_ascii_uppercase();
+    let starts_with_sql = SQL_VERBS.iter().any(|v| first_upper.starts_with(v));
+
     let mut line_count = 0usize;
     let mut score = 0usize;
+    let mut strong_lines = 0usize;
     for line in text.lines().filter(|l| !l.trim().is_empty()).take(200) {
         line_count += 1;
         let t = line.trim();
-        if LINE_STARTS.iter().any(|p| t.starts_with(p)) {
-            score += 2;
+        let mut line_score = 0usize;
+
+        if LINE_STARTS.iter().any(|p| t.starts_with(p))
+            || (t.starts_with("from ") && t.contains(" import "))
+            || (t.starts_with("select ") && t.to_ascii_lowercase().contains(" from "))
+        {
+            line_score += 2;
         }
-        if t.ends_with(';') || t.ends_with('{') || t == "}" || t.ends_with("};") || t.ends_with("=>") {
-            score += 2;
+        if starts_with_sql {
+            let up: String = t.chars().take(12).collect::<String>().to_ascii_uppercase();
+            if SQL_VERBS.iter().any(|v| up.starts_with(v))
+                || SQL_CLAUSES.iter().any(|c| up.starts_with(c))
+            {
+                line_score += 2;
+            }
         }
-        if t.starts_with("//") || t.starts_with("/*") || (t.starts_with('<') && t.ends_with('>')) {
-            score += 2;
+        if t.ends_with(';')
+            || t.ends_with('{')
+            || t.ends_with("};")
+            || t.ends_with("},")
+            || t.ends_with("=>")
+            || matches!(t, "}" | "]" | "]," | ")" | ");" | "),")
+        {
+            line_score += 2;
         }
-        if line.starts_with("    ") || line.starts_with('\t') {
-            score += 1;
+        // Python / block header lines ending with `:` (avoid plain prose like "Note:")
+        if t.ends_with(':')
+            && (t.starts_with("def ")
+                || t.starts_with("class ")
+                || t.starts_with("if ")
+                || t.starts_with("elif ")
+                || t.starts_with("for ")
+                || t.starts_with("while ")
+                || t.starts_with("with ")
+                || t.starts_with("except")
+                || t == "try:"
+                || t == "else:"
+                || t == "finally:")
+        {
+            line_score += 2;
         }
-        if t.contains("();") || t.contains(") {") || t.contains("->") || t.contains("::") || t.contains("!=") || t.contains("==") {
-            score += 1;
+        // JSON / object property line (`"key": value`)
+        if t.starts_with('"') && (t.contains("\":") || t.contains("\" :")) {
+            line_score += 2;
         }
+        if t.starts_with("//")
+            || t.starts_with("/*")
+            || (t.starts_with('<') && t.ends_with('>') && !t.starts_with("<http"))
+        {
+            line_score += 2;
+        }
+        if line.starts_with("  ") || line.starts_with('\t') {
+            line_score += 1;
+        }
+        if t.contains("();")
+            || t.contains(") {")
+            || t.contains("->")
+            || t.contains("::")
+            || t.contains(":=")
+            || t.contains("!=")
+            || t.contains("==")
+            || t.contains("=>")
+            || t.contains("&&")
+            || t.contains("||")
+        {
+            line_score += 1;
+        }
+        // Assignment or method/function call (`x = y`, `obj.save()`, `foo(bar)`)
+        if (t.contains(" = ") && !t.ends_with('.')) || has_code_call(t) {
+            line_score += 1;
+        }
+
+        if line_score >= 2 {
+            strong_lines += 1;
+        }
+        score += line_score;
     }
     if line_count <= 1 {
         score >= 2
     } else {
-        // Most lines need some signal; prose with an occasional semicolon stays text.
-        score * 2 >= line_count * 3
+        // Require solid overall signal AND at least one unambiguous syntax line so
+        // indented prose or bullet lists never trigger Code mode.
+        strong_lines >= 1 && score * 2 >= line_count * 3
     }
+}
+
+/// True if `line` contains an identifier immediately followed by `(` (like `c.save()`, `useState(false)`),
+/// excluding prose parentheticals that have a space before `(`.
+fn has_code_call(line: &str) -> bool {
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'(' && i > 0 {
+            let prev = bytes[i - 1];
+            if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'!' {
+                // Exclude URLs and simple single-word parentheticals like "1)" or "v2(" without close.
+                if !line.contains("://") && bytes[i + 1..].contains(&b')') {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -240,8 +348,18 @@ mod tests {
         assert!(looks_like_code("const x = foo();"));
         assert!(looks_like_code("git commit -m \"wip\""));
         assert!(looks_like_code("<div class=\"a\">\n  <span>x</span>\n</div>"));
+        // Python, JSON, SQL, Go, and 2-space TypeScript without semicolons
+        assert!(looks_like_code("def protect(clip):\n    if not clip.starred:\n        clip.starred = True\n        clip.save()"));
+        assert!(looks_like_code("{\n  \"name\": \"slipstream\",\n  \"version\": \"1.0.0\",\n  \"private\": true\n}"));
+        assert!(looks_like_code("SELECT id, title\nFROM items\nWHERE favorite = 1\nORDER BY created_at DESC"));
+        assert!(looks_like_code("func main() {\n  fmt.Println(\"hello\")\n  x := compute(42)\n}"));
+        assert!(looks_like_code("export function Card({ title }: Props) {\n  const [open, setOpen] = useState(false)\n  return (\n    <div>{title}</div>\n  )\n}"));
+        // Prose, lists, email signatures, and URLs stay Text
         assert!(!looks_like_code("Hello there, see you at 5."));
         assert!(!looks_like_code("Shopping list\nmilk\neggs\nbread"));
+        assert!(!looks_like_code("Design review\nRead the full guidelines\nbefore the next release.\nImportant: retain formats"));
+        assert!(!looks_like_code("Best regards,\nAlex Morgan\nProduct Designer\nStudio North"));
+        assert!(!looks_like_code("from the desk of Alex\nplease review today"));
         assert!(!looks_like_code("https://example.com"));
         assert!(!looks_like_code(""));
     }

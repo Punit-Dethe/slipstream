@@ -136,6 +136,8 @@ struct ItemSummary {
     expires_at: Option<u64>,
     favorite: bool,
     category: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    categories: Vec<String>,
     /// Text preview (first characters), URL, `#RRGGBB` or file name.
     text: String,
     /// Optional user-assigned custom title.
@@ -214,6 +216,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         expires_at: item.effective_expires_at(),
         favorite: item.favorite,
         category: item.category.as_ref().map(|c| c.0.clone()),
+        categories: item.all_categories().into_iter().map(|c| c.0).collect(),
         text,
         custom_title: item.custom_title.clone(),
         size: if item.secret_concealed { 0 } else { item.payload.size() },
@@ -577,7 +580,7 @@ pub(crate) fn handle(
 fn item_route(
     stream: &mut TcpStream,
     api: &AgentShelfApi,
-    store: &SqliteStore,
+    _store: &SqliteStore,
     item: Item,
     method: &str,
     rest: &[&str],
@@ -645,23 +648,6 @@ fn item_route(
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),
         },
-        ("POST", ["keep"]) => {
-            #[derive(Deserialize)]
-            struct Req {
-                keep: bool,
-            }
-            let Some(req) = parse_body::<Req>(stream, body) else {
-                return;
-            };
-            match api.set_secret_kept(&id, req.keep) {
-                Ok(()) => match store.try_get_item(&id) {
-                    Ok(Some(updated)) => send_json(stream, &detail_of(&updated, api)),
-                    Ok(None) => send_error(stream, "404 Not Found", "not_found"),
-                    Err(e) => send_shelf_error(stream, e),
-                },
-                Err(e) => send_shelf_error(stream, e),
-            }
-        }
         ("POST", ["delete"]) => match api.delete(&id) {
             Ok(()) => ok(stream),
             Err(e) => send_shelf_error(stream, e),
@@ -682,10 +668,22 @@ fn item_route(
         ("POST", ["category"]) => {
             #[derive(Deserialize)]
             struct Req {
+                #[serde(default)]
                 category: Option<String>,
+                #[serde(default)]
+                add: Option<String>,
+                #[serde(default)]
+                remove: Option<String>,
             }
             let Some(req) = parse_body::<Req>(stream, body) else { return };
-            match api.set_category(&id, req.category.map(CategoryId)) {
+            let res = if let Some(cat) = req.add {
+                api.add_category(&id, &CategoryId(cat))
+            } else if let Some(cat) = req.remove {
+                api.remove_category(&id, &CategoryId(cat))
+            } else {
+                api.set_category(&id, req.category.map(CategoryId))
+            };
+            match res {
                 Ok(()) => ok(stream),
                 Err(e) => send_shelf_error(stream, e),
             }

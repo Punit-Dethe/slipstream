@@ -570,7 +570,7 @@ fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
 }
 
 mod now;
-pub(crate) use now::{read_now, restore_transient, save_for_restore, SavedClipboard};
+pub(crate) use now::read_now;
 
 fn available(format: u32) -> bool {
     format != 0 && unsafe { IsClipboardFormatAvailable(format) }.is_ok()

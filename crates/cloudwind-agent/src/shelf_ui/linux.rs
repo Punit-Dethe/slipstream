@@ -120,7 +120,7 @@ pub(super) fn dispatch(command: Command) {
                     if host.is_stack_open() {
                         let _ = host.expand_from_stack(false);
                     }
-                    host.select_collection(Some(&id));
+                    host.select_collection(id.as_ref());
                     host.focus(false)
                 }
                 Command::Toggle if host.visibility.is_open() => host.hide(),
@@ -333,10 +333,13 @@ impl Host {
             } else {
                 let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
                 controller.set_shelf_style(floating, edge_gap);
-                controller.set_shelf_size(settings.shelf_size);
+                controller.set_shelf_breadth(settings.effective_shelf_breadth());
+                controller.set_card_typography(
+                    settings.effective_card_text_size_delta(),
+                    settings.effective_card_text_weight(),
+                );
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
-                controller.set_card_typography(settings.text_size, settings.text_weight);
                 controller.set_previews_enabled(settings.show_previews);
                 if self.visibility.is_open() {
                     self.report(self.fit_canvas());
@@ -906,10 +909,13 @@ impl Host {
         self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
         let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
         controller.set_shelf_style(floating, edge_gap);
-        controller.set_shelf_size(settings.shelf_size);
+        controller.set_shelf_breadth(settings.effective_shelf_breadth());
+        controller.set_card_typography(
+            settings.effective_card_text_size_delta(),
+            settings.effective_card_text_weight(),
+        );
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
-        controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
@@ -1038,14 +1044,20 @@ impl Host {
         self.layout(&controller, sample.map(|sample| sample.work), x11_scale);
         let (floating, edge_gap) = self.style_for(settings.style, placement.is_some());
         controller.set_shelf_style(floating, edge_gap);
-        controller.set_shelf_size(settings.shelf_size);
+        controller.set_shelf_breadth(settings.effective_shelf_breadth());
+        controller.set_card_typography(
+            settings.effective_card_text_size_delta(),
+            settings.effective_card_text_weight(),
+        );
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
-        controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
         controller.resume();
         if let ShowReason::Collection(id) = &reason {
-            controller.select_tab(&id.0);
+            match id {
+                Some(id) => controller.select_tab(&id.0),
+                None => controller.select_tab("history"),
+            }
         }
         if matches!(reason, ShowReason::Arrival(_)) {
             controller.select_tab("quick-send");
@@ -1447,6 +1459,11 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         });
     }
     bindings.push(PortalBinding {
+        id: "open-all".into(),
+        description: "Open Shelf on All".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::Open(None))),
+    });
+    bindings.push(PortalBinding {
         id: "capture".into(),
         description: "Capture the selection to All".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::Capture(None))),
@@ -1455,11 +1472,6 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         id: "screenshot".into(),
         description: "Screenshot to All".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::Screenshot(None))),
-    });
-    bindings.push(PortalBinding {
-        id: "paste-last".into(),
-        description: "Paste last shortcut capture".into(),
-        trigger: spec_of(&Binding::Action(ShortcutAction::PasteLastCapture)),
     });
     bindings.push(PortalBinding {
         id: "paste-stack".into(),
@@ -1486,9 +1498,9 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
 fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
     let action = match id {
         "pause" => return Some(Binding::Pause),
+        "open-all" => ShortcutAction::Open(None),
         "capture" => ShortcutAction::Capture(None),
         "screenshot" => ShortcutAction::Screenshot(None),
-        "paste-last" => ShortcutAction::PasteLastCapture,
         "paste-stack" => ShortcutAction::PasteStack,
         slot => {
             let index: usize = slot.strip_prefix("capture-")?.parse().ok()?;
@@ -1575,19 +1587,7 @@ fn notch_hooks() -> super::notch_presenter::Hooks {
             });
         }),
         open: Box::new(|target| {
-            if let Some(id) = target {
-                SlintShelfUi.show(ShowReason::Collection(id));
-            } else {
-                let _ = slint::invoke_from_event_loop(|| {
-                    with_host(|host| {
-                        let result = host.show(ShowReason::Hotkey).and_then(|()| {
-                            host.select_collection(None);
-                            host.focus(false)
-                        });
-                        host.report(result);
-                    })
-                });
-            }
+            SlintShelfUi.show(ShowReason::Collection(target));
         }),
         shelf_open: Box::new(|| {
             HOST.with_borrow(Clone::clone)

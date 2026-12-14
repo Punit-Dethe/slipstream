@@ -88,12 +88,12 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
     ctrl.window().show().expect("show window");
     let w = ctrl.window();
 
-    // The default (top) canvas: 992 x 258 (110 px chrome + a 132 px Default card + 16 px).
+    // The default (top) canvas: 992 x 256.5 (106.5 px chrome + a 134 px Default card + 16 px).
     assert_eq!(w.get_edge(), NotchEdge::Top);
     assert_eq!(ctrl.card_size(), CardSize::Default);
     assert_eq!(
         (w.get_shelf_canvas_width(), w.get_shelf_canvas_height()),
-        (992.0, 258.0)
+        (992.0, 256.5)
     );
 
     // 1. The canvas fits every work area on every edge, so placement never has to clip it.
@@ -115,7 +115,7 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
                 assert_eq!(w.get_shelf_along(), w.get_side_length());
             } else {
                 assert_eq!(w.get_shelf_along(), w.get_shelf_width());
-                assert_eq!((w.get_card_width(), w.get_card_height()), (188.0, 132.0));
+                assert_eq!((w.get_card_width(), w.get_card_height()), (172.0, 134.0));
             }
         }
     }
@@ -259,7 +259,6 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
         let mut dims = Vec::new();
         for size in [
             CardSize::Small,
-            CardSize::Medium,
             CardSize::Default,
             CardSize::Large,
         ] {
@@ -304,11 +303,10 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
     // 5. One card footprint per size on every edge: top/bottom cards are exactly the side
     // cards (CardMetrics), the row shelf is 110 px of chrome plus one card, and drag mode's
     // drop zone and Quick Send box stay inside the body at every size.
-    const SIZES: [(CardSize, f32, f32); 4] = [
-        (CardSize::Small, 156.0, 112.0),
-        (CardSize::Medium, 172.0, 122.0),
-        (CardSize::Default, 188.0, 132.0),
-        (CardSize::Large, 228.0, 164.0),
+    const SIZES: [(CardSize, f32, f32); 3] = [
+        (CardSize::Small, 156.0, 124.0),
+        (CardSize::Default, 172.0, 134.0),
+        (CardSize::Large, 188.0, 144.0),
     ];
     for edge in EDGES {
         mount(&ctrl, &surface, edge, (1920.0, 1032.0));
@@ -329,7 +327,12 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
                 continue;
             }
             let shelf_h = w.get_shelf_height();
-            assert_eq!(shelf_h, 110.0 + card_h, "{edge:?} {size:?} shelf height");
+            let expected_chrome = match size {
+                CardSize::Small => 102.0,
+                CardSize::Default => 106.5,
+                CardSize::Large => 111.5,
+            };
+            assert_eq!(shelf_h, expected_chrome + card_h, "{edge:?} {size:?} shelf height");
             assert_eq!(w.get_shelf_canvas_height(), shelf_h + 16.0);
 
             ctrl.set_mode(ShelfMode::Drag);
@@ -535,9 +538,8 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
         ctrl.set_shelf_style(false, 0.0);
     }
 
-    // 8. Five shelf size tiers (XS .. XL) scale monotonically on 1080p and clamp cleanly to fit
-    // inside a 1366x768 laptop work area (1366x728 at 100%, 910.67x480 at 150%) in both docked
-    // and floating styles.
+    // 8. Five shelf breadth tiers (XS .. XL) scale shelf breadth monotonically on 1080p
+    // without altering card height or column width, and clamp cleanly on 1366x768 laptops.
     let all_tiers = [
         ShelfSize::ExtraSmall,
         ShelfSize::Small,
@@ -555,21 +557,23 @@ fn every_edge_fits_its_work_area_and_columns_behave() {
     ctrl.set_mode(ShelfMode::Normal);
     for pair in row_dims.windows(2) {
         assert!(pair[0].0 < pair[1].0, "row tier widths must strictly increase: {row_dims:?}");
-        assert!(pair[0].1 < pair[1].1, "row tier heights must strictly increase: {row_dims:?}");
+        assert_eq!(pair[0].1, pair[1].1, "shelf breadth must never alter card/row height: {row_dims:?}");
     }
-    // Medium matches exact historical dimensions.
-    assert_eq!(row_dims[2], (920.0, 242.0));
+    assert_eq!(row_dims[2], (920.0, 240.5));
 
     mount(&ctrl, &surface, ShelfEdge::Left, (1920.0, 1032.0));
-    let mut side_widths = Vec::new();
+    let mut side_dims = Vec::new();
     for tier in all_tiers {
         ctrl.set_shelf_size(tier);
-        side_widths.push(w.get_side_width());
+        side_dims.push((w.get_side_width(), w.get_side_length()));
     }
-    for pair in side_widths.windows(2) {
-        assert!(pair[0] < pair[1], "side tier widths must strictly increase: {side_widths:?}");
+    for d in &side_dims {
+        assert_eq!(d.0, 196.0, "shelf breadth must never alter column/card width: {side_dims:?}");
     }
-    assert_eq!(side_widths[2], 212.0);
+    assert!(
+        side_dims[0].1 < side_dims[1].1 && side_dims[1].1 < side_dims[2].1,
+        "side tier lengths must increase up to work-area clamp: {side_dims:?}"
+    );
 
     for work in [(1366.0, 728.0), (910.67, 480.0)] {
         for floating in [false, true] {

@@ -2615,17 +2615,18 @@ fn concealed_secret_is_encrypted_redacted_unsearchable_and_excluded_from_sync() 
         Some(plaintext)
     );
 
-    // 6. Expired concealed secret is refused even before sweep runs.
-    let mut expired = clip(concat!("sk_live_", "expired1234567890abcdef1234567890"), 1000);
-    expired.secret_kind = Some(crate::SecretKind::ApiKey);
-    expired.secret_concealed = true;
-    expired.expires_at = Some(2000);
-    let expired_item = store.insert(expired).unwrap();
-    assert!(store.unseal_secret(&expired_item.id).is_err());
+    // 6. Concealed secrets ignore any legacy expires_at on insert and stay unsealable forever.
+    let mut legacy = clip(concat!("sk_live_", "legacy1234567890abcdef1234567890"), 1000);
+    legacy.secret_kind = Some(crate::SecretKind::ApiKey);
+    legacy.secret_concealed = true;
+    legacy.expires_at = Some(2000);
+    let legacy_item = store.insert(legacy).unwrap();
+    assert_eq!(store.get(&legacy_item.id).unwrap().expires_at, None);
+    assert!(store.unseal_secret(&legacy_item.id).unwrap().is_some());
 }
 
 #[test]
-fn expired_concealed_secret_sweeps_even_if_favorited_or_categorized_and_cascades() {
+fn concealed_secret_never_sweeps_and_manual_delete_cascades() {
     let d = tempfile::tempdir().unwrap();
     let store = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
     store.upsert_category(cat("vault", "Vault", 0)).unwrap();
@@ -2638,12 +2639,12 @@ fn expired_concealed_secret_sweeps_even_if_favorited_or_categorized_and_cascades
     n.secret_concealed = true;
     let item = store.insert(n).unwrap();
 
-    // Before expiry: still present.
-    assert_eq!(store.sweep(1999, &RetentionPolicy::default()), 0);
+    // Sweeping far into the future never deletes a concealed secret.
+    assert_eq!(store.sweep(10_000_000, &RetentionPolicy::default()), 0);
     assert!(store.get(&item.id).is_some());
 
-    // At expiry: swept despite favorite + category, and item_secrets row is cascade-deleted.
-    assert_eq!(store.sweep(2000, &RetentionPolicy::default()), 1);
+    // Explicit manual delete removes the item and cascades to item_secrets.
+    store.delete(&item.id).unwrap();
     assert!(store.get(&item.id).is_none());
     let secret_rows: i64 = store
         .lock()
@@ -2657,11 +2658,11 @@ fn expired_concealed_secret_sweeps_even_if_favorited_or_categorized_and_cascades
 }
 
 #[test]
-fn kept_concealed_secret_survives_expiry_and_history_eviction_and_password_is_searchable() {
+fn concealed_secret_survives_history_eviction_and_password_is_searchable() {
     let d = tempfile::tempdir().unwrap();
     let store = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
 
-    let mut pw = clip("Tr0ub4dor&3!fake-pw-test", 1_000).expiring_at(Some(2_000));
+    let mut pw = clip("Tr0ub4dor&3!fake-pw-test", 1_000);
     pw.secret_kind = Some(crate::SecretKind::Password);
     pw.secret_concealed = true;
     let pw = store.insert(pw).unwrap();
@@ -2670,11 +2671,10 @@ fn kept_concealed_secret_survives_expiry_and_history_eviction_and_password_is_se
     assert_eq!(store.list(&Query::Search("password".into()), 10, 0).len(), 1);
     assert!(store.list(&Query::Search("tr0ub4dor".into()), 10, 0).is_empty());
 
-    // Keep (clear expires_at) protects against both TTL expiry and 15-day/max-item eviction.
-    store.set_expires_at(&pw.id, None).unwrap();
-    let kept = store.get(&pw.id).unwrap();
-    assert!(kept.is_exempt());
-    assert_eq!(kept.effective_expires_at(), None);
+    // Concealed secrets are permanently exempt from TTL expiry and 15-day/max-item eviction.
+    let stored = store.get(&pw.id).unwrap();
+    assert!(stored.is_exempt());
+    assert_eq!(stored.effective_expires_at(), None);
 
     // Insert more normal items than clipboard_max_items and advance time past 15 days.
     let policy = RetentionPolicy {
@@ -2687,11 +2687,91 @@ fn kept_concealed_secret_survives_expiry_and_history_eviction_and_password_is_se
     }
     let swept = store.sweep(200_000, &policy);
     assert_eq!(swept, 2, "only the excess normal history items should be evicted");
-    assert!(store.get(&pw.id).is_some(), "kept secret must survive until deleted");
+    assert!(store.get(&pw.id).is_some(), "secret must survive until manually deleted");
 
-    // Toggling Keep off restores auto-expiry and sweeps when reached.
+    // Reopening a database with a legacy secret expires_at clears it to NULL automatically.
     store.set_expires_at(&pw.id, Some(200_500)).unwrap();
-    assert_eq!(store.sweep(200_499, &policy), 0);
-    assert_eq!(store.sweep(200_500, &policy), 1);
-    assert!(store.get(&pw.id).is_none());
+    drop(store);
+    let reopened = on_disk(d.path()).with_sealer(Arc::new(crate::TestSealer::default()));
+    assert_eq!(reopened.get(&pw.id).unwrap().expires_at, None);
+    let _ = reopened.sweep(300_000, &policy);
+    assert!(reopened.get(&pw.id).is_some(), "secret survives reopen + sweep");
+}
+
+#[test]
+fn multi_category_membership_adds_removes_and_survives_category_delete() {
+    use crate::{LibraryFilter, LibraryTab};
+
+    let d = tempfile::tempdir().unwrap();
+    let store = on_disk(d.path());
+    for (pos, (id, name)) in [("cat-a", "Colors"), ("cat-b", "Assets")].into_iter().enumerate() {
+        store
+            .upsert_category(Category {
+                id: id.into(),
+                name: name.into(),
+                position: pos as u32,
+                color: None,
+            })
+            .unwrap();
+    }
+    let item = store.insert(clip("shared snippet", 100)).unwrap();
+
+    // Adding to cat-a and then cat-b keeps the item in BOTH categories (never moves it out).
+    store.add_category(&item.id, &"cat-a".into()).unwrap();
+    store.add_category(&item.id, &"cat-b".into()).unwrap();
+    let loaded = store.get(&item.id).unwrap();
+    assert!(loaded.has_category(&"cat-a".into()));
+    assert!(loaded.has_category(&"cat-b".into()));
+    assert_eq!(loaded.all_categories().len(), 2);
+
+    let counts = store.counts();
+    assert_eq!(counts.category(&"cat-a".into()), 1);
+    assert_eq!(counts.category(&"cat-b".into()), 1);
+    assert_eq!(store.list(&Query::Category("cat-a".into()), 10, 0).len(), 1);
+    assert_eq!(store.list(&Query::Category("cat-b".into()), 10, 0).len(), 1);
+    assert_eq!(
+        store
+            .library_page(
+                &LibraryFilter {
+                    tab: LibraryTab::Category("cat-b".into()),
+                    ..Default::default()
+                },
+                10,
+                0
+            )
+            .unwrap()
+            .total,
+        1
+    );
+
+    // Removing from cat-a keeps it in cat-b and updates primary category cleanly.
+    store.remove_category(&item.id, &"cat-a".into()).unwrap();
+    let after_rm = store.get(&item.id).unwrap();
+    assert!(!after_rm.has_category(&"cat-a".into()));
+    assert!(after_rm.has_category(&"cat-b".into()));
+    assert_eq!(after_rm.category, Some("cat-b".into()));
+    assert_eq!(store.counts().category(&"cat-a".into()), 0);
+    assert_eq!(store.counts().category(&"cat-b".into()), 1);
+
+    // Re-add cat-a, then delete cat-a -> item stays categorized in cat-b.
+    store.add_category(&item.id, &"cat-a".into()).unwrap();
+    store.delete_category(&"cat-a".into()).unwrap();
+    let after_del = store.get(&item.id).unwrap();
+    assert!(!after_del.has_category(&"cat-a".into()));
+    assert!(after_del.has_category(&"cat-b".into()));
+    assert_eq!(after_del.category, Some("cat-b".into()));
+    assert_eq!(store.counts().category(&"cat-b".into()), 1);
+
+    // Ordering: adding an older item to a category (or starring an older item) puts it FIRST.
+    let older = store.insert(clip("from yesterday", 50)).unwrap();
+    store.add_category(&older.id, &"cat-b".into()).unwrap();
+    let cat_items = store.list(&Query::Category("cat-b".into()), 10, 0);
+    assert_eq!(cat_items[0].id, older.id, "newly added older item should appear first in category");
+    assert_eq!(cat_items[1].id, item.id);
+
+    store.set_favorite(&item.id, true).unwrap();
+    store.set_favorite(&older.id, true).unwrap();
+    let fav_items = store.list(&Query::Favorites, 10, 0);
+    assert_eq!(fav_items[0].id, older.id, "most recently starred item should appear first in Favorites");
+    assert_eq!(fav_items[1].id, item.id);
 }

@@ -1,17 +1,14 @@
 //! macOS side of [`crate::selection`]: ⌘C / ⌘V via `CGEventPostToPid`, pasteboard change count,
-//! a bounded pasteboard save / transient restore, and `screencapture`.
+//! and `screencapture`.
 
 use std::{ffi::c_void, path::Path};
 
-use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSPasteboard, NSPasteboardItem, NSPasteboardWriting,
-    NSRunningApplication, NSWorkspace,
+    NSApplicationActivationOptions, NSPasteboard, NSRunningApplication, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSData, NSString};
 
 use crate::{
-    selection::{ForegroundWindow, RESTORE_MAX_BYTES},
+    selection::ForegroundWindow,
     ClipboardSnapshot, Modifiers, PlatformError, Result,
 };
 
@@ -35,19 +32,6 @@ const FLAG_SHIFT: u64 = 1 << 17;
 const FLAG_CONTROL: u64 = 1 << 18;
 const FLAG_OPTION: u64 = 1 << 19;
 const FLAG_COMMAND: u64 = 1 << 20;
-
-/// Pasteboard types saved for a restore (eager, standard).
-const SAFE_TYPES: &[&str] = &[
-    "public.utf8-plain-text",
-    "public.utf16-external-plain-text",
-    "public.html",
-    "public.rtf",
-    "public.png",
-    "public.file-url",
-    "public.url",
-    "public.url-name",
-    "com.apple.pasteboard.promised-file-url",
-];
 
 pub(crate) fn foreground() -> Option<ForegroundWindow> {
     objc2::rc::autoreleasepool(|_| {
@@ -157,92 +141,6 @@ pub(crate) fn clipboard_sequence() -> u64 {
 
 pub(crate) fn read_clipboard_now() -> Option<ClipboardSnapshot> {
     super::read_clipboard(NSPasteboard::generalPasteboard().changeCount())
-}
-
-/// Saved pasteboard items: per item, its standard types and their bytes.
-#[derive(Debug, Default)]
-pub(crate) struct SavedClipboard {
-    items: Vec<Vec<(String, Vec<u8>)>>,
-}
-
-pub(crate) fn save_clipboard() -> Option<SavedClipboard> {
-    objc2::rc::autoreleasepool(|_| {
-        let board = NSPasteboard::generalPasteboard();
-        let mut saved = SavedClipboard::default();
-        let mut total = 0;
-        let Some(items) = board.pasteboardItems() else {
-            return Some(saved);
-        };
-        for item in items.iter() {
-            let types: Vec<String> = item.types().iter().map(|kind| kind.to_string()).collect();
-            // Concealed / transient content (password managers) is never held or restored.
-            if types.iter().any(|kind| {
-                matches!(
-                    kind.as_str(),
-                    "org.nspasteboard.ConcealedType" | "org.nspasteboard.TransientType"
-                )
-            }) {
-                return None;
-            }
-            let image_without_png = types
-                .iter()
-                .any(|kind| kind == "public.tiff" || kind == "com.adobe.pdf")
-                && !types.iter().any(|kind| kind == "public.png");
-            if image_without_png {
-                return None;
-            }
-            let mut kept = Vec::new();
-            for kind in types.iter().filter(|kind| SAFE_TYPES.contains(&kind.as_str())) {
-                let data = item.dataForType(&NSString::from_str(kind))?;
-                total += data.len();
-                if total > RESTORE_MAX_BYTES {
-                    return None;
-                }
-                kept.push((kind.clone(), data.to_vec()));
-            }
-            if kept.is_empty() && !types.is_empty() {
-                // Only app-private types: cannot restore faithfully.
-                return None;
-            }
-            saved.items.push(kept);
-        }
-        Some(saved)
-    })
-}
-
-/// Write `saved` back with `org.nspasteboard.TransientType` and Slipstream's own marker on every
-/// item, so clipboard managers (and Slipstream) ignore the restore.
-pub(crate) fn restore_clipboard(saved: &SavedClipboard) -> Result<()> {
-    objc2::rc::autoreleasepool(|_| {
-        let board = NSPasteboard::generalPasteboard();
-        let items: Vec<Retained<NSPasteboardItem>> = saved
-            .items
-            .iter()
-            .map(|types| {
-                let item = NSPasteboardItem::new();
-                for (kind, bytes) in types {
-                    item.setData_forType(&NSData::with_bytes(bytes), &NSString::from_str(kind));
-                }
-                for marker in ["org.nspasteboard.TransientType", "app.slipstream.clipboard"] {
-                    item.setData_forType(&NSData::with_bytes(b"1"), &NSString::from_str(marker));
-                }
-                item
-            })
-            .collect();
-        board.clearContents();
-        if items.is_empty() {
-            return Ok(());
-        }
-        let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = items
-            .iter()
-            .map(|item| ProtocolObject::from_ref(&**item))
-            .collect();
-        if board.writeObjects(&NSArray::from_slice(&objects)) {
-            Ok(())
-        } else {
-            Err(PlatformError::Unsupported("pasteboard write"))
-        }
-    })
 }
 
 pub(crate) fn activate_window(id: isize) -> bool {

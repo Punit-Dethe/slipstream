@@ -97,6 +97,10 @@ fn decode_image(
         source.rewind()?;
         reader = ImageReader::with_format(&mut source, ImageFormat::Png);
     }
+    if reader.format() == Some(ImageFormat::Ico) {
+        source.rewind()?;
+        return decode_best_ico(&mut source, max_width, max_height);
+    }
     if !matches!(
         reader.format(),
         Some(
@@ -627,6 +631,86 @@ fn fit_image(image: DynamicImage, max_width: u32, max_height: u32) -> Thumbnail 
 
 fn invalid_image(error: image::ImageError) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+/// Decode the highest-resolution frame from a multi-size `.ico` container.
+///
+/// The `image` crate's `IcoDecoder` decodes only the first directory entry (usually 16×16),
+/// discarding 32×32, 48×48, 64×64, and 256×256 PNG/BMP frames packed into the same file.
+/// This parser inspects all ICO directory entries, ranks them by pixel area + bit depth, and
+/// decodes the sharpest valid frame.
+fn decode_best_ico(
+    source: &mut BufReader<File>,
+    max_width: u32,
+    max_height: u32,
+) -> io::Result<Thumbnail> {
+    use std::io::Read;
+
+    const MAX_ICO_BYTES: u64 = 4 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    source.take(MAX_ICO_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ICO_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ICO file exceeds size limit",
+        ));
+    }
+
+    if bytes.len() >= 22 && &bytes[0..4] == [0, 0, 1, 0] {
+        let count = usize::from(u16::from_le_bytes([bytes[4], bytes[5]])).min(64);
+        let mut entries: Vec<(u32, u16, u8, usize, usize, usize)> = Vec::with_capacity(count);
+        for i in 0..count {
+            let entry_off = 6 + i * 16;
+            if entry_off + 16 > bytes.len() {
+                break;
+            }
+            let e = &bytes[entry_off..entry_off + 16];
+            let mut w = if e[0] == 0 { 256u32 } else { u32::from(e[0]) };
+            let mut h = if e[1] == 0 { 256u32 } else { u32::from(e[1]) };
+            let bpp = u16::from_le_bytes([e[6], e[7]]);
+            let size = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as usize;
+            let data_off = u32::from_le_bytes([e[12], e[13], e[14], e[15]]) as usize;
+            if size < 16 || data_off.saturating_add(size) > bytes.len() {
+                continue;
+            }
+            let payload = &bytes[data_off..data_off + size];
+            let is_png = payload.starts_with(b"\x89PNG\r\n\x1a\n");
+            if is_png && payload.len() >= 24 {
+                let pw = u32::from_be_bytes([payload[16], payload[17], payload[18], payload[19]]);
+                let ph = u32::from_be_bytes([payload[20], payload[21], payload[22], payload[23]]);
+                if pw > 0 && ph > 0 && pw <= 1024 && ph <= 1024 {
+                    w = pw;
+                    h = ph;
+                }
+            }
+            entries.push((w.saturating_mul(h), bpp, u8::from(is_png), entry_off, data_off, size));
+        }
+        // Largest pixel area first, then highest bit-depth, then PNG over BMP.
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| b.2.cmp(&a.2)));
+
+        for &(_, _, is_png, entry_off, data_off, size) in &entries {
+            let payload = &bytes[data_off..data_off + size];
+            let decoded = if is_png != 0 {
+                image::load_from_memory_with_format(payload, ImageFormat::Png)
+            } else {
+                // Repack this single entry into a valid 1-image ICO so `image`'s BMP+AND-mask
+                // decoder decodes THIS entry rather than `entry[0]`.
+                let mut single = Vec::with_capacity(22 + size);
+                single.extend_from_slice(&[0, 0, 1, 0, 1, 0]);
+                single.extend_from_slice(&bytes[entry_off..entry_off + 12]);
+                single.extend_from_slice(&22u32.to_le_bytes());
+                single.extend_from_slice(payload);
+                image::load_from_memory_with_format(&single, ImageFormat::Ico)
+            };
+            if let Ok(img) = decoded {
+                return Ok(fit_image(img, max_width, max_height));
+            }
+        }
+    }
+
+    // Fallback to default `image` decoder if header was non-standard.
+    let img = image::load_from_memory_with_format(&bytes, ImageFormat::Ico).map_err(invalid_image)?;
+    Ok(fit_image(img, max_width, max_height))
 }
 
 /// The immediate outcome of a nonblocking thumbnail request.
@@ -1178,5 +1262,41 @@ mod tests {
 
     fn request(cache: &ThumbCache, id: &str, path: &str, kind: Kind) -> RequestStatus {
         cache.request(ItemId(id.into()), path.into(), kind)
+    }
+
+    #[test]
+    fn multi_size_ico_decodes_largest_frame_instead_of_first_16px_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let ico_path = dir.path().join("multi.ico");
+        // Encode two PNG payloads: 16x16 red first, 48x48 blue second (typical web `.ico` layout).
+        let encode_png = |dim: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let mut out = Vec::new();
+            let img = image::RgbaImage::from_pixel(dim, dim, image::Rgba(rgba));
+            PngEncoder::new(&mut out)
+                .write_image(img.as_raw(), dim, dim, image::ExtendedColorType::Rgba8)
+                .unwrap();
+            out
+        };
+        let png16 = encode_png(16, [240, 20, 20, 255]);
+        let png48 = encode_png(48, [20, 120, 240, 255]);
+        let off0 = (6 + 2 * 16) as u32;
+        let off1 = off0 + png16.len() as u32;
+        let mut ico = Vec::new();
+        ico.extend_from_slice(&[0, 0, 1, 0, 2, 0]);
+        // Entry 0: 16x16
+        ico.extend_from_slice(&[16, 16, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&(png16.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&off0.to_le_bytes());
+        // Entry 1: 48x48
+        ico.extend_from_slice(&[48, 48, 0, 0, 1, 0, 32, 0]);
+        ico.extend_from_slice(&(png48.len() as u32).to_le_bytes());
+        ico.extend_from_slice(&off1.to_le_bytes());
+        ico.extend_from_slice(&png16);
+        ico.extend_from_slice(&png48);
+        fs::write(&ico_path, ico).unwrap();
+
+        let decoded = decode_thumbnail(&ico_path, 256).unwrap();
+        assert_eq!(decoded.dimensions(), (48, 48), "must pick 48x48 frame, not 16x16 entry[0]");
+        assert_eq!(decoded.get_pixel(24, 24), &image::Rgba([20, 120, 240, 255]));
     }
 }

@@ -112,7 +112,8 @@ impl SqliteStore {
         let min_expires: Option<i64> = conn
             .query_row(
                 "SELECT MIN(expires_at) FROM items
-                 WHERE ((favorite = 0 AND category IS NULL AND saved_from IS NULL) OR secret_concealed = 1)
+                 WHERE favorite = 0 AND category IS NULL AND saved_from IS NULL
+                   AND secret_concealed = 0
                    AND expires_at IS NOT NULL AND expires_at >= 0
                    AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')",
                 [],

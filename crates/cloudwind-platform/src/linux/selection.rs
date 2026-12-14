@@ -5,8 +5,6 @@
 //! fall back conservatively to copy-only. Wayland: no synthetic input or foreground window exists
 //! for regular clients; only one-shot data-control reads of the clipboard and primary selection.
 
-use std::path::PathBuf;
-
 use x11rb::{
     connection::Connection,
     protocol::{xproto::*, xtest::ConnectionExt as _},
@@ -19,7 +17,7 @@ use xkeysym::key;
 pub(crate) use super::clipboard::ChangeWatch;
 use super::{error, is_wayland};
 use crate::{
-    selection::{is_terminal_app, ForegroundWindow, RESTORE_MAX_BYTES},
+    selection::{is_terminal_app, ForegroundWindow},
     ClipboardSnapshot, Modifiers, PlatformError, Result,
 };
 
@@ -222,44 +220,6 @@ fn source_app() -> Option<crate::SourceApp> {
         name: window.name,
         icon_png: None,
     })
-}
-
-/// The user's clipboard text / file list, put back after a synthetic copy. Images are not
-/// restored on Linux.
-#[derive(Debug)]
-pub(crate) struct SavedClipboard {
-    text: Option<String>,
-    files: Vec<PathBuf>,
-}
-
-pub(crate) fn save_clipboard() -> Option<SavedClipboard> {
-    if is_wayland() {
-        // No synthetic copy happens on Wayland, so nothing needs restoring.
-        return None;
-    }
-    let snapshot = super::clipboard::read_now(false)?;
-    let text = snapshot.text.filter(|text| !text.is_empty());
-    let size = text.as_ref().map_or(0, String::len)
-        + snapshot
-            .files
-            .iter()
-            .map(|path| path.as_os_str().len())
-            .sum::<usize>();
-    if snapshot.excluded
-        || snapshot.image.is_some()
-        || (text.is_none() && snapshot.files.is_empty())
-        || size > RESTORE_MAX_BYTES
-    {
-        return None;
-    }
-    Some(SavedClipboard {
-        text,
-        files: snapshot.files,
-    })
-}
-
-pub(crate) fn restore_clipboard(saved: &SavedClipboard) -> Result<()> {
-    super::clipboard::set_clipboard_transient(saved.text.as_deref(), &saved.files)
 }
 
 pub(crate) fn activate_window(id: isize) -> bool {

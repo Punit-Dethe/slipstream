@@ -98,7 +98,7 @@ pub enum CardDrop {
     Favorite,
     /// Save a permanent library copy.
     Promote,
-    /// Move the item into this category (it is not in it yet).
+    /// Add the item to this category (it is not in it yet).
     Category(CategoryId),
 }
 
@@ -115,7 +115,7 @@ pub fn resolve(tab_id: &str, item: &Item, categories: &[CategoryId]) -> Option<C
     if tab_id == FAVORITES_TAB {
         return (item.lane != Lane::QuickSend && !item.favorite).then_some(CardDrop::Favorite);
     }
-    if item.category.as_ref().is_some_and(|c| c.as_str() == tab_id) {
+    if item.has_category(&CategoryId(tab_id.to_owned())) {
         return None;
     }
     Some(CardDrop::Category(CategoryId(tab_id.to_owned())))
@@ -222,6 +222,7 @@ mod tests {
         );
         item.favorite = favorite;
         item.category = category.map(|c| CategoryId(c.into()));
+        item.categories = item.category.iter().cloned().collect();
         item
     }
 

@@ -8,18 +8,19 @@ use cloudwind_shelf_core::{
     Kind, Lane, LibraryFilter, LibraryTab, LinkImageKind, Payload, Query, SendProgress, SendState,
     TypeFilter, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL,
 };
-use slint::{Color, SharedString};
+use slint::{Color, ModelRc, SharedString, VecModel};
 
 use crate::{
+    code_card::{detect_code_language, tokenize_code_preview},
     format::{
-        elide_one_line, extract_domain, file_extension_badge, file_family, format_relative_time,
-        format_size, format_ttl_countdown, item_primary_text,
-        link_path_display, parse_hex_rgba, rgb_label, source_badge_info, source_glyph,
-        use_dark_text_on_color,
+        elide_one_line, extract_domain, file_extension_badge, file_family, format_compact_time,
+        format_compact_ttl, format_relative_time, format_size, format_ttl_countdown,
+        item_primary_text, link_path_display, parse_hex_rgba, rgb_label, source_badge_info,
+        source_glyph, use_dark_text_on_color,
     },
-    placeholder::ThumbnailCache,
-    CardData, CardKind, CategoryColorSwatch, CategoryOption, DeviceChipData, FilterChipData,
-    LinkArtwork, SendStatusData, TabChipData,
+    placeholder::{is_svg_item, ThumbnailCache},
+    CardData, CardKind, CategoryColorSwatch, CategoryOption, CodeLine, CodeSpan, DeviceChipData,
+    FilterChipData, LinkArtwork, SendStatusData, TabChipData,
 };
 
 /// Which tab is active in Normal mode. Quick Send is never mixed with other items: there is no
@@ -167,15 +168,20 @@ pub fn category_pill_colors_for_theme(
         let canonical = format!("#{r:02X}{g:02X}{b:02X}");
         let light_preset: Option<((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8))> =
             match canonical.as_str() {
-                // Grain default slate (#24323C)
-                "#24323C" => Some(((0xDC, 0xE5, 0xEC), (0xCE, 0xDA, 0xE4), (0x1C, 0x2C, 0x38), (0x41, 0x56, 0x66))),
-                // Muted dark presets (CATEGORY_COLORS_MUTED) -> pastel tints with deep hue ink
-                "#1A2B45" => Some(((0xDC, 0xE6, 0xF7), (0xCC, 0xDD, 0xF4), (0x15, 0x32, 0x5E), (0x38, 0x55, 0x80))),
-                "#3E1D24" => Some(((0xF6, 0xDF, 0xE4), (0xF0, 0xCE, 0xD6), (0x6B, 0x1D, 0x2F), (0x87, 0x3D, 0x4D))),
-                "#1B3526" => Some(((0xDA, 0xF0, 0xE3), (0xC8, 0xE7, 0xD5), (0x15, 0x4C, 0x2E), (0x34, 0x6B, 0x4C))),
-                "#3C2A16" => Some(((0xF4, 0xE7, 0xD6), (0xED, 0xD9, 0xBF), (0x5C, 0x3B, 0x14), (0x7A, 0x58, 0x2F))),
-                "#2E2042" => Some(((0xEA, 0xE1, 0xF7), (0xDD, 0xD0, 0xF2), (0x3F, 0x23, 0x6B), (0x5D, 0x41, 0x8A))),
-                "#163538" => Some(((0xD7, 0xEE, 0xEF), (0xC4, 0xE5, 0xE7), (0x10, 0x49, 0x4E), (0x30, 0x68, 0x6E))),
+                // Grain default slate (#24323C -> exact Figma Soft Glass light #D7DFE9)
+                "#24323C" => Some(((0xD7, 0xDF, 0xE9), (0xC9, 0xD4, 0xE2), (0x1B, 0x27, 0x36), (0x42, 0x51, 0x63))),
+                // Navy / Colors (#1A2B45 -> exact Figma Soft Glass light #C6D9EF)
+                "#1A2B45" => Some(((0xC6, 0xD9, 0xEF), (0xB6, 0xCD, 0xE8), (0x14, 0x2D, 0x4F), (0x35, 0x50, 0x73))),
+                // Wine
+                "#3E1D24" => Some(((0xF2, 0xD8, 0xDE), (0xEB, 0xC8, 0xD0), (0x63, 0x1B, 0x2B), (0x82, 0x3A, 0x4A))),
+                // Forest / Assets (#1B3526 -> exact Figma Soft Glass light #CFDFD2)
+                "#1B3526" => Some(((0xCF, 0xDF, 0xD2), (0xC0, 0xD4, 0xC4), (0x15, 0x3D, 0x26), (0x34, 0x5C, 0x45))),
+                // Bronze
+                "#3C2A16" => Some(((0xF0, 0xE1, 0xCE), (0xE7, 0xD3, 0xB9), (0x57, 0x37, 0x12), (0x75, 0x54, 0x2C))),
+                // Plum
+                "#2E2042" => Some(((0xE4, 0xDA, 0xF2), (0xD8, 0xCA, 0xEC), (0x3B, 0x21, 0x65), (0x59, 0x3E, 0x84))),
+                // Deep Teal
+                "#163538" => Some(((0xCE, 0xE7, 0xE9), (0xBC, 0xDC, 0xDF), (0x10, 0x45, 0x4A), (0x2E, 0x63, 0x69))),
                 _ => None,
             };
         if let Some((bg, hover, fg, count)) = light_preset {
@@ -223,9 +229,38 @@ pub fn category_pill_colors_for_theme(
         return (true, bg, hover_bg, fg, count_fg);
     }
 
+    // Dark mode: exact Figma Soft Glass collection base colors with harmonized bright frosted ink.
+    let canonical = format!("#{r:02X}{g:02X}{b:02X}");
+    let dark_preset: Option<((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8))> =
+        match canonical.as_str() {
+            // Grain default slate (#24323C -> exact Figma Soft Glass dark #242D38)
+            "#24323C" => Some(((0x24, 0x2D, 0x38), (0x2E, 0x39, 0x47), (0xD4, 0xDF, 0xEC), (0x8E, 0x9C, 0xAE))),
+            // Navy / Colors (#1A2B45 -> exact Figma Soft Glass dark #253D59)
+            "#1A2B45" => Some(((0x25, 0x3D, 0x59), (0x2F, 0x4C, 0x6D), (0xCE, 0xE3, 0xFA), (0x8B, 0xA9, 0xC9))),
+            // Forest / Assets (#1B3526 -> exact Figma Soft Glass dark #1F3328)
+            "#1B3526" => Some(((0x1F, 0x33, 0x28), (0x28, 0x41, 0x33), (0xCF, 0xE5, 0xD5), (0x89, 0xA9, 0x93))),
+            // Wine
+            "#3E1D24" => Some(((0x3E, 0x20, 0x28), (0x4C, 0x28, 0x32), (0xF0, 0xCF, 0xD8), (0xB2, 0x8A, 0x95))),
+            // Bronze
+            "#3C2A16" => Some(((0x3B, 0x2B, 0x1A), (0x4A, 0x36, 0x22), (0xF0, 0xDE, 0xC8), (0xB4, 0x9D, 0x83))),
+            // Plum
+            "#2E2042" => Some(((0x2F, 0x23, 0x44), (0x3C, 0x2D, 0x55), (0xE1, 0xD2, 0xF4), (0xA2, 0x8F, 0xBC))),
+            // Deep Teal
+            "#163538" => Some(((0x1C, 0x36, 0x3A), (0x25, 0x45, 0x4A), (0xC9, 0xEB, 0xEE), (0x85, 0xAE, 0xB2))),
+            _ => None,
+        };
+    if let Some((bg, hover, fg, count)) = dark_preset {
+        return (
+            true,
+            Color::from_rgb_u8(bg.0, bg.1, bg.2),
+            Color::from_rgb_u8(hover.0, hover.1, hover.2),
+            Color::from_rgb_u8(fg.0, fg.1, fg.2),
+            Color::from_rgb_u8(count.0, count.1, count.2),
+        );
+    }
+
     let bg = Color::from_rgb_u8(r, g, b);
-    // Lift RGB gently toward white on hover / selected so both muted dark tints and tonal fills
-    // give crisp visual feedback without washing out the hue.
+    // Lift RGB gently toward white on hover so tonal fills give crisp visual feedback.
     let lift = |c: u8| -> u8 {
         let v = c as f32 + (255.0 - c as f32) * 0.14;
         v.round().clamp(0.0, 255.0) as u8
@@ -238,9 +273,15 @@ pub fn category_pill_colors_for_theme(
             Color::from_argb_u8(0x8C, 0x00, 0x00, 0x00),
         )
     } else {
+        // Subtle hue-tinted frosted silver matching Figma's collection labels.
+        let tint_ink = |c: u8, base: f32, mix: f32| -> u8 {
+            (base * (1.0 - mix) + (c as f32).max(90.0) * mix)
+                .round()
+                .clamp(0.0, 255.0) as u8
+        };
         (
-            Color::from_argb_u8(0xF0, 0xFF, 0xFF, 0xFF),
-            Color::from_argb_u8(0x99, 0xFF, 0xFF, 0xFF),
+            Color::from_rgb_u8(tint_ink(r, 206.0, 0.22), tint_ink(g, 212.0, 0.22), tint_ink(b, 220.0, 0.22)),
+            Color::from_rgb_u8(tint_ink(r, 134.0, 0.22), tint_ink(g, 142.0, 0.22), tint_ink(b, 152.0, 0.22)),
         )
     };
     (true, bg, hover_bg, fg, count_fg)
@@ -387,6 +428,7 @@ pub fn build_category_options(counts: &Counts, categories: &[Category]) -> Vec<C
             id: cat.id.as_str().into(),
             name: cat.name.as_str().into(),
             count: counts.category(&cat.id).min(i32::MAX as u32) as i32,
+            checked: false,
         })
         .collect()
 }
@@ -640,23 +682,47 @@ pub fn item_to_card_data(
     };
 
     let mut file_family_id = "";
+    let is_svg = is_svg_item(item);
+    let is_code = !item.secret_concealed
+        && !is_svg
+        && item.kind == Kind::Text
+        && matches!(&item.payload, Payload::Text(t) if cloudwind_shelf_core::looks_like_code(t));
     let link = item.link_meta.as_ref().filter(|_| kind == CardKind::Link);
-    let thumbnail = thumbs.get_or_load(item);
+    let (thumbnail, svg_dark_canvas) = thumbs.get_or_load_with_canvas(item);
+    let has_svg_artwork = is_svg && thumbnail.is_some();
     let link_artwork = match (link, &thumbnail) {
         (Some(meta), Some(_)) if meta.image_kind == LinkImageKind::Preview => LinkArtwork::Preview,
-        (Some(_), Some(_)) => LinkArtwork::Favicon,
+        (Some(meta), Some(_)) if meta.image_kind == LinkImageKind::Favicon => LinkArtwork::Favicon,
         _ => LinkArtwork::Globe,
     };
-    let link_favicon = if link_artwork == LinkArtwork::Preview {
-        thumbs.get_or_load_link_favicon(item)
-    } else {
-        None
-    };
-    let has_link_favicon = link_favicon.is_some();
     let secret_label_str = if item.secret_concealed {
         item.secret_kind.map(|k| k.label()).unwrap_or("Secret")
     } else {
         ""
+    };
+    let code_lines: ModelRc<CodeLine> = if is_code {
+        if let Payload::Text(t) = &item.payload {
+            let lines: Vec<CodeLine> = tokenize_code_preview(t, 6)
+                .into_iter()
+                .map(|runs| {
+                    let spans: Vec<CodeSpan> = runs
+                        .into_iter()
+                        .map(|r| CodeSpan {
+                            text: r.text.into(),
+                            role: r.role as i32,
+                        })
+                        .collect();
+                    CodeLine {
+                        spans: ModelRc::new(VecModel::from(spans)),
+                    }
+                })
+                .collect();
+            ModelRc::new(VecModel::from(lines))
+        } else {
+            ModelRc::default()
+        }
+    } else {
+        ModelRc::default()
     };
     let (title, subtitle, body_text, size_text, file_ext) = if item.secret_concealed {
         (
@@ -702,7 +768,11 @@ pub fn item_to_card_data(
                 )
             }
             (Kind::Text, Payload::Text(t)) => (
-                item_primary_text(item),
+                if is_svg {
+                    "SVG graphic".to_owned()
+                } else {
+                    item_primary_text(item)
+                },
                 String::new(),
                 t.trim().to_owned(),
                 String::new(),
@@ -771,17 +841,9 @@ pub fn item_to_card_data(
 
     let ttl_remaining = item
         .effective_expires_at()
-        .filter(|_| item.lane == Lane::QuickSend || item.secret_concealed)
+        .filter(|_| item.lane == Lane::QuickSend)
         .map(|at| at.saturating_sub(now));
-    let ttl_text = if item.secret_concealed {
-        format_ttl_countdown(item, now)
-            .map(|t| match t.strip_prefix("expires in ") {
-                Some(rest) => format!("Expires in {rest}"),
-                None if t == "expired" => "Expired".to_owned(),
-                None => t,
-            })
-            .unwrap_or_default()
-    } else if item.lane == Lane::QuickSend {
+    let ttl_text = if item.lane == Lane::QuickSend {
         // Compact form for the card footer pill: "expires in 3h" -> "3h left".
         format_ttl_countdown(item, now)
             .map(|t| match t.strip_prefix("expires in ") {
@@ -791,6 +853,39 @@ pub fn item_to_card_data(
             .unwrap_or_default()
     } else {
         String::new()
+    };
+
+    let compact_time = if item.lane == Lane::QuickSend {
+        format_compact_ttl(item, now)
+            .unwrap_or_else(|| format_compact_time(item.created_at, now))
+    } else {
+        format_compact_time(item.created_at, now)
+    };
+    let type_label: String = if item.secret_concealed {
+        secret_label_str.to_owned()
+    } else if is_svg {
+        "SVG".to_owned()
+    } else if is_code {
+        if let Payload::Text(t) = &item.payload {
+            detect_code_language(t).to_owned()
+        } else {
+            "Code".to_owned()
+        }
+    } else {
+        match kind {
+            CardKind::Link => "Link".to_owned(),
+            CardKind::Image => "Image".to_owned(),
+            CardKind::Video => "Video".to_owned(),
+            CardKind::Color => "Color".to_owned(),
+            CardKind::File => file_ext.clone(),
+            CardKind::Text => {
+                if item.has_rich {
+                    "Rich text".to_owned()
+                } else {
+                    "Text".to_owned()
+                }
+            }
+        }
     };
 
     CardData {
@@ -812,19 +907,17 @@ pub fn item_to_card_data(
         file_ext: file_ext.into(),
         file_family: file_family_id.into(),
         link_artwork,
-        has_link_favicon,
-        link_favicon: link_favicon.unwrap_or_default(),
         link_description: link.and_then(|m| m.description.as_deref()).unwrap_or("").into(),
         size_text: size_text.into(),
         relative_time: format_relative_time(item.created_at, now).into(),
-        ttl_urgent: !ttl_text.is_empty()
-            && ttl_remaining.is_some_and(|rem| {
-                if item.secret_concealed {
-                    rem < 300
-                } else {
-                    rem < 3600
-                }
-            }),
+        type_label: type_label.into(),
+        compact_time: compact_time.into(),
+        is_code,
+        code_lines,
+        is_svg,
+        has_svg_artwork,
+        svg_dark_canvas,
+        ttl_urgent: !ttl_text.is_empty() && ttl_remaining.is_some_and(|rem| rem < 3600),
         ttl_text: ttl_text.into(),
         source_name: source_name.into(),
         source_monogram: source_monogram.into(),
@@ -834,6 +927,8 @@ pub fn item_to_card_data(
         source_icon: source_icon.unwrap_or_default(),
         favorite: item.lane != Lane::QuickSend && item.favorite,
         has_rich: item.has_rich,
+        has_rich_preview: false,
+        rich_lines: ModelRc::default(),
         category_id: item
             .category
             .as_ref()
@@ -848,7 +943,6 @@ pub fn item_to_card_data(
         protected_file: item.secret_concealed
             && item.secret_kind == Some(cloudwind_shelf_core::SecretKind::ProtectedFile),
         secret_label: secret_label_str.into(),
-        secret_kept: item.secret_concealed && item.expires_at.is_none(),
     }
 }
 
@@ -1123,40 +1217,13 @@ mod link_card_tests {
             });
             let card = item_to_card_data(&item, 0, 1, false, false, (0, 0, 0), &mut thumbs);
             assert_eq!(card.link_artwork, artwork);
-            assert!(!card.has_link_favicon);
             assert_eq!(card.link_description.as_str(), "Page summary");
             assert_eq!(card.title.as_str(), title);
             assert_eq!(card.subtitle.as_str(), subtitle);
-            if artwork == LinkArtwork::Favicon {
-                // The transparent pixel stays transparent in the card artwork.
-                let pixels = card.thumbnail.to_rgba8().unwrap();
-                assert_eq!(pixels.as_bytes(), &[40, 80, 255, 255, 0, 0, 0, 0]);
+            if artwork == LinkArtwork::Globe {
+                assert_eq!(card.thumbnail.size().width, 0);
             }
         }
-
-        // A rendered preview card with a cached website favicon exposes both preview and favicon.
-        let preview_path = dir.path().join("preview.png");
-        let fav_path = dir.path().join("fav.png");
-        let mut preview_img = image::RgbaImage::new(2, 1);
-        preview_img.put_pixel(0, 0, image::Rgba([20, 120, 200, 255]));
-        preview_img.put_pixel(1, 0, image::Rgba([20, 120, 200, 255]));
-        preview_img.save(&preview_path).unwrap();
-        let mut fav_img = image::RgbaImage::new(2, 1);
-        fav_img.put_pixel(0, 0, image::Rgba([40, 80, 255, 255]));
-        fav_img.put_pixel(1, 0, image::Rgba([0, 0, 0, 0]));
-        fav_img.save(&fav_path).unwrap();
-        item.link_meta = Some(LinkMeta {
-            title: Some("Rendered Page".into()),
-            description: None,
-            image: Some(preview_path),
-            image_kind: LinkImageKind::Preview,
-            favicon: Some(fav_path),
-            fetched_at: 2,
-        });
-        let card = item_to_card_data(&item, 0, 1, false, false, (0, 0, 0), &mut thumbs);
-        assert_eq!(card.link_artwork, LinkArtwork::Preview);
-        assert!(card.has_link_favicon);
-        assert_eq!(card.link_favicon.size().width, 2);
     }
 }
 

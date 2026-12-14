@@ -43,9 +43,9 @@ pub mod thumbs;
 pub use api::{
     clamp_hover_open_delay_ms, CardSize, CollectionShortcuts, Device, DeviceId, DeviceType,
     SendHandle, SendProgress, SendState, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSettings,
-    ShelfSize, ShelfStyle, ShelfTextSize, ShelfTextWeight, ShortcutAction, ShortcutKind,
+    ShelfSize, ShelfStyle, ShortcutAction, ShortcutKind,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
-    DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, DEFAULT_PASTE_STACK_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
+    DEFAULT_PASTE_STACK_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
     MIN_HOVER_OPEN_DELAY_MS, PORTAL_CAPTURE_SLOTS,
 };
 pub use capture::{
@@ -79,9 +79,7 @@ pub use paste_stack::{CollectPaste, PasteStack, ANY_APP_TARGET};
 pub use protected::{
     ProtectedPayload, ProtectedType, SecretSessions, ZeroizingBytes, SECRET_SESSION_WINDOW,
 };
-pub use secrets::{
-    detect_secret, SecretKind, SecretSealer, TestSealer, DEFAULT_SECRET_AUTO_EXPIRE_SECS,
-};
+pub use secrets::{detect_secret, SecretKind, SecretSealer, TestSealer};
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};
 pub use transforms::TransformKind;
 

@@ -18,8 +18,7 @@ use cloudwind_platform::{
     MonitorChoice, MonitorMetrics, Point, ShelfWindowHandle, Size,
 };
 use cloudwind_shelf_core::{
-    CardSize, CategoryId, ItemId, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSize, ShelfStyle,
-    ShelfTextSize, ShelfTextWeight,
+    CardSize, CategoryId, ItemId, ShelfApi, ShelfAppearance, ShelfEdge, ShelfStyle,
 };
 use cloudwind_shelf_ui::{
     configure_status_notch, configure_status_notch_theme,
@@ -117,7 +116,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Show(ShowReason::Hotkey) => host.hotkey(),
         Command::Show(ShowReason::Hover(point)) => host.hover_open(point),
         Command::Show(ShowReason::Arrival(id)) => host.arrival(id),
-        Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
+        Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
         Command::Hide => host.hide(),
         Command::Toggle
             if host.is_normal_or_drag_shown()
@@ -305,20 +304,26 @@ impl Host {
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
-            let (size, text_size, text_weight, style, appearance, shelf_size, show_previews) = self
-                .runtime
-                .with_shelf_settings(|s| {
+            let (size, style, appearance, shelf_breadth, text_size_delta, text_weight, show_previews) =
+                self.runtime.with_shelf_settings(|s| {
                     (
                         s.card_size,
-                        s.text_size,
-                        s.text_weight,
                         s.style,
                         s.appearance,
-                        s.shelf_size,
+                        s.effective_shelf_breadth(),
+                        s.effective_card_text_size_delta(),
+                        s.effective_card_text_weight(),
                         s.show_previews,
                     )
                 });
-            window.apply_shelf_appearance(size, text_size, text_weight, style, appearance, shelf_size);
+            window.apply_shelf_appearance(
+                size,
+                style,
+                appearance,
+                shelf_breadth,
+                text_size_delta,
+                text_weight,
+            );
             window.controller.set_previews_enabled(show_previews);
         }
         if let Some(ui) = self.runtime.shelf_ui.get() {
@@ -1245,21 +1250,28 @@ impl DesktopWindow {
                 self.previous_app.replace(None);
             }
         }
-        if let Some((size, text_size, text_weight, style, appearance, shelf_size)) =
+        if let Some((size, style, appearance, shelf_breadth, text_size_delta, text_weight)) =
             with_host(|host| {
                 host.runtime.with_shelf_settings(|s| {
                     (
                         s.card_size,
-                        s.text_size,
-                        s.text_weight,
                         s.style,
                         s.appearance,
-                        s.shelf_size,
+                        s.effective_shelf_breadth(),
+                        s.effective_card_text_size_delta(),
+                        s.effective_card_text_weight(),
                     )
                 })
             })
         {
-            self.apply_shelf_appearance(size, text_size, text_weight, style, appearance, shelf_size);
+            self.apply_shelf_appearance(
+                size,
+                style,
+                appearance,
+                shelf_breadth,
+                text_size_delta,
+                text_weight,
+            );
         }
         if !was_shown || drag {
             self.place(monitor_choice)?;
@@ -1480,24 +1492,26 @@ impl DesktopWindow {
     fn apply_shelf_appearance(
         &self,
         size: CardSize,
-        text_size: ShelfTextSize,
-        text_weight: ShelfTextWeight,
         style: ShelfStyle,
         appearance: ShelfAppearance,
-        shelf_size: ShelfSize,
+        shelf_breadth: u8,
+        text_size_delta: i16,
+        text_weight: u16,
     ) {
-        self.controller.set_card_typography(text_size, text_weight);
         let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
         let theme_changed = self.controller.theme() != theme;
         if theme_changed {
             self.controller.set_theme(theme);
         }
+        let typo_changed = self
+            .controller
+            .set_card_typography(text_size_delta, text_weight);
         let floating = style == ShelfStyle::Floating;
         let layout_changed = self.controller.card_size() != size
-            || self.controller.shelf_size() != shelf_size
+            || self.controller.shelf_breadth() != shelf_breadth
             || self.controller.shelf_floating() != floating;
         if !layout_changed {
-            if theme_changed && self.visibility.is_mapped() {
+            if (theme_changed || typo_changed) && self.visibility.is_mapped() {
                 self.ui().window().request_redraw();
             }
             return;
@@ -1520,7 +1534,7 @@ impl DesktopWindow {
         };
         self.controller
             .set_shelf_style(floating, default_edge_gap_logical());
-        self.controller.set_shelf_size(shelf_size);
+        self.controller.set_shelf_breadth(shelf_breadth);
         self.controller.set_card_size(size);
         if let Some(anchor) = old_anchor {
             if let Err(error) = self.place(MonitorChoice::ContainingPoint(anchor)) {

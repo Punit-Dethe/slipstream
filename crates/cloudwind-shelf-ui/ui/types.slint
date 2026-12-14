@@ -23,6 +23,31 @@ export enum CardKind {
 
 export enum LinkArtwork { globe, favicon, preview }
 
+export struct CodeSpan {
+    text: string,
+    // 0 default, 1 keyword, 2 function, 3 type, 4 literal, 5 field, 6 comment
+    role: int,
+}
+
+export struct CodeLine {
+    spans: [CodeSpan],
+}
+
+export struct RichSpan {
+    text: string,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    is-link: bool,
+    serif: bool,
+}
+
+export struct RichLine {
+    is-heading: bool,
+    is-serif: bool,
+    spans: [RichSpan],
+}
+
 export struct CardData {
     model-index: int,
     id: string,
@@ -44,11 +69,19 @@ export struct CardData {
     // audio, video, archive, image, code, app, or "" for anything else.
     file-family: string,
     link-artwork: LinkArtwork,
-    has-link-favicon: bool,
-    link-favicon: image,
     link-description: string,
     size-text: string,
     relative-time: string,
+    // Compact footer metadata for the redesigned cards:
+    // `type-label` (e.g. "Link", "Image", "Video", "Color", "PDF", "Rust", "API key", "Text", "Rich text", "SVG")
+    // `compact-time` (e.g. "now", "3m", "2h", "58m left")
+    type-label: string,
+    compact-time: string,
+    is-code: bool,
+    code-lines: [CodeLine],
+    is-svg: bool,
+    has-svg-artwork: bool,
+    svg-dark-canvas: bool,
     ttl-text: string,
     // Quick Send item expiring within the hour (the countdown gets a warm tint).
     ttl-urgent: bool,
@@ -62,6 +95,8 @@ export struct CardData {
     source-icon: image,
     favorite: bool,
     has-rich: bool,
+    has-rich-preview: bool,
+    rich-lines: [RichLine],
     category-id: string,
     selected: bool,
     focused: bool,
@@ -74,8 +109,6 @@ export struct CardData {
     secret-concealed: bool,
     protected-file: bool,
     secret-label: string,
-    // `true` when the user opted out of auto-expiry ("Keep") for this secret.
-    secret-kept: bool,
 }
 
 export struct TabChipData {
@@ -109,6 +142,7 @@ export struct CategoryOption {
     id: string,
     name: string,
     count: int,
+    checked: bool,
 }
 
 export struct DeviceChipData {

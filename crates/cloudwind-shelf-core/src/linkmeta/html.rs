@@ -9,8 +9,34 @@
 pub const MAX_TITLE_CHARS: usize = 300;
 /// Longest attribute value considered for an image URL (bytes).
 const MAX_URL_LEN: usize = 4096;
+/// Maximum number of `<link rel="*icon*">` entries retained per document `<head>`.
+const MAX_ICONS: usize = 16;
 
-/// What the extractor found in a page's `<head>`. Every field is the first occurrence.
+/// Color-scheme preference declared via `<link media="(prefers-color-scheme: ...)">`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconScheme {
+    /// No explicit color-scheme media query (applies to both light and dark).
+    Any,
+    /// Explicit `prefers-color-scheme: light`.
+    Light,
+    /// Explicit `prefers-color-scheme: dark`.
+    Dark,
+}
+
+/// One icon `<link>` candidate discovered in `<head>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HtmlIcon {
+    pub href: String,
+    pub scheme: IconScheme,
+    /// Best parsed pixel side from `sizes` (e.g. `32` for `"32x32"`), or `None` if unsized.
+    pub size: Option<u32>,
+    /// `apple-touch-icon` / `apple-touch-icon-precomposed`.
+    pub is_apple_touch: bool,
+    /// SVG icon (`type="image/svg+xml"`, `.svg` path, or `data:image/svg`).
+    pub is_svg: bool,
+}
+
+/// What the extractor found in a page's `<head>`. Every scalar field is the first occurrence.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HtmlMeta {
     /// `<title>` text, decoded and whitespace-collapsed.
@@ -24,8 +50,11 @@ pub struct HtmlMeta {
     pub og_image_secure_url: Option<String>,
     pub og_image_url: Option<String>,
     pub twitter_image: Option<String>,
-    /// A declared `<link rel="icon">` for pages without a social preview image.
+    /// First declared raster `<link rel="icon">` (or first icon if only SVG was declared).
     pub icon: Option<String>,
+    /// All declared icon links (`icon`, `shortcut icon`, `alternate icon`, `apple-touch-icon`)
+    /// with their color-scheme media query and declared pixel sizes.
+    pub icons: Vec<HtmlIcon>,
     /// `<base href>`, for resolving relative URLs.
     pub base_href: Option<String>,
 }
@@ -53,6 +82,61 @@ impl HtmlMeta {
             .or(self.og_image_secure_url.as_deref())
             .or(self.og_image_url.as_deref())
             .or(self.twitter_image.as_deref())
+    }
+
+    /// Fetchable raster icon URLs ordered from best to worst for `scheme` (skipping SVG and
+    /// inline `data:` URLs).
+    ///
+    /// - `IconScheme::Dark`: returns ONLY explicit `prefers-color-scheme: dark` icons (so callers
+    ///   know whether the site actually ships a dedicated dark-mode icon).
+    /// - `IconScheme::Light` / `IconScheme::Any`: prefers explicit `light` icons, then scheme-agnostic
+    ///   icons, excluding explicit `dark`-only icons.
+    pub fn ranked_icons(&self, scheme: IconScheme) -> Vec<&str> {
+        let mut scored: Vec<(i32, usize, &str)> = self
+            .icons
+            .iter()
+            .enumerate()
+            .filter(|(_, icon)| !icon.is_svg && is_fetchable_icon_href(&icon.href))
+            .filter(|(_, icon)| match scheme {
+                IconScheme::Dark => icon.scheme == IconScheme::Dark,
+                IconScheme::Light | IconScheme::Any => icon.scheme != IconScheme::Dark,
+            })
+            .map(|(idx, icon)| {
+                let mut score: i32 = 0;
+                if scheme == IconScheme::Light && icon.scheme == IconScheme::Light {
+                    score += 1000;
+                }
+                score += match (icon.is_apple_touch, icon.size) {
+                    // Ideal crisp raster icon for 36dp (72–108px @ 2-3x) cards: 48..=192px.
+                    (false, Some(sz @ 48..=192)) => 500 + (192 - sz.abs_diff(96) as i32),
+                    (false, Some(sz @ 32..=47)) => 420 + sz as i32,
+                    (false, Some(193..=512)) => 390,
+                    // Apple touch icons are usually high-res (120–180px PNG), crisp fallback.
+                    (true, Some(sz)) if sz >= 32 => 360 + (180 - sz.abs_diff(180).min(180) as i32) / 4,
+                    (true, None) => 350,
+                    // Unsized standard icons are often 32px PNGs or multi-size `.ico` bundles.
+                    (false, None) => 300,
+                    (false, Some(sz)) if sz < 32 => 200 + sz as i32,
+                    (false, Some(_)) => 150,
+                    (true, Some(sz)) => 180 + sz as i32,
+                };
+                if icon_prefers_png_or_webp(&icon.href) {
+                    score += 20;
+                }
+                (score, idx, icon.href.as_str())
+            })
+            .collect();
+
+        // Higher score first; tie-break by earlier document order.
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut out = Vec::with_capacity(scored.len());
+        for (_, _, href) in scored {
+            if !out.contains(&href) {
+                out.push(href);
+            }
+        }
+        out
     }
 }
 
@@ -104,14 +188,7 @@ pub fn extract(html: &[u8]) -> HtmlMeta {
                 i = raw_text(s, end, &name).1;
             }
             "meta" => apply_meta(&mut meta, &attrs),
-            "link" if meta.icon.is_none() => {
-                if attr(&attrs, "rel").is_some_and(|rel| {
-                    rel.split_ascii_whitespace()
-                        .any(|token| token.eq_ignore_ascii_case("icon"))
-                }) {
-                    meta.icon = attr(&attrs, "href").and_then(clean_url);
-                }
-            }
+            "link" => apply_link(&mut meta, &attrs),
             "base" if meta.base_href.is_none() => {
                 meta.base_href = attr(&attrs, "href").and_then(clean_url);
             }
@@ -122,6 +199,13 @@ pub fn extract(html: &[u8]) -> HtmlMeta {
 }
 
 fn apply_meta(meta: &mut HtmlMeta, attrs: &[(String, String)]) {
+    if let Some(itemprop) = attr(attrs, "itemprop") {
+        if itemprop.trim().eq_ignore_ascii_case("image") {
+            if let Some(href) = attr(attrs, "content").and_then(clean_url) {
+                push_meta_icon(meta, href);
+            }
+        }
+    }
     let Some(key) = attr(attrs, "property").or_else(|| attr(attrs, "name")) else {
         return;
     };
@@ -129,6 +213,12 @@ fn apply_meta(meta: &mut HtmlMeta, attrs: &[(String, String)]) {
         return;
     };
     let key = key.trim().to_ascii_lowercase();
+    if key == "msapplication-tileimage" {
+        if let Some(href) = clean_url(content) {
+            push_meta_icon(meta, href);
+        }
+        return;
+    }
     let (slot, is_url) = match key.as_str() {
         "og:title" => (&mut meta.og_title, false),
         "twitter:title" => (&mut meta.twitter_title, false),
@@ -148,6 +238,154 @@ fn apply_meta(meta: &mut HtmlMeta, attrs: &[(String, String)]) {
             clean_text(content)
         };
     }
+}
+
+fn push_meta_icon(meta: &mut HtmlMeta, href: String) {
+    let is_svg = is_svg_icon(&href, None);
+    if meta.icons.len() < MAX_ICONS {
+        meta.icons.push(HtmlIcon {
+            href,
+            scheme: IconScheme::Any,
+            size: None,
+            is_apple_touch: true,
+            is_svg,
+        });
+    }
+}
+
+fn apply_link(meta: &mut HtmlMeta, attrs: &[(String, String)]) {
+    let Some(rel) = attr(attrs, "rel") else {
+        return;
+    };
+    let mut is_icon = false;
+    let mut is_apple_touch = false;
+    for token in rel.split_ascii_whitespace() {
+        if token.eq_ignore_ascii_case("icon") {
+            is_icon = true;
+        } else if token.eq_ignore_ascii_case("apple-touch-icon")
+            || token.eq_ignore_ascii_case("apple-touch-icon-precomposed")
+            || token.eq_ignore_ascii_case("fluid-icon")
+        {
+            is_apple_touch = true;
+        }
+    }
+    if !is_icon && !is_apple_touch {
+        return;
+    }
+    let Some(href) = attr(attrs, "href").and_then(clean_url) else {
+        return;
+    };
+    let mime = attr(attrs, "type");
+    let is_svg = is_svg_icon(&href, mime);
+    let scheme = attr(attrs, "media").map_or(IconScheme::Any, parse_icon_scheme);
+    let size = attr(attrs, "sizes").and_then(parse_icon_size);
+
+    if is_icon {
+        let should_set_legacy = match meta.icon.as_deref() {
+            None => true,
+            Some(prev) => {
+                // Upgrade legacy `meta.icon` if the earlier entry was an unfetchable SVG/data URI
+                // and this one is a raster icon.
+                (is_svg_icon(prev, None) || !is_fetchable_icon_href(prev))
+                    && !is_svg
+                    && is_fetchable_icon_href(&href)
+            }
+        };
+        if should_set_legacy {
+            meta.icon = Some(href.clone());
+        }
+    }
+
+    if meta.icons.len() < MAX_ICONS {
+        meta.icons.push(HtmlIcon {
+            href,
+            scheme,
+            size,
+            is_apple_touch,
+            is_svg,
+        });
+    }
+}
+
+fn is_fetchable_icon_href(href: &str) -> bool {
+    let lower = href.trim_start().to_ascii_lowercase();
+    !lower.starts_with("data:") && !lower.starts_with("javascript:") && !lower.starts_with("blob:")
+}
+
+fn is_svg_icon(href: &str, mime: Option<&str>) -> bool {
+    if mime.is_some_and(|m| m.to_ascii_lowercase().contains("svg")) {
+        return true;
+    }
+    let trimmed = href.trim();
+    if trimmed.len() >= 14 && trimmed[..14].eq_ignore_ascii_case("data:image/svg") {
+        return true;
+    }
+    let path = trimmed
+        .split_once('#')
+        .map_or(trimmed, |(p, _)| p)
+        .split_once('?')
+        .map_or(trimmed, |(p, _)| p);
+    path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".svg")
+}
+
+fn icon_prefers_png_or_webp(href: &str) -> bool {
+    let path = href
+        .split_once('#')
+        .map_or(href, |(p, _)| p)
+        .split_once('?')
+        .map_or(href, |(p, _)| p);
+    (path.len() >= 4 && path[path.len() - 4..].eq_ignore_ascii_case(".png"))
+        || (path.len() >= 5 && path[path.len() - 5..].eq_ignore_ascii_case(".webp"))
+}
+
+fn parse_icon_scheme(media: &str) -> IconScheme {
+    let lower = media.to_ascii_lowercase();
+    let Some(pos) = lower.find("prefers-color-scheme") else {
+        return IconScheme::Any;
+    };
+    let rest = lower[pos + "prefers-color-scheme".len()..].trim_start();
+    let Some(rest) = rest.strip_prefix(':') else {
+        return IconScheme::Any;
+    };
+    let val = rest.trim_start();
+    if val.starts_with("dark") {
+        IconScheme::Dark
+    } else if val.starts_with("light") {
+        IconScheme::Light
+    } else {
+        IconScheme::Any
+    }
+}
+
+fn parse_icon_size(sizes: &str) -> Option<u32> {
+    let mut best: Option<u32> = None;
+    for token in sizes.split_ascii_whitespace() {
+        let Some((w, h)) = token.split_once(['x', 'X']) else {
+            continue;
+        };
+        let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>()) else {
+            continue;
+        };
+        if w == 0 || h == 0 {
+            continue;
+        }
+        let dim = w.min(h);
+        best = match best {
+            None => Some(dim),
+            Some(prev) => {
+                // Prefer sizes inside the crisp 48..=192 range (closest to 96), else larger.
+                let in_ideal = |d: u32| (48..=192).contains(&d);
+                let pick_new = match (in_ideal(prev), in_ideal(dim)) {
+                    (false, true) => true,
+                    (true, false) => false,
+                    (true, true) => dim.abs_diff(96) < prev.abs_diff(96),
+                    (false, false) => dim > prev,
+                };
+                Some(if pick_new { dim } else { prev })
+            }
+        };
+    }
+    best
 }
 
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {

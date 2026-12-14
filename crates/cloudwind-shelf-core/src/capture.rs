@@ -114,8 +114,6 @@ pub struct CapturePolicy {
     pub copy_files_up_to_bytes: u64,
     /// Detect sensitive content (API keys, passwords, credit cards, etc.) and store concealed.
     pub detect_secrets: bool,
-    /// Auto-expire concealed secrets after this many seconds (`None` = never expire).
-    pub secret_auto_expire_secs: Option<u64>,
 }
 
 impl Default for CapturePolicy {
@@ -129,7 +127,6 @@ impl Default for CapturePolicy {
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             copy_files_up_to_bytes: DEFAULT_COPY_FILES_UP_TO_BYTES,
             detect_secrets: true,
-            secret_auto_expire_secs: crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS,
         }
     }
 }
@@ -666,17 +663,16 @@ fn apply_secret_concealment(
     item: &mut NewItem,
     raw_text: &str,
     secret_kind: crate::secrets::SecretKind,
-    policy: &CapturePolicy,
-    now: u64,
+    _policy: &CapturePolicy,
+    _now: u64,
 ) {
     // Keep concealed secrets as Text so link previewers never contact URLs (e.g. SignInLink).
+    // Secrets are protected in-place and never auto-deleted.
     item.kind = Kind::Text;
     item.payload = Payload::Text(raw_text.to_owned());
     item.secret_kind = Some(secret_kind);
     item.secret_concealed = true;
-    item.expires_at = policy
-        .secret_auto_expire_secs
-        .map(|secs| now.saturating_add(secs));
+    item.expires_at = None;
 }
 
 fn choose_file_mode(files: &[CaptureFile], max_copy_bytes: u64) -> FileMode {
@@ -2004,7 +2000,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_capture_detects_and_conceals_secrets_with_expiry() {
+    fn plan_capture_detects_and_conceals_secrets_without_expiry() {
         let p = active_policy();
         let inp = CaptureInput {
             text: Some("ghp_1234567890abcdef1234567890abcdef1234".into()),
@@ -2018,7 +2014,7 @@ mod tests {
         };
         assert!(item.secret_concealed);
         assert_eq!(item.secret_kind, Some(crate::SecretKind::ApiKey));
-        assert_eq!(item.expires_at, Some(1000 + 3600));
+        assert_eq!(item.expires_at, None);
         assert_eq!(item.kind, Kind::Text);
 
         // Magic sign-in link must stay Kind::Text (never Kind::Link) so link previewers never fetch it.

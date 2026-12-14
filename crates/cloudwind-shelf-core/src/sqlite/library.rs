@@ -13,8 +13,18 @@ use rusqlite::{
 
 use super::{
     bad_column, collect_decoded, decode_item, fts_phrase, row_to_item, DbResult, SqliteStore,
-    CARD_COLS, COLS, FTS_MIN_CHARS, ORDER_NEWEST,
+    CARD_COLS, COLS, FTS_MIN_CHARS, ORDER_FAVORITES, ORDER_NEWEST,
 };
+
+fn tab_order_sql(tab: &LibraryTab) -> &'static str {
+    match tab {
+        LibraryTab::Category(_) => {
+            "ORDER BY (SELECT ic.added_at FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?1) DESC, created_at DESC, COALESCE(refreshed_order, seq) DESC"
+        }
+        LibraryTab::Favorites => ORDER_FAVORITES,
+        _ => ORDER_NEWEST,
+    }
+}
 use crate::{
     error::Result,
     library::{looks_like_code, LibraryFilter, LibraryPage, LibraryTab, TypeFilter},
@@ -90,7 +100,10 @@ impl SqliteStore {
             LibraryTab::All => {}
             LibraryTab::Category(c) => {
                 args.push(Value::Text(c.0.clone()));
-                clauses.push(format!("category = ?{}", args.len()));
+                clauses.push(format!(
+                    "EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?{})",
+                    args.len()
+                ));
             }
         }
     }
@@ -281,8 +294,9 @@ impl SqliteStore {
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let order = tab_order_sql(&filter.tab);
             let sql = format!(
-                "SELECT {COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                "SELECT {COLS} FROM items {filter_sql} {order} LIMIT ?{} OFFSET ?{}",
                 n + 1,
                 n + 2
             );
@@ -546,9 +560,10 @@ impl SqliteStore {
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let order = tab_order_sql(&filter.tab);
             let mut stmt = conn
                 .prepare_cached(&format!(
-                    "SELECT {CARD_COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                    "SELECT {CARD_COLS} FROM items {filter_sql} {order} LIMIT ?{} OFFSET ?{}",
                     n + 1,
                     n + 2
                 ))
@@ -611,9 +626,10 @@ impl SqliteStore {
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let order = tab_order_sql(&filter.tab);
             let mut stmt = conn
                 .prepare_cached(&format!(
-                    "SELECT {CARD_COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                    "SELECT {CARD_COLS} FROM items {filter_sql} {order} LIMIT ?{} OFFSET ?{}",
                     n + 1,
                     n + 2
                 ))
@@ -766,8 +782,9 @@ impl SqliteStore {
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
+            let order = tab_order_sql(&filter.tab);
             let sql = format!(
-                "SELECT {COLS} FROM items {filter_sql} {ORDER_NEWEST} LIMIT ?{} OFFSET ?{}",
+                "SELECT {COLS} FROM items {filter_sql} {order} LIMIT ?{} OFFSET ?{}",
                 n + 1,
                 n + 2
             );

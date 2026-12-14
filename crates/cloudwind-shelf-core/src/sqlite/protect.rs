@@ -119,32 +119,29 @@ impl SqliteStore {
         Ok(())
     }
 
-    fn read_sealed_row(&self, id: &ItemId) -> Result<Option<(Vec<u8>, Option<u64>)>> {
+    fn read_sealed_row(&self, id: &ItemId) -> Result<Option<Vec<u8>>> {
         let conn = self.lock();
-        let row: Option<(Vec<u8>, Option<i64>, bool)> = conn
+        let row: Option<(Vec<u8>, bool)> = conn
             .query_row(
-                "SELECT s.sealed, i.expires_at, i.secret_concealed
+                "SELECT s.sealed, i.secret_concealed
                  FROM item_secrets s
                  JOIN items i ON i.id = s.item_id
                  WHERE s.item_id = ?1",
                 [&id.0],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .db()?;
         Ok(row
-            .filter(|(_, _, concealed)| *concealed)
-            .map(|(sealed, exp, _)| (sealed, exp.map(super::from_db))))
+            .filter(|(_, concealed)| *concealed)
+            .map(|(sealed, _)| sealed))
     }
 
     /// Decrypt a concealed item's sealed payload (never cached; zeroized on drop).
     pub fn unseal_protected_payload(&self, id: &ItemId) -> Result<Option<ProtectedPayload>> {
-        let Some((sealed, expires_at)) = self.read_sealed_row(id)? else {
+        let Some(sealed) = self.read_sealed_row(id)? else {
             return Ok(None);
         };
-        if expires_at.is_some_and(|exp| exp <= crate::now_secs()) {
-            return Err(ShelfError::Other(anyhow::anyhow!("Secret has expired")));
-        }
         let sealer = self.current_sealer()?;
         ProtectedPayload::decode(sealer.unseal(&sealed)?).map(Some)
     }
@@ -302,6 +299,7 @@ impl SqliteStore {
             updated.link_meta = None;
             updated.secret_kind = Some(secret_kind);
             updated.secret_concealed = true;
+            updated.expires_at = None;
             let body = search_body(&updated);
             let written = self.with_secure_delete(|conn| {
                 let tx = conn.transaction().db()?;
@@ -316,7 +314,7 @@ impl SqliteStore {
                                 link_favicon = NULL,
                                 link_image_bytes = NULL, dedupe_key = NULL, is_code = 0,
                                 has_rich = 0, search_body = ?2, secret_kind = ?3,
-                                secret_concealed = 1
+                                secret_concealed = 1, expires_at = NULL
                           WHERE id = ?1 AND secret_concealed = 0",
                         params![id.0, body, secret_kind.as_str()],
                     )

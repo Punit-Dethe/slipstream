@@ -430,12 +430,6 @@ pub(crate) fn write_rich_text(
     set_selection(Some(plain), html, rtf, &[], false, false)
 }
 
-/// Like [`set_clipboard_mixed`], also offering the transient marker (docs/integrations/GRAIN.md §2) so
-/// clipboard managers skip it: used to put the user's clipboard back after a synthetic copy.
-pub(crate) fn set_clipboard_transient(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, None, None, paths, true, false)
-}
-
 /// Write protected contents with `x-kde-passwordManagerHint` + transient + self-write markers so
 /// clipboard managers and Slipstream's own watcher never re-capture it.
 pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {

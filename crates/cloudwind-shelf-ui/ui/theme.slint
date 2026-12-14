@@ -8,42 +8,66 @@
 import { ShelfTheme } from "types.slint";
 
 
-// Card geometry and type scale for the four card sizes (0 Small, 1 Medium, 2 Default, 3 Large).
-// This is the single source of truth for every mount edge: a top/bottom row and a left/right
-// column use exactly this footprint, padding, radius, type scale and footer. The column is
-// `width + 24px` wide (12px gutters) at the default shelf size tier and scales with `shelf-size-tier`.
+// Card geometry, balanced navigation scaling, and vertical dock spacing for the three card
+// sizes (0 Small = Figma Small 156x124, 1 Default = Figma Medium 172x134, 2 Large = Figma
+// Default 188x144). Single source of truth for every mount edge.
 export global CardMetrics {
-    in-out property <int> size: 2;
-    in property <int> text-scale: 0;
-    in property <int> text-weight: 0;
-    // Large is a gentle step (+1px, line box +1.5px) so every card size still fits three lines.
-    private property <length> text-delta: text-scale < 0 ? -1.5px : text-scale * 1px;
-    out property <length> line-growth: max(0, text-scale) * 1.5px;
+    in-out property <int> size: 1;
+    // Card typography calibration controls (delta in px: -1.5..+1.5; base weight: 300..600, default 450).
+    in-out property <length> text-size-delta: 0px;
+    in-out property <int> text-weight: 450;
+    out property <int> text-weight-med: clamp(self.text-weight + 100, 400, 700);
+    out property <int> text-weight-strong: clamp(self.text-weight + 200, 500, 800);
 
-    public pure function weight(original: int) -> int {
-        return text-weight == 0 ? original : text-weight;
-    }
+    out property <length> width: size == 0 ? 156px : size == 2 ? 188px : 172px;
+    out property <length> height: size == 0 ? 124px : size == 2 ? 144px : 134px;
+    out property <length> gap: size == 0 ? 10px : size == 2 ? 12px : 11px;
+    out property <length> radius: size == 0 ? 12px : size == 2 ? 14px : 13px;
+    out property <length> pad: size == 0 ? 10px : size == 2 ? 12px : 11px;
 
-    out property <length> width: size == 0 ? 156px : size == 1 ? 172px : size == 3 ? 228px : 188px;
-    out property <length> height: size == 0 ? 112px : size == 1 ? 122px : size == 3 ? 164px : 132px;
-    out property <length> gap: size == 0 ? 10px : size == 1 ? 11px : size == 3 ? 14px : 12px;
-    out property <length> radius: size == 0 ? 12px : size == 1 ? 13px : size == 3 ? 16px : 14px;
-    out property <length> pad: size == 0 ? 10px : size == 1 ? 11px : size == 3 ? 14px : 12px;
+    // Balanced Navigation scaling (gaps unchanged; Default/Medium & Large pills slightly trimmer)
+    out property <length> pill-height: size == 0 ? 26px : size == 2 ? 27.5px : 26.5px;
+    out property <length> pill-radius: self.pill-height / 2;
+    out property <length> pill-pad-x: size == 0 ? 12px : size == 2 ? 12px : 11.5px;
+    out property <length> pill-gap: size == 0 ? 5px : size == 2 ? 6px : 5.5px;
+    out property <length> pill-icon-gap: 5px;
+    out property <length> pill-icon-btn-width: size == 0 ? 28px : size == 2 ? 29.5px : 28.5px;
+    out property <length> pill-label-size: size == 0 ? 12px : size == 2 ? 12.5px : 12px;
+    out property <length> pill-count-size: 10.5px;
+    out property <length> nav-icon-size: size == 0 ? 13px : size == 2 ? 13.5px : 13px;
+    out property <length> nav-row-height: size == 0 ? 28px : size == 2 ? 29.5px : 28.5px;
 
-    // Body copy (text cards, file names, link paths). Segoe UI's line box is ~1.33em.
-    out property <length> body-size: (size == 0 ? 11px : size == 1 ? 11.5px : size == 3 ? 13px : 12px) + text-delta;
-    out property <length> body-line: (size == 0 ? 14.7px : size == 1 ? 15.3px : size == 3 ? 17.4px : 16px) + line-growth;
-    // Small labels (link host, file meta).
-    out property <length> label-size: (size == 0 ? 9.5px : size == 3 ? 11px : 10px) + text-delta;
-    // Footer: icon, time, shortcut hint.
-    out property <length> footer-h: (size == 0 ? 14px : size == 1 ? 15px : size == 3 ? 18px : 16px) + line-growth;
-    out property <length> icon: size == 0 ? 13px : size == 1 ? 13.5px : size == 3 ? 16px : 14px;
-    out property <length> meta-size: (size == 0 ? 9.5px : size == 3 ? 11px : 10px) + text-delta;
-    out property <length> hint-size: (size == 0 ? 8.5px : size == 3 ? 9.5px : 9px) + text-delta;
-    // Big file-family glyph and the star / action buttons.
-    out property <length> glyph: size == 0 ? 66px : size == 1 ? 73px : size == 3 ? 98px : 80px;
-    out property <length> button: size == 0 ? 26px : size == 1 ? 28px : size == 3 ? 32px : 30px;
-    out property <length> button-icon: size == 0 ? 15px : size == 1 ? 16px : size == 3 ? 20px : 18px;
+    // Vertical dock spacing (exact Figma coordinates: Small 226px / Default 241.5px / Large 257px)
+    out property <length> search-y: size == 0 ? 4px : size == 2 ? 6px : 5px;
+    out property <length> search-row-height: 28px;
+    out property <length> search-to-nav-gap: size == 0 ? 8px : size == 2 ? 10px : 9px;
+    out property <length> nav-to-card-gap: size == 0 ? 18px : size == 2 ? 20px : 19px;
+    out property <length> dock-bottom-pad: size == 0 ? 16px : size == 2 ? 18px : 17px;
+    out property <length> dock-chrome-height:
+        self.search-y + self.search-row-height + self.search-to-nav-gap
+        + self.nav-row-height + self.nav-to-card-gap + self.dock-bottom-pad;
+
+    // Body copy (text cards, file names, link titles): calibrated defaults Small 11.5 / Default 12.5 / Large 13.5
+    // with integer line heights (~1.42×) so baselines land cleanly on physical pixels at 96 DPI (1.0×).
+    out property <length> body-size: max(9px, (size == 0 ? 11.5px : size == 2 ? 13.5px : 12.5px) + self.text-size-delta);
+    out property <length> body-line: round((self.body-size / 1px) * 1.42) * 1px;
+    // Small labels (link host, RGB) & footer metadata (rendered with Segoe UI Variable Small).
+    out property <length> label-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
+    out property <length> meta-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
+    out property <length> footer-h: round(max(size == 0 ? 14px : 15px, self.meta-size + 4px) / 1px) * 1px;
+    out property <length> footer-bottom: size == 0 ? 11px : size == 2 ? 13px : 12px;
+    out property <length> icon: size == 0 ? 14px : size == 2 ? 16px : 15px;
+    out property <length> hint-size: round(max(8px, (size == 0 ? 9px : 10px) + self.text-size-delta * 0.5) / 1px) * 1px;
+    // Centered metallic card icons (exact Figma 36px on Large) and compact hover glass buttons.
+    out property <length> glyph: size == 0 ? 66px : size == 2 ? 80px : 73px;
+    out property <length> center-icon: size == 0 ? 32px : size == 2 ? 36px : 34px;
+    out property <length> svg-artwork: size == 0 ? 46px : size == 2 ? 56px : 50px;
+    out property <length> lock-icon: size == 0 ? 17px : size == 2 ? 19px : 18px;
+    out property <length> code-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
+    out property <length> code-line: round((self.code-size / 1px) * 1.38) * 1px;
+    out property <length> button: size == 0 ? 24px : size == 2 ? 26px : 25px;
+    out property <length> star-button: size == 0 ? 26px : size == 2 ? 28px : 27px;
+    out property <length> button-icon: size == 0 ? 13px : size == 2 ? 14.5px : 14px;
 }
 
 export global Theme {
@@ -57,15 +81,59 @@ export global Theme {
     out property <duration> anim-med: reduced-motion ? 0ms : 220ms;
     out property <duration> anim-scroll: reduced-motion ? 0ms : 300ms;
 
-    // Typography (clean system sans stack)
-    out property <string> font-sans: "Segoe UI";
+    // Typography (Windows 11 Segoe UI Variable shares one system font blob `SegUIVar.ttf`
+    // for both Text and Small optical sizes, with continuous weight support and zero bundled
+    // font RAM overhead; falls back cleanly to system UI sans on Windows 10/macOS/Linux).
+    out property <string> font-sans: "Segoe UI Variable Text";
+    out property <string> font-sans-small: "Segoe UI Variable Small";
     out property <string> font-mono: "Consolas";
 
-    // Radii. Slint only has circular corners; 16px on a 150x114 card reads like Apple's
-    // continuous corners at this size without looking bubbly.
+    // Collection glass material intensity (1.00 = Original Glass, 0.68 = Soft Glass, 0.45 = Quiet Glass).
+    // All Soft Glass highlight, border, opacity, and shadow tokens derive from this single value.
+    in-out property <float> glass-intensity: 0.68;
+
+    // Derived Soft Glass (0.68) material properties matching Figma construction formulas:
+    //   highlightOpacity = baseHighlight * intensity
+    //   borderOpacity    = baseBorder * intensity
+    //   backgroundOpacity = 1 - (1 - baseOpacity) * intensity
+    //   shadowOpacity    = baseShadowOpacity * intensity
+    //   shadowBlur       = 3px * (0.6 + 0.4 * intensity)
+    out property <float> glass-bg-alpha: is-light
+        ? (1.0 - (1.0 - 0.90) * glass-intensity)
+        : (1.0 - (1.0 - 0.88) * glass-intensity);
+    out property <color> glass-neutral-top-lip: is-light
+        ? #ffffff.with-alpha(0.26 * glass-intensity)
+        : #ffffff.with-alpha(0.10 * glass-intensity);
+    out property <color> glass-colored-top-lip: is-light
+        ? #ffffff.with-alpha(0.26 * glass-intensity)
+        : #ffffff.with-alpha(0.12 * glass-intensity);
+    out property <color> glass-neutral-top-hi: is-light
+        ? #ffffff.with-alpha(0.20 * glass-intensity)
+        : #ffffff.with-alpha(0.07 * glass-intensity);
+    out property <color> glass-colored-top-hi: is-light
+        ? #ffffff.with-alpha(0.20 * glass-intensity)
+        : #ffffff.with-alpha(0.085 * glass-intensity);
+    out property <color> glass-mid-hi: is-light
+        ? #ffffff.with-alpha(0.055 * glass-intensity)
+        : #ffffff.with-alpha(0.015 * glass-intensity);
+    out property <color> glass-bottom-dark: is-light
+        ? #000000.with-alpha(0.035 * glass-intensity)
+        : #000000.with-alpha(0.10 * glass-intensity);
+    out property <color> glass-neutral-border-hi: is-light
+        ? #ffffff.with-alpha(0.47 * glass-intensity)
+        : #ffffff.with-alpha(0.15 * glass-intensity);
+    out property <color> glass-colored-border-hi: is-light
+        ? #ffffff.with-alpha(0.47 * glass-intensity)
+        : #ffffff.with-alpha(0.19 * glass-intensity);
+    out property <color> glass-selected-shadow: is-light
+        ? #000000.with-alpha(0.10 * glass-intensity)
+        : #000000.with-alpha(0.22 * glass-intensity);
+    out property <length> glass-selected-shadow-blur: 3px * (0.6 + 0.4 * glass-intensity);
+
+    // Radii. Slint only has circular corners; radius-card tracks CardMetrics (12 / 13 / 14px).
     out property <length> radius-panel: 16px;
     out property <length> radius-card: CardMetrics.radius;
-    out property <length> radius-chip: 14px; // half of the 28px pill height
+    out property <length> radius-chip: CardMetrics.pill-radius;
     out property <length> radius-input: 9px;
     out property <length> radius-menu: 12px;
 
@@ -81,6 +149,8 @@ export global Theme {
 
     out property <color> search-bg: transparent;
     out property <color> search-bg-focus: transparent;
+    out property <color> search-icon: is-light ? #383e48 : #d8dce4;
+    out property <color> search-placeholder: is-light ? #636875 : #8c919c;
 
     // Chip tokens: small neutral controls in the shelf (search clear, About close, device dots,
     // preview header chips) and the desktop app's tabs/segmented controls (which stay dark).
@@ -94,21 +164,30 @@ export global Theme {
     out property <color> chip-drop-bg: is-light ? #0066dc1f : #0a84ff24;
     out property <color> chip-drop-border: is-light ? #0066dcc0 : #0a84ffb3;
 
-    // Tab pill row: 28px full pills with one quiet neutral fill; the active pill is high-contrast
-    // (solid white with black ink in dark mode, deep charcoal with white ink in light mode).
-    out property <length> tab-height: 28px;
-    out property <length> tab-pad-x: 12px;
-    out property <length> tab-gap: 5px;
-    out property <length> tab-font-size: 11px;
-    out property <int> tab-font-weight: 600;
-    out property <length> tab-count-size: 9.5px;
-    out property <color> tab-bg: is-light ? #e2e2e8 : #1f1f1f;
-    out property <color> tab-hover: is-light ? #d4d4dc : #2b2b2b;
-    out property <color> tab-ink: is-light ? #1c1c22 : #ffffffe0;
-    out property <color> tab-count: is-light ? #52525e : #ffffff6b;
-    out property <color> tab-active-bg: is-light ? #18181c : #ffffff;
-    out property <color> tab-active-fg: is-light ? #ffffff : #000000;
-    out property <color> tab-active-count: is-light ? #ffffffb3 : #00000080;
+    // Tab pill row (exact Figma Balanced Navigation + Soft Glass 0.68 tokens, responsive
+    // across Small / Default / Large via CardMetrics). Selected pill uses white porcelain in
+    // both themes with dark charcoal ink.
+    out property <length> tab-height: CardMetrics.pill-height;
+    out property <length> tab-pad-x: CardMetrics.pill-pad-x;
+    out property <length> tab-gap: CardMetrics.pill-gap;
+    out property <length> tab-font-size: CardMetrics.pill-label-size;
+    out property <int> tab-font-weight: 500;
+    out property <length> tab-count-size: CardMetrics.pill-count-size;
+    out property <color> tab-bg: is-light
+        ? #e3e6eb.with-alpha(self.glass-bg-alpha)
+        : #1b1c20.with-alpha(self.glass-bg-alpha);
+    out property <color> tab-hover: is-light
+        ? #d8dce3.with-alpha(self.glass-bg-alpha)
+        : #25272d.with-alpha(self.glass-bg-alpha);
+    out property <color> tab-border: is-light ? #00000012 : self.glass-neutral-border-hi;
+    out property <color> tab-hover-border: is-light ? #0000001e : #ffffff.with-alpha(0.22 * glass-intensity);
+    out property <color> tab-tinted-border: is-light ? #00000012 : self.glass-colored-border-hi;
+    out property <color> tab-ink: is-light ? #1e242e : #d4d8e0;
+    out property <color> tab-icon-ink: is-light ? #343b48 : #aeb5c1;
+    out property <color> tab-count: is-light ? #545c6a : #888e9a;
+    out property <color> tab-active-bg: #f5f7fa;
+    out property <color> tab-active-fg: #1b212c;
+    out property <color> tab-active-count: #1b212c8c;
     // Something dragged over a pill that accepts it: a crisp inset ring and faint lift.
     out property <color> tab-drop-bg: is-light ? #0066dc22 : #ffffff1f;
     out property <color> tab-drop-border: is-light ? #0066dc : #ffffffb3;
@@ -125,37 +204,107 @@ export global Theme {
     out property <color> scrollbar-thumb: is-light ? #00000038 : #ffffff33;
     out property <color> scrollbar-thumb-hover: is-light ? #0000005c : #ffffff59;
 
-    // Cards are elevated off the panel shell (dark: #1a1a1c on #000; light: #ffffff on #f2f2f6).
-    out property <color> card-bg: is-light ? #ffffff : #1a1a1c;
-    out property <color> card-hover-bg: is-light ? #f9f9fc : #212124;
-    out property <color> card-border: is-light ? #00000014 : #ffffff0d;
-    out property <color> card-hover-border: is-light ? #0000002e : #ffffff1c;
+    // Cards: quieter obsidian-charcoal surface (#191a1d -> #141518) melting into the bottom
+    // darkening gradient so card content leads, or cool-white elevated cards in light mode.
+    out property <color> card-bg: is-light ? #f9fafc : #16171a;
+    out property <color> card-bg-top: is-light ? #ffffff : #191a1d;
+    out property <color> card-bg-bottom: is-light ? #f7f8fa : #141518;
+    out property <color> card-hover-bg: is-light ? #ffffff : #1b1d21;
+    out property <color> card-hover-top: is-light ? #ffffff : #1f2125;
+    out property <color> card-hover-bottom: is-light ? #f8f9fb : #181a1e;
+    out property <color> card-code-bg: is-light ? #f8f9fb : #14161a;
+    out property <color> card-code-hover-bg: is-light ? #ffffff : #191c22;
+    out property <color> card-code-border: is-light ? #00000012 : #ffffff0c;
+    out property <color> card-border: is-light ? #00000014 : #ffffff10;
+    out property <color> card-hover-border: is-light ? #00000020 : #ffffff1c;
+    out property <color> card-color-border: #00000018;
     // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
     // on blue artwork, dark cards, and white cards alike.
     out property <color> card-focus-border: is-light ? #0066dc : #0a84ff;
     out property <color> card-focus-keyline: is-light ? #ffffffd9 : #000000b3;
 
-    // Card typography and meta
-    out property <color> card-ink: is-light ? #141418 : #f2f2f7;
-    out property <color> card-ink-2: is-light ? #464650 : #ebebf5a6;
-    out property <color> card-meta: is-light ? #5a5a66 : #ebebf585;
-    // Soft, low-saturation blue for the domain meta line on no-thumbnail link cards
-    // (>= 6:1 contrast on card-bg in both themes, calm beside the accent selection border).
+    // Card typography and meta (Figma Apple Interaction palette)
+    out property <color> card-ink: is-light ? #181a1f : #f5f5f7;
+    out property <color> card-ink-2: is-light ? #4d5563 : #ebebf5a6;
+    out property <color> card-meta: is-light ? #5d6675 : #b9bec8;
+    out property <color> card-type-ink: is-light ? #2d333d : #dce0e7;
+    out property <color> card-domain-ink: is-light ? #5b6472 : #b8c1cf;
+    out property <color> card-domain-on-media: #d5dce7;
+    out property <color> card-meta-on-media: #dce2eb;
+    // Soft, low-saturation blue for the domain meta line in non-card surfaces.
     out property <color> link-ink: is-light ? #386291 : #83a5cc;
+    // Inline hyperlink accent inside Rich Text cards (Figma 04c Rich text / Inline link + emphasis).
+    out property <color> rich-link-ink: is-light ? #0969da : #6cb4ff;
     // Quick Send items expiring within the hour: a warm, low-key tint (text only, no block).
     out property <color> card-meta-urgent: is-light ? #a64b00 : #f0c27a;
     out property <color> card-meta-urgent-on-media: #f0c27a;
     out property <color> card-hint-bg: is-light ? #0000000f : #ffffff14;
     out property <color> card-hint-ink: is-light ? #464650 : #ebebf5a6;
 
-    // Favorite star: cohesive monochrome (crisp solid white on dark/media, deep charcoal on light;
-    // soft translucent outline when unstarred so the starred state reads clearly without clashing).
-    out property <color> star-on: is-light ? #141418 : #ffffff;
-    out property <color> star-on-media: #ffffff;
-    out property <color> star-on-light-swatch: #141418;
-    out property <color> star-off: is-light ? #14141880 : #ffffff99;
-    out property <color> star-off-media: #ffffffcc;
-    out property <color> star-off-light-swatch: #14141899;
+    // SVG card canvas tokens (auto-selected light vs dark canvas based on SVG ink luminance)
+    out property <color> svg-card-light-bg: #f5f5f3;
+    out property <color> svg-card-light-border: is-light ? #00000014 : #ffffff99;
+    out property <color> svg-card-light-ink: #252832;
+    out property <color> svg-card-light-meta: #38434f;
+    out property <color> svg-card-dark-bg: #1e1f22;
+    out property <color> svg-card-dark-border: is-light ? #00000024 : #ffffff1f;
+    out property <color> svg-card-dark-ink: #f5f5f7;
+    out property <color> svg-card-dark-type: #dce0e7;
+    out property <color> svg-card-dark-meta: #b9bec8;
+
+    // Favorite star: warm Figma gold when starred, metallic silver/slate outline when unstarred.
+    out property <color> star-on: #f5c542;
+    out property <color> star-on-media: #f5c542;
+    out property <color> star-on-light-swatch: #e5a910;
+    out property <color> star-off: is-light ? #3c4452cc : #d7dce4d9;
+    out property <color> star-off-media: #e4eaf2e6;
+    out property <color> star-off-light-swatch: #26120ecc;
+
+    // Circular glass card action buttons (04b surface-aware glass controls)
+    out property <color> glass-btn-bg-top: is-light ? #0000000c : #ffffff16;
+    out property <color> glass-btn-bg-bot: is-light ? #00000008 : #ffffff10;
+    out property <color> glass-btn-hover-top: is-light ? #00000018 : #ffffff29;
+    out property <color> glass-btn-hover-bot: is-light ? #00000012 : #ffffff1d;
+    out property <color> glass-btn-active: is-light ? #00000024 : #ffffff38;
+    out property <color> glass-btn-border: is-light ? #00000016 : #ffffff18;
+    out property <color> glass-btn-hover-border: is-light ? #00000028 : #ffffff30;
+
+    out property <color> glass-btn-media-bg-top: #10151f78;
+    out property <color> glass-btn-media-bg-bot: #10151f5c;
+    out property <color> glass-btn-media-hover-top: #10151fa8;
+    out property <color> glass-btn-media-hover-bot: #10151f8c;
+    out property <color> glass-btn-media-active: #10151fc8;
+    out property <color> glass-btn-media-border: #ffffff36;
+    out property <color> glass-btn-media-hover-border: #ffffff5c;
+
+    out property <color> glass-btn-swatch-light-bg: #0000001c;
+    out property <color> glass-btn-swatch-light-hover: #0000002e;
+    out property <color> glass-btn-swatch-light-active: #00000040;
+    out property <color> glass-btn-swatch-light-border: #00000024;
+    out property <color> glass-btn-ink: is-light ? #333b48 : #d7dce4;
+    out property <color> glass-btn-ink-media: #eef2f7;
+    out property <color> glass-btn-ink-disabled: is-light ? #333b4844 : #d7dce440;
+    out property <color> glass-btn-ink-disabled-media: #eef2f748;
+    out property <color> glass-btn-ink-disabled-swatch: #26120e44;
+
+    // Code syntax highlight palette (Figma 161:2765 dark + crisp GitHub-tuned light counterpart)
+    out property <color> code-default: is-light ? #24292f : #d0d5de;
+    out property <color> code-keyword: is-light ? #8250df : #c5a4ed;
+    out property <color> code-function: is-light ? #0550ae : #92bdf5;
+    out property <color> code-type: is-light ? #953800 : #e1c293;
+    out property <color> code-literal: is-light ? #b35920 : #e3a78b;
+    out property <color> code-field: is-light ? #1b4d7e : #b7c8dc;
+    out property <color> code-comment: is-light ? #6e7781 : #7d8594;
+
+    public pure function code-color(role: int) -> color {
+        if role == 1 { return root.code-keyword; }
+        if role == 2 { return root.code-function; }
+        if role == 3 { return root.code-type; }
+        if role == 4 { return root.code-literal; }
+        if role == 5 { return root.code-field; }
+        if role == 6 { return root.code-comment; }
+        return root.code-default;
+    }
     out property <color> corner-shade: #00000099;
     out property <color> corner-shade-mid: #0000002e;
     out property <color> corner-shade-light: #00000033;
@@ -326,8 +475,70 @@ export global Theme {
     out property <color> status-error-fg: is-light ? #c81e1e : #ff929c;
 
     // SVG preview always renders on a light plate (icons draw in currentColor = black).
-    out property <color> svg-plate-bg: is-light ? #ffffff : #f2f2f7;
+    out property <color> svg-plate-bg: is-light ? #f6f6f4 : #f6f6f4;
     out property <color> svg-plate-ink: #3c3c43;
+
+    // Quick Look preview panel (exact Figma 07 Core Quick Look Dark & Light tokens)
+    out property <color> ql-bg: is-light ? #eff1f5f0 : #090a0cfc;
+    out property <color> ql-border: is-light ? #ffffffb8 : #ffffff1f;
+    out property <color> ql-shadow: is-light ? #00000033 : #00000061;
+    out property <color> ql-pill-bg: is-light ? #ffffffc2 : #202125;
+    out property <color> ql-pill-hover: is-light ? #ffffffeb : #2a2c32;
+    out property <color> ql-pill-pressed: is-light ? #ffffff : #34363e;
+    out property <color> ql-pill-border: is-light ? #ffffffb3 : #ffffff1a;
+    out property <color> ql-pill-ink: is-light ? #252a33 : #f5f5f7;
+    out property <color> ql-pill-muted: is-light ? #252a33 : #d0d0d5;
+    out property <color> ql-pill-icon: is-light ? #272d37 : #dadae1;
+    out property <color> ql-copied-check: is-light ? #235a9a : #ffffff;
+    out property <color> ql-save-bg: is-light ? #1768ccc2 : #e9eaee;
+    out property <color> ql-save-hover: is-light ? #1768cce6 : #ffffff;
+    out property <color> ql-save-disabled-bg: is-light ? #1768cc66 : #303136;
+    out property <color> ql-save-fg: is-light ? #ffffff : #17171b;
+    out property <color> ql-save-disabled-fg: is-light ? #ffffffa6 : #f5f5f780;
+    out property <color> ql-well-bg: is-light ? #ffffffd1 : #18181b;
+    out property <color> ql-well-deep-bg: is-light ? #ffffffd1 : #141416;
+    out property <color> ql-well-scroll-bg: is-light ? #ffffffd1 : #101012;
+    out property <color> ql-well-border: is-light ? #bac2d073 : #ffffff0e;
+    out property <color> ql-well-border-edit: is-light ? #8d99ad8c : #ffffff24;
+    out property <color> ql-well-border-focus: is-light ? #1768cc80 : #ffffff47;
+    out property <color> ql-input-bg: is-light ? #ffffffd1 : #17171a;
+    out property <color> ql-input-border: is-light ? #bac2d073 : #ffffff1a;
+    out property <color> ql-media-bg: is-light ? #e4e8ef : #17171a;
+    out property <color> ql-ink: is-light ? #272d37 : #f2f2f7;
+    out property <color> ql-ink-soft: is-light ? #272d37 : #e4e4e9;
+    out property <color> ql-ink-filename: is-light ? #272d37 : #e3e3e9;
+    out property <color> ql-ink-muted: is-light ? #5c6573 : #c0c1ca;
+    out property <color> ql-ink-label: is-light ? #5c6573 : #aeb5c3;
+    out property <color> ql-ink-field-label: is-light ? #5c6573 : #9d9da7;
+    out property <color> ql-ink-domain: is-light ? #272d37 : #c6cbd5;
+    out property <color> ql-ink-meta: is-light ? #5c6573 : #b8beca;
+    out property <color> ql-ink-placeholder: is-light ? #5c6573 : #85858e;
+    out property <color> ql-url-ink: is-light ? #235fa8 : #a8c9f4;
+    out property <color> ql-color-btn-bg: is-light ? #fffffff2 : #202023;
+    out property <color> ql-color-btn-hover: is-light ? #ffffff : #2c2d33;
+    out property <color> ql-lock-ink: is-light ? #8f591c : #e7c68e;
+    out property <color> ql-auth-bg: is-light ? #1768ccf2 : #e9e9ed;
+    out property <color> ql-auth-hover: is-light ? #145cb5 : #ffffff;
+    out property <color> ql-auth-fg: is-light ? #ffffff : #17171b;
+    out property <color> ql-secret-detail: is-light ? #5c6573 : #aeb0ba;
+    out property <color> ql-secret-timer: is-light ? #535d6d : #b8b8c0;
+    out property <color> ql-secret-bar: is-light ? #737b87 : #ffffff;
+    out property <color> ql-secret-well-bg: is-light ? #ffffffd1 : #17171a;
+    out property <color> ql-secret-well-border: is-light ? #bac2d073 : #ffffff16;
+    out property <color> ql-svg-light-bg: #f6f6f4;
+    out property <color> ql-svg-dark-bg: #17171a;
+    out property <color> ql-video-play-bg: #00000045;
+    out property <color> ql-video-play-hover: #0000006e;
+    out property <color> ql-video-play-pressed: #00000090;
+    out property <color> ql-video-play-border: #ffffff26;
+    out property <color> ql-video-unsupported-bg: #0000007a;
+    out property <color> ql-video-unsupported-border: #ffffff26;
+    out property <color> ql-video-unsupported-btn: #ffffff1f;
+    out property <color> ql-video-unsupported-btn-hover: #ffffff33;
+    out property <color> ql-video-seek-track: #ffffff52;
+    out property <color> ql-video-scrim-1: #00000021;
+    out property <color> ql-video-scrim-2: #00000066;
+    out property <color> ql-video-scrim-3: #000000b3;
 
     // Official Made-with-Slint badge brand colours (about.slint)
     out property <color> slint-badge-bg: #ffffff;

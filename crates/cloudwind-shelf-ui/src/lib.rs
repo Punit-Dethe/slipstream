@@ -17,15 +17,17 @@ use std::{
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
     secrets::SecretKind, CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
-    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize, ShelfTextSize,
-    ShelfTextWeight, StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
+    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize,
+    StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
 };
 pub use slint;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 
 pub mod adapter;
+pub mod code_card;
 pub mod format;
 pub mod perf;
+pub mod rich_card;
 mod notch_motion;
 mod notch_queue;
 pub mod tab_drop;
@@ -409,8 +411,11 @@ enum PendingSecretDrop {
 struct PendingDelete {
     item: Item,
     /// When `true`, deleting a categorized item from "All" (History) only hides it from
-    /// "All" while keeping it inside its category.
+    /// "All" while keeping it inside its categories.
     hide_from_history_only: bool,
+    /// When `Some(cat)`, deleting an item that belongs to multiple categories while viewing
+    /// `cat` removes it only from `cat` (keeping it in its other categories).
+    remove_from_category_only: Option<CategoryId>,
 }
 
 struct ControllerState {
@@ -444,6 +449,7 @@ struct ControllerState {
     visible_count: usize,
     selection: SelectionState,
     thumbs: ThumbnailCache,
+    rich_cache: rich_card::RichPreviewCache,
     /// Absolute card range whose artwork is kept: the Slint slice plus [`ARTWORK_MARGIN`].
     artwork_range: std::ops::Range<usize>,
     selected_device: Option<DeviceId>,
@@ -520,16 +526,26 @@ impl ControllerState {
     }
 
     fn pending_delete_ids(&self) -> Vec<ItemId> {
-        let in_history = self.active_tab == ActiveTab::History;
+        let active_tab = &self.active_tab;
         self.pending_delete
             .iter()
             .flat_map(|batch| {
                 batch
                     .iter()
-                    .filter(move |p| !p.hide_from_history_only || in_history)
+                    .filter(move |p| Self::pending_hides_in_tab(p, active_tab))
                     .map(|p| p.item.id.clone())
             })
             .collect()
+    }
+
+    fn pending_hides_in_tab(p: &PendingDelete, tab: &ActiveTab) -> bool {
+        if p.hide_from_history_only {
+            *tab == ActiveTab::History
+        } else if let Some(ref cat) = p.remove_from_category_only {
+            matches!(tab, ActiveTab::Category(active) if active == cat.as_str())
+        } else {
+            true
+        }
     }
 
     fn pending_delete_count(&self) -> usize {
@@ -545,12 +561,20 @@ impl ControllerState {
                 .all(|p| p.hide_from_history_only)
     }
 
+    fn pending_all_remove_from_category(&self) -> bool {
+        !self.pending_delete.is_empty()
+            && self
+                .pending_delete
+                .iter()
+                .flatten()
+                .all(|p| p.remove_from_category_only.is_some())
+    }
+
     fn is_pending_hidden_in_tab(&self, id: &ItemId, tab: &ActiveTab) -> bool {
-        let in_history = *tab == ActiveTab::History;
         self.pending_delete.iter().any(|batch| {
             batch
                 .iter()
-                .any(|p| &p.item.id == id && (!p.hide_from_history_only || in_history))
+                .any(|p| &p.item.id == id && Self::pending_hides_in_tab(p, tab))
         })
     }
 
@@ -1314,6 +1338,7 @@ impl ControllerState {
             let ShelfEvent::Changed(id) = ev else {
                 continue;
             };
+            self.rich_cache.invalidate(id);
             let old = self.window_items.iter().position(|item| &item.id == id);
             match (old, store.try_card_index(&filter, id, &exclude)) {
                 (None, Ok(None)) => {}
@@ -1335,6 +1360,7 @@ impl ControllerState {
                             &self.saving,
                             &self.selection,
                             &mut self.thumbs,
+                            &mut self.rich_cache,
                             self.total_items,
                             &self.window_items[rel],
                             index,
@@ -1386,12 +1412,8 @@ impl ControllerState {
                 return true;
             };
             if item.lane == Lane::QuickSend {
-                let ttl_text = format::format_ttl_countdown(item, now)
-                    .map(|t| match t.strip_prefix("expires in ") {
-                        Some(rest) => format!("{rest} left"),
-                        None => t,
-                    })
-                    .unwrap_or_default();
+                let compact_ttl = format::format_compact_ttl(item, now).unwrap_or_default();
+                let ttl_text = compact_ttl.clone();
                 let ttl_urgent = !ttl_text.is_empty()
                     && item
                         .effective_expires_at()
@@ -1399,11 +1421,16 @@ impl ControllerState {
                 if card.ttl_text.as_str() != ttl_text || card.ttl_urgent != ttl_urgent {
                     return true;
                 }
+                if !compact_ttl.is_empty() && card.compact_time.as_str() != compact_ttl {
+                    return true;
+                }
                 if !ttl_text.is_empty() {
                     continue;
                 }
             }
-            if card.relative_time.as_str() != format::format_relative_time(item.created_at, now) {
+            if card.relative_time.as_str() != format::format_relative_time(item.created_at, now)
+                || card.compact_time.as_str() != format::format_compact_time(item.created_at, now)
+            {
                 return true;
             }
         }
@@ -1415,6 +1442,7 @@ impl ControllerState {
         saving: &HashSet<ItemId>,
         selection: &SelectionState,
         thumbs: &mut ThumbnailCache,
+        rich_cache: &mut rich_card::RichPreviewCache,
         total_items: usize,
         item: &Item,
         model_index: usize,
@@ -1426,6 +1454,36 @@ impl ControllerState {
         let selected = selection.selected.contains(&item.id);
         let focused = model_index == selection.focused_index && total_items > 0;
         let mut card = item_to_card_data(item, model_index, now, selected, focused, bg_rgb, thumbs);
+        if item.has_rich && !item.secret_concealed && !card.is_code && !card.is_svg {
+            if let Some(lines) = rich_cache.get_or_parse(&item.id, || {
+                api.store().get_rich_formats(&item.id).ok()
+            }) {
+                let slint_lines: Vec<RichLine> = lines
+                    .iter()
+                    .map(|l| {
+                        let spans: Vec<RichSpan> = l
+                            .spans
+                            .iter()
+                            .map(|s| RichSpan {
+                                text: s.text.as_str().into(),
+                                bold: s.bold,
+                                italic: s.italic,
+                                underline: s.underline,
+                                is_link: s.is_link,
+                                serif: s.serif,
+                            })
+                            .collect();
+                        RichLine {
+                            is_heading: l.is_heading,
+                            is_serif: l.is_serif,
+                            spans: ModelRc::new(VecModel::from(spans)),
+                        }
+                    })
+                    .collect();
+                card.has_rich_preview = !slint_lines.is_empty();
+                card.rich_lines = ModelRc::new(VecModel::from(slint_lines));
+            }
+        }
         card.can_save = api.can_save(item);
         if card.can_save {
             card.save_state = if saving.contains(&item.id) {
@@ -1695,6 +1753,7 @@ impl ControllerState {
                     &self.saving,
                     &self.selection,
                     &mut self.thumbs,
+                    &mut self.rich_cache,
                     self.total_items,
                     &self.window_items[rel],
                     self.window_offset + rel,
@@ -1711,6 +1770,13 @@ impl ControllerState {
     fn sync_visible_cards(&mut self, window: &ShelfWindow) {
         if self.suspended {
             return;
+        }
+        let metrics = window.global::<CardMetrics>();
+        let scale = window.window().scale_factor().max(1.0);
+        if self.thumbs.set_favicon_px((metrics.get_center_icon() * scale).round() as u32)
+            | self.thumbs.set_source_icon_px((metrics.get_icon() * scale).round() as u32)
+        {
+            self.visible_dirty = true;
         }
         let now = self.now();
         let minute = now / 60;
@@ -1832,6 +1898,7 @@ impl ControllerState {
                         &self.saving,
                         &self.selection,
                         &mut self.thumbs,
+                        &mut self.rich_cache,
                         self.total_items,
                         &slice[i],
                         start + i,
@@ -1849,6 +1916,7 @@ impl ControllerState {
                         &self.saving,
                         &self.selection,
                         &mut self.thumbs,
+                        &mut self.rich_cache,
                         self.total_items,
                         &slice[i],
                         start + i,
@@ -1872,6 +1940,7 @@ impl ControllerState {
                         &self.saving,
                         &self.selection,
                         &mut self.thumbs,
+                        &mut self.rich_cache,
                         self.total_items,
                         item,
                         start + idx,
@@ -1896,6 +1965,7 @@ impl ControllerState {
                     &self.saving,
                     &self.selection,
                     &mut self.thumbs,
+                    &mut self.rich_cache,
                     self.total_items,
                     item,
                     start + idx,
@@ -1998,13 +2068,25 @@ impl ControllerState {
         }
     }
 
-    fn deleted_toast_message(total: usize, skipped_starred: bool, history_only: bool) -> String {
+    fn deleted_toast_message(
+        total: usize,
+        skipped_starred: bool,
+        history_only: bool,
+        category_only: bool,
+    ) -> String {
         if history_only {
             match (total, skipped_starred) {
                 (1, false) => "Removed from All · kept in category".to_owned(),
                 (n, false) => format!("Removed {n} from All · kept in category"),
                 (1, true) => "Removed from All · starred kept".to_owned(),
                 (n, true) => format!("Removed {n} from All · starred kept"),
+            }
+        } else if category_only {
+            match (total, skipped_starred) {
+                (1, false) => "Removed from category".to_owned(),
+                (n, false) => format!("Removed {n} from category"),
+                (1, true) => "Removed from category · starred kept".to_owned(),
+                (n, true) => format!("Removed {n} from category · starred kept"),
             }
         } else {
             match (total, skipped_starred) {
@@ -2047,10 +2129,17 @@ impl ControllerState {
                     starred_count += 1;
                 } else {
                     let hide_from_history_only =
-                        in_history_tab && item.lane == Lane::Clipboard && item.category.is_some();
+                        in_history_tab && item.lane == Lane::Clipboard && item.is_categorized();
+                    let remove_from_category_only = match &active_tab {
+                        ActiveTab::Category(cat) if item.all_categories().len() > 1 => {
+                            Some(CategoryId(cat.clone()))
+                        }
+                        _ => None,
+                    };
                     deletable.push(PendingDelete {
                         item,
                         hide_from_history_only,
+                        remove_from_category_only,
                     });
                 }
             }
@@ -2087,6 +2176,7 @@ impl ControllerState {
             st.pending_delete_count(),
             starred_count > 0,
             st.pending_all_hide_from_history(),
+            st.pending_all_remove_from_category(),
         );
         st.toast(window, ToastKind::Deleted, message);
         Self::arm_undo_timer(&mut st, state_rc, window);
@@ -2103,6 +2193,12 @@ impl ControllerState {
         for pending in batches.iter().flatten() {
             if pending.hide_from_history_only {
                 if let Err(err) = self.api.set_hidden_from_history(&pending.item.id, true) {
+                    failed = Some(err);
+                }
+                continue;
+            }
+            if let Some(ref cat) = pending.remove_from_category_only {
+                if let Err(err) = self.api.remove_category(&pending.item.id, cat) {
                     failed = Some(err);
                 }
                 continue;
@@ -2139,6 +2235,7 @@ impl ControllerState {
                 remaining,
                 false,
                 st.pending_all_hide_from_history(),
+                st.pending_all_remove_from_category(),
             );
             st.toast(window, ToastKind::Deleted, message);
             Self::arm_undo_timer(&mut st, state_rc, window);
@@ -2429,7 +2526,7 @@ impl ControllerState {
                     any_applied = true;
                 }
                 Some(tab_drop::CardDrop::Category(category)) => {
-                    window.invoke_card_move_to_category(id, category.as_str().into());
+                    window.invoke_card_add_to_category(id, category.as_str().into());
                     any_applied = true;
                 }
                 None => {}
@@ -3157,6 +3254,7 @@ impl ShelfController {
             visible_count: 8,
             selection: SelectionState::default(),
             thumbs: ThumbnailCache::new(),
+            rich_cache: rich_card::RichPreviewCache::new(),
             artwork_range: 0..0,
             selected_device: None,
             send_queue: SendQueue::default(),
@@ -3354,7 +3452,10 @@ impl ShelfController {
         state.visible_dirty = true;
         state.cached_counts = None;
         state.ordered_selected_cache = None;
+        let is_light = state.theme == ThemeMode::Light;
         state.thumbs = ThumbnailCache::new();
+        state.thumbs.set_light_theme(is_light);
+        state.rich_cache.clear();
         SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
         self.window.set_visible_cards(ModelRc::default());
         state.tabs_model.set_vec(Vec::new());
@@ -3657,7 +3758,7 @@ impl ShelfController {
             Some(tab_drop::CardDrop::Favorite) => self.window.invoke_card_favorite(id),
             Some(tab_drop::CardDrop::Category(category)) => self
                 .window
-                .invoke_card_move_to_category(id, category.as_str().into()),
+                .invoke_card_add_to_category(id, category.as_str().into()),
             None => return,
         }
         self.pulse_tab(tab_id);
@@ -4531,33 +4632,6 @@ impl ShelfController {
                     }
                 }
             });
-            window.on_card_secret_keep(move |id, keep| {
-                let Some(w) = weak.upgrade() else { return };
-                let item_id = ItemId(id.to_string());
-                let updated = {
-                    let mut s = st.borrow_mut();
-                    match s.api.set_secret_kept(&item_id, keep) {
-                        Ok(()) => {
-                            s.reload_all(&w);
-                            let msg = if keep {
-                                "Kept — won't auto-expire"
-                            } else {
-                                "Auto-expiry restored"
-                            };
-                            s.toast(&w, ToastKind::Success, msg);
-                            let item = s.api.store().get(&item_id);
-                            Some((item, Rc::clone(&s.preview)))
-                        }
-                        Err(err) => {
-                            s.show_error(&w, err.to_string());
-                            None
-                        }
-                    }
-                };
-                if let Some((Some(item), preview)) = updated {
-                    preview.refresh_secret_metadata(&item);
-                }
-            });
         }
 
         // Favorite toggle
@@ -4619,37 +4693,56 @@ impl ShelfController {
             });
         }
 
-        // Move card to category
+        // Sync category menu checkmarks whenever the card menu opens.
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
-            window.on_card_move_to_category(move |item_id, category_id| {
+            window.on_card_menu_opened(move |item_id| {
+                let Some(w) = weak.upgrade() else { return };
+                let s = st.borrow();
+                let item = s.api.store().get(&ItemId(item_id.to_string()));
+                let model = w.get_categories();
+                let count = model.row_count();
+                for idx in 0..count {
+                    if let Some(mut opt) = model.row_data(idx) {
+                        let cid = CategoryId(opt.id.to_string());
+                        let checked = item.as_ref().is_some_and(|it| it.has_category(&cid));
+                        if opt.checked != checked {
+                            opt.checked = checked;
+                            model.set_row_data(idx, opt);
+                        }
+                    }
+                }
+            });
+        }
+
+        // Add card(s) to category (drag-and-drop onto a category pill; preserves existing categories)
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_add_to_category(move |item_id, category_id| {
                 if let Some(w) = weak.upgrade() {
                     let mut s = st.borrow_mut();
-                    let target = if category_id.is_empty() {
-                        None
-                    } else {
-                        Some(CategoryId(category_id.to_string()))
-                    };
-                    let cat_name = target
-                        .as_ref()
-                        .and_then(|cid| {
-                            s.categories
-                                .iter()
-                                .find(|c| &c.id == cid)
-                                .map(|c| c.name.clone())
-                        })
-                        .unwrap_or_else(|| "All".to_owned());
+                    if category_id.is_empty() {
+                        return;
+                    }
+                    let cid = CategoryId(category_id.to_string());
+                    let cat_name = s
+                        .categories
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "category".to_owned());
                     let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
-                    let saving = target.is_some() && ids.iter().any(|id| {
+                    let saving = ids.iter().any(|id| {
                         s.api.store().get(id).is_some_and(|item| {
                             item.lane == Lane::QuickSend && item.expires_at.is_some()
                         })
                     });
-                    let verb = if saving { "Saved" } else { "Moved" };
+                    let verb = if saving { "Saved" } else { "Added" };
                     let result = ids
                         .iter()
-                        .try_for_each(|id| s.api.set_category(id, target.clone()));
+                        .try_for_each(|id| s.api.add_category(id, &cid));
                     match result {
                         Ok(()) => {
                             s.reload_all(&w);
@@ -4661,7 +4754,88 @@ impl ShelfController {
                             s.toast(&w, ToastKind::Success, what);
                         }
                         Err(err) => {
-                            let action = if saving { "save" } else { "move" };
+                            let action = if saving { "save" } else { "add" };
+                            s.show_error(&w, format!("Could not {action} item: {err}"));
+                        }
+                    }
+                }
+            });
+        }
+
+        // Toggle / set card category from the Categories context submenu
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_move_to_category(move |item_id, category_id| {
+                if let Some(w) = weak.upgrade() {
+                    let mut s = st.borrow_mut();
+                    let ids = s.menu_ids_for(&ItemId(item_id.to_string()));
+                    if category_id.is_empty() {
+                        let result = ids
+                            .iter()
+                            .try_for_each(|id| s.api.set_category(id, None));
+                        match result {
+                            Ok(()) => {
+                                s.reload_all(&w);
+                                let what = if ids.len() > 1 {
+                                    format!("Removed {} items from categories", ids.len())
+                                } else {
+                                    "Removed from categories".to_owned()
+                                };
+                                s.toast(&w, ToastKind::Success, what);
+                            }
+                            Err(err) => {
+                                s.show_error(&w, format!("Could not update category: {err}"));
+                            }
+                        }
+                        return;
+                    }
+                    let cid = CategoryId(category_id.to_string());
+                    let cat_name = s
+                        .categories
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "category".to_owned());
+                    // Single item already in `cid`: toggle membership off without touching other categories.
+                    let removing = ids.len() == 1
+                        && s.api
+                            .store()
+                            .get(&ids[0])
+                            .is_some_and(|item| item.has_category(&cid));
+                    if removing {
+                        match s.api.remove_category(&ids[0], &cid) {
+                            Ok(()) => {
+                                s.reload_all(&w);
+                                s.toast(&w, ToastKind::Success, format!("Removed from {cat_name}"));
+                            }
+                            Err(err) => {
+                                s.show_error(&w, format!("Could not remove from category: {err}"));
+                            }
+                        }
+                        return;
+                    }
+                    let saving = ids.iter().any(|id| {
+                        s.api.store().get(id).is_some_and(|item| {
+                            item.lane == Lane::QuickSend && item.expires_at.is_some()
+                        })
+                    });
+                    let verb = if saving { "Saved" } else { "Added" };
+                    let result = ids
+                        .iter()
+                        .try_for_each(|id| s.api.add_category(id, &cid));
+                    match result {
+                        Ok(()) => {
+                            s.reload_all(&w);
+                            let what = if ids.len() > 1 {
+                                format!("{verb} {} items to {cat_name}", ids.len())
+                            } else {
+                                format!("{verb} to {cat_name}")
+                            };
+                            s.toast(&w, ToastKind::Success, what);
+                        }
+                        Err(err) => {
+                            let action = if saving { "save" } else { "add" };
                             s.show_error(&w, format!("Could not {action} item: {err}"));
                         }
                     }
@@ -4741,10 +4915,14 @@ impl ShelfController {
                     .is_some_and(|item| api.can_reveal(&item))
             });
             let api = Arc::clone(&state.borrow().api);
-            state
-                .borrow()
-                .preview
-                .set_reveal_filter(Rc::new(move |item| api.can_reveal(item)));
+            let rich_api = Arc::clone(&api);
+            {
+                let preview = &state.borrow().preview;
+                preview.set_reveal_filter(Rc::new(move |item| api.can_reveal(item)));
+                preview.set_rich_loader(Rc::new(move |id| {
+                    rich_api.store().get_rich_formats(id).ok()
+                }));
+            }
         }
 
         // Send card (or selection if card is part of multi-select)
@@ -5158,11 +5336,14 @@ impl ShelfController {
             });
         }
         {
+            let st = Rc::clone(state);
             let weak = window.as_weak();
             window.on_preview_copy(move || {
                 if let Some(w) = weak.upgrade() {
                     let id = w.get_preview().id;
                     if !id.is_empty() {
+                        let preview = Rc::clone(&st.borrow().preview);
+                        preview.flash_copied();
                         w.invoke_card_copy(id);
                     }
                 }
@@ -5175,6 +5356,40 @@ impl ShelfController {
                     let id = w.get_preview().id;
                     if !id.is_empty() {
                         w.invoke_card_copy_plain(id);
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_preview_copy_color(move |row_idx, transform_id| {
+                if let Some(w) = weak.upgrade() {
+                    let id = w.get_preview().id;
+                    if id.is_empty() {
+                        return;
+                    }
+                    let kind = match transform_id.as_str() {
+                        "color_hex" => Some(cloudwind_shelf_core::TransformKind::ColorHex),
+                        "color_rgb" => Some(cloudwind_shelf_core::TransformKind::ColorRgb),
+                        "color_hsl" => Some(cloudwind_shelf_core::TransformKind::ColorHsl),
+                        _ => None,
+                    };
+                    let Some(kind) = kind else {
+                        return;
+                    };
+                    let (api, preview) = {
+                        let s = st.borrow();
+                        (Arc::clone(&s.api), Rc::clone(&s.preview))
+                    };
+                    let item_id = ItemId(id.to_string());
+                    match api.copy_transformed(&item_id, kind) {
+                        Ok(()) => {
+                            preview.flash_copied_color(row_idx);
+                        }
+                        Err(e) => {
+                            st.borrow_mut().toast(&w, ToastKind::Error, e.to_string());
+                        }
                     }
                 }
             });
@@ -5876,17 +6091,36 @@ impl ShelfController {
     /// category pill tints, and card contrast colours in sync.
     pub fn set_theme(&self, theme: ThemeMode) {
         let prev = self.state.borrow().theme;
+        let is_light = theme == ThemeMode::Light;
         self.state.borrow_mut().theme = theme;
         self.window.global::<Theme>().set_variant(theme.into());
         self.window.invoke_sync_palette();
-        let mut st = self.state.borrow_mut();
-        if prev != theme {
-            if let Some(counts) = st.cached_counts.clone() {
-                st.sync_tabs_model(&self.window, &counts);
+        let refresh_link_preview = {
+            let mut st = self.state.borrow_mut();
+            st.thumbs.set_light_theme(is_light);
+            st.preview.set_light_theme(is_light);
+            if prev != theme {
+                if let Some(counts) = st.cached_counts.clone() {
+                    st.sync_tabs_model(&self.window, &counts);
+                }
             }
+            st.visible_dirty = true;
+            st.sync_visible_cards(&self.window);
+            if prev != theme && st.preview.is_open() && !st.preview.is_editing() {
+                st.preview.target_id().and_then(|id| {
+                    st.api
+                        .store()
+                        .get(&id)
+                        .filter(|it| it.kind == Kind::Link)
+                        .map(|it| (Rc::clone(&st.preview), it))
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((preview, item)) = refresh_link_preview {
+            preview.show_with_rich(&item, (false, false));
         }
-        st.visible_dirty = true;
-        st.sync_visible_cards(&self.window);
     }
 
     /// Current shelf visual theme.
@@ -5916,15 +6150,30 @@ impl ShelfController {
         self.window.get_floating()
     }
 
-    /// Apply one of the 5 shelf size tiers (`ExtraSmall` .. `ExtraLarge`, default `Medium`).
-    /// Re-lays out cards and preview at once; the host resizes and re-places its window to the
-    /// updated `shelf-canvas-width` / `shelf-canvas-height`.
+    /// Apply one of the 5 legacy shelf size tiers (`ExtraSmall` .. `ExtraLarge`, default `Medium`).
+    /// Maps onto the continuous `0..=100` Shelf breadth scale so all callers stay consistent.
     pub fn set_shelf_size(&self, size: ShelfSize) {
-        let tier = size.tier_index();
-        if self.window.get_shelf_size_tier() == tier {
+        self.set_shelf_breadth(size.default_breadth());
+    }
+
+    /// Current legacy shelf size tier.
+    pub fn shelf_size(&self) -> ShelfSize {
+        ShelfSize::from_breadth(self.shelf_breadth())
+    }
+
+    /// Apply continuous Shelf breadth (`0..=100`, `50` = center default). Only scales how far
+    /// the shelf stretches along its mounted edge — never alters card dimensions.
+    pub fn set_shelf_breadth(&self, breadth: u8) {
+        let clamped = breadth.min(100);
+        let norm = clamped as f32 / 100.0;
+        let tier = ShelfSize::from_breadth(clamped).tier_index();
+        if (self.window.get_shelf_breadth() - norm).abs() < 0.0001
+            && self.window.get_shelf_size_tier() == tier
+        {
             return;
         }
         self.window.set_shelf_size_tier(tier);
+        self.window.set_shelf_breadth(norm);
         let focused = self.state.borrow().selection.focused_index;
         self.window.invoke_reset_scroll();
         self.window.invoke_ensure_card_visible(focused as i32);
@@ -5936,12 +6185,27 @@ impl ShelfController {
         preview.relayout();
     }
 
-    /// Current shelf size tier.
-    pub fn shelf_size(&self) -> ShelfSize {
-        ShelfSize::from_tier_index(self.window.get_shelf_size_tier())
+    /// Current Shelf breadth (`0..=100`, `50` = center default).
+    pub fn shelf_breadth(&self) -> u8 {
+        (self.window.get_shelf_breadth().clamp(0.0, 1.0) * 100.0).round() as u8
     }
 
-    /// Apply the card size (Small / Medium / Default / Large). The shelf re-lays out at once in
+    /// Apply live card typography (`text_size_delta` in tenths of a px `-15..=15`, `text_weight`
+    /// in `300..=600`, default `450`). Returns `true` if either property changed.
+    pub fn set_card_typography(&self, text_size_delta_tenths: i16, text_weight: u16) -> bool {
+        let delta_px = text_size_delta_tenths.clamp(-15, 15) as f32 / 10.0;
+        let weight = text_weight.clamp(300, 600) as i32;
+        let metrics = self.window.global::<CardMetrics>();
+        let changed = (metrics.get_text_size_delta() - delta_px).abs() > 0.001
+            || metrics.get_text_weight() != weight;
+        if changed {
+            metrics.set_text_size_delta(delta_px);
+            metrics.set_text_weight(weight);
+        }
+        changed
+    }
+
+    /// Apply the card size (Small / Default / Large). The shelf re-lays out at once in
     /// both row (top/bottom) and column (left/right) layouts; the host resizes and re-places its
     /// window to the new `shelf-canvas-width` / `shelf-canvas-height`.
     pub fn set_card_size(&self, size: CardSize) {
@@ -5962,26 +6226,10 @@ impl ShelfController {
         preview.relayout();
     }
 
-    pub fn set_card_typography(&self, size: ShelfTextSize, weight: ShelfTextWeight) {
-        let metrics = self.window.global::<CardMetrics>();
-        metrics.set_text_scale(match size {
-            ShelfTextSize::Small => -1,
-            ShelfTextSize::Medium => 0,
-            ShelfTextSize::Large => 1,
-        });
-        metrics.set_text_weight(match weight {
-            ShelfTextWeight::Light => 300,
-            ShelfTextWeight::Regular => 0,
-            // Semibold: the owner found 700 too heavy on cards.
-            ShelfTextWeight::Bold => 600,
-        });
-    }
-
     pub fn card_size(&self) -> CardSize {
         match self.window.global::<CardMetrics>().get_size() {
             0 => CardSize::Small,
-            1 => CardSize::Medium,
-            3 => CardSize::Large,
+            2 => CardSize::Large,
             _ => CardSize::Default,
         }
     }
@@ -6289,16 +6537,17 @@ impl ShelfController {
 
     /// Release cached thumbnail textures (called when hiding the shelf to meet the RAM budget).
     pub fn release_textures(&self) {
-        self.state.borrow_mut().thumbs.clear();
+        let mut state = self.state.borrow_mut();
+        state.thumbs.clear();
+        state.rich_cache.clear();
     }
 }
 
 fn card_size_index(size: CardSize) -> i32 {
     match size {
         CardSize::Small => 0,
-        CardSize::Medium => 1,
-        CardSize::Default => 2,
-        CardSize::Large => 3,
+        CardSize::Default => 1,
+        CardSize::Large => 2,
     }
 }
 
@@ -6309,6 +6558,12 @@ fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
         if p.hide_from_history_only {
             if !it.hidden_from_history {
                 counts.clipboard = counts.clipboard.saturating_sub(1);
+            }
+            continue;
+        }
+        if let Some(ref cat) = p.remove_from_category_only {
+            if let Some(n) = counts.by_category.get_mut(cat) {
+                *n = n.saturating_sub(1);
             }
             continue;
         }
@@ -6324,8 +6579,8 @@ fn discount_pending(counts: &mut Counts, pending: &[Vec<PendingDelete>]) {
         if it.lane == Lane::Clipboard && it.favorite {
             counts.favorites = counts.favorites.saturating_sub(1);
         }
-        if let Some(cat) = &it.category {
-            if let Some(n) = counts.by_category.get_mut(cat) {
+        for cat in it.all_categories() {
+            if let Some(n) = counts.by_category.get_mut(&cat) {
                 *n = n.saturating_sub(1);
             }
         }
@@ -6388,10 +6643,6 @@ pub enum CaptureNote {
     Nothing,
     /// A password manager or privacy marker: deliberately not saved.
     Private,
-    /// Informational notice (e.g. "Nothing captured yet"); uses `device` text.
-    Notice,
-    /// Copy-only fallback confirmation (e.g. "Copied last capture"); uses `device` text.
-    Copied,
     Failed,
 }
 
@@ -6415,10 +6666,6 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             let text = match note {
                 CaptureNote::Nothing => "Nothing to capture".to_owned(),
                 CaptureNote::Private => "Private content not saved".to_owned(),
-                CaptureNote::Notice if device.is_empty() => "Nothing captured yet".to_owned(),
-                CaptureNote::Notice => device,
-                CaptureNote::Copied if device.is_empty() => "Copied".to_owned(),
-                CaptureNote::Copied => device,
                 CaptureNote::Failed if device.is_empty() => "Couldn't capture".to_owned(),
                 CaptureNote::Failed => device,
             };
@@ -6517,7 +6764,6 @@ pub fn configure_status_notch(
             succeeded, failed, ..
         } if failed > 0 && succeeded > 0 => (4, 1.0),
         StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
-        StatusNotice::CaptureNote(CaptureNote::Copied) => (0, 0.0),
         StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
         StatusNotice::CaptureNote(_) => (4, 1.0),
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),

@@ -154,9 +154,15 @@ impl FakeStore {
         st.category_shared.remove(id);
         let mut moved = Vec::new();
         for item in &mut st.items {
-            if item.category.as_ref() == Some(id) {
-                item.category = None;
-                item.hidden_from_history = false;
+            let had = item.has_category(id);
+            if had {
+                item.categories.retain(|c| c != id);
+                if item.category.as_ref() == Some(id) {
+                    item.category = item.categories.first().cloned();
+                }
+                if !item.is_categorized() {
+                    item.hidden_from_history = false;
+                }
                 moved.push(item.id.clone());
             }
         }
@@ -274,7 +280,38 @@ impl ItemStore for FakeStore {
         if c.is_none() {
             item.hidden_from_history = false;
         }
+        item.categories = c.iter().cloned().collect();
         item.category = c;
+        st.emit(ShelfEvent::Changed(id.clone()));
+        st.emit(ShelfEvent::CountsChanged);
+        Ok(())
+    }
+
+    fn add_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
+        let mut st = self.lock();
+        st.check_category(&Some(c.clone()))?;
+        let item = st.find_mut(id)?;
+        if !item.categories.iter().any(|x| x == c) {
+            item.categories.push(c.clone());
+        }
+        if item.category.is_none() {
+            item.category = Some(c.clone());
+        }
+        st.emit(ShelfEvent::Changed(id.clone()));
+        st.emit(ShelfEvent::CountsChanged);
+        Ok(())
+    }
+
+    fn remove_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
+        let mut st = self.lock();
+        let item = st.find_mut(id)?;
+        item.categories.retain(|x| x != c);
+        if item.category.as_ref() == Some(c) {
+            item.category = item.categories.first().cloned();
+        }
+        if !item.is_categorized() {
+            item.hidden_from_history = false;
+        }
         st.emit(ShelfEvent::Changed(id.clone()));
         st.emit(ShelfEvent::CountsChanged);
         Ok(())
@@ -707,7 +744,6 @@ pub enum FakeCall {
     CopyItemsToClipboard(Vec<ItemId>),
     Send(DeviceId, Vec<ItemId>),
     RevealSecret(ItemId),
-    SetSecretKept(ItemId, bool),
     Protect(ItemId),
     Unprotect(ItemId),
     UpdateSecret(ItemId),
@@ -1087,31 +1123,6 @@ impl ShelfApi for FakeShelfApi {
 
     fn end_secret_sessions(&self) {
         lock(&self.unlocked).clear();
-    }
-
-    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
-        let item = self
-            .store
-            .get(id)
-            .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
-        if !item.secret_concealed {
-            return Err(ShelfError::InvalidInput(
-                "Only secret items can toggle Keep".into(),
-            ));
-        }
-        let expires_at = if keep {
-            None
-        } else {
-            let secs = self
-                .settings()
-                .secret_auto_expire_secs
-                .or(crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
-                .unwrap_or(3600);
-            Some(crate::now_secs().saturating_add(secs))
-        };
-        self.store.set_expires_at(id, expires_at)?;
-        self.record(FakeCall::SetSecretKept(id.clone(), keep));
-        Ok(())
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

@@ -391,21 +391,6 @@ export component LibraryCard inherits Rectangle {
                 vertical-alignment: center;
             }
         }
-        if data.secret-concealed && data.secret-kept : Rectangle {
-            y: 2px;
-            height: 14px;
-            width: kept-lbl.preferred-width + 10px;
-            border-radius: 7px;
-            background: Theme.accent-tint;
-            kept-lbl := Text {
-                text: "Kept";
-                color: Theme.accent;
-                font-size: 9px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
         if data.ttl != "" : Rectangle {
             y: 2px;
             height: 14px;

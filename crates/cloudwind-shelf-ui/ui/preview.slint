@@ -1,34 +1,31 @@
-// The preview panel attached to the shelf (docs/SHELF_PREVIEW.md). It sits under a top
-// shelf, over a bottom one and beside a side column, as wide as the notch on top / bottom.
-// Rust (`src/preview_view.rs`) owns everything that moves: the reveal, the body cross-fade and
-// the height. This file lays out both view mode and the inline preview editor.
+// Quick Look preview panel attached to the shelf (Figma 07 Core Quick Look, Dark & Light).
+// Sits under a top shelf, over a bottom one, and beside a side column.
+// Rust (`src/preview_view.rs`) owns reveal motion, cross-fade, bounded raster decoding, and
+// copy/secret feedback timers; this file lays out View, Edit, Copied, and New Clip states 1:1.
 
 import { Theme } from "theme.slint";
+import { CodeLine, RichLine } from "types.slint";
 import {
-    CopyIcon,
     FolderIcon,
     OpenIcon,
     CloseIcon,
     PlayIcon,
-    PauseIcon,
+    PlayOutlineIcon,
+    PauseOutlineIcon,
     VolumeIcon,
     GlobeIcon,
     EditIcon,
-    ClipboardIcon,
     FileGlyph,
     LockIcon,
+    CheckIcon,
 } from "icons.slint";
 
 // Inline video playback (src/video_view.rs, docs/perf/VIDEO_PLAYBACK.md). The frame itself is a
 // separate `image` property so a new frame redraws only the video rectangle.
 export struct PreviewVideo {
-    // "" (not a video) | "idle" (player not started yet) | "loading" | "paused" | "playing"
-    // | "ended" | "unsupported" (this system can't decode it: offer the default app). Slow loads
-    // stay "loading" (dots once Play is pressed); only a real decode verdict is "unsupported".
+    // "" (not a video) | "idle" | "loading" | "paused" | "playing" | "ended" | "unsupported"
     state: string,
-    // Play was pressed (or the bar scrubbed): show the frames and the control bar.
     started: bool,
-    // A decoded frame is installed (it replaces the poster).
     show-frame: bool,
     muted: bool,
     scrubbing: bool,
@@ -39,6 +36,8 @@ export struct PreviewVideo {
 export struct PreviewColorRow {
     label: string,
     value: string,
+    // "color_hex" | "color_rgb" | "color_hsl"
+    transform: string,
 }
 
 export struct PreviewData {
@@ -50,20 +49,26 @@ export struct PreviewData {
     type-label: string,
     dims-text: string,
     size-text: string,
-    // Display title (custom title, file name, or link title). Shown above media.
+    // Display title (custom title, file name, or link title).
     title: string,
     // Capped plain text or SVG markup (also split into `text-chunks` for bounded layout).
     body-text: string,
     text-chunks: [string],
     is-code: bool,
+    // Syntax-highlighted lines for Code & SVG markup previews (bounded, cleared on close).
+    code-lines: [CodeLine],
     // Rich clipboard formats (HTML / RTF stored lazily in `item_formats`).
     has-rich: bool,
     rich-label: string,
+    has-rich-preview: bool,
+    rich-lines: [RichLine],
     // "Showing the first 20,000 of 81,204 characters. Copy takes all of it.", or "".
     note: string,
     has-image: bool,
     image: image,
+    svg-dark-canvas: bool,
     swatch: color,
+    swatch-dark-text: bool,
     color-rows: [PreviewColorRow],
     duration-text: string,
     can-copy: bool,
@@ -73,21 +78,25 @@ export struct PreviewData {
     can-play: bool,
     loading: bool,
     error-text: string,
-    // Links: the URL, host, 0-2 lines of description, whether the image is a page preview
-    // (big) or a favicon (logo).
+    // Brief Copied checkmark feedback inside the header Copy pill or a specific color row (-1 none).
+    copied-feedback: bool,
+    copied-color-row: int,
+    // Links: full URL, host, 0-2 lines of description, preview thumbnail flag, and site favicon.
     link-url: string,
     link-host: string,
     link-description: string,
     link-desc-lines: int,
     link-thumb: bool,
+    has-link-favicon: bool,
+    link-favicon: image,
     // Concealed secrets (kind == "secret"): hidden until OS auth, then visible for 60s.
     secret-revealed: bool,
     secret-verifying: bool,
     secret-countdown: string,
-    secret-kept: bool,
-    // A protected file: the locked state offers Open instead of Reveal.
+    secret-remaining-frac: float,
+    // A protected file: the locked state offers Open instead of Authenticate/Reveal.
     secret-is-file: bool,
-    // File rename strip metadata (for non-previewable files like PDFs, audio, archives).
+    // File identity card metadata (PDF, audio, archive, document, etc.).
     file-ext: string,
     file-family: string,
     // Edit mode state inside the preview panel (New clip, Edit clip, or Rename).
@@ -97,42 +106,101 @@ export struct PreviewData {
     edit-body-notice: string,
 }
 
+// ── Header pills (exact Figma 28px height, 14px radius, 1px subtle border) ──────────────────────
+
 component HeaderChip inherits Rectangle {
     in property <string> text;
-    // The first chip (the kind) reads a step brighter than the facts after it.
     in property <bool> primary: false;
-    // Subtle border for rich-format badges ("HTML", "RTF", "Rich text").
-    in property <bool> emphasized: false;
-    height: 24px;
-    preferred-width: label.preferred-width + 20px;
-    border-radius: 12px;
-    background: Theme.chip-bg;
-    border-width: root.emphasized ? 1px : 0px;
-    border-color: Theme.chip-active-border;
+    in property <length> pill-h: 28px;
+    height: root.pill-h;
+    width: label.preferred-width + 20px;
+    border-radius: root.pill-h / 2;
+    background: Theme.ql-pill-bg;
+    border-width: 1px;
+    border-color: Theme.ql-pill-border;
     visible: root.text != "";
 
     label := Text {
         x: 10px;
         width: max(0px, parent.width - 20px);
+        height: parent.height;
         text: root.text;
-        color: (root.primary || root.emphasized) ? Theme.ink : Theme.ink-2;
-        font-size: 11px;
-        font-weight: 600;
+        color: root.primary ? Theme.ql-pill-ink : Theme.ql-pill-muted;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        font-weight: 500;
         vertical-alignment: center;
         horizontal-alignment: center;
         overflow: elide;
     }
 }
 
-component HeaderButton inherits Rectangle {
+component HeaderTextButton inherits Rectangle {
     in property <string> label;
-    in property <string> text: "";
+    in property <string> text;
+    in property <bool> bright: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <bool> copied: false;
+    in property <length> pill-h: 28px;
+    in property <length> pad-x: 10px;
     callback clicked();
-    height: 24px;
-    width: root.text == "" ? 24px : max(58px, row.preferred-width + 18px);
-    border-radius: 12px;
-    background: ta.pressed ? Theme.tab-hover : ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
-    // Runs only while the pointer crosses the button; nothing animates at rest.
+
+    height: root.pill-h;
+    width: max(43px, lbl.preferred-width + root.pad-x * 2);
+    border-radius: root.pill-h / 2;
+    background: root.primary
+        ? (!root.enabled
+            ? Theme.ql-save-disabled-bg
+            : ta.pressed || ta.has-hover ? Theme.ql-save-hover : Theme.ql-save-bg)
+        : (ta.pressed ? Theme.ql-pill-pressed : ta.has-hover ? Theme.ql-pill-hover : Theme.ql-pill-bg);
+    border-width: root.primary && !Theme.is-light ? 1px : 1px;
+    border-color: root.primary && !root.enabled ? transparent : Theme.ql-pill-border;
+    animate background { duration: 90ms; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label;
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    lbl := Text {
+        width: 100%;
+        height: 100%;
+        visible: !root.copied;
+        text: root.text;
+        color: root.primary
+            ? (root.enabled ? Theme.ql-save-fg : Theme.ql-save-disabled-fg)
+            : (root.bright ? Theme.ql-pill-ink : Theme.ql-pill-muted);
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.copied : CheckIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        icon-color: Theme.ql-copied-check;
+    }
+}
+
+component HeaderIconButton inherits Rectangle {
+    in property <string> label;
+    in property <length> pill-h: 28px;
+    callback clicked();
+
+    width: 30px;
+    height: root.pill-h;
+    border-radius: root.pill-h / 2;
+    background: ta.pressed ? Theme.ql-pill-pressed : ta.has-hover ? Theme.ql-pill-hover : Theme.ql-pill-bg;
+    border-width: 1px;
+    border-color: Theme.ql-pill-border;
     animate background { duration: 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.label;
@@ -142,33 +210,21 @@ component HeaderButton inherits Rectangle {
         clicked => { root.clicked(); }
     }
 
-    row := HorizontalLayout {
-        spacing: 5px;
-        alignment: center;
-        Rectangle {
-            width: 13px;
-            @children
-        }
-        if root.text != "" : Text {
-            text: root.text;
-            color: Theme.ink;
-            font-size: 11px;
-            font-weight: 600;
-            vertical-alignment: center;
-        }
-    }
+    @children
 }
 
-// Clickable title row shown above media (images, videos, link thumbnails, titled clips).
+// Clickable title/filename row (hover shows subtle edit cue, click opens inline Title editor).
 component PreviewTitleRow inherits Rectangle {
     in property <string> title;
     in property <bool> editable: true;
-    in property <length> font-size: 13px;
+    in property <length> font-size: 14px;
+    in property <length> row-height: 20px;
+    in property <color> ink: Theme.ql-ink-filename;
     callback clicked();
 
-    height: 20px;
+    height: root.row-height;
     border-radius: 6px;
-    background: root.editable && ta.has-hover ? Theme.chip-bg : transparent;
+    background: root.editable && ta.has-hover ? Theme.ql-pill-bg : transparent;
     animate background { duration: 90ms; easing: ease-out; }
     accessible-role: button;
     accessible-label: root.editable ? ("Edit title: " + root.title) : root.title;
@@ -188,9 +244,10 @@ component PreviewTitleRow inherits Rectangle {
         Text {
             horizontal-stretch: 1;
             text: root.title;
-            color: Theme.ink;
+            color: root.ink;
+            font-family: Theme.font-sans;
             font-size: root.font-size;
-            font-weight: 600;
+            font-weight: 500;
             overflow: elide;
             vertical-alignment: center;
         }
@@ -198,20 +255,18 @@ component PreviewTitleRow inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: 12px;
             height: 12px;
-            icon-color: Theme.ink-2;
+            icon-color: Theme.ql-ink-muted;
         }
     }
 }
 
-// Scrollable, chunked text viewer with reset-on-revision and an interactive vertical scrollbar.
-// Rendering text as bounded chunks (`<= 40` lines / `<= 2,000` chars) keeps every Slint `Text`
-// item small and prevents 16-bit coordinate overflow in the software renderer.
+// Scrollable, chunked text viewer with reset-on-revision and a slim vertical scrollbar.
 component PreviewTextScroller inherits Rectangle {
     in property <[string]> chunks;
     in property <int> revision: 0;
     in property <bool> mono: false;
-    in property <length> font-size: 12px;
-    in property <color> ink: Theme.ink;
+    in property <length> font-size: 16px;
+    in property <color> ink: Theme.ql-ink;
 
     private property <length> max-scroll: max(0px, flick.content-height - flick.height);
     private property <bool> scrollable: root.max-scroll > 1px;
@@ -297,45 +352,327 @@ component PreviewTextScroller inherits Rectangle {
     }
 }
 
-// A link's URL: monospace, a step brighter than secondary text so it stays easy to read.
-component LinkUrl inherits Text {
-    height: 16px;
-    color: Theme.link-url;
-    font-family: Theme.font-mono;
-    font-size: 11px;
-    overflow: elide;
-    vertical-alignment: center;
+// Syntax-highlighted scrollable code viewer matching Figma 161:4328 (14px mono, 22px line height)
+// with both vertical and horizontal scrollbars for wide/long snippets.
+component PreviewCodeScroller inherits Rectangle {
+    in property <[CodeLine]> lines;
+    in property <int> revision: 0;
+
+    private property <length> max-scroll-y: max(0px, flick.content-height - flick.height);
+    private property <bool> scrollable-y: root.max-scroll-y > 1px;
+    private property <float> scroll-frac-y: root.scrollable-y
+        ? clamp(-flick.content-y / root.max-scroll-y, 0, 1) : 0;
+    private property <length> thumb-h: root.scrollable-y
+        ? clamp(root.height * (flick.height / max(1px, flick.content-height)), 24px, root.height)
+        : root.height;
+    private property <length> thumb-y: root.scroll-frac-y * max(0px, root.height - root.thumb-h);
+
+    private property <length> max-scroll-x: max(0px, flick.content-width - flick.width);
+    private property <bool> scrollable-x: root.max-scroll-x > 1px;
+    private property <float> scroll-frac-x: root.scrollable-x
+        ? clamp(-flick.content-x / root.max-scroll-x, 0, 1) : 0;
+    private property <length> thumb-w: root.scrollable-x
+        ? clamp(root.width * (flick.width / max(1px, flick.content-width)), 36px, root.width)
+        : root.width;
+    private property <length> thumb-x: root.scroll-frac-x * max(0px, root.width - root.thumb-w);
+
+    changed revision => {
+        flick.content-x = 0px;
+        flick.content-y = 0px;
+    }
+
+    clip: true;
+
+    flick := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-width: max(self.width, code-col.preferred-width + 12px);
+        content-height: max(self.height, code-col.preferred-height + 10px);
+
+        code-col := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            spacing: 0px;
+            alignment: start;
+
+            for line in root.lines : HorizontalLayout {
+                height: 22px;
+                spacing: 0px;
+                alignment: start;
+                for span in line.spans : Text {
+                    horizontal-stretch: 0;
+                    text: span.text;
+                    color: Theme.code-color(span.role);
+                    font-family: Theme.font-mono;
+                    font-size: 13.5px;
+                    font-weight: 400;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if root.scrollable-y : Rectangle {
+        x: parent.width - 8px;
+        y: 0px;
+        width: 8px;
+        height: parent.height;
+
+        Rectangle {
+            x: 2px;
+            y: root.thumb-y;
+            width: 4px;
+            height: root.thumb-h;
+            border-radius: 2px;
+            background: sb-ta.pressed || sb-ta.has-hover
+                ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
+            animate background { duration: 90ms; easing: ease-out; }
+        }
+
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll-y;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll-y;
+                }
+            }
+            scroll-event(ev) => {
+                flick.content-y = clamp(flick.content-y + ev.delta-y, -root.max-scroll-y, 0px);
+                accept
+            }
+        }
+    }
+
+    if root.scrollable-x : Rectangle {
+        x: 0px;
+        y: parent.height - 8px;
+        width: parent.width;
+        height: 8px;
+
+        Rectangle {
+            x: root.thumb-x;
+            y: 3px;
+            width: root.thumb-w;
+            height: 3.5px;
+            border-radius: 2px;
+            background: sbx-ta.pressed || sbx-ta.has-hover
+                ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
+            animate background { duration: 90ms; easing: ease-out; }
+        }
+
+        sbx-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    let travel = max(1px, root.width - root.thumb-w);
+                    let f = clamp((self.mouse-x - root.thumb-w / 2) / travel, 0, 1);
+                    flick.content-x = -f * root.max-scroll-x;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let travel = max(1px, root.width - root.thumb-w);
+                    let f = clamp((self.mouse-x - root.thumb-w / 2) / travel, 0, 1);
+                    flick.content-x = -f * root.max-scroll-x;
+                }
+            }
+        }
+    }
 }
 
-// Up to two lines of a link's description. Rust reserves `lines` from an estimate; when the
-// text wraps to fewer lines it takes only what it needs, so the URL follows it directly and the
-// spare room falls below the URL instead of opening a gap above it.
+// Formatted Rich Text viewer matching Figma 161:4368 / 161:5086 (22px bold headings, 16px body,
+// blue inline links, italic emphasis). Strictly uses Theme.font-sans (no extra fonts).
+component PreviewRichScroller inherits Rectangle {
+    in property <[RichLine]> lines;
+    in property <int> revision: 0;
+
+    private property <length> max-scroll: max(0px, flick.content-height - flick.height);
+    private property <bool> scrollable: root.max-scroll > 1px;
+    private property <float> scroll-frac: root.scrollable
+        ? clamp(-flick.content-y / root.max-scroll, 0, 1) : 0;
+    private property <length> thumb-h: root.scrollable
+        ? clamp(root.height * (flick.height / max(1px, flick.content-height)), 24px, root.height)
+        : root.height;
+    private property <length> thumb-y: root.scroll-frac * max(0px, root.height - root.thumb-h);
+
+    changed revision => {
+        flick.content-y = 0px;
+    }
+
+    clip: true;
+
+    flick := Flickable {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        content-width: self.width;
+        content-height: max(self.height, rich-col.preferred-height);
+
+        rich-col := VerticalLayout {
+            x: 0px;
+            y: 0px;
+            width: max(0px, flick.width - 10px);
+            spacing: 4px;
+            alignment: start;
+
+            for line in root.lines : HorizontalLayout {
+                height: line.is-heading ? 30px : 24px;
+                spacing: 0px;
+                alignment: start;
+                for span in line.spans : Text {
+                    horizontal-stretch: 0;
+                    text: span.text;
+                    color: span.is-link
+                        ? Theme.ql-url-ink
+                        : (line.is-heading ? Theme.ql-ink : (span.italic ? Theme.ql-ink-muted : Theme.ql-ink-soft));
+                    font-family: Theme.font-sans;
+                    font-size: line.is-heading ? 21px : 15.5px;
+                    font-weight: (line.is-heading || span.bold) ? 700 : 400;
+                    font-italic: span.italic;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+
+    if root.scrollable : Rectangle {
+        x: parent.width - 8px;
+        y: 0px;
+        width: 8px;
+        height: parent.height;
+
+        Rectangle {
+            x: 2px;
+            y: root.thumb-y;
+            width: 4px;
+            height: root.thumb-h;
+            border-radius: 2px;
+            background: sb-ta.pressed || sb-ta.has-hover
+                ? Theme.scrollbar-thumb-hover : Theme.scrollbar-thumb;
+            animate background { duration: 90ms; easing: ease-out; }
+        }
+
+        sb-ta := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(ev) => {
+                if ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll;
+                }
+            }
+            moved => {
+                if self.pressed {
+                    let travel = max(1px, root.height - root.thumb-h);
+                    let f = clamp((self.mouse-y - root.thumb-h / 2) / travel, 0, 1);
+                    flick.content-y = -f * root.max-scroll;
+                }
+            }
+            scroll-event(ev) => {
+                flick.content-y = clamp(flick.content-y + ev.delta-y, -root.max-scroll, 0px);
+                accept
+            }
+        }
+    }
+}
+
+// Selectable full URL well (Figma 161:4002 / 161:4720: 44px height, r=8px, clickable to open).
+component LinkUrlWell inherits Rectangle {
+    in property <string> url;
+    callback clicked();
+
+    height: 44px;
+    border-radius: 8px;
+    background: Theme.ql-well-bg;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.ql-well-border-edit : Theme.ql-well-border;
+    animate border-color { duration: 90ms; easing: ease-out; }
+    clip: true;
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+
+    Text {
+        x: 12px;
+        width: max(0px, parent.width - 24px);
+        height: parent.height;
+        text: root.url;
+        color: Theme.ql-url-ink;
+        font-family: Theme.font-sans;
+        font-size: 14px;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+// Site favicon (or muted globe fallback) + domain row (Figma 161:3997: 16px icon + 8px gap + 13px Medium domain).
+component LinkDomainRow inherits HorizontalLayout {
+    in property <string> host;
+    in property <bool> has-favicon: false;
+    in property <image> favicon;
+    height: 19px;
+    spacing: 8px;
+    alignment: start;
+
+    if root.has-favicon : Image {
+        y: 1.5px;
+        width: 16px;
+        height: 16px;
+        source: root.favicon;
+        image-fit: contain;
+    }
+
+    if !root.has-favicon : GlobeIcon {
+        y: 2px;
+        width: 15px;
+        height: 15px;
+        opacity: 0.9;
+        icon-color: Theme.ql-ink-domain;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.host;
+        color: Theme.ql-ink-domain;
+        font-family: Theme.font-sans;
+        font-size: 13px;
+        font-weight: 500;
+        overflow: elide;
+        vertical-alignment: center;
+    }
+}
+
+// Up to two lines of a link's description (Figma 161:4001: 14px Regular, 21px line height).
 component LinkDescription inherits Text {
     in property <int> lines;
-    height: min(self.preferred-height, root.lines * 17px);
-    color: Theme.ink-2;
-    font-size: 12px;
+    height: min(self.preferred-height, root.lines * 21px);
+    color: Theme.ql-ink-muted;
+    font-family: Theme.font-sans;
+    font-size: 14px;
     wrap: word-wrap;
     overflow: elide;
     vertical-alignment: top;
 }
 
-// Description (0-2 lines) and URL below a link's thumbnail (the title sits above the thumbnail).
-component LinkBelowMedia inherits VerticalLayout {
-    in property <PreviewData> data;
-    height: (root.data.link-desc-lines > 0 ? root.data.link-desc-lines * 17px + 6px : 0px) + 16px;
-    alignment: start;
-    spacing: 6px;
-    if root.data.link-desc-lines > 0 : LinkDescription {
-        lines: root.data.link-desc-lines;
-        text: root.data.link-description;
-    }
-    LinkUrl { text: root.data.link-url; }
-}
-
-// A decoded raster in a rounded plate. It letterboxes (`contain`) like any viewer, but when
-// the plate's shape is within `snap` of the image's (a panel height clamp, rounding) it fills
-// instead, so a 1-3 px sliver of plate never shows down the sides.
+// Decoded raster inside a rounded plate with snap-to-cover when nearly aspect-matched.
 component MediaImage inherits Image {
     in property <float> snap: 0.03;
     private property <float> image-ratio: self.source.width / max(1, self.source.height);
@@ -345,7 +682,7 @@ component MediaImage inherits Image {
     image-fit: abs(self.box-ratio / max(0.001, self.image-ratio) - 1) < root.snap ? cover : contain;
 }
 
-// Round icon button on the video (the centre Play, and the control bar's buttons).
+// Round icon button on the video control bar.
 component VideoButton inherits Rectangle {
     in property <string> label;
     in property <length> size: 28px;
@@ -364,7 +701,6 @@ component VideoButton inherits Rectangle {
         width: 100%;
         height: 100%;
         key-pressed(ev) => {
-            // Enter activates the focused control; Space always bubbles up to close the preview.
             if ev.text == Key.Return {
                 root.clicked();
                 return accept;
@@ -379,34 +715,33 @@ component VideoButton inherits Rectangle {
     @children
 }
 
-// The seek bar: a thin track, the played part, and a knob while hovered or scrubbing. Press,
-// drag and release report phases 0, 1 and 2 with the fraction under the pointer.
+// Seek bar matching Figma 161:4631..4634: 3px rounded track, white elapsed fill, 8x8 white knob.
 component SeekBar inherits Rectangle {
     in property <float> progress;
     callback scrub(float, int);
-    height: 24px;
+    height: 18px;
     accessible-role: slider;
     accessible-label: "Seek";
     accessible-value: Math.round(root.progress * 100) + "%";
 
     Rectangle {
         y: (parent.height - self.height) / 2;
-        height: ta.has-hover || ta.pressed ? 5px : 3px;
+        height: ta.has-hover || ta.pressed ? 4px : 3px;
         border-radius: self.height / 2;
-        background: Theme.video-seek-track;
+        background: Theme.ql-video-seek-track;
         Rectangle {
             x: 0px;
-            width: parent.width * root.progress;
+            width: parent.width * clamp(root.progress, 0, 1);
             border-radius: parent.border-radius;
             background: Theme.on-media;
         }
     }
-    if ta.has-hover || ta.pressed : Rectangle {
-        x: parent.width * root.progress - self.width / 2;
+    Rectangle {
+        x: clamp(parent.width * clamp(root.progress, 0, 1) - self.width / 2, 0px, max(0px, parent.width - self.width));
         y: (parent.height - self.height) / 2;
-        width: 12px;
-        height: 12px;
-        border-radius: 6px;
+        width: ta.has-hover || ta.pressed ? 10px : 8px;
+        height: self.width;
+        border-radius: self.width / 2;
         background: Theme.on-media;
     }
     ta := TouchArea {
@@ -428,9 +763,11 @@ component SeekBar inherits Rectangle {
     }
 }
 
-// Playback on a video preview: the Play button over the poster, then (once playing) a control
-// bar that shows while the pointer is over the video, while paused and while scrubbing. A
-// format this system can't decode offers the default app instead.
+// Apple Quick Look video overlay (Figma 161:4560 / 161:4630 / 258:11174 / 258:11331):
+// - Idle: 58x58 translucent circle with crisp white PlayOutlineIcon
+// - Loading: 40x40 12-spoke translucent white spinner
+// - Unsupported: 304x124 frosted card with "Can't play this video" + "Open in player"
+// - Playing: 100px bottom gradient with SeekBar ABOVE Pause + "0:24 / 1:23" + Volume
 component VideoOverlay inherits Rectangle {
     in property <PreviewVideo> video;
     in property <float> progress;
@@ -445,23 +782,23 @@ component VideoOverlay inherits Rectangle {
 
     surface := TouchArea {
         mouse-cursor: root.unsupported ? default : pointer;
-        // Clicking the picture plays or pauses, like every player.
         clicked => {
             if !root.unsupported {
                 root.toggle();
             }
         }
 
+        // Translucent 58x58 play circle (Figma 161:4560).
         if !root.unsupported && !root.playing && !root.video.scrubbing : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 52px;
-            height: 52px;
-            border-radius: 26px;
-            background: play-ta.pressed ? Theme.video-play-pressed : play-ta.has-hover ? Theme.video-play-hover : Theme.video-play-bg;
+            width: 58px;
+            height: 58px;
+            border-radius: 29px;
+            background: play-ta.pressed ? Theme.ql-video-play-pressed : play-ta.has-hover ? Theme.ql-video-play-hover : Theme.ql-video-play-bg;
             animate background { duration: 90ms; easing: ease-out; }
             border-width: play-fs.has-focus ? 2px : 1px;
-            border-color: play-fs.has-focus ? Theme.on-media : Theme.video-play-border;
+            border-color: play-fs.has-focus ? Theme.on-media : Theme.ql-video-play-border;
             accessible-role: button;
             accessible-label: "Play";
             accessible-action-default => { root.toggle(); }
@@ -469,7 +806,6 @@ component VideoOverlay inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 key-pressed(ev) => {
-                    // Enter starts playback; Space always bubbles up to close the preview.
                     if ev.text == Key.Return {
                         root.toggle();
                         return accept;
@@ -477,79 +813,84 @@ component VideoOverlay inherits Rectangle {
                     reject
                 }
             }
-            PlayIcon { width: 22px; height: 22px; icon-color: Theme.on-media; }
+            PlayOutlineIcon {
+                x: (parent.width - self.width) / 2 + 1px;
+                y: (parent.height - self.height) / 2;
+                width: 28px;
+                height: 28px;
+                icon-color: #ffffff;
+            }
             play-ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.toggle(); }
             }
         }
 
-        // Play pressed before the first frame is decoded (a big file, a slow or cloud drive, a
-        // cold start): three pulsing dots on the Play plate, so it reads as working, not broken.
-        // It animates only while shown.
+        // 12-spoke Apple-style loading spinner (Figma 258:11174: 40x40), animates only while shown.
         if root.video.state == "loading" && root.video.started && !root.video.scrubbing : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: 52px;
-            height: 52px;
-            border-radius: 26px;
-            background: Theme.video-play-bg;
-            border-width: 1px;
-            border-color: Theme.video-play-border;
+            width: 40px;
+            height: 40px;
             accessible-role: text;
             accessible-label: "Loading video";
-            private property <angle> phase: Theme.reduced-motion ? 90deg : animation-tick() / 1ms * 0.36deg;
-            for i in 3 : Rectangle {
-                x: (parent.width - 26px) / 2 + i * 10px;
-                y: (parent.height - self.height) / 2;
-                width: 6px;
-                height: 6px;
-                border-radius: 3px;
-                background: Theme.on-media;
-                opacity: 0.3 + 0.7 * max(0, sin(parent.phase - i * 60deg));
+            private property <int> tick: Theme.reduced-motion ? 0 : Math.mod(Math.floor(animation-tick() / 80ms), 12);
+            for i in 12 : Rectangle {
+                private property <angle> ang: i * 30deg;
+                x: 20px + 13px * sin(self.ang) - 2px;
+                y: 20px - 13px * cos(self.ang) - 2px;
+                width: 4px;
+                height: 4px;
+                border-radius: 2px;
+                background: #ffffff;
+                opacity: 0.25 + 0.75 * (Math.mod(i - parent.tick + 12, 12) / 11.0);
             }
         }
 
+        // Unsupported codec frosted card (Figma 258:11331: 304x124, r=16px).
         if root.unsupported : Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
-            width: min(parent.width - 24px, 240px);
-            height: 74px;
-            border-radius: 12px;
-            background: Theme.video-unsupported-bg;
+            width: min(parent.width - 24px, 304px);
+            height: 124px;
+            border-radius: 16px;
+            background: Theme.ql-video-unsupported-bg;
+            border-width: 1px;
+            border-color: Theme.ql-video-unsupported-border;
             VerticalLayout {
-                padding: 10px;
-                spacing: 8px;
+                padding: 20px;
+                spacing: 16px;
                 alignment: center;
                 Text {
-                    text: "This video can't play here";
+                    text: "Can't play this video";
                     color: Theme.on-media;
-                    font-size: 12px;
+                    font-family: Theme.font-sans;
+                    font-size: 16px;
+                    font-weight: 600;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
                 HorizontalLayout {
                     alignment: center;
                     Rectangle {
-                        width: open-label.preferred-width + 44px;
-                        height: 26px;
-                        border-radius: 13px;
-                        background: open-ta.pressed ? Theme.video-unsupported-btn-pressed : open-ta.has-hover ? Theme.video-unsupported-btn-hover : Theme.video-unsupported-btn;
+                        width: max(132px, open-label.preferred-width + 42px);
+                        height: 32px;
+                        border-radius: 16px;
+                        background: open-ta.pressed ? Theme.ql-video-unsupported-btn-hover : open-ta.has-hover ? Theme.ql-video-unsupported-btn-hover : Theme.ql-video-unsupported-btn;
                         animate background { duration: 90ms; easing: ease-out; }
                         accessible-role: button;
                         accessible-label: "Open in player";
                         accessible-action-default => { root.open-external(); }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: center;
-                            OpenIcon { y: (parent.height - self.height) / 2; icon-color: Theme.on-media; }
-                            open-label := Text {
-                                text: "Open in player";
-                                color: Theme.on-media;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
+                        open-label := Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "Open in player";
+                            color: Theme.on-media;
+                            font-family: Theme.font-sans;
+                            font-size: 13px;
+                            font-weight: 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
                         open-ta := TouchArea {
                             mouse-cursor: pointer;
@@ -560,49 +901,82 @@ component VideoOverlay inherits Rectangle {
             }
         }
 
+        // Playing control bar (Figma 161:4630: 100px gradient, seekbar at y=40, controls below at y=62).
         if root.video.started && !root.unsupported : Rectangle {
             y: parent.height - self.height;
-            height: 44px;
+            height: 100px;
             opacity: root.bar-shown ? 1 : 0;
             animate opacity { duration: 140ms; easing: ease-out; }
-            background: @linear-gradient(180deg, Theme.media-scrim-0 0%, Theme.video-bar-bottom 100%);
+            background: @linear-gradient(180deg,
+                Theme.media-scrim-0 0%,
+                Theme.ql-video-scrim-1 35%,
+                Theme.ql-video-scrim-2 65%,
+                Theme.ql-video-scrim-3 100%);
 
+            // Seek bar spanning full width above the buttons (Figma y=48 inside 100px bar).
+            SeekBar {
+                x: 14px;
+                y: 40px;
+                width: max(0px, parent.width - 28px);
+                progress: root.progress;
+                scrub(f, phase) => { root.scrub(f, phase); }
+            }
+
+            // Bottom control row: Pause/Play + "0:24 / 1:23" on left, Volume on right.
             HorizontalLayout {
-                padding-left: 6px;
-                padding-right: 6px;
-                padding-top: 12px;
-                padding-bottom: 4px;
+                x: 10px;
+                y: 62px;
+                width: max(0px, parent.width - 20px);
+                height: 28px;
                 spacing: 6px;
-                VideoButton {
-                    label: root.playing ? "Pause" : "Play";
-                    clicked => { root.toggle(); }
-                    if root.playing : PauseIcon { x: 7px; y: 7px; icon-color: Theme.on-media; }
-                    if !root.playing : PlayIcon { x: 7px; y: 7px; icon-color: Theme.on-media; }
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    VideoButton {
+                        label: root.playing ? "Pause" : "Play";
+                        clicked => { root.toggle(); }
+                        if root.playing : PauseOutlineIcon {
+                            x: 4.5px;
+                            y: 4.5px;
+                            width: 19px;
+                            height: 19px;
+                            icon-color: #ffffff;
+                        }
+                        if !root.playing : PlayIcon {
+                            x: 7px;
+                            y: 7px;
+                            width: 14px;
+                            height: 14px;
+                            icon-color: #ffffff;
+                        }
+                    }
+
+                    Text {
+                        text: root.video.total != ""
+                            ? (root.video.elapsed + " / " + root.video.total)
+                            : root.video.elapsed;
+                        color: #ffffff;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
                 }
-                Text {
-                    text: root.video.elapsed;
-                    color: Theme.on-media;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
-                SeekBar {
-                    y: 2px;
-                    horizontal-stretch: 1;
-                    progress: root.progress;
-                    scrub(f, phase) => { root.scrub(f, phase); }
-                }
-                Text {
-                    text: root.video.total;
-                    color: Theme.on-media-soft;
-                    font-size: 11px;
-                    font-weight: 600;
-                    vertical-alignment: center;
-                }
+
                 VideoButton {
                     label: root.video.muted ? "Unmute" : "Mute";
                     clicked => { root.mute(); }
-                    VolumeIcon { x: 7px; y: 7px; muted: root.video.muted; icon-color: Theme.on-media; }
+                    VolumeIcon {
+                        x: 5px;
+                        y: 5px;
+                        width: 18px;
+                        height: 18px;
+                        muted: root.video.muted;
+                        icon-color: #ffffff;
+                    }
                 }
             }
         }
@@ -611,7 +985,6 @@ component VideoOverlay inherits Rectangle {
 
 component PreviewMedia inherits Rectangle {
     in property <PreviewData> data;
-    // Video: a decoded frame replaces the poster once installed.
     in property <bool> show-frame: false;
     in property <image> frame;
     callback sharpen-image();
@@ -619,12 +992,10 @@ component PreviewMedia inherits Rectangle {
     private property <float> stored-zoom: 1;
     private property <length> stored-x;
     private property <length> stored-y;
-    // A new preview resets the view even if the same item is reopened before a frame.
     private property <bool> zoom-current: root.zoom-revision == root.data.revision;
     private property <float> zoom: root.zoom-current ? root.stored-zoom : 1;
     private property <length> offset-x: root.zoom-current ? root.stored-x : 0px;
     private property <length> offset-y: root.zoom-current ? root.stored-y : 0px;
-    // Use the same fit as MediaImage to ignore wheel input over letterboxing.
     private property <float> ratio: root.data.image.width / max(1, root.data.image.height);
     private property <bool> cover: abs(root.width / max(1px, root.height) / max(0.001, root.ratio) - 1) < 0.03;
     private property <length> image-width: !root.cover ? min(root.width, root.height * root.ratio)
@@ -634,8 +1005,6 @@ component PreviewMedia inherits Rectangle {
         && root.data.has-image && root.zoom > 1 && !root.data.editing;
 
     function pan-offset(offset: length, viewport: length, image: length) -> length {
-        // The fitted image is centered in the scaled box. Keep it centered on an axis
-        // where it still fits, and otherwise stop when its edge reaches the viewport.
         let center = viewport * (1 - root.zoom) / 2;
         let travel = max(0px, (image * root.zoom - viewport) / 2);
         return clamp(offset, center - travel, center + travel);
@@ -643,7 +1012,7 @@ component PreviewMedia inherits Rectangle {
 
     border-radius: 10px;
     clip: true;
-    background: Theme.card-surface-subtle;
+    background: Theme.ql-media-bg;
 
     if root.data.has-image && !root.show-frame : MediaImage {
         x: root.offset-x;
@@ -699,12 +1068,141 @@ component PreviewMedia inherits Rectangle {
     @children
 }
 
-// Scrollable multiline body input for edit mode. Always has a visible grey border at rest and a
-// lighter/stronger, thicker neutral grey border when focused (never blue).
+// Reusable File identity card (Figma 161:4262 / 161:4980: 100px height, r=10px).
+component FileIdentityCard inherits Rectangle {
+    in property <string> filename;
+    in property <string> file-ext;
+    in property <string> file-family;
+    in property <string> size-text;
+    in property <bool> editable: false;
+    callback rename-clicked();
+
+    height: 100px;
+    border-radius: 10px;
+    background: Theme.ql-well-bg;
+    border-width: 1px;
+    border-color: Theme.ql-well-border;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        alignment: start;
+
+        FileGlyph {
+            y: (parent.height - self.height) / 2;
+            width: 44px;
+            height: 44px;
+            opacity: 0.92;
+            family: root.file-family;
+            icon-color: Theme.file-color(root.file-family);
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+
+            PreviewTitleRow {
+                title: root.filename;
+                font-size: 16px;
+                row-height: 22px;
+                ink: Theme.ql-ink;
+                editable: root.editable;
+                clicked => { root.rename-clicked(); }
+            }
+
+            Text {
+                text: root.file-ext != "" && root.size-text != ""
+                    ? (root.file-ext + " · " + root.size-text)
+                    : (root.file-ext != "" ? root.file-ext : root.size-text);
+                color: Theme.ql-ink-meta;
+                font-family: Theme.font-sans;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// Reusable Color format rows (Figma 161:4120..4131: HEX / RGB / HSL with per-row Copy pills).
+component ColorFormatRows inherits VerticalLayout {
+    in property <[PreviewColorRow]> rows;
+    in property <int> copied-row: -1;
+    callback copy-row(int, string);
+
+    spacing: 6px;
+    for row[idx] in root.rows : HorizontalLayout {
+        height: 28px;
+        spacing: 12px;
+        alignment: start;
+
+        Text {
+            width: 62px;
+            text: row.label;
+            color: Theme.ql-ink-label;
+            font-family: Theme.font-sans;
+            font-size: 13px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: row.value;
+            color: Theme.ql-ink;
+            font-family: Theme.font-mono;
+            font-size: 15px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        Rectangle {
+            width: 51px;
+            height: 28px;
+            border-radius: 14px;
+            background: copy-ta.pressed ? Theme.ql-pill-pressed : copy-ta.has-hover ? Theme.ql-color-btn-hover : Theme.ql-color-btn-bg;
+            animate background { duration: 90ms; easing: ease-out; }
+            accessible-role: button;
+            accessible-label: "Copy " + row.label;
+
+            copy-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.copy-row(idx, row.transform); }
+            }
+
+            if root.copied-row != idx : Text {
+                width: 100%;
+                height: 100%;
+                text: "Copy";
+                color: Theme.ql-pill-muted;
+                font-family: Theme.font-sans;
+                font-size: 12px;
+                font-weight: 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.copied-row == idx : CheckIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 14px;
+                height: 14px;
+                icon-color: Theme.ql-copied-check;
+            }
+        }
+    }
+}
+
+// ── Edit Mode Components (Figma Mode=Edit & New Clip) ───────────────────────────────────────────
+
 component PreviewBodyEditor inherits Rectangle {
     in-out property <string> text;
     in property <string> placeholder: "Write or paste clip text…";
     in property <bool> mono: false;
+    in property <length> font-size: 15px;
+    in property <color> text-ink: Theme.ql-ink;
+    in property <length> radius: 10px;
     in property <int> revision: 0;
     in property <bool> auto-focus: false;
     in property <int> focus-seq: 0;
@@ -731,27 +1229,27 @@ component PreviewBodyEditor inherits Rectangle {
         }
     }
 
-    border-radius: Theme.radius-input;
-    background: Theme.editor-bg;
-    border-width: body-input.has-focus ? 2px : 1px;
-    border-color: body-input.has-focus ? Theme.editor-border-focus : Theme.editor-border;
+    border-radius: root.radius;
+    background: Theme.ql-well-bg;
+    border-width: 1px;
+    border-color: body-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-well-border-edit;
     clip: true;
 
     if root.text == "" : Text {
-        x: 11px;
-        y: 9px;
-        width: max(0px, parent.width - 22px);
+        x: 12px;
+        y: 12px;
+        width: max(0px, parent.width - 24px);
         text: root.placeholder;
-        color: Theme.ink-3;
+        color: Theme.ql-ink-placeholder;
         font-family: root.mono ? Theme.font-mono : Theme.font-sans;
-        font-size: 12px;
+        font-size: root.font-size;
     }
 
     body-flick := Flickable {
-        x: 10px;
-        y: 8px;
-        width: max(0px, parent.width - 22px);
-        height: max(0px, parent.height - 16px);
+        x: 12px;
+        y: 12px;
+        width: max(0px, parent.width - 24px);
+        height: max(0px, parent.height - 24px);
         mouse-drag-pan-enabled: false;
         content-width: self.width;
         content-height: max(self.height, body-input.preferred-height + 8px);
@@ -760,11 +1258,11 @@ component PreviewBodyEditor inherits Rectangle {
             width: parent.width;
             height: max(parent.height, self.preferred-height);
             text <=> root.text;
-            color: Theme.ink;
-            selection-foreground-color: Theme.ink;
+            color: root.text-ink;
+            selection-foreground-color: root.text-ink;
             selection-background-color: Theme.editor-selection-bg;
             font-family: root.mono ? Theme.font-mono : Theme.font-sans;
-            font-size: 12px;
+            font-size: root.font-size;
             single-line: false;
             wrap: word-wrap;
             accessible-role: text-input;
@@ -776,12 +1274,10 @@ component PreviewBodyEditor inherits Rectangle {
                 }
             }
 
-            edited => {
-                root.edited();
-            }
+            edited => { root.edited(); }
 
             cursor-position-changed(pos) => {
-                let line-h = 18px;
+                let line-h = 22px;
                 if pos.y + body-flick.content-y < 0px {
                     body-flick.content-y = -pos.y;
                 } else if pos.y + line-h + body-flick.content-y > body-flick.height {
@@ -806,7 +1302,7 @@ component PreviewBodyEditor inherits Rectangle {
 
     if root.scrollable : Rectangle {
         x: parent.width - 10px;
-        y: 8px;
+        y: 10px;
         width: 8px;
         height: body-flick.height;
 
@@ -845,74 +1341,78 @@ component PreviewBodyEditor inherits Rectangle {
     }
 }
 
-// Inline edit mode inside the preview body: always puts the title field at the very top,
-// followed by either the scrollable body editor or a compact preview of the item being renamed.
-component PreviewEditorBody inherits VerticalLayout {
-    in property <PreviewData> data;
-    in-out property <string> edit-title;
-    in-out property <string> edit-body;
-    in property <bool> focus-title: false;
-    in property <int> title-focus-seq: 0;
-    in property <int> body-focus-seq: 0;
+// Inline Title field matching Figma 161:4020 (52px tall: 12px "Title" label + 34px input r=8px;
+// or 44px r=10px input on New Clip).
+component InlineTitleField inherits VerticalLayout {
+    in-out property <string> text;
+    in property <bool> is-new: false;
+    in property <bool> auto-focus: false;
+    in property <bool> body-editable: false;
+    in property <int> focus-seq: 0;
     callback edited();
+    callback focus-body();
     callback save-requested();
     callback cancel-requested();
 
-    private property <int> internal-body-focus-seq: 0;
-
-    changed title-focus-seq => {
-        if root.title-focus-seq > 0 {
+    changed focus-seq => {
+        if root.focus-seq > 0 {
             title-input.focus();
         }
     }
 
-    spacing: 8px;
+    spacing: root.is-new ? 4px : 3px;
 
-    // Title field at the very top ("Add a title" placeholder, grey border -> lighter thicker grey on focus).
+    Text {
+        height: root.is-new ? 18px : 15px;
+        text: "Title";
+        color: root.is-new ? Theme.ql-ink-label : Theme.ql-ink-field-label;
+        font-family: Theme.font-sans;
+        font-size: 12px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+
     Rectangle {
-        height: 34px;
-        border-radius: Theme.radius-input;
-        background: Theme.editor-bg;
-        border-width: title-input.has-focus ? 2px : 1px;
-        border-color: title-input.has-focus ? Theme.editor-border-focus : Theme.editor-border;
+        height: root.is-new ? 44px : 34px;
+        border-radius: root.is-new ? 10px : 8px;
+        background: root.is-new ? Theme.ql-well-bg : Theme.ql-input-bg;
+        border-width: 1px;
+        border-color: title-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-input-border;
         clip: true;
 
-        if root.edit-title == "" : Text {
-            x: 11px;
-            width: max(0px, parent.width - 22px);
+        if root.text == "" : Text {
+            x: 12px;
+            width: max(0px, parent.width - 24px);
             height: parent.height;
             text: "Add a title";
-            color: Theme.ink-3;
+            color: Theme.ql-ink-placeholder;
             font-family: Theme.font-sans;
-            font-size: 12.5px;
+            font-size: root.is-new ? 15px : 14px;
             vertical-alignment: center;
         }
 
         title-input := TextInput {
-            x: 10px;
-            width: max(0px, parent.width - 20px);
+            x: 12px;
+            width: max(0px, parent.width - 24px);
             height: parent.height;
-            text <=> root.edit-title;
-            color: Theme.ink;
-            selection-foreground-color: Theme.ink;
+            text <=> root.text;
+            color: Theme.ql-ink;
+            selection-foreground-color: Theme.ql-ink;
             selection-background-color: Theme.editor-selection-bg;
             font-family: Theme.font-sans;
-            font-size: 12.5px;
-            font-weight: 600;
+            font-size: root.is-new ? 15px : 14px;
             single-line: true;
             vertical-alignment: center;
             accessible-role: text-input;
             accessible-label: "Clip title";
 
             init => {
-                if root.focus-title || !root.data.edit-body-editable {
+                if root.auto-focus || !root.body-editable {
                     self.focus();
                 }
             }
 
-            edited => {
-                root.edited();
-            }
+            edited => { root.edited(); }
 
             key-pressed(ev) => {
                 if ev.text == Key.Escape {
@@ -925,28 +1425,168 @@ component PreviewEditorBody inherits VerticalLayout {
                     return accept;
                 }
                 if ev.text == Key.Return {
-                    if root.data.edit-body-editable {
-                        root.internal-body-focus-seq += 1;
+                    if root.body-editable {
+                        root.focus-body();
                     } else {
                         root.save-requested();
                     }
                     return accept;
                 }
-                if ev.text == Key.Tab && root.data.edit-body-editable {
-                    root.internal-body-focus-seq += 1;
+                if ev.text == Key.Tab && root.body-editable {
+                    root.focus-body();
                     return accept;
                 }
                 reject
             }
         }
     }
+}
 
-    // Editable body for new clips, text clips, rich clips (as text), and links.
-    if root.data.edit-body-editable : PreviewBodyEditor {
+// Inline edit body: preserves full item context below the inline Title field (exact Figma Mode=Edit).
+component PreviewEditorBody inherits VerticalLayout {
+    in property <PreviewData> data;
+    in-out property <string> edit-title;
+    in-out property <string> edit-body;
+    in property <bool> focus-title: false;
+    in property <int> title-focus-seq: 0;
+    in property <int> body-focus-seq: 0;
+    callback edited();
+    callback save-requested();
+    callback cancel-requested();
+    callback copy-color(int, string);
+
+    private property <int> internal-body-focus-seq: 0;
+
+    spacing: root.data.edit-is-new ? 12px : 10px;
+
+    InlineTitleField {
+        text <=> root.edit-title;
+        is-new: root.data.edit-is-new;
+        auto-focus: root.focus-title;
+        body-editable: root.data.edit-body-editable;
+        focus-seq: root.title-focus-seq;
+        edited => { root.edited(); }
+        focus-body => { root.internal-body-focus-seq += 1; }
+        save-requested => { root.save-requested(); }
+        cancel-requested => { root.cancel-requested(); }
+    }
+
+    // New Clip: "Content" label + multiline editor (Figma 161:6738..6740).
+    if root.data.edit-is-new : VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 4px;
+        Text {
+            height: 18px;
+            text: "Content";
+            color: Theme.ql-ink-label;
+            font-family: Theme.font-sans;
+            font-size: 12px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+        PreviewBodyEditor {
+            vertical-stretch: 1;
+            text <=> root.edit-body;
+            placeholder: "Write or paste clip text…";
+            mono: false;
+            font-size: 15px;
+            revision: root.data.revision;
+            auto-focus: !root.focus-title;
+            focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
+            edited => { root.edited(); }
+            save-requested => { root.save-requested(); }
+            cancel-requested => { root.cancel-requested(); }
+        }
+    }
+
+    // Link Edit: keep thumbnail / domain / title / description preview + editable URL well (Figma 161:4004).
+    if !root.data.edit-is-new && root.data.kind == "link" : VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 0px;
+
+        if root.data.link-thumb : Rectangle {
+            vertical-stretch: 1;
+            min-height: 120px;
+            border-radius: 10px;
+            clip: true;
+            background: Theme.ql-media-bg;
+            if root.data.has-image : MediaImage {
+                source: root.data.image;
+                snap: 0.06;
+            }
+        }
+        if root.data.link-thumb : Rectangle { height: 14px; }
+
+        LinkDomainRow {
+            host: root.data.link-host;
+            has-favicon: root.data.has-link-favicon;
+            favicon: root.data.link-favicon;
+        }
+        Rectangle { height: 6px; }
+        Text {
+            height: 25px;
+            text: root.edit-title != "" ? root.edit-title : root.data.title;
+            color: Theme.ql-ink;
+            font-family: Theme.font-sans;
+            font-size: 18px;
+            font-weight: 500;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if root.data.link-desc-lines > 0 : Rectangle { height: 6px; }
+        if root.data.link-desc-lines > 0 : LinkDescription {
+            lines: root.data.link-desc-lines;
+            text: root.data.link-description;
+        }
+        Rectangle { height: 12px; }
+
+        // Editable URL field (44px, r=8px, blue ink).
+        Rectangle {
+            height: 44px;
+            border-radius: 8px;
+            background: Theme.ql-well-bg;
+            border-width: 1px;
+            border-color: url-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-well-border-edit;
+            clip: true;
+
+            url-input := TextInput {
+                x: 12px;
+                width: max(0px, parent.width - 24px);
+                height: parent.height;
+                text <=> root.edit-body;
+                color: Theme.ql-url-ink;
+                selection-foreground-color: Theme.ql-url-ink;
+                selection-background-color: Theme.editor-selection-bg;
+                font-family: Theme.font-sans;
+                font-size: 14px;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: "Link URL";
+                edited => { root.edited(); }
+                key-pressed(ev) => {
+                    if ev.text == Key.Escape {
+                        root.cancel-requested();
+                        return accept;
+                    }
+                    if ev.text == Key.Return
+                            || ((ev.modifiers.control || ev.modifiers.meta) && (ev.text == "s" || ev.text == "S")) {
+                        root.save-requested();
+                        return accept;
+                    }
+                    reject
+                }
+            }
+        }
+    }
+
+    // Editable text / code / rich text / secret value body — exact 1:1 font & box geometry with View mode.
+    if !root.data.edit-is-new && root.data.kind != "link" && root.data.edit-body-editable : PreviewBodyEditor {
         vertical-stretch: 1;
         text <=> root.edit-body;
-        placeholder: root.data.kind == "link" ? "https://…" : "Write or paste clip text…";
-        mono: root.data.is-code || root.data.kind == "link";
+        placeholder: "Write or paste clip text…";
+        mono: root.data.is-code || root.data.kind == "svg" || root.data.kind == "secret";
+        font-size: (root.data.is-code || root.data.kind == "svg") ? 13.5px : 15.5px;
         revision: root.data.revision;
         auto-focus: !root.focus-title;
         focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
@@ -955,170 +1595,96 @@ component PreviewEditorBody inherits VerticalLayout {
         cancel-requested => { root.cancel-requested(); }
     }
 
-    // Rename-only context preview below the title field.
+    // Rename-only media preview (Image / Video — Figma 161:4068).
     if !root.data.edit-body-editable && (root.data.kind == "image" || root.data.kind == "video") : PreviewMedia {
         vertical-stretch: 1;
         data: root.data;
         if !root.data.has-image : Text {
             text: root.data.title;
-            color: Theme.ink-2;
-            font-size: 12px;
+            color: Theme.ql-ink-muted;
+            font-size: 13px;
             horizontal-alignment: center;
             vertical-alignment: center;
             overflow: elide;
         }
     }
 
+    // Rename-only SVG preview (Figma 161:4499).
     if !root.data.edit-body-editable && root.data.kind == "svg" : Rectangle {
         vertical-stretch: 1;
         border-radius: 10px;
-        background: Theme.svg-plate-bg;
-        border-width: Theme.is-light ? 1px : 0px;
-        border-color: Theme.card-border;
+        background: root.data.svg-dark-canvas ? Theme.ql-svg-dark-bg : Theme.ql-svg-light-bg;
+        border-width: 1px;
+        border-color: Theme.ql-well-border;
         clip: true;
         if root.data.has-image : Image {
-            x: 12px;
-            y: 12px;
-            width: parent.width - 24px;
-            height: parent.height - 24px;
+            x: 16px;
+            y: 16px;
+            width: parent.width - 32px;
+            height: parent.height - 32px;
             source: root.data.image;
             image-fit: contain;
         }
     }
 
-    if !root.data.edit-body-editable && root.data.kind == "color" : HorizontalLayout {
+    // Rename-only Color preview (Figma 161:4132: full swatch + format rows stay visible).
+    if !root.data.edit-body-editable && root.data.kind == "color" : VerticalLayout {
         vertical-stretch: 1;
-        spacing: 12px;
+        spacing: 14px;
         alignment: start;
+
         Rectangle {
-            width: 84px;
-            height: 64px;
+            height: 180px;
             border-radius: 10px;
             background: root.data.swatch;
-            border-width: 1px;
+            border-width: root.data.swatch-dark-text ? 1px : 0px;
             border-color: Theme.preview-swatch-border;
         }
-        VerticalLayout {
-            alignment: center;
-            spacing: 4px;
-            Text {
-                text: root.data.dims-text;
-                color: Theme.ink;
-                font-family: Theme.font-mono;
-                font-size: 13px;
-                font-weight: 600;
-            }
-            Text {
-                text: "Color swatch";
-                color: Theme.ink-2;
-                font-size: 11px;
-            }
+
+        ColorFormatRows {
+            rows: root.data.color-rows;
+            copied-row: root.data.copied-color-row;
+            copy-row(idx, tr) => { root.copy-color(idx, tr); }
         }
     }
 
-    if !root.data.edit-body-editable && root.data.kind == "file" : Rectangle {
-        vertical-stretch: 1;
-        border-radius: 10px;
-        background: Theme.card-surface-subtle;
-        border-width: 1px;
-        border-color: Theme.card-border;
-
-        HorizontalLayout {
-            padding: 12px;
-            spacing: 12px;
-            alignment: start;
-            FileGlyph {
-                y: (parent.height - self.height) / 2;
-                width: 40px;
-                height: 40px;
-                family: root.data.file-family;
-                icon-color: Theme.file-color(root.data.file-family);
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 3px;
-                Text {
-                    text: root.data.title;
-                    color: Theme.ink;
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    overflow: elide;
-                }
-                if root.data.size-text != "" : Text {
-                    text: root.data.size-text;
-                    color: Theme.ink-2;
-                    font-size: 11px;
-                    overflow: elide;
-                }
-            }
-        }
+    // Rename-only File preview (Figma 161:4267: full File identity card stays visible).
+    if !root.data.edit-body-editable && root.data.kind == "file" : FileIdentityCard {
+        filename: root.edit-title != "" ? root.edit-title : root.data.title;
+        file-ext: root.data.file-ext;
+        file-family: root.data.file-family;
+        size-text: root.data.size-text;
+        editable: false;
     }
 
+    // Rename-only notice (large text clips / protected files).
     if !root.data.edit-body-editable && root.data.edit-body-notice != "" : Rectangle {
         vertical-stretch: 1;
+        min-height: 64px;
         border-radius: 10px;
-        background: Theme.card-surface-subtle;
+        background: Theme.ql-well-bg;
         border-width: 1px;
-        border-color: Theme.card-border;
+        border-color: Theme.ql-well-border;
 
         Text {
-            x: 12px;
+            x: 14px;
             y: 12px;
-            width: max(0px, parent.width - 24px);
+            width: max(0px, parent.width - 28px);
             height: max(0px, parent.height - 24px);
             text: root.data.edit-body-notice;
-            color: Theme.ink-2;
-            font-size: 12px;
+            color: Theme.ql-ink-muted;
+            font-family: Theme.font-sans;
+            font-size: 13px;
             wrap: word-wrap;
             vertical-alignment: center;
         }
     }
 }
 
-component FooterButton inherits Rectangle {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> danger: false;
-    in property <bool> enabled: true;
-    callback clicked();
-
-    height: 28px;
-    width: max(68px, lbl.preferred-width + 24px);
-    border-radius: 14px;
-    opacity: root.enabled ? 1 : 0.4;
-    background: root.danger
-        ? (ta.pressed ? Theme.red-border : ta.has-hover ? Theme.red-tint : Theme.red-tint)
-        : root.primary
-            ? Theme.tab-active-bg
-            : (ta.pressed ? Theme.tab-hover : ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
-    border-width: root.danger ? 1px : 0px;
-    border-color: Theme.red-border;
-    animate background { duration: 90ms; easing: ease-out; }
-    accessible-role: button;
-    accessible-label: root.text;
-
-    ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
-    }
-
-    lbl := Text {
-        width: 100%;
-        height: 100%;
-        text: root.text;
-        color: root.danger ? Theme.red : root.primary ? Theme.tab-active-fg : Theme.ink;
-        font-size: 11.5px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
+// ── Main Quick Look PreviewPanel ────────────────────────────────────────────────────────────────
 
 export component PreviewPanel inherits Rectangle {
     in property <PreviewData> data;
-    // Body opacity during a content switch (fade out, swap, fade in).
     in property <float> content: 1;
     // Inline video playback (videos only).
     in property <PreviewVideo> video;
@@ -1138,6 +1704,7 @@ export component PreviewPanel inherits Rectangle {
     callback video-scrub(float, int);
     callback copy-clicked();
     callback copy-plain-clicked();
+    callback copy-color-clicked(int, string);
     callback edit-clicked(bool);
     callback edit-save(string, string);
     callback edit-cancel();
@@ -1156,6 +1723,8 @@ export component PreviewPanel inherits Rectangle {
         || (root.data.edit-body-editable && root.edit-body != root.edit-initial-body);
     private property <bool> edit-can-save:
         !root.data.edit-body-editable || root.edit-body != "";
+    private property <bool> is-secret-view: !root.data.editing && root.data.kind == "secret";
+    private property <length> header-pill-h: root.is-secret-view ? 30px : 28px;
 
     changed edit-focus-seq => {
         if root.edit-focus-seq > 0 {
@@ -1194,101 +1763,170 @@ export component PreviewPanel inherits Rectangle {
         root.edit-save(root.edit-title, root.edit-body);
     }
 
-    background: Theme.panel-bg;
+    background: Theme.ql-bg;
     border-radius: 18px;
     border-width: 1px;
-    border-color: Theme.panel-border;
+    border-color: Theme.ql-border;
     clip: true;
 
     // Swallow clicks on the panel background so they never reach the cards under it.
     TouchArea {}
 
     VerticalLayout {
-        padding: 12px;
-        spacing: 10px;
+        padding: 16px;
+        spacing: 0px;
 
-        // Header: view mode shows type, rich-format badge, size and dimension chips + actions;
-        // edit mode shows a single clean header row + Close.
+        // ── Top Header Row (y=16, 28px pills, 6px gap) ──────────────────────────────────────
         Rectangle {
-            private property <bool> stacked: !root.data.editing && root.width < 480px;
-            height: self.stacked ? 58px : 28px;
+            private property <bool> stacked: !root.data.editing && !root.is-secret-view && root.width < 480px;
+            height: self.stacked ? 62px : root.header-pill-h;
 
+            // Left info chips
             HorizontalLayout {
                 x: 0px;
-                y: 2px;
-                width: max(0px, (parent.stacked || root.data.editing ? close.x : actions.x) - 6px);
-                height: 24px;
+                y: 0px;
+                width: max(0px, (parent.stacked
+                    ? close-btn.x
+                    : (root.data.editing && !root.data.edit-is-new ? edit-actions.x : view-actions.x)) - 6px);
+                height: root.header-pill-h;
                 spacing: 6px;
                 alignment: start;
 
-                if root.data.editing : HeaderChip {
-                    text: root.data.edit-is-new ? "New clip" : root.data.edit-body-editable ? "Edit clip" : "Rename";
+                if root.data.editing && root.data.edit-is-new : HeaderChip {
+                    text: "New clip";
                     primary: true;
+                    pill-h: root.header-pill-h;
                 }
-                if root.data.editing && !root.data.edit-is-new : HeaderChip {
+                if !root.data.editing || !root.data.edit-is-new : HeaderChip {
                     text: root.data.type-label;
+                    primary: !root.is-secret-view;
+                    pill-h: root.header-pill-h;
                 }
-                if !root.data.editing : HeaderChip {
-                    text: root.data.type-label;
-                    primary: true;
-                }
-                if root.data.has-rich && root.data.rich-label != "" : HeaderChip {
+                if (!root.data.editing || !root.data.edit-is-new) && root.data.has-rich && root.data.rich-label != "" : HeaderChip {
                     text: root.data.rich-label;
-                    emphasized: true;
+                    pill-h: root.header-pill-h;
                 }
-                if !root.data.editing && root.data.dims-text != "" : HeaderChip {
+                if (!root.data.editing || !root.data.edit-is-new) && root.data.dims-text != "" : HeaderChip {
                     text: root.data.dims-text;
+                    pill-h: root.header-pill-h;
                 }
-                if !root.data.editing && root.data.duration-text != "" : HeaderChip {
+                if (!root.data.editing || !root.data.edit-is-new) && root.data.duration-text != "" : HeaderChip {
                     text: root.data.duration-text;
+                    pill-h: root.header-pill-h;
                 }
-                if !root.data.editing && root.data.size-text != "" : HeaderChip {
+                if (!root.data.editing || !root.data.edit-is-new) && root.data.size-text != "" : HeaderChip {
                     text: root.data.size-text;
+                    pill-h: root.header-pill-h;
                 }
             }
 
-            actions := HorizontalLayout {
-                x: parent.stacked ? parent.width - self.width : close.x - 6px - self.width;
-                y: parent.stacked ? 32px : 2px;
+            // Right actions — View mode
+            view-actions := HorizontalLayout {
+                x: parent.stacked ? parent.width - self.width : close-btn.x - 6px - self.width;
+                y: parent.stacked ? 34px : 0px;
                 width: self.preferred-width;
-                height: 24px;
+                height: root.header-pill-h;
                 spacing: 6px;
 
-                if !root.data.editing && root.data.can-copy : HeaderButton {
+                // Normal view actions (Copy / Edit / Plain text / Open / Reveal)
+                if !root.data.editing && !root.is-secret-view && root.data.can-copy : HeaderTextButton {
                     label: "Copy";
                     text: "Copy";
+                    bright: true;
+                    copied: root.data.copied-feedback;
+                    pill-h: root.header-pill-h;
                     clicked => { root.copy-clicked(); }
-                    CopyIcon { icon-color: Theme.ink; }
                 }
-                if !root.data.editing && root.data.can-edit : HeaderButton {
+                if !root.data.editing && !root.is-secret-view && root.data.can-edit : HeaderTextButton {
                     label: "Edit";
                     text: "Edit";
+                    pill-h: root.header-pill-h;
                     clicked => { root.edit-clicked(false); }
-                    EditIcon { icon-color: Theme.ink; }
                 }
-                if !root.data.editing && root.data.has-rich : HeaderButton {
-                    label: "Paste as plain text";
-                    text: root.width < 340px ? "Plain text" : "Paste as plain text";
+                if !root.data.editing && !root.is-secret-view && root.data.has-rich : HeaderTextButton {
+                    label: "Copy as plain text";
+                    text: "Plain text";
+                    pill-h: root.header-pill-h;
                     clicked => { root.copy-plain-clicked(); }
-                    ClipboardIcon { icon-color: Theme.ink; }
                 }
-                if !root.data.editing && root.data.can-open : HeaderButton {
-                    label: root.data.kind == "link" ? "Open in browser" : "Open with default app";
-                    text: "Open";
-                    clicked => { root.open-clicked(); }
-                    OpenIcon { icon-color: Theme.ink; }
-                }
-                if !root.data.editing && root.data.can-reveal : HeaderButton {
+                if !root.data.editing && !root.is-secret-view && root.data.can-reveal : HeaderIconButton {
                     label: "Show in folder";
+                    pill-h: root.header-pill-h;
                     clicked => { root.reveal-clicked(); }
-                    FolderIcon { icon-color: Theme.ink-2; }
+                    FolderIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        icon-color: Theme.ql-pill-icon;
+                    }
+                }
+                if !root.data.editing && !root.is-secret-view && root.data.can-open : HeaderIconButton {
+                    label: root.data.kind == "link" ? "Open in browser" : "Open with default app";
+                    pill-h: root.header-pill-h;
+                    clicked => { root.open-clicked(); }
+                    OpenIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        icon-color: Theme.ql-pill-icon;
+                    }
+                }
+
+                // Revealed secret actions: Copy + Hide (Figma 161:6580..6582)
+                if root.is-secret-view && root.data.secret-revealed : HeaderTextButton {
+                    label: "Copy secret";
+                    text: "Copy";
+                    copied: root.data.copied-feedback;
+                    pill-h: root.header-pill-h;
+                    pad-x: 12px;
+                    clicked => { root.copy-clicked(); }
+                }
+                if root.is-secret-view && root.data.secret-revealed : HeaderTextButton {
+                    label: "Hide secret";
+                    text: "Hide";
+                    pill-h: root.header-pill-h;
+                    pad-x: 12px;
+                    clicked => { root.hide-secret-clicked(); }
                 }
             }
 
-            close := HeaderButton {
+            // Right actions — Existing-item Edit mode (Cancel + Save right in the header, Figma 161:4016)
+            edit-actions := HorizontalLayout {
                 x: parent.width - self.width;
-                y: 2px;
-                label: root.data.editing ? "Cancel editing" : "Close preview";
+                y: 0px;
+                width: self.preferred-width;
+                height: root.header-pill-h;
+                spacing: 8px;
+                visible: root.data.editing && !root.data.edit-is-new;
+
+                if root.data.editing && !root.data.edit-is-new : HeaderTextButton {
+                    label: "Cancel";
+                    text: "Cancel";
+                    bright: true;
+                    pad-x: 13px;
+                    pill-h: root.header-pill-h;
+                    clicked => { root.request-edit-cancel(); }
+                }
+                if root.data.editing && !root.data.edit-is-new : HeaderTextButton {
+                    label: "Save";
+                    text: "Save";
+                    primary: true;
+                    enabled: root.edit-can-save;
+                    pad-x: 17px;
+                    pill-h: root.header-pill-h;
+                    clicked => { root.try-edit-save(); }
+                }
+            }
+
+            // Close button (shown in View mode and New Clip mode)
+            close-btn := HeaderIconButton {
+                x: parent.width - self.width;
+                y: 0px;
+                visible: !root.data.editing || root.data.edit-is-new;
+                pill-h: root.header-pill-h;
+                label: root.data.editing ? "Cancel new clip" : "Close preview";
                 clicked => {
                     if root.data.editing {
                         root.request-edit-cancel();
@@ -1296,26 +1934,93 @@ export component PreviewPanel inherits Rectangle {
                         root.close-clicked();
                     }
                 }
-                CloseIcon { icon-color: Theme.ink-2; }
+                CloseIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    icon-color: Theme.ql-pill-icon;
+                }
             }
         }
 
-        // Title ABOVE the body/media for images, videos, SVGs, and titled text/color clips
-        // (links with thumbnails place their clickable title right above the thumbnail inside `body`).
-        if !root.data.editing && root.data.title != "" && root.data.kind != "link" && root.data.kind != "secret" : PreviewTitleRow {
-            title: root.data.title;
-            editable: root.data.can-edit;
-            opacity: root.content;
-            clicked => { root.edit-clicked(true); }
+        // Consistent 18px gap between header and body so entering Edit mode never shifts vertically.
+        Rectangle {
+            height: 18px;
         }
 
-        // Body.
+        // ── Optional Title / Filename Row above Image / Video / Code / titled Text & Color ──
+        if !root.data.editing && root.data.title != ""
+                && (root.data.kind == "image" || root.data.kind == "video"
+                    || (root.data.kind == "text") || root.data.kind == "color") : VerticalLayout {
+            spacing: 0px;
+            opacity: root.content;
+            PreviewTitleRow {
+                title: root.data.title;
+                editable: root.data.can-edit;
+                font-size: root.data.is-code ? 16px : 14px;
+                row-height: root.data.is-code ? 24px : 20px;
+                ink: root.data.is-code ? Theme.ql-ink : Theme.ql-ink-filename;
+                clicked => { root.edit-clicked(true); }
+            }
+            Rectangle { height: 10px; }
+        }
+
+        // ── Body Area ───────────────────────────────────────────────────────────────────────
         body := Rectangle {
             vertical-stretch: 1;
             opacity: root.content;
 
+            // ── Unsaved Changes Confirmation (Figma 258:15251) ──────────────────────────────
+            if root.data.editing && root.edit-confirm-discard : VerticalLayout {
+                alignment: start;
+                spacing: 0px;
+
+                Text {
+                    text: "Discard unsaved changes?";
+                    color: Theme.ql-ink;
+                    font-family: Theme.font-sans;
+                    font-size: 18px;
+                    font-weight: 600;
+                }
+                Rectangle { height: 10px; }
+                Text {
+                    text: "Your original clip will be preserved.";
+                    color: Theme.ql-ink-muted;
+                    font-family: Theme.font-sans;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Rectangle { height: 24px; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    HeaderTextButton {
+                        label: "Keep editing";
+                        text: "Keep editing";
+                        bright: true;
+                        pad-x: 12px;
+                        pill-h: 30px;
+                        clicked => {
+                            root.edit-confirm-discard = false;
+                            root.focus-editor(root.focus-title-next);
+                        }
+                    }
+                    HeaderTextButton {
+                        label: "Discard changes";
+                        text: "Discard changes";
+                        pad-x: 12px;
+                        pill-h: 30px;
+                        clicked => {
+                            root.edit-confirm-discard = false;
+                            root.edit-cancel();
+                        }
+                    }
+                }
+            }
+
             // ── Edit mode (New clip / Edit clip / Rename) ────────────────────────────────────
-            if root.data.editing : PreviewEditorBody {
+            if root.data.editing && !root.edit-confirm-discard : PreviewEditorBody {
                 data: root.data;
                 edit-title <=> root.edit-title;
                 edit-body <=> root.edit-body;
@@ -1325,11 +2030,10 @@ export component PreviewPanel inherits Rectangle {
                 edited => { root.edit-confirm-discard = false; }
                 save-requested => { root.try-edit-save(); }
                 cancel-requested => { root.request-edit-cancel(); }
+                copy-color(idx, tr) => { root.copy-color-clicked(idx, tr); }
             }
 
-            // ── View mode ────────────────────────────────────────────────────────────────────
-
-            // Images and video posters, letterboxed on a subtle plate.
+            // ── View Mode: Image & Video (Figma 161:4048 / 161:4540 / 161:4610) ─────────────
             if !root.data.editing && (root.data.kind == "image" || root.data.kind == "video") : PreviewMedia {
                 data: root.data;
                 show-frame: root.data.kind == "video" && root.video.show-frame;
@@ -1339,8 +2043,8 @@ export component PreviewPanel inherits Rectangle {
                 if !root.data.has-image && !(root.data.kind == "video"
                         && (root.video.show-frame || root.video.state == "unsupported")) : Text {
                     text: root.data.error-text != "" ? root.data.error-text : root.data.loading ? "" : "No preview";
-                    color: Theme.ink-2;
-                    font-size: 12px;
+                    color: Theme.ql-ink-muted;
+                    font-size: 13px;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
@@ -1355,415 +2059,454 @@ export component PreviewPanel inherits Rectangle {
                 }
             }
 
-            // Link with a page preview: clickable title ABOVE the thumbnail, description & URL below.
+            // ── View Mode: Link WITH preview (Figma 161:3983 / 161:4701) ────────────────────
             if !root.data.editing && root.data.kind == "link" && root.data.link-thumb : VerticalLayout {
-                spacing: 8px;
-                PreviewTitleRow {
-                    title: root.data.title;
-                    font-size: 14px;
-                    editable: root.data.can-edit;
-                    clicked => { root.edit-clicked(true); }
-                }
+                spacing: 0px;
+
                 Rectangle {
                     vertical-stretch: 1;
                     border-radius: 10px;
                     clip: true;
-                    background: Theme.card-surface-subtle;
-                    // Page previews are made to be cropped (every site does), so they fill a
-                    // little more readily than photos.
+                    background: Theme.ql-media-bg;
                     if root.data.has-image : MediaImage {
                         source: root.data.image;
-                        snap: 0.06;
+                        snap: 0.08;
                     }
                     if !root.data.has-image && !root.data.loading : Text {
                         text: "No preview";
-                        color: Theme.ink-2;
-                        font-size: 12px;
+                        color: Theme.ql-ink-muted;
+                        font-size: 13px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
-                LinkBelowMedia { data: root.data; }
-            }
 
-            // Link without a page preview: favicon or globe beside clickable title and host, then
-            // description and URL.
-            if !root.data.editing && root.data.kind == "link" && !root.data.link-thumb : VerticalLayout {
-                alignment: start;
-                spacing: 10px;
-                HorizontalLayout {
-                    height: 44px;
-                    spacing: 12px;
-                    Rectangle {
-                        width: 32px;
-                        if root.data.has-image : Image {
-                            y: 6px;
-                            width: 32px;
-                            height: 32px;
-                            source: root.data.image;
-                            image-fit: contain;
-                        }
-                        if !root.data.has-image : GlobeIcon {
-                            y: 6px;
-                            width: 32px;
-                            height: 32px;
-                        }
-                    }
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        spacing: 2px;
-                        PreviewTitleRow {
-                            title: root.data.title;
-                            font-size: 14px;
-                            editable: root.data.can-edit;
-                            clicked => { root.edit-clicked(true); }
-                        }
-                        // Without fetched metadata the title already is the host.
-                        if root.data.link-host != root.data.title : Text {
-                            height: 16px;
-                            text: root.data.link-host;
-                            color: Theme.ink-2;
-                            font-size: 12px;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                    }
+                Rectangle { height: 18px; }
+                LinkDomainRow {
+            host: root.data.link-host;
+            has-favicon: root.data.has-link-favicon;
+            favicon: root.data.link-favicon;
+        }
+                Rectangle { height: 6px; }
+                PreviewTitleRow {
+                    title: root.data.title;
+                    font-size: 18px;
+                    row-height: 25px;
+                    ink: Theme.ql-ink;
+                    editable: root.data.can-edit;
+                    clicked => { root.edit-clicked(true); }
                 }
+                if root.data.link-desc-lines > 0 : Rectangle { height: 8px; }
                 if root.data.link-desc-lines > 0 : LinkDescription {
                     lines: root.data.link-desc-lines;
                     text: root.data.link-description;
                 }
-                LinkUrl { text: root.data.link-url; }
+                Rectangle { height: 14px; }
+                LinkUrlWell {
+                    url: root.data.link-url;
+                    clicked => { root.open-clicked(); }
+                }
             }
 
-            // Colour: swatch and the formats.
+            // ── View Mode: Link WITHOUT preview (Figma 161:4183 / 161:4901 — globe only!) ──
+            if !root.data.editing && root.data.kind == "link" && !root.data.link-thumb : VerticalLayout {
+                alignment: start;
+                spacing: 0px;
+
+                LinkDomainRow {
+            host: root.data.link-host;
+            has-favicon: root.data.has-link-favicon;
+            favicon: root.data.link-favicon;
+        }
+                Rectangle { height: 6px; }
+                PreviewTitleRow {
+                    title: root.data.title;
+                    font-size: 18px;
+                    row-height: 25px;
+                    ink: Theme.ql-ink;
+                    editable: root.data.can-edit;
+                    clicked => { root.edit-clicked(true); }
+                }
+                if root.data.link-desc-lines > 0 : Rectangle { height: 8px; }
+                if root.data.link-desc-lines > 0 : LinkDescription {
+                    lines: root.data.link-desc-lines;
+                    text: root.data.link-description;
+                }
+                Rectangle { height: 24px; }
+                LinkUrlWell {
+                    url: root.data.link-url;
+                    clicked => { root.open-clicked(); }
+                }
+            }
+
+            // ── View Mode: Color (Figma 161:4109 / 161:4827: 180px swatch + HEX/RGB/HSL) ───
             if !root.data.editing && root.data.kind == "color" : VerticalLayout {
                 alignment: start;
-                spacing: 10px;
+                spacing: 14px;
+
                 Rectangle {
-                    height: clamp(body.height - 10px - 20px * root.data.color-rows.length, 0px, 128px);
+                    height: clamp(body.height - 14px - 34px * root.data.color-rows.length, 64px, 180px);
                     border-radius: 10px;
                     background: root.data.swatch;
-                    border-width: 1px;
+                    border-width: root.data.swatch-dark-text ? 1px : 0px;
                     border-color: Theme.preview-swatch-border;
                 }
-                VerticalLayout {
-                    spacing: 0px;
-                    for row in root.data.color-rows : HorizontalLayout {
-                        height: 20px;
-                        spacing: 12px;
-                        Text {
-                            width: 44px;
-                            text: row.label;
-                            color: Theme.ink-2;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: row.value;
-                            color: Theme.ink;
-                            font-family: Theme.font-mono;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                    }
+
+                ColorFormatRows {
+                    rows: root.data.color-rows;
+                    copied-row: root.data.copied-color-row;
+                    copy-row(idx, tr) => { root.copy-color-clicked(idx, tr); }
                 }
             }
 
-            // SVG: the render on a light plate (icons draw in currentColor = black), then the
-            // markup, chunked & scrollable.
+            // ── View Mode: File (Figma 161:4245 / 161:4963: 100px File identity card) ───────
+            if !root.data.editing && root.data.kind == "file" : FileIdentityCard {
+                filename: root.data.title;
+                file-ext: root.data.file-ext;
+                file-family: root.data.file-family;
+                size-text: root.data.size-text;
+                editable: root.data.can-edit;
+                rename-clicked => { root.edit-clicked(true); }
+            }
+
+            // ── View Mode: SVG (Figma 161:4481 / 161:5199: 180px plate + filename + code) ───
             if !root.data.editing && root.data.kind == "svg" : VerticalLayout {
-                spacing: 10px;
+                spacing: 0px;
+
                 Rectangle {
-                    height: 150px;
+                    height: 180px;
                     border-radius: 10px;
-                    background: Theme.svg-plate-bg;
-                    border-width: Theme.is-light ? 1px : 0px;
-                    border-color: Theme.card-border;
+                    background: root.data.svg-dark-canvas ? Theme.ql-svg-dark-bg : Theme.ql-svg-light-bg;
+                    border-width: 1px;
+                    border-color: Theme.ql-well-border;
                     clip: true;
                     if root.data.has-image : Image {
-                        x: 12px;
-                        y: 12px;
-                        width: parent.width - 24px;
-                        height: parent.height - 24px;
+                        x: 16px;
+                        y: 16px;
+                        width: parent.width - 32px;
+                        height: parent.height - 32px;
                         source: root.data.image;
                         image-fit: contain;
                     }
                     if !root.data.has-image : Text {
                         text: root.data.error-text != "" ? "Couldn't render this SVG" : "";
                         color: Theme.svg-plate-ink;
-                        font-size: 12px;
+                        font-size: 13px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
                 }
-                VerticalLayout {
+
+                if root.data.title != "" : Rectangle { height: 12px; }
+                if root.data.title != "" : PreviewTitleRow {
+                    title: root.data.title;
+                    font-size: 15px;
+                    row-height: 22px;
+                    ink: Theme.ql-ink;
+                    editable: root.data.can-edit;
+                    clicked => { root.edit-clicked(true); }
+                }
+
+                Rectangle { height: 10px; }
+
+                Rectangle {
                     vertical-stretch: 1;
-                    spacing: 0px;
-                    Text {
-                        height: 16px;
-                        text: "Markup";
-                        color: Theme.ink-2;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: top;
+                    border-radius: 10px;
+                    background: Theme.ql-well-bg;
+                    border-width: 1px;
+                    border-color: Theme.ql-well-border;
+                    clip: true;
+
+                    if root.data.code-lines.length > 0 : PreviewCodeScroller {
+                        x: 12px;
+                        y: 10px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 20px);
+                        lines: root.data.code-lines;
+                        revision: root.data.revision;
                     }
-                    PreviewTextScroller {
-                        vertical-stretch: 1;
+
+                    if root.data.code-lines.length == 0 : PreviewTextScroller {
+                        x: 12px;
+                        y: 10px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 20px);
                         chunks: root.data.text-chunks;
                         revision: root.data.revision;
                         mono: true;
-                        font-size: 11px;
-                        ink: Theme.ink-2;
+                        font-size: 13.5px;
+                        ink: Theme.code-default;
                     }
                 }
             }
 
-            // Text / HTML / RTF / code: chunked & scrollable with no blank bottom gap.
-            if !root.data.editing && root.data.kind == "text" : VerticalLayout {
+            // ── View Mode: Code (Figma 161:4313 / 161:5031: rounded syntax-highlighted well) ─
+            if !root.data.editing && root.data.kind == "text" && root.data.is-code : VerticalLayout {
                 spacing: 6px;
-                PreviewTextScroller {
+
+                Rectangle {
                     vertical-stretch: 1;
-                    chunks: root.data.text-chunks;
-                    revision: root.data.revision;
-                    mono: root.data.is-code;
-                    font-size: root.data.is-code ? 11.5px : 12px;
-                    ink: Theme.ink;
+                    border-radius: 10px;
+                    background: Theme.ql-well-bg;
+                    border-width: 1px;
+                    border-color: Theme.ql-well-border;
+                    clip: true;
+
+                    if root.data.code-lines.length > 0 : PreviewCodeScroller {
+                        x: 12px;
+                        y: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 24px);
+                        lines: root.data.code-lines;
+                        revision: root.data.revision;
+                    }
+
+                    if root.data.code-lines.length == 0 : PreviewTextScroller {
+                        x: 12px;
+                        y: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 24px);
+                        chunks: root.data.text-chunks;
+                        revision: root.data.revision;
+                        mono: true;
+                        font-size: 13.5px;
+                        ink: Theme.code-default;
+                    }
                 }
+
                 if root.data.note != "" : Text {
-                    height: 14px;
+                    height: 16px;
                     text: root.data.note;
-                    color: Theme.ink-2;
-                    font-size: 11px;
+                    color: Theme.ql-ink-muted;
+                    font-size: 11.5px;
                     overflow: elide;
                 }
             }
-            // Secret reveal area: hidden behind OS auth until revealed for 60s.
-            if !root.data.editing && root.data.kind == "secret" && !root.data.secret-revealed : VerticalLayout {
-                alignment: center;
-                spacing: 8px;
 
-                HorizontalLayout {
-                    alignment: center;
-                    Rectangle {
-                        width: 36px;
-                        height: 36px;
-                        border-radius: 18px;
-                        background: Theme.chip-bg;
-                        border-width: 1px;
-                        border-color: Theme.card-border;
-                        LockIcon {
-                            x: 10px;
-                            y: 10px;
-                            width: 16px;
-                            height: 16px;
-                            icon-color: Theme.orange;
-                        }
+            // ── View Mode: Rich Text (Figma 161:4368 / 161:5086) ────────────────────────────
+            if !root.data.editing && root.data.kind == "text" && !root.data.is-code && root.data.has-rich-preview : VerticalLayout {
+                spacing: 6px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: Theme.is-light ? Theme.ql-well-bg : transparent;
+                    border-width: Theme.is-light ? 1px : 0px;
+                    border-color: Theme.ql-well-border;
+                    clip: true;
+
+                    PreviewRichScroller {
+                        x: 12px;
+                        y: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 24px);
+                        lines: root.data.rich-lines;
+                        revision: root.data.revision;
                     }
                 }
 
+                if root.data.note != "" : Text {
+                    height: 16px;
+                    text: root.data.note;
+                    color: Theme.ql-ink-muted;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+            }
+
+            // ── View Mode: Plain Text (Figma 161:4431 / 161:5149: 16px Regular, 24px lh) ────
+            if !root.data.editing && root.data.kind == "text" && !root.data.is-code && !root.data.has-rich-preview : VerticalLayout {
+                spacing: 6px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: 10px;
+                    background: Theme.is-light ? Theme.ql-well-bg : transparent;
+                    border-width: Theme.is-light ? 1px : 0px;
+                    border-color: Theme.ql-well-border;
+                    clip: true;
+
+                    PreviewTextScroller {
+                        x: 12px;
+                        y: 12px;
+                        width: max(0px, parent.width - 24px);
+                        height: max(0px, parent.height - 24px);
+                        chunks: root.data.text-chunks;
+                        revision: root.data.revision;
+                        mono: false;
+                        font-size: 15.5px;
+                        ink: Theme.ql-ink;
+                    }
+                }
+
+                if root.data.note != "" : Text {
+                    height: 16px;
+                    text: root.data.note;
+                    color: Theme.ql-ink-muted;
+                    font-size: 11.5px;
+                    overflow: elide;
+                }
+            }
+
+            // ── View Mode: Secret Locked (Figma 161:6208 / 161:7535) ────────────────────────
+            if !root.data.editing && root.data.kind == "secret" && !root.data.secret-revealed : VerticalLayout {
+                alignment: center;
+                spacing: 0px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    LockIcon {
+                        width: 42px;
+                        height: 42px;
+                        icon-color: Theme.ql-lock-ink;
+                    }
+                }
+
+                Rectangle { height: 10px; }
+
                 Text {
-                    text: root.data.title != "" ? root.data.title : root.data.type-label;
-                    color: Theme.ink;
+                    text: root.data.secret-is-file
+                        ? ("Open " + (root.data.title != "" ? root.data.title : root.data.type-label))
+                        : ("Unlock " + (root.data.title != "" ? root.data.title : root.data.type-label));
+                    color: Theme.ql-ink;
                     font-family: Theme.font-sans;
-                    font-size: 13.5px;
+                    font-size: 20px;
                     font-weight: 600;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
 
+                Rectangle { height: 8px; }
+
                 Text {
                     text: root.data.secret-verifying
                         ? "Waiting for system verification…"
-                        : root.data.secret-is-file ? "Protected file · Verify to open" : "Protected · Verify to reveal";
-                    color: Theme.ink-2;
+                        : "Confirm your identity to continue.";
+                    color: Theme.ql-secret-detail;
                     font-family: Theme.font-sans;
-                    font-size: 11.5px;
+                    font-size: 13px;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
 
+                Rectangle { height: 24px; }
+
                 HorizontalLayout {
                     alignment: center;
                     Rectangle {
-                        width: reveal-row.preferred-width + 24px;
-                        height: 28px;
-                        border-radius: 14px;
+                        width: 180px;
+                        height: 36px;
+                        border-radius: 18px;
                         background: root.data.secret-verifying
-                            ? Theme.chip-bg
-                            : reveal-ta.pressed ? Theme.accent-hover-tint : reveal-ta.has-hover ? Theme.accent : Theme.accent;
-                        opacity: root.data.secret-verifying ? 0.65 : (reveal-ta.has-hover ? 0.92 : 1.0);
-                        animate opacity { duration: 90ms; easing: ease-out; }
+                            ? Theme.ql-pill-bg
+                            : (auth-ta.pressed || auth-ta.has-hover ? Theme.ql-auth-hover : Theme.ql-auth-bg);
+                        opacity: root.data.secret-verifying ? 0.65 : 1.0;
+                        animate background { duration: 90ms; easing: ease-out; }
                         accessible-role: button;
-                        accessible-label: root.data.secret-verifying ? "Verifying" : root.data.secret-is-file ? "Open protected file" : "Reveal secret";
+                        accessible-label: root.data.secret-verifying ? "Verifying" : root.data.secret-is-file ? "Open protected file" : "Authenticate";
 
-                        reveal-ta := TouchArea {
+                        auth-ta := TouchArea {
                             enabled: !root.data.secret-verifying;
                             mouse-cursor: root.data.secret-verifying ? default : pointer;
                             clicked => { root.reveal-secret-clicked(); }
                         }
 
-                        reveal-row := HorizontalLayout {
-                            spacing: 6px;
-                            alignment: center;
-                            LockIcon {
-                                y: (parent.height - self.height) / 2;
-                                width: 12px;
-                                height: 12px;
-                                icon-color: root.data.secret-verifying ? Theme.ink-2 : Theme.on-accent;
-                            }
-                            Text {
-                                text: root.data.secret-verifying ? "Verifying…" : root.data.secret-is-file ? "Open" : "Reveal";
-                                color: root.data.secret-verifying ? Theme.ink-2 : Theme.on-accent;
-                                font-family: Theme.font-sans;
-                                font-size: 11.5px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-                    }
-                }
-            }
-
-            if !root.data.editing && root.data.kind == "secret" && root.data.secret-revealed : VerticalLayout {
-                spacing: 8px;
-
-                Rectangle {
-                    vertical-stretch: 1;
-                    border-radius: 10px;
-                    background: Theme.card-surface-subtle;
-                    border-width: 1px;
-                    border-color: Theme.card-border;
-                    clip: true;
-
-                    secret-view := Flickable {
-                        x: 10px;
-                        y: 8px;
-                        width: parent.width - 20px;
-                        height: parent.height - 16px;
-                        mouse-drag-pan-enabled: false;
-                        content-height: secret-body.height;
-
-                        secret-body := Text {
-                            y: 0px;
-                            width: secret-view.width;
-                            height: max(secret-view.height, self.preferred-height);
-                            text: root.data.body-text;
-                            color: Theme.ink;
-                            font-family: Theme.font-mono;
-                            font-size: 12px;
-                            wrap: char-wrap;
-                            vertical-alignment: top;
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    height: 22px;
-                    spacing: 6px;
-
-                    LockIcon {
-                        y: 5px;
-                        width: 12px;
-                        height: 12px;
-                        icon-color: Theme.orange;
-                    }
-
-                    Text {
-                        horizontal-stretch: 1;
-                        text: root.data.secret-countdown;
-                        color: Theme.ink-2;
-                        font-family: Theme.font-sans;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-
-                    Rectangle {
-                        width: hide-label.preferred-width + 18px;
-                        height: 22px;
-                        border-radius: 11px;
-                        background: hide-ta.pressed ? Theme.tab-hover : hide-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
-                        accessible-role: button;
-                        accessible-label: "Hide secret";
-
-                        hide-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.hide-secret-clicked(); }
-                        }
-
-                        hide-label := Text {
-                            text: "Hide";
-                            color: Theme.ink-2;
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.data.secret-verifying
+                                ? "Verifying…"
+                                : (root.data.secret-is-file ? "Open" : "Authenticate");
+                            color: root.data.secret-verifying ? Theme.ql-ink-muted : Theme.ql-auth-fg;
                             font-family: Theme.font-sans;
-                            font-size: 11px;
-                            font-weight: 600;
+                            font-size: 13px;
+                            font-weight: 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
                     }
                 }
             }
+
+            // ── View Mode: Secret Revealed (Figma 161:6575 / 161:7902) ──────────────────────
+            if !root.data.editing && root.data.kind == "secret" && root.data.secret-revealed : VerticalLayout {
+                spacing: 14px;
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 50px;
+                    border-radius: 12px;
+                    background: Theme.ql-secret-well-bg;
+                    border-width: 1px;
+                    border-color: Theme.ql-secret-well-border;
+                    clip: true;
+
+                    secret-view := Flickable {
+                        x: 16px;
+                        y: 12px;
+                        width: max(0px, parent.width - 32px);
+                        height: max(0px, parent.height - 24px);
+                        mouse-drag-pan-enabled: false;
+                        content-height: max(self.height, secret-body.preferred-height);
+
+                        secret-body := Text {
+                            y: 0px;
+                            width: secret-view.width;
+                            height: max(secret-view.height, self.preferred-height);
+                            text: root.data.body-text;
+                            color: Theme.ql-ink;
+                            font-family: Theme.font-mono;
+                            font-size: 15px;
+                            wrap: char-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Text {
+                    height: 16px;
+                    text: root.data.secret-countdown;
+                    color: Theme.ql-secret-timer;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
         }
 
-        // Sticky footer bar in edit mode: Save and Cancel never clip, even on tall text or short displays.
-        if root.data.editing : HorizontalLayout {
-            height: 34px;
+        // ── Bottom-right Footer for New Clip mode only (Figma 161:6741..6744) ───────────────
+        if root.data.editing && root.data.edit-is-new && !root.edit-confirm-discard : HorizontalLayout {
+            padding-top: 12px;
+            height: 40px;
             spacing: 8px;
-            alignment: space-between;
+            alignment: end;
 
-            Text {
-                horizontal-stretch: 1;
-                text: root.edit-confirm-discard
-                    ? "Discard unsaved changes?"
-                    : (root.data.has-rich && root.data.edit-body-editable && root.edit-body != root.edit-initial-body)
-                        ? "Saving text replaces rich formatting"
-                        : root.data.edit-body-editable
-                            ? "Ctrl+S / Ctrl+Enter to save · Esc to cancel"
-                            : "Enter or Ctrl+S to save · Esc to cancel";
-                color: root.edit-confirm-discard ? Theme.ink : Theme.ink-2;
-                font-size: 11px;
-                font-weight: root.edit-confirm-discard ? 600 : 400;
-                overflow: elide;
-                vertical-alignment: center;
+            HeaderTextButton {
+                label: "Cancel";
+                text: "Cancel";
+                pad-x: 10px;
+                clicked => { root.request-edit-cancel(); }
             }
-
-            if root.edit-confirm-discard : HorizontalLayout {
-                spacing: 6px;
-                alignment: end;
-                FooterButton {
-                    text: "Keep editing";
-                    clicked => {
-                        root.edit-confirm-discard = false;
-                        root.focus-editor(root.focus-title-next);
-                    }
-                }
-                FooterButton {
-                    text: "Discard";
-                    danger: true;
-                    clicked => {
-                        root.edit-confirm-discard = false;
-                        root.edit-cancel();
-                    }
-                }
-            }
-
-            if !root.edit-confirm-discard : HorizontalLayout {
-                spacing: 6px;
-                alignment: end;
-                FooterButton {
-                    text: "Cancel";
-                    clicked => { root.request-edit-cancel(); }
-                }
-                FooterButton {
-                    text: "Save";
-                    primary: true;
-                    enabled: root.edit-can-save;
-                    clicked => { root.try-edit-save(); }
-                }
+            HeaderTextButton {
+                label: "Save";
+                text: "Save";
+                primary: true;
+                enabled: root.edit-can-save;
+                pad-x: 14px;
+                clicked => { root.try-edit-save(); }
             }
         }
+    }
+
+    // ── Full-bleed 3px countdown progress bar pinned to bottom of Revealed Secret (Figma 161:6587)
+    if !root.data.editing && root.data.kind == "secret" && root.data.secret-revealed : Rectangle {
+        x: 0px;
+        y: parent.height - 3px;
+        width: parent.width * clamp(root.data.secret-remaining-frac, 0, 1);
+        height: 3px;
+        background: Theme.ql-secret-bar;
+        animate width { duration: 950ms; easing: linear; }
     }
 }

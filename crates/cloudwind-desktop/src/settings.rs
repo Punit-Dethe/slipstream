@@ -101,24 +101,24 @@ struct ShelfPayload {
     #[serde(default)]
     shelf_size: Option<String>,
     #[serde(default)]
-    text_weight: Option<String>,
+    shelf_breadth: Option<u8>,
     #[serde(default)]
-    text_size: Option<String>,
+    card_text_size_delta: i16,
+    #[serde(default = "default_card_text_weight")]
+    card_text_weight: u16,
     // Configs and agents from before the setting existed mean "on".
     #[serde(default = "default_true")]
     show_previews: bool,
     #[serde(default)]
     retention: RetentionPayload,
     #[serde(default)]
+    open_all_hotkey: String,
+    #[serde(default)]
     capture_hotkey: String,
     #[serde(default)]
     screenshot_hotkey: String,
     #[serde(default)]
-    paste_last_capture_hotkey: String,
-    #[serde(default)]
     paste_stack_hotkey: String,
-    #[serde(default = "default_true")]
-    restore_clipboard_after_capture: bool,
     #[serde(default)]
     collection_shortcuts: BTreeMap<String, CollectionKeys>,
     #[serde(default)]
@@ -127,8 +127,6 @@ struct ShelfPayload {
     detect_secrets: bool,
     #[serde(default = "default_true")]
     require_auth_for_secrets: bool,
-    #[serde(default = "default_secret_expire")]
-    secret_auto_expire_secs: Option<u64>,
     #[serde(default)]
     excluded_apps: Vec<String>,
 }
@@ -309,10 +307,51 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_size(move |size| {
             let size = normalize_shelf_size(&size).to_owned();
+            let breadth = shelf_size_default_breadth(&size);
             if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_shelf_size(size.as_str().into());
+                let g = w.global::<SettingsState>();
+                g.set_shelf_size(size.as_str().into());
+                g.set_shelf_breadth(breadth as i32);
             }
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_size": size } }), "Shelf size updated");
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_size": size } }), "Shelf breadth updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_shelf_breadth(move |breadth| {
+            let clamped = breadth.clamp(0, 100) as u8;
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_shelf_breadth(clamped as i32);
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "shelf_breadth": clamped } }), "Shelf breadth updated");
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_card_text_size(move |delta| {
+            let clamped = delta.clamp(-15, 15) as i16;
+            if let Some(w) = weak.upgrade() {
+                let g = w.global::<SettingsState>();
+                g.set_card_text_size_delta(clamped as i32);
+                let size = g.get_card_size().to_string();
+                let weight = g.get_card_text_weight().clamp(300, 600) as u16;
+                update_typography_readouts(&g, &size, clamped, weight);
+            }
+            patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_size_delta": clamped } }));
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_card_text_weight(move |weight| {
+            let clamped = weight.clamp(300, 600) as u16;
+            if let Some(w) = weak.upgrade() {
+                let g = w.global::<SettingsState>();
+                g.set_card_text_weight(clamped as i32);
+                let size = g.get_card_size().to_string();
+                let delta = g.get_card_text_size_delta().clamp(-15, 15) as i16;
+                update_typography_readouts(&g, &size, delta, clamped);
+            }
+            patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_weight": clamped } }));
         });
     }
     {
@@ -338,19 +377,13 @@ pub fn attach(window: &MainWindow, api: Api) {
         s.on_set_card_size(move |size| {
             let size = size.to_string();
             set_card_size_now(&weak, &size);
+            if let Some(w) = weak.upgrade() {
+                let g = w.global::<SettingsState>();
+                let delta = g.get_card_text_size_delta().clamp(-15, 15) as i16;
+                let weight = g.get_card_text_weight().clamp(300, 600) as u16;
+                update_typography_readouts(&g, &size, delta, weight);
+            }
             patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_size": size } }), "Card size updated");
-        });
-    }
-    {
-        let (weak, api) = (weak.clone(), api.clone());
-        s.on_set_text_size(move |value| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "text_size": value.to_string() } }), "Text size updated");
-        });
-    }
-    {
-        let (weak, api) = (weak.clone(), api.clone());
-        s.on_set_text_weight(move |value| {
-            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "text_weight": value.to_string() } }), "Text weight updated");
         });
     }
     {
@@ -437,25 +470,6 @@ pub fn attach(window: &MainWindow, api: Api) {
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
-        s.on_set_secret_auto_expire(move |secs| {
-            if let Some(w) = weak.upgrade() {
-                w.global::<SettingsState>().set_secret_auto_expire_secs(secs);
-            }
-            let val = if secs <= 0 {
-                serde_json::Value::Null
-            } else {
-                serde_json::json!(secs as u64)
-            };
-            patch(
-                weak.clone(),
-                api.clone(),
-                serde_json::json!({ "shelf": { "secret_auto_expire_secs": val } }),
-                "Secret auto-expiry updated",
-            );
-        });
-    }
-    {
-        let (weak, api) = (weak.clone(), api.clone());
         s.on_add_excluded_app(move |raw| {
             let trimmed = raw.trim().to_owned();
             if trimmed.is_empty() {
@@ -520,17 +534,6 @@ pub fn attach(window: &MainWindow, api: Api) {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_clear_shortcut(move |target| {
             save_shortcut(weak.clone(), api.clone(), target.to_string(), String::new());
-        });
-    }
-    {
-        let (weak, api) = (weak.clone(), api.clone());
-        s.on_set_restore_clipboard_after_capture(move |v| {
-            patch(
-                weak.clone(),
-                api.clone(),
-                serde_json::json!({ "shelf": { "restore_clipboard_after_capture": v } }),
-                "Capture clipboard behavior updated",
-            );
         });
     }
     {
@@ -811,6 +814,18 @@ fn patch(weak: Weak<MainWindow>, api: Api, body: serde_json::Value, ok_msg: &'st
     });
 }
 
+fn patch_quiet(weak: Weak<MainWindow>, api: Api, body: serde_json::Value) {
+    thread::spawn(move || {
+        let res: anyhow::Result<SettingsPayload> = api.post("/api/settings", &body);
+        if let Err(err) = res {
+            let _ = slint::invoke_from_event_loop(move || {
+                crate::notifications::show(&weak, &format!("{err}"), true);
+                fetch_all(weak.clone(), api.clone());
+            });
+        }
+    });
+}
+
 fn post_open(weak: Weak<MainWindow>, api: Api, endpoint: &'static str, body: Option<serde_json::Value>) {
     thread::spawn(move || {
         let res = match body {
@@ -904,11 +919,19 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_shelf_appearance(
                 normalize_shelf_appearance(shelf.appearance.as_deref().unwrap_or("dark")).into(),
             );
-            s.set_shelf_size(
-                normalize_shelf_size(shelf.shelf_size.as_deref().unwrap_or("medium")).into(),
-            );
-            s.set_text_weight(shelf.text_weight.as_deref().unwrap_or("regular").into());
-            s.set_text_size(shelf.text_size.as_deref().unwrap_or("medium").into());
+            let norm_size = normalize_shelf_size(shelf.shelf_size.as_deref().unwrap_or("medium"));
+            s.set_shelf_size(norm_size.into());
+            let breadth = shelf
+                .shelf_breadth
+                .map(|b| b.min(100))
+                .unwrap_or_else(|| shelf_size_default_breadth(norm_size));
+            s.set_shelf_breadth(breadth as i32);
+            let card_size_norm = normalize_card_size(&shelf.card_size);
+            let text_delta = shelf.card_text_size_delta.clamp(-15, 15);
+            let text_weight = shelf.card_text_weight.clamp(300, 600);
+            s.set_card_text_size_delta(text_delta as i32);
+            s.set_card_text_weight(text_weight as i32);
+            update_typography_readouts(&s, card_size_norm, text_delta, text_weight);
             s.set_show_previews(shelf.show_previews);
             s.set_clipboard_capture(shelf.clipboard_capture);
             s.set_keep_grain_out_of_all(shelf.keep_grain_out_of_all);
@@ -922,12 +945,6 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             s.set_clipboard_max_days(days_str.into());
             s.set_detect_secrets(shelf.detect_secrets);
             s.set_require_auth_for_secrets(shelf.require_auth_for_secrets);
-            s.set_secret_auto_expire_secs(
-                shelf
-                    .secret_auto_expire_secs
-                    .map(|secs| secs.min(i32::MAX as u64) as i32)
-                    .unwrap_or(0),
-            );
             let user_excluded: Vec<SharedString> = shelf
                 .excluded_apps
                 .into_iter()
@@ -990,9 +1007,9 @@ fn shortcut_patch(
     let spec = spec.trim();
     let field = match target {
         "open" if !spec.is_empty() => "hotkey",
+        "open_all" => "open_all_hotkey",
         "capture" => "capture_hotkey",
         "screenshot" => "screenshot_hotkey",
-        "paste_last" => "paste_last_capture_hotkey",
         "paste_stack" => "paste_stack_hotkey",
         _ => {
             let (kind, id) = target.split_once(':')?;
@@ -1037,11 +1054,10 @@ fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
 }
 
 fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<CollectionPayload>, focus: Option<String>) {
+    s.set_open_all_label(shortcut_label(&shelf.open_all_hotkey).into());
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
     s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
-    s.set_paste_last_label(shortcut_label(&shelf.paste_last_capture_hotkey).into());
     s.set_paste_stack_label(shortcut_label(&shelf.paste_stack_hotkey).into());
-    s.set_restore_clipboard_after_capture(shelf.restore_clipboard_after_capture);
     if let Some(focus) = focus {
         s.set_focus_collection(focus.into());
         s.set_category("Shortcuts".into());
@@ -1101,16 +1117,56 @@ fn default_true() -> bool {
     true
 }
 
-fn default_secret_expire() -> Option<u64> {
-    Some(3600)
+fn default_card_text_weight() -> u16 {
+    450
 }
 
-/// The agent sends "small" | "compact" | "default" | "large" (older agents send "medium" for
+fn update_typography_readouts(s: &SettingsState<'_>, card_size: &str, delta_tenths: i16, weight: u16) {
+    let delta = delta_tenths.clamp(-15, 15) as f32 / 10.0;
+    let (tier, base_body, base_meta, base_code) = match card_size {
+        "small" => ("Small", 11.5_f32, 10.5_f32, 10.5_f32),
+        "large" => ("Large", 13.5_f32, 11.5_f32, 11.5_f32),
+        _ => ("Default", 12.5_f32, 10.5_f32, 10.5_f32),
+    };
+    let body = (base_body + delta).max(9.0);
+    let meta = (base_meta + delta).max(8.0);
+    let code = (base_code + delta).max(8.0);
+    let delta_str = if delta_tenths == 0 {
+        "Default".to_owned()
+    } else if delta_tenths > 0 {
+        format!("+{delta:.1}px")
+    } else {
+        format!("{delta:.1}px")
+    };
+    s.set_card_text_size_badge(format!("{body:.1} px").into());
+    s.set_card_text_size_readout(
+        format!(
+            "{tier} card · body {body:.1}px · meta {meta:.1}px · code {code:.1}px ({delta_str}) — double-click to reset"
+        )
+        .into(),
+    );
+
+    let w = weight.clamp(300, 600);
+    let w_name = match w {
+        ..=324 => "Light",
+        325..=374 => "Semilight",
+        375..=424 => "Regular",
+        425..=474 => "Default",
+        475..=524 => "Medium",
+        525..=574 => "Demi",
+        _ => "Semibold",
+    };
+    s.set_card_text_weight_badge(format!("{w}").into());
+    s.set_card_text_weight_readout(
+        format!("Weight {w} ({w_name}) — double-click to reset").into(),
+    );
+}
+
+/// The agent sends "small" | "default" | "large" (older agents send "medium" or "compact" for
 /// Default); anything else shows Default.
 fn normalize_card_size(raw: &str) -> &'static str {
     match raw {
         "small" => "small",
-        "compact" => "compact",
         "large" => "large",
         _ => "default",
     }
@@ -1141,6 +1197,16 @@ fn normalize_shelf_size(raw: &str) -> &'static str {
     }
 }
 
+fn shelf_size_default_breadth(size: &str) -> u8 {
+    match size {
+        "extra_small" => 17,
+        "small" => 33,
+        "large" => 67,
+        "extra_large" => 83,
+        _ => 50,
+    }
+}
+
 /// Reflect the choice in the segmented control at once; the agent's reply confirms it.
 fn set_card_size_now(weak: &Weak<MainWindow>, size: &str) {
     if let Some(w) = weak.upgrade() {
@@ -1152,9 +1218,9 @@ fn set_card_size_now(weak: &Weak<MainWindow>, size: &str) {
 #[cfg(test)]
 mod card_size_tests {
     #[test]
-    fn card_sizes_and_legacy_medium_normalize_to_four_options() {
+    fn card_sizes_and_legacy_values_normalize_to_three_options() {
         assert_eq!(super::normalize_card_size("small"), "small");
-        assert_eq!(super::normalize_card_size("compact"), "compact");
+        assert_eq!(super::normalize_card_size("compact"), "default");
         assert_eq!(super::normalize_card_size("default"), "default");
         assert_eq!(super::normalize_card_size("medium"), "default");
         assert_eq!(super::normalize_card_size("large"), "large");
@@ -1168,27 +1234,21 @@ mod card_size_tests {
         assert!(old.show_previews);
         let off: super::ShelfPayload = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
         assert!(!off.show_previews);
-        assert!(old.restore_clipboard_after_capture);
-        let no_restore: super::ShelfPayload =
-            serde_json::from_str(r#"{"restore_clipboard_after_capture":false}"#).unwrap();
-        assert!(!no_restore.restore_clipboard_after_capture);
     }
 
     #[test]
-    fn secret_settings_defaults_and_never_null() {
+    fn secret_settings_defaults() {
         let old: super::ShelfPayload = serde_json::from_str(r#"{}"#).unwrap();
         assert!(old.detect_secrets);
         assert!(old.require_auth_for_secrets);
-        assert_eq!(old.secret_auto_expire_secs, Some(3600));
         assert!(old.excluded_apps.is_empty());
 
-        let never: super::ShelfPayload =
-            serde_json::from_str(r#"{"detect_secrets":false,"require_auth_for_secrets":false,"secret_auto_expire_secs":null,"excluded_apps":["Slack"]}"#)
+        let custom: super::ShelfPayload =
+            serde_json::from_str(r#"{"detect_secrets":false,"require_auth_for_secrets":false,"excluded_apps":["Slack"]}"#)
                 .unwrap();
-        assert!(!never.detect_secrets);
-        assert!(!never.require_auth_for_secrets);
-        assert_eq!(never.secret_auto_expire_secs, None);
-        assert_eq!(never.excluded_apps, vec!["Slack"]);
+        assert!(!custom.detect_secrets);
+        assert!(!custom.require_auth_for_secrets);
+        assert_eq!(custom.excluded_apps, vec!["Slack"]);
     }
 
     #[test]
@@ -1223,20 +1283,20 @@ mod shortcut_tests {
             CollectionKeys { open: Some("Ctrl+Alt+I".into()), ..CollectionKeys::default() },
         );
         assert_eq!(
+            shortcut_patch(&keys, "open_all", " Alt+Shift+A "),
+            Some(serde_json::json!({ "shelf": { "open_all_hotkey": "Alt+Shift+A" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "open_all", ""),
+            Some(serde_json::json!({ "shelf": { "open_all_hotkey": "" } }))
+        );
+        assert_eq!(
             shortcut_patch(&keys, "capture", " Alt+Shift+C "),
             Some(serde_json::json!({ "shelf": { "capture_hotkey": "Alt+Shift+C" } }))
         );
         assert_eq!(
             shortcut_patch(&keys, "screenshot", ""),
             Some(serde_json::json!({ "shelf": { "screenshot_hotkey": "" } }))
-        );
-        assert_eq!(
-            shortcut_patch(&keys, "paste_last", " Alt+V "),
-            Some(serde_json::json!({ "shelf": { "paste_last_capture_hotkey": "Alt+V" } }))
-        );
-        assert_eq!(
-            shortcut_patch(&keys, "paste_last", ""),
-            Some(serde_json::json!({ "shelf": { "paste_last_capture_hotkey": "" } }))
         );
         assert_eq!(
             shortcut_patch(&keys, "paste_stack", " Alt+Shift+P "),

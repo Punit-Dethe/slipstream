@@ -104,7 +104,7 @@ pub(super) fn dispatch(command: Command) {
                 }
                 Command::Show(ShowReason::Hover(point)) => host.show(point, true, None),
                 Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
-                Command::Show(ShowReason::Collection(id)) => host.open_collection(Some(id)),
+                Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
             };
@@ -259,9 +259,12 @@ impl Host {
                 );
                 controller.set_theme(theme);
                 controller.set_shelf_style(floating, default_edge_gap_logical());
-                controller.set_shelf_size(settings.shelf_size);
+                controller.set_shelf_breadth(settings.effective_shelf_breadth());
+                controller.set_card_typography(
+                    settings.effective_card_text_size_delta(),
+                    settings.effective_card_text_weight(),
+                );
                 controller.set_card_size(settings.card_size);
-                controller.set_card_typography(settings.text_size, settings.text_weight);
                 controller.set_previews_enabled(settings.show_previews);
                 if self.visibility.is_open() {
                     self.report(self.fit_canvas());
@@ -780,13 +783,16 @@ impl Host {
         ui.set_top_inset(top_inset as f32);
         ui.set_safe_search_width(16_777_216.0);
         controller.set_shelf_style(floating, default_edge_gap_logical());
-        controller.set_shelf_size(settings.shelf_size);
+        controller.set_shelf_breadth(settings.effective_shelf_breadth());
+        controller.set_card_typography(
+            settings.effective_card_text_size_delta(),
+            settings.effective_card_text_weight(),
+        );
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),
         ));
         controller.set_card_size(settings.card_size);
-        controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
@@ -927,13 +933,16 @@ impl Host {
         ui.set_top_inset(top_inset as f32);
         ui.set_safe_search_width(16_777_216.0);
         controller.set_shelf_style(floating, default_edge_gap_logical());
-        controller.set_shelf_size(settings.shelf_size);
+        controller.set_shelf_breadth(settings.effective_shelf_breadth());
+        controller.set_card_typography(
+            settings.effective_card_text_size_delta(),
+            settings.effective_card_text_weight(),
+        );
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),
         ));
         controller.set_card_size(settings.card_size);
-        controller.set_card_typography(settings.text_size, settings.text_weight);
         controller.set_previews_enabled(settings.show_previews);
         self.previous_app.replace(
             cloudwind_platform::selection::foreground()

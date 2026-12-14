@@ -97,10 +97,13 @@ macro_rules! item_columns {
             "id, kind, lane, ptype, ", $text, ", file_path, file_name, file_size, mime, sha256, ",
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
-            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at, hidden_from_history"
+            "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at, hidden_from_history, ",
+            "(SELECT group_concat(category_id, char(31)) FROM item_categories WHERE item_id = items.id)"
         )
     };
 }
+/// Number of columns selected by `COLS` / `CARD_COLS`.
+const ITEM_COL_COUNT: usize = 34;
 const COLS: &str = item_columns!(
     "text",
     "(SELECT png FROM source_icons WHERE id = items.source_icon_id)"
@@ -114,6 +117,14 @@ const CARD_COLS: &str = item_columns!(
 );
 
 const ORDER_NEWEST: &str = "ORDER BY created_at DESC, COALESCE(refreshed_order, seq) DESC";
+const ORDER_FAVORITES: &str = "ORDER BY COALESCE(starred_at, created_at * 1000) DESC, COALESCE(refreshed_order, seq) DESC";
+
+pub(super) fn now_ms_db() -> i64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
+}
 
 /// An event channel plus an optional hook run after events were sent on it.
 type Subscriber = (EventSender, Option<Box<dyn Fn() + Send + Sync>>);
@@ -328,6 +339,24 @@ fn decode_item(
         favorite: r.get(o + 15)?,
         has_rich: r.get::<_, i64>(o + 26)? != 0,
         category: r.get::<_, Option<String>>(o + 16)?.map(CategoryId),
+        categories: {
+            let primary: Option<CategoryId> = r.get::<_, Option<String>>(o + 16)?.map(CategoryId);
+            let mut cats: Vec<CategoryId> = r
+                .get::<_, Option<String>>(o + 33)?
+                .map(|raw| {
+                    raw.split('\u{1f}')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| CategoryId(s.to_owned()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if let Some(p) = primary {
+                if !cats.iter().any(|c| c == &p) {
+                    cats.insert(0, p);
+                }
+            }
+            cats
+        },
         hidden_from_history: r.get::<_, bool>(o + 32)?,
         thumb: r.get::<_, Option<String>>(o + 17)?.map(PathBuf::from),
         link_meta: if link_present {
@@ -1221,7 +1250,11 @@ impl SqliteStore {
         let res = (|| {
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
-            check_category(&tx, &item.category)?;
+            let cats = item.all_categories();
+            for cat in &cats {
+                check_category(&tx, &Some(cat.clone()))?;
+            }
+            let primary_cat = cats.first().cloned();
             let c = Cols::of(item)?;
             let link = item.link_meta.as_ref();
             let n = tx
@@ -1251,9 +1284,9 @@ impl SqliteStore {
                         item.origin.app.as_ref().map(|a| &a.name),
                         source_icon_id(&tx, item.origin.app.as_ref())?,
                         to_db(item.created_at),
-                        item.expires_at.map(to_db),
+                        if item.secret_concealed { None } else { item.expires_at.map(to_db) },
                         item.favorite,
-                        item.category.as_ref().map(|c| &c.0),
+                        primary_cat.as_ref().map(|c| &c.0),
                         c.thumb,
                         link.is_some(),
                         link.and_then(|m| m.title.as_ref()),
@@ -1279,6 +1312,15 @@ impl SqliteStore {
                 .db()?;
             if n == 0 {
                 return Err(ShelfError::ItemNotFound(item.id.0.clone()));
+            }
+            tx.execute("DELETE FROM item_categories WHERE item_id = ?1", [&item.id.0])
+                .db()?;
+            for cat in &cats {
+                tx.execute(
+                    "INSERT OR IGNORE INTO item_categories (item_id, category_id) VALUES (?1, ?2)",
+                    params![item.id.0, cat.0],
+                )
+                .db()?;
             }
             tx.commit().db()?;
             self.emit([
@@ -1558,7 +1600,10 @@ impl SqliteStore {
                     None,
                 ),
                 Query::Lane(l) => ("WHERE lane = ?3", Some(Box::new(l.as_str()))),
-                Query::Category(c) => ("WHERE category = ?3", Some(Box::new(c.0.clone()))),
+                Query::Category(c) => (
+                    "WHERE EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?3)",
+                    Some(Box::new(c.0.clone())),
+                ),
                 Query::Favorites => ("WHERE favorite = 1 AND lane = 'clipboard'", None),
                 Query::TypedSearch { .. } => unreachable!("handled by library_page"),
                 Query::Search(needle) => {
@@ -1575,7 +1620,14 @@ impl SqliteStore {
                     }
                 }
             };
-            let sql = format!("SELECT {COLS} FROM items {filter} {ORDER_NEWEST} LIMIT ?1 OFFSET ?2");
+            let order = match q {
+                Query::Category(_) => {
+                    "ORDER BY (SELECT ic.added_at FROM item_categories ic WHERE ic.item_id = items.id AND ic.category_id = ?3) DESC, created_at DESC, COALESCE(refreshed_order, seq) DESC"
+                }
+                Query::Favorites => ORDER_FAVORITES,
+                _ => ORDER_NEWEST,
+            };
+            let sql = format!("SELECT {COLS} FROM items {filter} {order} LIMIT ?1 OFFSET ?2");
             let mut st = conn.prepare(&sql)?;
             let limit = to_db_limit(limit);
             let offset = to_db_limit(offset);
@@ -1614,8 +1666,8 @@ impl SqliteStore {
                 },
             )?;
             let mut st = conn.prepare(
-                "SELECT c.id, COUNT(i.seq) FROM categories c
-                 LEFT JOIN items i ON i.category = c.id GROUP BY c.id",
+                "SELECT c.id, COUNT(ic.item_id) FROM categories c
+                 LEFT JOIN item_categories ic ON ic.category_id = c.id GROUP BY c.id",
             )?;
             for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
                 let (id, n) = row?;
@@ -1707,7 +1759,8 @@ impl SqliteStore {
                     ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
                  ), evictions AS (
                     SELECT seq FROM items
-                    WHERE ((favorite = 0 AND category IS NULL AND saved_from IS NULL) OR secret_concealed = 1)
+                    WHERE favorite = 0 AND category IS NULL AND saved_from IS NULL
+                        AND secret_concealed = 0
                         AND expires_at IS NOT NULL
                         AND ((expires_at BETWEEN 0 AND ?5) OR (?1 < 0 AND expires_at BETWEEN ?6 AND ?1))
                         AND (external_id IS NULL OR external_id NOT LIKE 'drop:%')
@@ -1875,8 +1928,10 @@ fn insert_row_with_sealed(
     let (seq, id) = next_id(conn)?;
     if n.secret_concealed {
         // Never persist plaintext in `items.text` or return plaintext in card summaries.
+        // Concealed secrets stay protected until manually deleted.
         n.kind = Kind::Text;
         n.payload = Payload::Text(String::new());
+        n.expires_at = None;
     }
     let item = Item::from_new(id, n);
     let c = Cols::of(&item)?;
@@ -1930,6 +1985,22 @@ fn insert_row_with_sealed(
             item.secret_concealed,
         ])
         .db()?;
+    if let Some(cat) = &item.category {
+        let added_at = to_db(item.created_at.saturating_mul(1000));
+        conn.execute(
+            "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at) VALUES (?1, ?2, ?3)",
+            params![item.id.0, cat.0, added_at],
+        )
+        .db()?;
+    }
+    if item.favorite {
+        let starred_at = to_db(item.created_at.saturating_mul(1000));
+        conn.execute(
+            "UPDATE items SET starred_at = ?1 WHERE id = ?2",
+            params![starred_at, item.id.0],
+        )
+        .db()?;
+    }
     if let Some(sealed) = sealed_secret {
         conn.execute(
             "INSERT INTO item_secrets (item_id, sealed) VALUES (?1, ?2)",
@@ -2101,6 +2172,12 @@ fn try_open_file(
     let fts = schema::migrate(&mut conn)?;
     sync::ensure_triggers(&mut conn).db()?;
     schema::ensure_shelf_indexes(&conn)?;
+    // Secrets never auto-expire: clear any legacy expiry timers on existing concealed rows.
+    conn.execute(
+        "UPDATE items SET expires_at = NULL WHERE secret_concealed = 1 AND expires_at IS NOT NULL",
+        [],
+    )
+    .db()?;
     Ok((conn, fts, wal_warning))
 }
 
@@ -2371,17 +2448,32 @@ impl ItemStore for SqliteStore {
 
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()> {
         let res = (|| {
-            let conn = self.lock();
-            check_category(&conn, &c)?;
-            let n = if c.is_some() {
-                conn.execute(
-                    "UPDATE items SET category = ?1 WHERE id = ?2",
-                    params![c.as_ref().map(|c| &c.0), id.0],
-                )
-                .db()?
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            check_category(&tx, &c)?;
+            let n = if let Some(ref cat) = c {
+                tx.execute("DELETE FROM item_categories WHERE item_id = ?1", [&id.0])
+                    .db()?;
+                let n = tx
+                    .execute(
+                        "UPDATE items SET category = ?1 WHERE id = ?2",
+                        params![cat.0, id.0],
+                    )
+                    .db()?;
+                if n > 0 {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
+                         VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
+                        params![id.0, cat.0, now_ms_db()],
+                    )
+                    .db()?;
+                }
+                n
             } else {
-                // Moving an item back out of a category always restores it to All/History.
-                conn.execute(
+                // Moving an item back out of all categories always restores it to All/History.
+                tx.execute("DELETE FROM item_categories WHERE item_id = ?1", [&id.0])
+                    .db()?;
+                tx.execute(
                     "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE id = ?1",
                     params![id.0],
                 )
@@ -2390,6 +2482,83 @@ impl ItemStore for SqliteStore {
             if n == 0 {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }
+            tx.commit().db()?;
+            self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+            Ok(())
+        })();
+        self.observe(res, true)
+    }
+
+    fn add_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
+        let res = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            check_category(&tx, &Some(c.clone()))?;
+            let exists = tx
+                .query_row("SELECT 1 FROM items WHERE id = ?1", [&id.0], |_| Ok(()))
+                .optional()
+                .db()?
+                .is_some();
+            if !exists {
+                return Err(ShelfError::ItemNotFound(id.0.clone()));
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
+                 VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
+                params![id.0, c.0, now_ms_db()],
+            )
+            .db()?;
+            tx.execute(
+                "UPDATE items SET category = COALESCE(category, ?1) WHERE id = ?2",
+                params![c.0, id.0],
+            )
+            .db()?;
+            tx.commit().db()?;
+            self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+            Ok(())
+        })();
+        self.observe(res, true)
+    }
+
+    fn remove_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
+        let res = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let exists = tx
+                .query_row("SELECT 1 FROM items WHERE id = ?1", [&id.0], |_| Ok(()))
+                .optional()
+                .db()?
+                .is_some();
+            if !exists {
+                return Err(ShelfError::ItemNotFound(id.0.clone()));
+            }
+            tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
+                params![id.0, c.0],
+            )
+            .db()?;
+            let next_cat: Option<String> = tx
+                .query_row(
+                    "SELECT category_id FROM item_categories WHERE item_id = ?1 LIMIT 1",
+                    [&id.0],
+                    |r| r.get(0),
+                )
+                .optional()
+                .db()?;
+            if let Some(next) = next_cat {
+                tx.execute(
+                    "UPDATE items SET category = ?1 WHERE id = ?2",
+                    params![next, id.0],
+                )
+                .db()?;
+            } else {
+                tx.execute(
+                    "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE id = ?1",
+                    params![id.0],
+                )
+                .db()?;
+            }
+            tx.commit().db()?;
             self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
             Ok(())
         })();
@@ -2417,12 +2586,22 @@ impl ItemStore for SqliteStore {
     fn set_favorite(&self, id: &ItemId, fav: bool) -> Result<()> {
         let res = (|| {
             let conn = self.lock();
-            let n = conn
-                .execute(
-                    "UPDATE items SET favorite = ?1 WHERE id = ?2",
-                    params![fav, id.0],
+            let n = if fav {
+                conn.execute(
+                    "UPDATE items
+                     SET favorite = 1,
+                         starred_at = MAX(COALESCE((SELECT MAX(starred_at) FROM items WHERE favorite = 1), 0) + 1, ?2)
+                     WHERE id = ?1",
+                    params![id.0, now_ms_db()],
                 )
-                .db()?;
+                .db()?
+            } else {
+                conn.execute(
+                    "UPDATE items SET favorite = 0, starred_at = NULL WHERE id = ?1",
+                    params![id.0],
+                )
+                .db()?
+            };
             if n == 0 {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             }

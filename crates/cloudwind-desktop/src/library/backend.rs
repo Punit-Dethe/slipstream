@@ -143,6 +143,8 @@ pub struct Summary {
     pub expires_at: Option<u64>,
     pub favorite: bool,
     pub category: Option<String>,
+    #[serde(default)]
+    pub categories: Vec<String>,
     pub text: String,
     #[serde(default)]
     pub custom_title: Option<String>,

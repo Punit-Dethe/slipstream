@@ -319,12 +319,6 @@ fn capture_notice(
         ),
         CaptureResult::Nothing => (StatusNotice::CaptureNote(CaptureNote::Nothing), String::new()),
         CaptureResult::Private => (StatusNotice::CaptureNote(CaptureNote::Private), String::new()),
-        CaptureResult::Notice(message) => {
-            (StatusNotice::CaptureNote(CaptureNote::Notice), message.clone())
-        }
-        CaptureResult::Copied(message) => {
-            (StatusNotice::CaptureNote(CaptureNote::Copied), message.clone())
-        }
         CaptureResult::Failed(message) => {
             (StatusNotice::CaptureNote(CaptureNote::Failed), message.clone())
         }
@@ -345,9 +339,7 @@ fn capture_toast(feedback: &crate::shelf_runtime::CaptureFeedback) -> Option<Str
         CaptureResult::Saved { .. } => None,
         CaptureResult::Nothing => Some("Nothing to capture".into()),
         CaptureResult::Private => Some("Private content not saved".into()),
-        CaptureResult::Notice(message)
-        | CaptureResult::Copied(message)
-        | CaptureResult::Failed(message) => Some(message.clone()),
+        CaptureResult::Failed(message) => Some(message.clone()),
     }
 }
 

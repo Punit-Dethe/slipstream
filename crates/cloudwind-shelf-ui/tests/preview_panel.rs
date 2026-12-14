@@ -18,7 +18,7 @@ use cloudwind_shelf_core::{
     ItemStore, Lane, NewItem, Origin, Payload, ShelfApi,
 };
 use cloudwind_shelf_ui::{
-    preview::{CLOSE_MS, LINK_FAVICON, MAX_PREVIEW_CHARS, OPEN_MS},
+    preview::{CLOSE_MS, MAX_PREVIEW_CHARS, OPEN_MS},
     slint::{
         self,
         platform::{software_renderer::MinimalSoftwareWindow, Key, Platform, WindowAdapter, WindowEvent},
@@ -133,6 +133,7 @@ fn preview_panel_state_machine() {
                     image: Some(image.clone()),
                     image_kind,
                     fetched_at: NOW,
+                    ..cloudwind_shelf_core::LinkMeta::default()
                 }),
             )
             .unwrap();
@@ -163,7 +164,7 @@ fn preview_panel_state_machine() {
     assert!(preview.has_image);
     let size = preview.image.size();
     let panel_w = w.get_preview_panel_width();
-    let body_w = (panel_w - 24.0).ceil() as u32;
+    let body_w = (panel_w - 32.0).ceil() as u32;
     assert!(size.width <= body_w, "decoded {size:?} wider than the {body_w} px body");
     assert!(size.width >= body_w - 2, "decoded at panel size, not a small thumbnail: {size:?}");
     assert_eq!(ctrl.preview_held_bytes(), (size.width * size.height * 4) as usize);
@@ -193,11 +194,11 @@ fn preview_panel_state_machine() {
     assert!(sharpened.width <= 3840 && sharpened.height <= 2160);
     assert_eq!(ctrl.preview_held_bytes(), (sharpened.width * sharpened.height * 4) as usize);
 
-    // Another card switches: one raster, taller panel for the portrait (clamped).
+    // Another card switches: one raster, portrait clamped cleanly inside work area.
     ctrl.preview_card(1);
     assert_eq!(ctrl.preview_item().unwrap(), api.store().list(&cloudwind_shelf_core::Query::All, 2, 0)[1].id);
     let portrait_h = w.get_preview_panel_height();
-    assert!(portrait_h > landscape_h, "portrait {portrait_h} vs landscape {landscape_h}");
+    assert!(portrait_h >= landscape_h, "portrait {portrait_h} vs landscape {landscape_h}");
     let held = ctrl.preview_held_bytes();
     let img = w.get_preview().image.size();
     assert_eq!(held, (img.width * img.height * 4) as usize, "only the shown raster is held");
@@ -231,9 +232,8 @@ fn preview_panel_state_machine() {
         rows,
         [
             ("HEX".to_owned(), "#C19AFA".to_owned()),
-            ("RGB".to_owned(), "rgb(193, 154, 250)".to_owned()),
-            ("CMYK".to_owned(), "cmyk(23%, 38%, 0%, 2%)".to_owned()),
-            ("HSL".to_owned(), "hsl(264, 91%, 79%)".to_owned()),
+            ("RGB".to_owned(), "193, 154, 250".to_owned()),
+            ("HSL".to_owned(), "264°, 91%, 79%".to_owned()),
         ]
     );
     ctrl.preview_card(4);
@@ -243,9 +243,13 @@ fn preview_panel_state_machine() {
     assert!(p.has_image, "SVG rasterized");
     assert!(p.body_text.starts_with("<svg"));
 
-    // A card without a preview (PDF) only selects and closes the panel.
+    // A PDF file previews as a compact Figma Quick Look File identity card.
     ctrl.preview_card(5);
-    assert!(!ctrl.preview_open());
+    assert!(ctrl.preview_open());
+    let p = w.get_preview();
+    assert_eq!(p.kind.as_str(), "file");
+    assert_eq!(p.type_label.as_str(), "File");
+    assert_eq!(p.file_ext.as_str(), "PDF");
     assert_eq!(w.get_focused_card_index(), 5);
 
     // A link without fetched metadata: the compact view (globe, host, URL).
@@ -259,7 +263,7 @@ fn preview_panel_state_machine() {
     assert!(p.can_copy && p.can_open && !p.can_reveal);
     let compact_h = w.get_preview_panel_height();
 
-    // A link with a page preview: decoded at the panel's width, title, two description lines.
+    // A link with a page preview: decoded to fit the link thumbnail box, title, two description lines.
     ctrl.preview_card(7);
     let p = w.get_preview();
     assert_eq!(p.kind.as_str(), "link");
@@ -269,29 +273,31 @@ fn preview_panel_state_machine() {
     assert_eq!(p.link_host.as_str(), "dribbble.com");
     assert_eq!(p.link_desc_lines, 2);
     let img = p.image.size();
-    // Fits the media box (here capped by the 620 px panel height), never the 1200 px source.
-    assert!(img.width <= body_w && img.width * 10 >= body_w * 9, "panel-size decode: {img:?}");
-    assert!(w.get_preview_panel_height() > compact_h + 200.0);
+    let link_body_w = (w.get_preview_panel_width() - 32.0).ceil() as u32;
+    assert!(img.width <= link_body_w && img.height <= 222, "bounded thumbnail decode: {img:?}");
+    assert!(w.get_preview_panel_height() > compact_h + 180.0);
 
-    // Only a favicon: a small logo, never a big image.
+    // Non-preview link with a favicon: compact view, shows small site favicon beside domain.
     ctrl.preview_card(8);
     let p = w.get_preview();
     assert!(!p.link_thumb, "favicon is not shown big");
     assert!(p.can_open);
-    assert!(p.has_image);
-    let logo = p.image.size();
-    let side = LINK_FAVICON as u32;
-    assert!(logo.width <= side && logo.height <= side, "favicon decoded at logo size: {logo:?}");
+    assert!(!p.has_image, "favicon does not occupy the big preview image slot");
+    assert!(p.has_link_favicon, "favicon is decoded for the domain row");
+    assert!(p.link_favicon.size().width > 0 && p.link_favicon.size().width <= 64);
     assert_eq!(p.link_desc_lines, 0);
     assert_eq!(w.get_preview_panel_height(), compact_h);
     ctrl.preview_card(8);
     assert!(!ctrl.preview_open());
+    assert_eq!(ctrl.preview_held_bytes(), 0, "closing frees favicon raster too");
 
-    // Space toggles the clicked (selected) card's preview (none for the PDF; the colour has
-    // one). A plain click only selects.
+    // Space toggles the clicked (selected) card's preview. A plain click only selects.
     ctrl.click_card(5);
+    assert!(!ctrl.preview_open(), "a click never opens the preview");
     w.invoke_key_preview_toggle();
-    assert!(!ctrl.preview_open(), "PDFs have no preview");
+    assert!(ctrl.preview_open(), "PDF opens the Figma File Quick Look preview");
+    w.invoke_key_preview_toggle();
+    assert!(!ctrl.preview_open());
     ctrl.click_card(3);
     assert!(!ctrl.preview_open(), "a click never opens the preview");
     assert_eq!(w.get_focused_card_index(), 3);

@@ -59,9 +59,10 @@ export component GridIcon inherits Rectangle {
         viewbox-height: 24;
         fill: transparent;
         stroke: root.icon-color;
-        stroke-width: 1.35px;
+        stroke-width: 1.55px;
+        stroke-line-cap: round;
         stroke-line-join: round;
-        commands: "M 3.5 3.5 H 10 V 10 H 3.5 Z M 14 3.5 H 20.5 V 10 H 14 Z M 3.5 14 H 10 V 20.5 H 3.5 Z M 14 14 H 20.5 V 20.5 H 14 Z";
+        commands: "M 4.5 3.2 H 9.0 Q 10.2 3.2 10.2 4.4 V 9.0 Q 10.2 10.2 9.0 10.2 H 4.4 Q 3.2 10.2 3.2 9.0 V 4.4 Q 3.2 3.2 4.5 3.2 Z M 15.0 3.2 H 19.6 Q 20.8 3.2 20.8 4.4 V 9.0 Q 20.8 10.2 19.6 10.2 H 15.0 Q 13.8 10.2 13.8 9.0 V 4.4 Q 13.8 3.2 15.0 3.2 Z M 4.5 13.8 H 9.0 Q 10.2 13.8 10.2 15.0 V 19.6 Q 10.2 20.8 9.0 20.8 H 4.4 Q 3.2 20.8 3.2 19.6 V 15.0 Q 3.2 13.8 4.5 13.8 Z M 15.0 13.8 H 19.6 Q 20.8 13.8 20.8 15.0 V 19.6 Q 20.8 20.8 19.6 20.8 H 15.0 Q 13.8 20.8 13.8 19.6 V 15.0 Q 13.8 13.8 15.0 13.8 Z";
     }
 }
 
@@ -79,7 +80,7 @@ export component SendIcon inherits Rectangle {
         viewbox-height: 24;
         fill: transparent;
         stroke: root.icon-color;
-        stroke-width: 1.5px;
+        stroke-width: 1.55px;
         stroke-line-cap: round;
         stroke-line-join: round;
         // Paper plane with softened tips; reads cleanly as a 12-16px monochrome glyph.
@@ -204,6 +205,49 @@ export component PlayIcon inherits Rectangle {
         viewbox-height: 24;
         fill: root.icon-color;
         commands: "M 8 5.5 L 20 12 L 8 18.5 Z";
+    }
+}
+
+// Translucent Quick Look video play icon (Figma 161:4562: clean 1.8px stroke triangle).
+export component PlayOutlineIcon inherits Rectangle {
+    in property <color> icon-color: #ffffff;
+    width: 28px;
+    height: 28px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.75px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 6.5 4.2 L 19.8 12 L 6.5 19.8 Z";
+    }
+}
+
+// Quick Look video pause icon (Figma 161:4636: clean 1.8px stroke bars).
+export component PauseOutlineIcon inherits Rectangle {
+    in property <color> icon-color: #ffffff;
+    width: 19px;
+    height: 19px;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 2.1px;
+        stroke-line-cap: round;
+        commands: "M 8 5.5 V 18.5 M 16 5.5 V 18.5";
     }
 }
 
@@ -496,12 +540,11 @@ export component FolderPlusIcon inherits Rectangle {
     }
 }
 
-// Proprietary neutral "Clipboard" source mark: a sleek rounded board with a capsule clasp,
-// a single interior slip line, and a lifted bottom-right corner fold. Tuned for 12-16 px
-// monochrome rendering with generous inner negative space so strokes never merge.
+// Clean neutral "Clipboard" source mark matching Figma `clipboard_dark.svg` (14x14 viewbox,
+// thin crisp stroke, folded bottom-right corner and centered top clasp).
 export component ClipboardIcon inherits Rectangle {
     in property <color> icon-color: Theme.ink;
-    in property <length> stroke-w: 1.1px;
+    in property <length> stroke-w: 1.05px;
     width: 14px;
     height: 14px;
 
@@ -510,14 +553,14 @@ export component ClipboardIcon inherits Rectangle {
         height: 100%;
         viewbox-x: 0;
         viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
+        viewbox-width: 14;
+        viewbox-height: 14;
         fill: transparent;
         stroke: root.icon-color;
         stroke-width: root.stroke-w;
         stroke-line-cap: round;
         stroke-line-join: round;
-        commands: "M 8.25 4.375 H 7 A 2.5 2.5 0 0 0 4.5 6.875 V 18.75 A 2.5 2.5 0 0 0 7 21.25 H 13.5 L 19.5 15.25 V 6.875 A 2.5 2.5 0 0 0 17 4.375 H 15.75 M 10.375 2.25 H 13.625 A 2.125 2.125 0 0 1 13.625 6.5 H 10.375 A 2.125 2.125 0 0 1 10.375 2.25 Z M 13.5 21.25 V 16.75 A 1.5 1.5 0 0 1 15 15.25 H 19.5 M 8.5 10.75 H 15.5";
+        commands: "M 10.5 9.77 L 7.88 12.4 H 4.08 A 1.46 1.46 0 0 1 2.63 10.94 V 4.01 A 1.46 1.46 0 0 1 4.08 2.55 H 4.81 M 6.05 1.31 H 7.95 A 1.24 1.24 0 0 1 7.95 3.79 H 6.05 A 1.24 1.24 0 0 1 6.05 1.31 Z M 7.88 12.4 V 9.77 H 10.5 L 11.38 8.9 V 4.01 A 1.46 1.46 0 0 0 9.92 2.55 H 9.19";
     }
 }
 
@@ -866,5 +909,280 @@ export component ReverseIcon inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: "M 4 8 H 20 M 16 4 L 20 8 L 16 12 M 20 16 H 4 M 8 12 L 4 16 L 8 20";
+    }
+}
+
+// ── Figma Apple Interaction monochrome-metallic card glyphs (04a & 04b) ──────────────────
+
+// Centered 36x36 monochrome-metallic file-format glyph with exact Figma 04a_icon_assets
+// Lucide×1.5 geometry, brushed-metal stroke gradients, and subtle glass interior volume.
+export component FileCardGlyph inherits Rectangle {
+    in property <string> family;
+    in property <length> stroke-w: 2.15px;
+    width: 36px;
+    height: 36px;
+
+    private property <brush> metal-stroke: Theme.is-light
+        ? @linear-gradient(145deg, #6b7688 0%, #444e5e 36%, #667183 70%, #37404f 100%)
+        : @linear-gradient(180deg, #d8dde4 0%, #a0a8b4 40%, #c7ced8 72%, #9099a7 100%);
+    private property <brush> glass-fill: Theme.is-light
+        ? @linear-gradient(135deg, #4755691a 0%, #64748b09 48%, #33415516 100%)
+        : @linear-gradient(135deg, #d5d5d522 0%, #aaaaaa0c 42%, #aaaaaa14 78%, #7777771c 100%);
+
+    private property <int> kind-idx:
+        root.family == "pdf" || root.family == "doc" || root.family == "text" ? 1 :
+        root.family == "code" ? 2 :
+        root.family == "audio" ? 3 :
+        root.family == "archive" ? 4 :
+        root.family == "sheet" ? 5 :
+        root.family == "slides" ? 6 :
+        root.family == "video" ? 7 :
+        root.family == "image" ? 8 :
+        root.family == "app" ? 9 : 0;
+
+    // 1: PDF / DOCX / Text — exact Figma file_pdf_36.svg (x=6..30, y=3..33)
+    if root.kind-idx == 1 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill;
+        commands: "M 21 3 H 9 A 3 3 0 0 0 6 6 V 30 A 3 3 0 0 0 9 33 H 27 A 3 3 0 0 0 30 30 V 12 L 21 3 Z";
+    }
+    if root.kind-idx == 1 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 30 12 L 21 3 H 9 A 3 3 0 0 0 6 6 V 30 A 3 3 0 0 0 9 33 H 27 A 3 3 0 0 0 30 30 V 12 Z M 21 3 V 12 H 30 M 24 19.5 H 12 M 24 25.5 H 12 M 15 13.5 H 12";
+    }
+
+    // 2: JSON / RS / Code — exact Figma 04a `< >` brackets (x=3..33, y=9..27)
+    if root.kind-idx == 2 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 12 9 L 3 18 L 12 27 M 24 9 L 33 18 L 24 27";
+    }
+
+    // 3: MP3 / Audio — exact Figma 04a beamed eighth note (x=4.5..31.5, y=4.5..31.5)
+    if root.kind-idx == 3 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill;
+        commands: "M 13.5 27 A 4.5 4.5 0 1 1 4.5 27 A 4.5 4.5 0 1 1 13.5 27 Z M 31.5 24 A 4.5 4.5 0 1 1 22.5 24 A 4.5 4.5 0 1 1 31.5 24 Z";
+    }
+    if root.kind-idx == 3 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 13.5 27 V 7.5 L 31.5 4.5 V 24 M 13.5 27 A 4.5 4.5 0 1 1 4.5 27 A 4.5 4.5 0 1 1 13.5 27 Z M 31.5 24 A 4.5 4.5 0 1 1 22.5 24 A 4.5 4.5 0 1 1 31.5 24 Z";
+    }
+
+    // 4: ZIP / Archive — exact Figma 04a archive box (x=3..33, y=4.5..31.5)
+    if root.kind-idx == 4 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill;
+        commands: "M 4.5 4.5 H 31.5 A 1.5 1.5 0 0 1 33 6 V 10.5 A 1.5 1.5 0 0 1 31.5 12 H 30 V 28.5 A 3 3 0 0 1 27 31.5 H 9 A 3 3 0 0 1 6 28.5 V 12 H 4.5 A 1.5 1.5 0 0 1 3 10.5 V 6 A 1.5 1.5 0 0 1 4.5 4.5 Z";
+    }
+    if root.kind-idx == 4 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 4.5 4.5 H 31.5 A 1.5 1.5 0 0 1 33 6 V 10.5 A 1.5 1.5 0 0 1 31.5 12 H 4.5 A 1.5 1.5 0 0 1 3 10.5 V 6 A 1.5 1.5 0 0 1 4.5 4.5 Z M 6 12 V 28.5 A 3 3 0 0 0 9 31.5 H 27 A 3 3 0 0 0 30 28.5 V 12 M 15 18 H 21";
+    }
+
+    // 5: XLSX / Sheet — exact Figma 04a 2x2 rounded grid (x=4.5..31.5, y=4.5..31.5)
+    if root.kind-idx == 5 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6 4.5 H 13.5 A 1.5 1.5 0 0 1 15 6 V 13.5 A 1.5 1.5 0 0 1 13.5 15 H 6 A 1.5 1.5 0 0 1 4.5 13.5 V 6 A 1.5 1.5 0 0 1 6 4.5 Z M 22.5 4.5 H 30 A 1.5 1.5 0 0 1 31.5 6 V 13.5 A 1.5 1.5 0 0 1 30 15 H 22.5 A 1.5 1.5 0 0 1 21 13.5 V 6 A 1.5 1.5 0 0 1 22.5 4.5 Z M 6 21 H 13.5 A 1.5 1.5 0 0 1 15 22.5 V 30 A 1.5 1.5 0 0 1 13.5 31.5 H 6 A 1.5 1.5 0 0 1 4.5 30 V 22.5 A 1.5 1.5 0 0 1 6 21 Z M 22.5 21 H 30 A 1.5 1.5 0 0 1 31.5 22.5 V 30 A 1.5 1.5 0 0 1 30 31.5 H 22.5 A 1.5 1.5 0 0 1 21 30 V 22.5 A 1.5 1.5 0 0 1 22.5 21 Z";
+    }
+
+    // 6: Slides (x=3..33, y=4.5..31.5)
+    if root.kind-idx == 6 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 3 4.5 H 33 M 6 4.5 V 22.5 A 2 2 0 0 0 8 24.5 H 28 A 2 2 0 0 0 30 22.5 V 4.5 M 18 24.5 V 29.5 M 12.5 32.5 L 18 29.5 L 23.5 32.5 M 11.5 18 L 15.5 14 L 19.5 17.5 L 24.5 12";
+    }
+
+    // 7: Video file (x=3..33, y=9..27)
+    if root.kind-idx == 7 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 6 9 H 21 A 3 3 0 0 1 24 12 V 24 A 3 3 0 0 1 21 27 H 6 A 3 3 0 0 1 3 24 V 12 A 3 3 0 0 1 6 9 Z M 24 15 L 33 10.5 V 25.5 L 24 21";
+    }
+
+    // 8: Image file (x=4.5..31.5, y=4.5..31.5)
+    if root.kind-idx == 8 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 7.5 4.5 H 28.5 A 3 3 0 0 1 31.5 7.5 V 28.5 A 3 3 0 0 1 28.5 31.5 H 7.5 A 3 3 0 0 1 4.5 28.5 V 7.5 A 3 3 0 0 1 7.5 4.5 Z M 4.5 25 L 12.5 17 L 19.5 24 L 24 19.5 L 31.5 27 M 25.5 12 A 2.25 2.25 0 1 1 21 12 A 2.25 2.25 0 1 1 25.5 12 Z";
+    }
+
+    // 9: App / Installer (x=4.5..31.5, y=4.5..31.5)
+    if root.kind-idx == 9 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 7.5 4.5 H 28.5 A 3 3 0 0 1 31.5 7.5 V 28.5 A 3 3 0 0 1 28.5 31.5 H 7.5 A 3 3 0 0 1 4.5 28.5 V 7.5 A 3 3 0 0 1 7.5 4.5 Z M 4.5 11.5 H 31.5 M 18 16 V 26 M 13.5 21.5 L 18 26 L 22.5 21.5";
+    }
+
+    // 0: BIN / generic — exact Figma 04a blank folded-corner page (x=6..30, y=3..33)
+    if root.kind-idx == 0 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: root.glass-fill;
+        commands: "M 21 3 H 9 A 3 3 0 0 0 6 6 V 30 A 3 3 0 0 0 9 33 H 27 A 3 3 0 0 0 30 30 V 12 L 21 3 Z";
+    }
+    if root.kind-idx == 0 : Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 36; viewbox-height: 36;
+        fill: transparent; stroke: root.metal-stroke; stroke-width: root.stroke-w;
+        stroke-line-cap: round; stroke-line-join: round;
+        commands: "M 30 12 L 21 3 H 9 A 3 3 0 0 0 6 6 V 30 A 3 3 0 0 0 9 33 H 27 A 3 3 0 0 0 30 30 V 12 Z M 21 3 V 12 H 30";
+    }
+}
+
+// Centered 36x36 monochrome-metallic Website / Globe glyph (exact Figma globe_center_36.svg).
+export component WebsiteGlobeIcon inherits Rectangle {
+    in property <bool> on-media: false;
+    in property <length> stroke-w: 1.65px;
+    width: 36px;
+    height: 36px;
+
+    private property <brush> stroke-brush: root.on-media
+        ? @linear-gradient(145deg, #eef3fa 0%, #c6cfd9 30%, #98a5b5 58%, #dde4ee 100%)
+        : Theme.is-light
+            ? @linear-gradient(145deg, #6b7688 0%, #444e5e 38%, #667183 72%, #37404f 100%)
+            : @linear-gradient(145deg, #eef3fa 0%, #c6cfd9 26%, #94a0b0 52%, #cfd7e2 78%, #8d97a6 100%);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 36;
+        viewbox-height: 36;
+        fill: transparent;
+        stroke: root.stroke-brush;
+        stroke-width: root.stroke-w;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 18 3.75 A 14.25 14.25 0 1 1 18 32.25 A 14.25 14.25 0 1 1 18 3.75 Z M 18 3.75 C 9.9 8.7 9.9 27.3 18 32.25 M 18 3.75 C 26.1 8.7 26.1 27.3 18 32.25 M 18 3.75 V 32.25 M 3.75 18 H 32.25 M 6.3 10.2 Q 18 15 29.7 10.2 M 6.3 25.8 Q 18 21 29.7 25.8";
+    }
+}
+
+// Centered 36x36 warm brushed amber-bronze metallic padlock glyph for Secret cards
+// (same metallic finish and optical weight as FileCardGlyph, shifted subtly toward warm amber/bronze).
+export component SecretLockIcon inherits Rectangle {
+    in property <length> stroke-w: 2.15px;
+    width: 36px;
+    height: 36px;
+
+    private property <brush> bronze-stroke: Theme.is-light
+        ? @linear-gradient(145deg, #8e6948 0%, #63452a 36%, #825e3e 70%, #4f351e 100%)
+        : @linear-gradient(180deg, #dfc5ab 0%, #b28c6a 40%, #d1b293 72%, #926e50 100%);
+    private property <brush> bronze-fill: Theme.is-light
+        ? @linear-gradient(135deg, #7a58381c 0%, #63452a0a 48%, #4f351e16 100%)
+        : @linear-gradient(135deg, #dab08b22 0%, #b288620c 42%, #b2886214 78%, #825d3e1c 100%);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 36;
+        viewbox-height: 36;
+        fill: root.bronze-fill;
+        commands: "M 9 16 H 27 A 3 3 0 0 1 30 19 V 29.5 A 3 3 0 0 1 27 32.5 H 9 A 3 3 0 0 1 6 29.5 V 19 A 3 3 0 0 1 9 16 Z";
+    }
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 36;
+        viewbox-height: 36;
+        fill: transparent;
+        stroke: root.bronze-stroke;
+        stroke-width: root.stroke-w;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 11.5 16 V 10 A 6.5 6.5 0 0 1 24.5 10 V 16 M 9 16 H 27 A 3 3 0 0 1 30 19 V 29.5 A 3 3 0 0 1 27 32.5 H 9 A 3 3 0 0 1 6 29.5 V 19 A 3 3 0 0 1 9 16 Z";
+    }
+}
+
+// ── Circular Glass Control Metallic Icons (exact Figma 04b SVG paths & gradients) ────────
+
+export component GlassTrashIcon inherits Rectangle {
+    in property <bool> on-light: false;
+    in property <bool> on-light-swatch: false;
+    in property <bool> dimmed: false;
+    width: 18px;
+    height: 18px;
+
+    private property <brush> stroke-brush: root.dimmed
+        ? (root.on-light-swatch ? #26120e44 : root.on-light ? #333b4844 : #cbd4e046)
+        : root.on-light-swatch
+            ? @linear-gradient(180deg, #3a1d17 0%, #24100c 100%)
+            : root.on-light
+                ? @linear-gradient(180deg, #4b5565 0%, #2b323e 50%, #444d5c 100%)
+                : @linear-gradient(180deg, #eef3fa 0%, #aeb9c8 48%, #dde4ee 100%);
+
+    Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
+        fill: transparent;
+        stroke: root.stroke-brush;
+        stroke-width: 1.28px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 3 5.25 H 15 M 6.75 3 H 11.25 M 5.25 5.25 L 6 15 H 12 L 12.75 5.25";
+    }
+}
+
+export component GlassEyeIcon inherits Rectangle {
+    in property <bool> on-light: false;
+    in property <bool> on-light-swatch: false;
+    width: 18px;
+    height: 18px;
+
+    private property <brush> stroke-brush: root.on-light-swatch
+        ? @linear-gradient(180deg, #3a1d17 0%, #24100c 100%)
+        : root.on-light
+            ? @linear-gradient(180deg, #4b5565 0%, #2b323e 50%, #444d5c 100%)
+            : @linear-gradient(180deg, #eef3fa 0%, #aeb9c8 48%, #dde4ee 100%);
+
+    Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 18; viewbox-height: 18;
+        fill: transparent;
+        stroke: root.stroke-brush;
+        stroke-width: 1.28px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 1.875 9 C 3.5625 5.625 6.075 3.9375 9 3.9375 C 11.925 3.9375 14.4375 5.625 16.125 9 C 14.4375 12.375 11.925 14.0625 9 14.0625 C 6.075 14.0625 3.5625 12.375 1.875 9 Z M 9 6.75 A 2.25 2.25 0 1 1 9 11.25 A 2.25 2.25 0 1 1 9 6.75 Z";
+    }
+}
+
+export component GlassStarIcon inherits Rectangle {
+    in property <bool> filled: false;
+    in property <bool> on-light: false;
+    in property <bool> on-light-swatch: false;
+    width: 19px;
+    height: 19px;
+
+    private property <brush> gold-fill: @linear-gradient(160deg, #ffe582 0%, #f7c338 52%, #db9b18 100%);
+    private property <brush> gold-stroke: @linear-gradient(180deg, #ffec9e 0%, #e5a81c 100%);
+    private property <brush> metal-stroke: root.on-light-swatch
+        ? @linear-gradient(180deg, #3a1d17 0%, #24100c 100%)
+        : root.on-light
+            ? @linear-gradient(180deg, #4b5565 0%, #2b323e 50%, #444d5c 100%)
+            : @linear-gradient(180deg, #eef3fa 0%, #aeb9c8 48%, #dde4ee 100%);
+
+    Path {
+        width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 19; viewbox-height: 19;
+        fill: root.filled ? root.gold-fill : transparent;
+        stroke: root.filled ? root.gold-stroke : root.metal-stroke;
+        stroke-width: root.filled ? 0.9px : 1.25px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 9.5 2.375 L 11.7167 6.8083 L 16.625 7.5208 L 13.0625 11.0042 L 13.9333 15.9125 L 9.5 13.5375 L 5.0667 15.9125 L 5.9375 11.0042 L 2.375 7.5208 L 7.2833 6.8083 Z";
     }
 }

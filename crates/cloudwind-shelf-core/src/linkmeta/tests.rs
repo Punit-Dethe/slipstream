@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::fetch::{fetch_link, Youtube};
-use super::html::{decode_entities, extract, MAX_TITLE_CHARS};
+use super::html::{decode_entities, extract, IconScheme, MAX_TITLE_CHARS};
 use super::*;
 use crate::LinkImageKind;
 
@@ -550,7 +550,9 @@ fn redirects_are_followed_up_to_the_limit() {
     ]);
     let f = run(&client, &LinkPreviewConfig::default(), "http://a.test/").unwrap();
     assert_eq!(f.title.as_deref(), Some("end"));
-    assert_eq!(client.requested().len(), 4);
+    // 4 page/redirect hops + 1 `/favicon.ico` fallback attempt (page had no og:image or icon).
+    assert_eq!(client.requested().len(), 5);
+    assert_eq!(client.requested().last().map(String::as_str), Some("https://b.test/favicon.ico"));
 
     let strict = LinkPreviewConfig {
         max_redirects: 2,
@@ -960,6 +962,7 @@ fn duplicate_requests_are_ignored() {
     assert!(!h.previewer.request(id("1"), "https://b.test/"));
     assert!(!h.previewer.request(id("1"), "https://a.test/"));
     h.release.send(()).unwrap();
+    h.release.send(()).unwrap(); // `/favicon.ico` fallback for page without og:image
     assert_eq!(
         h.events.recv_timeout(WAIT).unwrap(),
         LinkEvent::Fetching(id("1"))
@@ -1026,6 +1029,7 @@ fn kill_switch_cancels_queued_and_in_flight_work() {
     h.previewer.set_enabled(true);
     assert!(h.previewer.request(id("1"), "https://b.test/"));
     let _ = h.release.send(());
+    let _ = h.release.send(()); // `/favicon.ico` fallback for page without og:image
     assert_eq!(
         h.events.recv_timeout(WAIT).unwrap(),
         LinkEvent::Fetching(id("1"))
@@ -1232,19 +1236,21 @@ fn youtube_thumbnails_and_fallbacks_over_loopback() {
         client: UreqClient::new(&cfg),
         base: url::Url::parse(&server.base).unwrap(),
     };
-    for (url, title, description, kind, requests) in [
+    for (url, title, description, kind, expect_image, requests) in [
         ("https://youtu.be/dQw4w9WgXcQ?si=tracking", Some("Sample video"), None,
-            LinkImageKind::Preview, &["/oembed-video", "/img.png"][..]),
+            LinkImageKind::Preview, true, &["/oembed-video", "/img.png"][..]),
         ("https://youtube.com/playlist?list=PLsample", Some("Sample playlist"), None,
-            LinkImageKind::Preview, &["/oembed-playlist", "/img.png"][..]),
+            LinkImageKind::Preview, true, &["/oembed-playlist", "/img.png"][..]),
         ("https://youtube.com/shorts/AAAAAAAAAAA", None, None,
-            LinkImageKind::Preview, &["/missing", "/img.png"][..]),
+            LinkImageKind::Preview, true, &["/missing", "/img.png"][..]),
         ("https://m.youtube.com/playlist?list=PLfallback", Some("Playlist from HTML"),
-            Some("First video in the playlist"), LinkImageKind::Preview,
+            Some("First video in the playlist"), LinkImageKind::Preview, true,
             &["/missing", "/playlist", "/img.png"][..]),
-        ("https://example.org/icon", Some("Icon Only"), None, LinkImageKind::Favicon,
+        // Pages with only a favicon (or a broken social image + favicon) fall back to the
+        // declared favicon with `LinkImageKind::Favicon`.
+        ("https://example.org/icon", Some("Icon Only"), None, LinkImageKind::Favicon, true,
             &["/icon", "/img.png"][..]),
-        ("https://example.org/bad-artwork", Some("Icon Only"), None, LinkImageKind::Favicon,
+        ("https://example.org/bad-artwork", Some("Icon Only"), None, LinkImageKind::Favicon, true,
             &["/bad-artwork", "/missing.png", "/img.png"][..]),
     ] {
         let (writer, writes) = memory_writer();
@@ -1252,9 +1258,14 @@ fn youtube_thumbnails_and_fallbacks_over_loopback() {
         assert_eq!(result.title.as_deref(), title);
         assert_eq!(result.description.as_deref(), description);
         assert_eq!(result.image_kind, kind);
-        assert!(result.image.is_some());
-        assert!(result.image_error.is_none());
-        assert_eq!(writes.lock().unwrap().len(), 1);
+        assert_eq!(result.image.is_some(), expect_image);
+        if expect_image {
+            assert!(result.image_error.is_none());
+            assert_eq!(writes.lock().unwrap().len(), 1);
+        } else {
+            assert_eq!(writes.lock().unwrap().len(), 0);
+        }
+        assert!(result.favicon.is_none());
         let mut hits = server.hits.lock().unwrap();
         assert_eq!(hits.iter().map(|s| s.split_whitespace().next().unwrap()).collect::<Vec<_>>(), requests);
         hits.clear();
@@ -1446,4 +1457,82 @@ fn end_to_end_into_sqlite_store() {
     assert!(img.starts_with(store.thumbs_dir()), "{img:?}");
     store.set_link_meta(&item.id, Some(meta.clone())).unwrap();
     assert_eq!(store.get(&item.id).unwrap().link_meta, Some(meta));
+}
+
+#[test]
+fn html_favicon_ranking_skips_svg_and_splits_dark_light_schemes() {
+    let m = extract(
+        br#"<head>
+            <link rel="icon" type="image/svg+xml" href="/logo.svg">
+            <link rel="icon" href="data:image/svg+xml,<svg/>">
+            <link rel="icon" sizes="16x16" href="/small-16.png">
+            <link rel="alternate icon" type="image/png" sizes="96x96" href="/crisp-96.png">
+            <link rel="apple-touch-icon" sizes="180x180" href="/apple-180.png">
+            <link rel="icon" media="(prefers-color-scheme: light)" sizes="64x64" href="/light-64.png">
+            <link rel="icon" media="(prefers-color-scheme: dark)" sizes="64x64" href="/dark-64.png">
+            <link rel="icon" media="(prefers-color-scheme: dark)" type="image/svg+xml" href="/dark.svg">
+        </head>"#,
+    );
+    let light = m.ranked_icons(IconScheme::Light);
+    assert_eq!(light[0], "/light-64.png", "explicit light scheme wins first: {light:?}");
+    assert_eq!(light[1], "/crisp-96.png", "high-res 96px beats apple-touch and 16px: {light:?}");
+    assert!(!light.contains(&"/logo.svg"), "SVGs are skipped");
+    assert!(!light.contains(&"/dark-64.png"), "dark-only icons excluded from light list");
+
+    let dark = m.ranked_icons(IconScheme::Dark);
+    assert_eq!(dark, vec!["/dark-64.png"], "only raster dark-scheme icons returned: {dark:?}");
+}
+
+#[test]
+fn pipeline_fetches_dark_and_light_favicons_and_falls_back_to_favicon_ico() {
+    let ico: Vec<u8> = vec![0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0, 0, 0];
+    let client = FakeClient::new(&[
+        // 1. Page with explicit dark + light favicons (and an SVG icon declared first).
+        (
+            "https://themed.test/",
+            page(
+                r#"<head><title>Themed</title>
+                <link rel="icon" type="image/svg+xml" href="/icon.svg">
+                <link rel="icon" media="(prefers-color-scheme: light)" href="/light.png">
+                <link rel="icon" media="(prefers-color-scheme: dark)" href="/dark.png">
+                </head>"#,
+            ),
+        ),
+        ("https://themed.test/light.png", image("image/png", PNG.to_vec())),
+        ("https://themed.test/dark.png", image("image/png", PNG.to_vec())),
+        // 2. Page with NO `<link rel="icon">` -> falls back to `/favicon.ico` (even with octet-stream).
+        ("https://plain.test/docs/page", page("<head><title>Plain</title></head>")),
+        (
+            "https://plain.test/favicon.ico",
+            image("application/octet-stream", ico),
+        ),
+        // 3. Page with og:image AND `<link rel="icon">` -> stores preview + favicon side-by-side.
+        (
+            "https://rich.test/",
+            page(
+                r#"<head><title>Rich</title>
+                <meta property="og:image" content="/og.png">
+                <link rel="icon" sizes="64x64" href="/fav.png">
+                </head>"#,
+            ),
+        ),
+        ("https://rich.test/og.png", image("image/png", PNG.to_vec())),
+        ("https://rich.test/fav.png", image("image/png", PNG.to_vec())),
+    ]);
+    let cfg = LinkPreviewConfig::default();
+
+    let themed = run(&client, &cfg, "https://themed.test/").unwrap();
+    assert_eq!(themed.image_kind, LinkImageKind::Favicon);
+    assert_eq!(themed.image, Some(PathBuf::from("thumbs").join("link-1.png")));
+    assert_eq!(themed.favicon, Some(PathBuf::from("thumbs").join("link-1-dark.png")));
+
+    let plain = run(&client, &cfg, "https://plain.test/docs/page").unwrap();
+    assert_eq!(plain.image_kind, LinkImageKind::Favicon);
+    assert_eq!(plain.image, Some(PathBuf::from("thumbs").join("link-1.ico")));
+    assert_eq!(plain.favicon, None);
+
+    let rich = run(&client, &cfg, "https://rich.test/").unwrap();
+    assert_eq!(rich.image_kind, LinkImageKind::Preview);
+    assert_eq!(rich.image, Some(PathBuf::from("thumbs").join("link-1.png")));
+    assert_eq!(rich.favicon, Some(PathBuf::from("thumbs").join("link-1-favicon.png")));
 }

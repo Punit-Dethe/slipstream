@@ -934,17 +934,22 @@ impl Library {
     fn update_category_options(&self) {
         let Some(ui) = self.ui() else { return };
         let st = self.st.borrow();
-        let current = st
+        let selected_item = st
             .selected
             .as_ref()
-            .and_then(|id| st.items.iter().flatten().find(|s| &s.id == id))
-            .and_then(|s| s.category.clone());
+            .and_then(|id| st.items.iter().flatten().find(|s| &s.id == id));
+        let has_any = selected_item.is_some_and(|s| !s.categories.is_empty() || s.category.is_some());
+        let has_cat = |cid: &str| {
+            selected_item.is_some_and(|s| {
+                s.categories.iter().any(|c| c == cid) || s.category.as_deref() == Some(cid)
+            })
+        };
         let mut opts = vec![LibOption {
             id: "".into(),
-            label: "None (History)".into(),
+            label: "None (All)".into(),
             detail: "".into(),
             enabled: true,
-            checked: current.is_none(),
+            checked: !has_any,
         }];
         for c in &st.overview.categories {
             opts.push(LibOption {
@@ -952,19 +957,39 @@ impl Library {
                 label: c.name.clone().into(),
                 detail: c.count.to_string().into(),
                 enabled: true,
-                checked: current.as_deref() == Some(c.id.as_str()),
+                checked: has_cat(&c.id),
             });
         }
         ui.global::<LibraryState>().set_categories(ModelRc::new(VecModel::from(opts)));
         if let Some(d) = &st.detail {
-            let name = st
+            let names: Vec<String> = st
                 .items
                 .iter()
                 .flatten()
                 .find(|s| &s.id == d)
-                .and_then(|s| s.category.clone())
-                .and_then(|c| st.overview.categories.iter().find(|x| x.id == c).map(|x| x.name.clone()))
-                .unwrap_or_else(|| "No category".into());
+                .map(|s| {
+                    let mut ids = s.categories.clone();
+                    if let Some(primary) = &s.category {
+                        if !ids.iter().any(|c| c == primary) {
+                            ids.insert(0, primary.clone());
+                        }
+                    }
+                    ids.into_iter()
+                        .filter_map(|cid| {
+                            st.overview
+                                .categories
+                                .iter()
+                                .find(|x| x.id == cid)
+                                .map(|x| x.name.clone())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let name = if names.is_empty() {
+                "No category".into()
+            } else {
+                names.join(", ")
+            };
             let state = ui.global::<LibraryState>();
             let mut detail = state.get_detail();
             if detail.id.as_str() == d {
@@ -1446,18 +1471,6 @@ impl Library {
             "unprotect" if is_concealed => {
                 self.post_item(id, "unprotect", json!({}), Some("Unprotected".into()), true);
             }
-            "keep-secret" | "unkeep-secret" => {
-                if !is_concealed {
-                    return;
-                }
-                let keep = name == "keep-secret";
-                let msg = if keep {
-                    "Kept — won't auto-expire"
-                } else {
-                    "Auto-expiry restored"
-                };
-                self.post_item(id, "keep", json!({ "keep": keep }), Some(msg.into()), true);
-            }
             "open" => {
                 if is_concealed {
                     self.copy_secret(id);
@@ -1494,7 +1507,10 @@ impl Library {
                 }
                 self.post_item(id, "delete", json!({}), Some("Deleted".into()), true);
             }
-            "move" => {
+            "add_cat" => {
+                if arg.is_empty() {
+                    return;
+                }
                 let name = self
                     .st
                     .borrow()
@@ -1502,13 +1518,64 @@ impl Library {
                     .categories
                     .iter()
                     .find(|c| c.id == arg)
-                    .map(|c| c.name.clone());
-                let text = match &name {
-                    Some(n) => format!("Moved to {n}"),
-                    None => "Removed from its category".into(),
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| "category".into());
+                self.post_item(
+                    id,
+                    "category",
+                    json!({ "add": arg }),
+                    Some(format!("Added to {name}")),
+                    true,
+                );
+            }
+            "move" => {
+                if arg.is_empty() {
+                    self.post_item(
+                        id,
+                        "category",
+                        json!({ "category": Value::Null }),
+                        Some("Removed from categories".into()),
+                        true,
+                    );
+                    return;
+                }
+                let (name, already_in) = {
+                    let st = self.st.borrow();
+                    let name = st
+                        .overview
+                        .categories
+                        .iter()
+                        .find(|c| c.id == arg)
+                        .map(|c| c.name.clone())
+                        .unwrap_or_else(|| "category".into());
+                    let already_in = st
+                        .items
+                        .iter()
+                        .flatten()
+                        .find(|s| s.id == id)
+                        .is_some_and(|s| {
+                            s.categories.iter().any(|c| c == arg)
+                                || s.category.as_deref() == Some(arg)
+                        });
+                    (name, already_in)
                 };
-                let category = if arg.is_empty() { Value::Null } else { json!(arg) };
-                self.post_item(id, "category", json!({ "category": category }), Some(text), true);
+                if already_in {
+                    self.post_item(
+                        id,
+                        "category",
+                        json!({ "remove": arg }),
+                        Some(format!("Removed from {name}")),
+                        true,
+                    );
+                } else {
+                    self.post_item(
+                        id,
+                        "category",
+                        json!({ "add": arg }),
+                        Some(format!("Added to {name}")),
+                        true,
+                    );
+                }
             }
             "send" => {
                 if is_concealed {
@@ -1756,7 +1823,7 @@ fn resolve_tab_drop(tab_id: &str) -> Option<(&'static str, &str)> {
     tab_id
         .strip_prefix("cat:")
         .filter(|id| !id.is_empty())
-        .map(|id| ("move", id))
+        .map(|id| ("add_cat", id))
 }
 
 fn tab(id: &str, label: &str, count: u32, active: &str, is_category: bool) -> LibTab {
@@ -1819,8 +1886,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
         thumb: if s.secret_concealed { Image::default() } else { thumb.unwrap_or_default() },
         time: format::relative_time(s.created_at, now).into(),
         ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {
-            (true, _, Some(at)) => format::ttl_left(at, now).into(),
-            (_, "quick_send", Some(at)) => format::ttl_left(at, now).into(),
+            (false, "quick_send", Some(at)) => format::ttl_left(at, now).into(),
             _ => SharedString::new(),
         },
         source: source.into(),
@@ -1836,7 +1902,6 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
             .clone()
             .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
             .into(),
-        secret_kept: s.secret_concealed && s.expires_at.is_none(),
         ..Default::default()
     };
     if s.secret_concealed {
@@ -1911,8 +1976,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         is_quick_send: s.lane == "quick_send",
         save_state: if st.saving.contains(&s.id) { "saving" } else { export_state(s.exported) }.into(),
         ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {
-            (true, _, Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
-            (_, "quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
+            (false, "quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
             _ => SharedString::new(),
         },
         can_open: !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
@@ -1925,7 +1989,6 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
             .unwrap_or_else(|| if s.secret_concealed { "Secret".into() } else { String::new() })
             .into(),
         secret_revealed: false,
-        secret_kept: s.secret_concealed && s.expires_at.is_none(),
         ..Default::default()
     };
     if s.secret_concealed {
@@ -2000,7 +2063,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
 mod tests {
     #[test]
     fn category_drop_targets() {
-        assert_eq!(super::resolve_tab_drop("cat:work"), Some(("move", "work")));
+        assert_eq!(super::resolve_tab_drop("cat:work"), Some(("add_cat", "work")));
         assert_eq!(super::resolve_tab_drop("favorites"), Some(("favorite", "")));
         assert_eq!(super::resolve_tab_drop("all"), Some(("promote", "")));
         for tab in ["history", "quick-send", "cat:", ""] {

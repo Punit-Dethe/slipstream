@@ -34,6 +34,40 @@ pub fn format_relative_time(created_at: u64, now: u64) -> String {
     format!("{years}y ago")
 }
 
+/// Compact relative timestamp for shelf card footers (`"now"`, `"3m"`, `"2h"`, `"3d"`, `"2mo"`, `"1y"`).
+pub fn format_compact_time(created_at: u64, now: u64) -> String {
+    let elapsed = now.saturating_sub(created_at);
+    if elapsed < 60 {
+        return "now".to_owned();
+    }
+    let mins = elapsed / 60;
+    if mins < 60 {
+        return format!("{mins}m");
+    }
+    let hours = elapsed / 3600;
+    if hours < 24 {
+        return format!("{hours}h");
+    }
+    let days = elapsed / 86_400;
+    if days < 30 {
+        return format!("{days}d");
+    }
+    let months = days / 30;
+    if months < 12 {
+        return format!("{months}mo");
+    }
+    let years = days / 365;
+    format!("{years}y")
+}
+
+/// Compact TTL countdown for shelf card footers (`"58m left"`, `"3h left"`, `"<1m left"`, `"expiring"`).
+pub fn format_compact_ttl(item: &Item, now: u64) -> Option<String> {
+    format_ttl_countdown(item, now).map(|t| match t.strip_prefix("expires in ") {
+        Some(rest) => format!("{rest} left"),
+        None => t,
+    })
+}
+
 /// Format a byte count using locale-neutral dot decimals (e.g. `"3.5 MB"`, `"178 KB"`, `"512 B"`).
 ///
 /// Uses binary (KiB/MiB/GiB = 1024-based) thresholds with standard desktop `KB`/`MB`/`GB` units

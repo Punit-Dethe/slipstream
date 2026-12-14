@@ -20,7 +20,7 @@ use cloudwind_shelf_core::{
     Lane, LinkMeta, NewItem, Origin, SendProgress, SendState, ShelfApi, ShelfEdge, SourceApp,
 };
 use cloudwind_shelf_core::{
-    CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize, ShelfTextSize, ShelfTextWeight,
+    CardSize, CategoryId, ItemId, ItemStore, SecretKind, ShelfSize,
 };
 use cloudwind_shelf_ui::{
     configure_status_notch, configure_status_notch_theme,
@@ -71,9 +71,8 @@ fn showcase(store: Arc<FakeStore>, size: CardSize) -> anyhow::Result<ShelfContro
     let ui = ShelfWindow::new()?;
     ui.global::<CardMetrics>().set_size(match size {
         CardSize::Small => 0,
-        CardSize::Medium => 1,
-        CardSize::Default => 2,
-        CardSize::Large => 3,
+        CardSize::Default => 1,
+        CardSize::Large => 2,
     });
     ui.window().set_size(LogicalSize::new(
         ui.get_shelf_canvas_width(),
@@ -263,6 +262,9 @@ fn main() -> anyhow::Result<()> {
         }
         if scale == "cards" {
             return card_redesign_shots(&out_dir);
+        }
+        if scale == "figma-cards" {
+            return figma_cards_shots(&out_dir);
         }
         if scale == "readme" {
             let readme_dir = out_dir.parent().unwrap_or(&out_dir).join("readme");
@@ -1048,7 +1050,6 @@ fn main() -> anyhow::Result<()> {
         };
         for (size, name) in [
             (CardSize::Small, "28a_card_size_small.png"),
-            (CardSize::Medium, "28b_card_size_medium.png"),
             (CardSize::Default, "28c_card_size_default.png"),
             (CardSize::Large, "28d_card_size_large.png"),
         ] {
@@ -1148,7 +1149,6 @@ fn main() -> anyhow::Result<()> {
                 };
                 for (size, size_name) in [
                     (CardSize::Small, "small"),
-                    (CardSize::Medium, "medium"),
                     (CardSize::Default, "default"),
                     (CardSize::Large, "large"),
                 ] {
@@ -1204,45 +1204,10 @@ fn main() -> anyhow::Result<()> {
             ctrl.set_force_hover_index(None);
         }
 
-        // Typography samples. The optional scratch matrix exercises every footprint and
-        // text size, including a link preview, at the widest text weight.
-        {
-            let ctrl = showcase(mixed()?, CardSize::Default)?;
-            for (size, weight, name) in [
-                (ShelfTextSize::Small, ShelfTextWeight::Regular, "60a_text_small.png"),
-                (ShelfTextSize::Medium, ShelfTextWeight::Regular, "60b_text_medium.png"),
-                (ShelfTextSize::Large, ShelfTextWeight::Regular, "60c_text_large.png"),
-                (ShelfTextSize::Medium, ShelfTextWeight::Light, "60d_text_light.png"),
-                (ShelfTextSize::Large, ShelfTextWeight::Bold, "60e_text_large_bold.png"),
-            ] {
-                ctrl.set_card_typography(size, weight);
-                render_window_to_png(&out_dir.join(name), false)?;
-            }
-        }
         {
             let ctrl = showcase(fav_store()?, CardSize::Small)?;
             ctrl.set_force_hover_index(Some(0));
             render_window_to_png(&out_dir.join("61_card_stars_at_rest_and_hover.png"), false)?;
-        }
-        if let Some(dir) = std::env::var_os("CLOUDWIND_TYPOGRAPHY_MATRIX_DIR") {
-            let dir = PathBuf::from(dir);
-            fs::create_dir_all(&dir)?;
-            for card_size in [CardSize::Small, CardSize::Medium, CardSize::Default, CardSize::Large] {
-                let ctrl = showcase(mixed()?, card_size)?;
-                ctrl.set_preview_double_click_interval(std::time::Duration::ZERO);
-                for text_size in [ShelfTextSize::Small, ShelfTextSize::Medium, ShelfTextSize::Large] {
-                    ctrl.set_card_typography(text_size, ShelfTextWeight::Bold);
-                    ctrl.set_force_hover_index(Some(0));
-                    let stem = format!("{card_size:?}-{text_size:?}");
-                    render_window_to_png(&dir.join(format!("{stem}.png")), false)?;
-                    ctrl.set_force_hover_index(None);
-                    ctrl.preview_card(1);
-                    fit_canvas(&ctrl);
-                    render_window_to_png(&dir.join(format!("{stem}-preview.png")), false)?;
-                    ctrl.preview_card(1);
-                    fit_canvas(&ctrl);
-                }
-            }
         }
 
         // 34. Toasts at the top of the notch: delete with Undo, a move, an error. Then Undo.
@@ -1323,9 +1288,8 @@ fn main() -> anyhow::Result<()> {
         };
         for (size, name) in [
             (CardSize::Small, "39a_text_cards_small.png"),
-            (CardSize::Medium, "39b_text_cards_medium.png"),
-            (CardSize::Default, "39c_text_cards_default.png"),
-            (CardSize::Large, "39d_text_cards_large.png"),
+            (CardSize::Default, "39b_text_cards_default.png"),
+            (CardSize::Large, "39c_text_cards_large.png"),
         ] {
             let ctrl = showcase(text_showcase()?, size)?;
             render_window_to_png(&out_dir.join(name), false)?;
@@ -1360,9 +1324,8 @@ fn main() -> anyhow::Result<()> {
             side_ctrl.select_tab("history");
             for (size, suffix) in [
                 (CardSize::Small, "a_small"),
-                (CardSize::Medium, "b_medium"),
-                (CardSize::Default, "c_default"),
-                (CardSize::Large, "d_large"),
+                (CardSize::Default, "b_default"),
+                (CardSize::Large, "c_large"),
             ] {
                 side_ctrl.set_card_size(size);
                 mount(&side_ctrl, edge, along, depth);
@@ -4015,6 +3978,439 @@ fn readme_shots(out_dir: &Path) -> anyhow::Result<()> {
     sec_ctrl.set_theme(ThemeMode::Dark);
     mount(&sec_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
     render_readme_to_png(&out_dir.join("04_secrets.png"), wallpaper.as_ref(), ShelfEdge::Top, 140, 130, 0.42)?;
+
+    let _ = fs::remove_dir_all(&tmp);
+    Ok(())
+}
+
+fn figma_cards_shots(out_dir: &Path) -> anyhow::Result<()> {
+    let tmp = std::env::temp_dir().join("cloudwind-figma-cards-shots");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp)?;
+
+    let dark_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#1e222b" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 2.5C7 6 7 18 12 21.5M12 2.5C17 6 17 18 12 21.5M12 2.5V21.5M2.5 12H21.5M4.2 6.8Q12 10 19.8 6.8M4.2 17.2Q12 14 19.8 17.2"/></svg>"##;
+    let light_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56" viewBox="0 0 24 24" fill="none" stroke="#eef2f7" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 2.5C7 6 7 18 12 21.5M12 2.5C17 6 17 18 12 21.5M12 2.5V21.5M2.5 12H21.5M4.2 6.8Q12 10 19.8 6.8M4.2 17.2Q12 14 19.8 17.2"/></svg>"##;
+
+    let svg_dark_path = tmp.join("globe.svg");
+    fs::write(&svg_dark_path, dark_svg)?;
+    let svg_light_path = tmp.join("globe-white.svg");
+    fs::write(&svg_light_path, light_svg)?;
+
+    let store = Arc::new(FakeStore::new());
+    let app = |name: &str| {
+        Origin::pc(Some(SourceApp {
+            name: name.into(),
+            key: None,
+            icon_png: None,
+        }))
+    };
+
+    let code = "fn protect(c: &mut Clip) {\n    if !c.starred {\n        c.starred = true;\n        c.save();\n    }\n}";
+
+    let mut bin_file = NewItem::from_file(
+        Lane::Clipboard,
+        tmp.join("backup-2026-12-11.bin"),
+        4_200_000,
+        "application/octet-stream",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 3 * 86_400,
+    );
+    bin_file.favorite = true;
+    store.insert(bin_file)?;
+
+    store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        tmp.join("campaign-performance.xlsx"),
+        240_000,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 3600,
+    ))?;
+
+    let mut svg_light_item = NewItem::from_file(
+        Lane::Clipboard,
+        svg_light_path,
+        1_240,
+        "image/svg+xml",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 900,
+    );
+    svg_light_item.favorite = true;
+    store.insert(svg_light_item)?;
+
+    store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        svg_dark_path,
+        1_240,
+        "image/svg+xml",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 900,
+    ))?;
+
+    let mut named_code = NewItem::from_text(
+        Lane::Clipboard,
+        code,
+        app("Visual Studio Code"),
+        FIXED_NOW - 840,
+    );
+    named_code.custom_title = Some("Protect clip".into());
+    store.insert(named_code)?;
+
+    let mut code_item = NewItem::from_text(
+        Lane::Clipboard,
+        code,
+        app("Visual Studio Code"),
+        FIXED_NOW - 840,
+    );
+    code_item.favorite = true;
+    store.insert(code_item)?;
+
+    let ctrl = showcase(store, CardSize::Large)?;
+    ctrl.set_force_hover_index(Some(0));
+    render_window_to_png(&out_dir.join("99a_figma_code_svg_dark.png"), false)?;
+
+    ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out_dir.join("99b_figma_code_svg_light.png"), true)?;
+
+    ctrl.set_theme(ThemeMode::Dark);
+    ctrl.set_force_hover_index(Some(2));
+    use slint::Model;
+    ctrl.window().set_copied_card_id(
+        ctrl.window().get_visible_cards().row_data(1).unwrap().id,
+    );
+    render_window_to_png(&out_dir.join("99c_figma_copied_state_dark.png"), false)?;
+
+    // Showcase all 7 Figma Rich Text card variants (Dark + Light)
+    let rich_store = Arc::new(FakeStore::new());
+    let rich_cases: &[(&str, &str, u64)] = &[
+        (
+            "The art of attention\nLess noise. More meaning.\nGood design makes room for what matters.",
+            "<p style=\"font-family: Georgia, serif; font-size: 16px\">The art of attention</p><p>Less noise. More meaning.<br>Good design makes room<br>for what matters.</p>",
+            24 * 60,
+        ),
+        (
+            "Best regards,\nAlex Morgan\nProduct Designer\nStudio North",
+            "<p><i>Best regards,</i><br><b>Alex Morgan</b><br>Product Designer<br>Studio North</p>",
+            18 * 60,
+        ),
+        (
+            "Design review\nRead the full guidelines before the next release.\nImportant: retain formats",
+            "<p><b>Design review</b><br><a href=\"https://example.com\">Read the full guidelines</a><br>before the next release.<br><b>Important:</b> retain formats</p>",
+            12 * 60,
+        ),
+        (
+            "Release checklist\n• Review keyboard flow\n• Check visual contrast\n• Verify copied formats",
+            "<p><b>Release checklist</b></p><ul><li>Review keyboard flow</li><li>Check visual contrast</li><li>Verify copied formats</li></ul>",
+            8 * 60,
+        ),
+        (
+            "Project brief\nA faster way to work.\nBuild around real habits.\nPrioritize quick recall.",
+            "<h2>Project brief</h2><p>A faster way to work.<br>Build around real habits.<br>Prioritize quick recall.</p>",
+            5 * 60,
+        ),
+        (
+            "Make the important things easy to find and the rest easy to ignore. Design for everyday use.",
+            "<p><b>Make the important things</b><br>easy to find and the rest<br><i>easy to ignore.</i><br>Design for everyday use.</p>",
+            2 * 60,
+        ),
+        (
+            "Approved for release",
+            "<p><b>Approved for release</b></p>",
+            30 * 60,
+        ),
+    ];
+    for (idx, (plain, html, age)) in rich_cases.iter().enumerate() {
+        let item = rich_store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            *plain,
+            Origin::pc(None),
+            FIXED_NOW - *age + idx as u64,
+        ))?;
+        rich_store.set_rich_formats(&item.id, Some(html.as_bytes()), None)?;
+    }
+    let rich_ctrl = showcase(rich_store, CardSize::Large)?;
+    render_window_to_png(&out_dir.join("99d_figma_rich_text_dark.png"), false)?;
+    rich_ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out_dir.join("99e_figma_rich_text_light.png"), true)?;
+
+    // Showcase multi-language Code cards (Rust, Python, JSON, TypeScript, SQL)
+    let code_store = Arc::new(FakeStore::new());
+    let code_cases: &[(&str, Option<&str>, u64)] = &[
+        (
+            "SELECT id, title\nFROM items\nWHERE favorite = 1\nORDER BY created_at DESC",
+            None,
+            40 * 60,
+        ),
+        (
+            "export function Card({ title }: Props) {\n  const [open, setOpen] = useState(false)\n  return (\n    <div className=\"card\">{title}</div>\n  )\n}",
+            None,
+            25 * 60,
+        ),
+        (
+            "{\n  \"name\": \"slipstream\",\n  \"version\": \"1.0.0\",\n  \"private\": true\n}",
+            None,
+            18 * 60,
+        ),
+        (
+            "def protect(clip):\n    if not clip.starred:\n        clip.starred = True\n        clip.save()",
+            None,
+            10 * 60,
+        ),
+        (
+            code,
+            Some("Protect clip"),
+            14 * 60,
+        ),
+    ];
+    for (idx, (snippet, title, age)) in code_cases.iter().enumerate() {
+        let mut ni = NewItem::from_text(
+            Lane::Clipboard,
+            *snippet,
+            app("Visual Studio Code"),
+            FIXED_NOW - *age + idx as u64,
+        );
+        ni.custom_title = title.map(str::to_owned);
+        code_store.insert(ni)?;
+    }
+    let code_ctrl = showcase(code_store, CardSize::Large)?;
+    render_window_to_png(&out_dir.join("99f_figma_code_langs_dark.png"), false)?;
+    code_ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out_dir.join("99g_figma_code_langs_light.png"), true)?;
+
+    // Showcase exact Figma 01a pill row: Drop 2, Star, Grid, All, Grain, Colors, Assets, Notes, Prompts, +
+    let pill_store = Arc::new(FakeStore::new());
+    let mk_cat = |id: &str, name: &str, pos: u32, color: Option<&str>| cloudwind_shelf_core::Category {
+        id: CategoryId(id.into()),
+        name: name.into(),
+        position: pos,
+        color: color.map(str::to_owned),
+    };
+    let cat_grain = CategoryId("cat-grain".into());
+    let cat_colors = CategoryId("cat-colors".into());
+    let cat_assets = CategoryId("cat-assets".into());
+    let cat_notes = CategoryId("cat-notes".into());
+    let cat_prompts = CategoryId("cat-prompts".into());
+    pill_store.upsert_category(mk_cat("cat-grain", "Grain", 0, Some("#24323C")))?;
+    pill_store.upsert_category(mk_cat("cat-colors", "Colors", 1, Some("#1A2B45")))?;
+    pill_store.upsert_category(mk_cat("cat-assets", "Assets", 2, Some("#1B3526")))?;
+    pill_store.upsert_category(mk_cat("cat-notes", "Notes", 3, None))?;
+    pill_store.upsert_category(mk_cat("cat-prompts", "Prompts", 4, None))?;
+    // 2 items in Drop (Quick Send)
+    for idx in 0..2u64 {
+        pill_store.insert(NewItem::from_text(
+            Lane::QuickSend,
+            format!("Drop clip {}", idx + 1),
+            Origin::pc(None),
+            FIXED_NOW - 60 - idx * 30,
+        ))?;
+    }
+    // Populated collections matching Figma counts + cards
+    let mut c1 = NewItem::from_text(Lane::Clipboard, "#E06D53", Origin::pc(None), FIXED_NOW - 60);
+    c1.category = Some(cat_colors.clone());
+    pill_store.insert(c1)?;
+    let mut c2 = NewItem::from_file(
+        Lane::Clipboard,
+        tmp.join("Slipstream design notes.pdf"),
+        420_000,
+        "application/pdf",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 7200,
+    );
+    c2.category = Some(cat_assets.clone());
+    pill_store.insert(c2)?;
+    let mut c3 = NewItem::from_text(
+        Lane::Clipboard,
+        code,
+        app("Visual Studio Code"),
+        FIXED_NOW - 840,
+    );
+    c3.category = Some(cat_prompts.clone());
+    pill_store.insert(c3)?;
+    let mut c4 = NewItem::from_text(
+        Lane::Clipboard,
+        "Pick up the artwork on Thursday.",
+        Origin::pc(None),
+        FIXED_NOW - 300,
+    );
+    c4.category = Some(cat_grain.clone());
+    pill_store.insert(c4)?;
+    let mut c5 = NewItem::from_text(
+        Lane::Clipboard,
+        "Design system notes for the shelf.",
+        Origin::pc(None),
+        FIXED_NOW - 500,
+    );
+    c5.category = Some(cat_notes.clone());
+    pill_store.insert(c5)?;
+    let mut c6 = NewItem::from_text(
+        Lane::Clipboard,
+        "Draft release notes for v0.2",
+        Origin::pc(None),
+        FIXED_NOW - 900,
+    );
+    c6.category = Some(cat_prompts.clone());
+    pill_store.insert(c6)?;
+    let mut c7 = NewItem::from_file(
+        Lane::Clipboard,
+        tmp.join("globe.svg"),
+        1_240,
+        "image/svg+xml",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 950,
+    );
+    c7.category = Some(cat_assets.clone());
+    pill_store.insert(c7)?;
+
+    let pill_ctrl = showcase(pill_store, CardSize::Large)?;
+    pill_ctrl.set_shelf_size(ShelfSize::Large);
+    mount(&pill_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_window_to_png(&out_dir.join("99h_figma_pill_row_dark.png"), false)?;
+    pill_ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out_dir.join("99i_figma_pill_row_light.png"), true)?;
+
+    // Verify bottom alignment across Small, Default, and Large for 1-line, 2-line, 3-line,
+    // 4-line, overflowing long text, and Code cards.
+    let align_store = Arc::new(FakeStore::new());
+    let align_texts: &[&str] = &[
+        "Short one-liner.",
+        "Two lines of clean copy that sit flush above the footer.",
+        "Three lines of readable body copy sitting right above the footer metadata strip cleanly.",
+        "This is a much longer clipboard note that easily exceeds four wrapped lines on every single card size so we can verify that all four lines fill completely and the ellipsis sits on the exact same bottom baseline as shorter cards.",
+        code,
+    ];
+    for (idx, txt) in align_texts.iter().enumerate() {
+        align_store.insert(NewItem::from_text(
+            Lane::Clipboard,
+            *txt,
+            Origin::pc(None),
+            FIXED_NOW - 600 + idx as u64 * 60,
+        ))?;
+    }
+    for (size, fname) in [
+        (CardSize::Small, "99j_align_small.png"),
+        (CardSize::Default, "99k_align_default.png"),
+        (CardSize::Large, "99l_align_large.png"),
+    ] {
+        let _c = showcase(align_store.clone(), size)?;
+        render_window_to_png(&out_dir.join(fname), false)?;
+    }
+
+    // 1:1 Figma 01a hero shelf comparison: LinkPreview, Image, Color, LinkNoPrev, FilePDF, Code
+    let hero_photo = {
+        let (w, h) = (376u32, 288u32);
+        let mut px = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            let ny = y as f32 / h as f32;
+            for x in 0..w {
+                let nx = x as f32 / w as f32;
+                let hill = 0.44 + 0.08 * ((nx - 0.45) * 4.2).cos();
+                let (r, g, b) = if ny < hill {
+                    // Blue sky transitioning to warm sunrise glow near horizon
+                    let t = (ny / hill).clamp(0.0, 1.0);
+                    let r = 98.0 + (252.0 - 98.0) * t * t;
+                    let g = 158.0 + (240.0 - 158.0) * t;
+                    let b = 202.0 + (200.0 - 202.0) * t;
+                    (r, g, b)
+                } else {
+                    // Sunlit green-gold hillside
+                    let t = ((ny - hill) / (1.0 - hill)).clamp(0.0, 1.0);
+                    let shade = 0.72 + 0.28 * (1.0 - nx * 0.55) * (1.0 - t * 0.35);
+                    (156.0 * shade, 174.0 * shade, 54.0 * shade)
+                };
+                px.push(r.round().clamp(0.0, 255.0) as u8);
+                px.push(g.round().clamp(0.0, 255.0) as u8);
+                px.push(b.round().clamp(0.0, 255.0) as u8);
+                px.push(255);
+            }
+        }
+        let path = tmp.join("alpine-sunrise.png");
+        let mut enc = png::Encoder::new(BufWriter::new(File::create(&path)?), w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header()?.write_image_data(&px)?;
+        path
+    };
+    let hero_store = Arc::new(FakeStore::new());
+    hero_store.upsert_category(mk_cat("cat-grain", "Grain", 0, Some("#24323C")))?;
+    hero_store.upsert_category(mk_cat("cat-colors", "Colors", 1, Some("#1A2B45")))?;
+    hero_store.upsert_category(mk_cat("cat-assets", "Assets", 2, Some("#1B3526")))?;
+    hero_store.upsert_category(mk_cat("cat-notes", "Notes", 3, None))?;
+    hero_store.upsert_category(mk_cat("cat-prompts", "Prompts", 4, None))?;
+    // Inserted oldest-to-newest so newest appears on the left (matching Figma 01a order!)
+    hero_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        code,
+        app("Visual Studio Code"),
+        FIXED_NOW - 840,
+    ))?;
+    hero_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        tmp.join("Slipstream design notes.pdf"),
+        420_000,
+        "application/pdf",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 720,
+    ))?;
+    let link_plain = hero_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://example.com/alpine-notes",
+        app("Chrome"),
+        FIXED_NOW - 240,
+    ))?;
+    hero_store.set_link_meta(
+        &link_plain.id,
+        Some(LinkMeta {
+            title: Some("Alpine lake at sunrise: a weekend field guide".into()),
+            image: None,
+            fetched_at: FIXED_NOW - 240,
+            ..Default::default()
+        }),
+    )?;
+    hero_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "#E06D53",
+        Origin::pc(None),
+        FIXED_NOW - 180,
+    ))?;
+    hero_store.insert(NewItem::from_file(
+        Lane::Clipboard,
+        hero_photo.clone(),
+        180_000,
+        "image/png",
+        None,
+        app("File Explorer"),
+        FIXED_NOW - 120,
+    ))?;
+    let link_prev = hero_store.insert(NewItem::from_text(
+        Lane::Clipboard,
+        "https://example.com/alpine-lake",
+        app("Chrome"),
+        FIXED_NOW - 60,
+    ))?;
+    hero_store.set_link_meta(
+        &link_prev.id,
+        Some(LinkMeta {
+            title: Some("Alpine lake at sunrise: a weekend field guide".into()),
+            image: Some(hero_photo),
+            image_kind: cloudwind_shelf_core::LinkImageKind::Preview,
+            fetched_at: FIXED_NOW - 60,
+            ..Default::default()
+        }),
+    )?;
+
+    let hero_ctrl = showcase(hero_store, CardSize::Large)?;
+    hero_ctrl.set_shelf_size(ShelfSize::Large);
+    mount(&hero_ctrl, ShelfEdge::Top, 1920.0, 1032.0);
+    render_window_to_png(&out_dir.join("99m_figma_hero_dark.png"), false)?;
+    hero_ctrl.set_theme(ThemeMode::Light);
+    render_window_to_png(&out_dir.join("99n_figma_hero_light.png"), true)?;
 
     let _ = fs::remove_dir_all(&tmp);
     Ok(())

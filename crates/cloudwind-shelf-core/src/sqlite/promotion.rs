@@ -2,7 +2,7 @@ use std::fs::File;
 
 use rusqlite::{params, Connection};
 
-use super::{check_category, dedupe_key, insert_row, query_one, DbResult, SqliteStore};
+use super::{check_category, dedupe_key, insert_row, now_ms_db, query_one, DbResult, SqliteStore};
 use crate::{CategoryId, Item, ItemId, Lane, NewItem, Payload, Result, ShelfError, ShelfEvent};
 
 impl SqliteStore {
@@ -60,13 +60,22 @@ impl SqliteStore {
                 }),
             };
             if let Some(copy) = reuse {
-                let category = category.or(copy.category.clone());
-                if already_permanent && category == copy.category {
+                let already_in_cat = category.as_ref().is_none_or(|c| copy.has_category(c));
+                if already_permanent && already_in_cat {
                     return Ok(());
                 }
+                if let Some(ref cat) = category {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO item_categories (item_id, category_id, added_at)
+                         VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
+                        params![copy.id.0, cat.0, now_ms_db()],
+                    )
+                    .db()?;
+                }
+                let primary = copy.category.clone().or(category);
                 tx.execute(
                     "UPDATE items SET category = ?1, saved_from = COALESCE(saved_from, ?3) WHERE id = ?2",
-                    params![category.as_ref().map(CategoryId::as_str), copy.id.0, id.0],
+                    params![primary.as_ref().map(CategoryId::as_str), copy.id.0, id.0],
                 ).db()?;
                 tx.commit().db()?;
                 self.emit([ShelfEvent::Changed(copy.id), ShelfEvent::CountsChanged]);

@@ -42,8 +42,8 @@ pub(crate) enum ShowReason {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     Hover(cloudwind_platform::Point),
     Arrival(ItemId),
-    /// Open on a collection (a per-collection open shortcut or a capture notch click).
-    Collection(cloudwind_shelf_core::CategoryId),
+    /// Open on All (`None`) or a specific collection (`Some`).
+    Collection(Option<cloudwind_shelf_core::CategoryId>),
 }
 
 /// Result of a capture or screenshot shortcut, shown in the status notch.
@@ -63,10 +63,6 @@ pub(crate) enum CaptureResult {
     Nothing,
     /// A password manager or a privacy marker: deliberately not saved.
     Private,
-    /// Neutral status notice (e.g. "Nothing captured yet" on Paste Last Capture).
-    Notice(String),
-    /// Copy-only fallback confirmation (e.g. "Copied last capture").
-    Copied(String),
     Failed(String),
 }
 

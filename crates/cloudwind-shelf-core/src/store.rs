@@ -55,7 +55,7 @@ impl Query {
     pub fn matches(&self, item: &Item) -> bool {
         match self {
             Query::Lane(l) => item.lane == *l && (*l != Lane::Clipboard || !item.hidden_from_history),
-            Query::Category(c) => item.category.as_ref() == Some(c),
+            Query::Category(c) => item.has_category(c),
             Query::Favorites => item.lane == Lane::Clipboard && item.favorite,
             Query::All => true,
             Query::Search(needle) => search_matches(item, needle),
@@ -128,8 +128,8 @@ impl Counts {
             if it.lane == Lane::Clipboard && it.favorite {
                 c.favorites += 1;
             }
-            if let Some(cat) = &it.category {
-                *c.by_category.entry(cat.clone()).or_insert(0) += 1;
+            for cat in it.all_categories() {
+                *c.by_category.entry(cat).or_insert(0) += 1;
             }
         }
         c
@@ -185,6 +185,14 @@ pub trait ItemStore: Send + Sync {
     fn insert_grain_dictation(&self, item: NewItem) -> Result<Option<Item>>;
     fn insert_with_status(&self, item: NewItem, refresh_history: bool) -> Result<(Item, bool)>;
     fn set_category(&self, id: &ItemId, c: Option<CategoryId>) -> Result<()>;
+    /// Add `id` to `c` without removing it from any other categories.
+    fn add_category(&self, id: &ItemId, c: &CategoryId) -> Result<()> {
+        self.set_category(id, Some(c.clone()))
+    }
+    /// Remove `id` from `c`, keeping any other category memberships intact.
+    fn remove_category(&self, id: &ItemId, _c: &CategoryId) -> Result<()> {
+        self.set_category(id, None)
+    }
     fn set_favorite(&self, id: &ItemId, fav: bool) -> Result<()>;
     /// Edit a text or link item's payload text and/or any item's custom title.
     ///

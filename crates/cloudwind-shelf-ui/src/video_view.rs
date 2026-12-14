@@ -144,6 +144,7 @@ impl VideoView {
     }
 
     /// Whether a video is targeted (its preview is showing).
+    #[allow(dead_code)]
     pub(crate) fn is_active(&self) -> bool {
         self.inner.borrow().target.is_some()
     }

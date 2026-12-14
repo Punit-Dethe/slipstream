@@ -116,17 +116,37 @@ component IconChip inherits Rectangle {
     animate pulse-op { duration: root.pulse ? 0ms : 560ms; easing: ease-out; }
 
     height: Theme.tab-height;
-    width: root.round ? self.height : self.preferred-width;
+    width: root.round ? CardMetrics.pill-icon-btn-width : self.preferred-width;
     border-radius: self.height / 2;
+    border-width: active && Theme.is-light ? 1px : 0px;
+    border-color: active && Theme.is-light ? #00000014 : transparent;
     background:
-        active ? Theme.tab-active-bg :
-        root.enabled && ta.has-hover ? Theme.tab-hover :
-        Theme.tab-bg;
+        active
+            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            : (root.enabled && ta.has-hover ? Theme.tab-hover : Theme.tab-bg);
+    drop-shadow-blur: active ? Theme.glass-selected-shadow-blur : 0px;
+    drop-shadow-offset-y: active ? 1px : 0px;
+    drop-shadow-color: active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
     accessible-role: button;
     accessible-label: root.accessible-name;
+
+    // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
+    // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
+    if !active : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(
+            180deg,
+            Theme.glass-neutral-top-lip 0%,
+            Theme.glass-neutral-top-hi 15%,
+            Theme.glass-mid-hi 50%,
+            Theme.glass-bottom-dark 100%
+        );
+    }
 
     if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
@@ -143,7 +163,7 @@ component IconChip inherits Rectangle {
     HorizontalLayout {
         padding-left: root.round ? 0px : root.icon-only ? 10px : Theme.tab-pad-x;
         padding-right: root.round ? 0px : Theme.tab-pad-x;
-        spacing: 5px;
+        spacing: CardMetrics.pill-icon-gap;
         alignment: center;
 
         @children
@@ -153,7 +173,7 @@ component IconChip inherits Rectangle {
             color: active ? Theme.tab-active-count : Theme.tab-count;
             font-family: Theme.font-sans;
             font-size: Theme.tab-count-size;
-            font-weight: 500;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -180,16 +200,37 @@ component TextTabChip inherits Rectangle {
 
     height: Theme.tab-height;
     border-radius: self.height / 2;
+    border-width: tab.active && Theme.is-light ? 1px : 0px;
+    border-color: tab.active && Theme.is-light ? #00000014 : transparent;
     background:
-        tab.active ? Theme.tab-active-bg :
-        tab.has-color ? (root.lit ? tab.pill-hover-bg : tab.pill-bg) :
-        root.lit ? Theme.tab-hover :
-        Theme.tab-bg;
+        tab.active
+            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            : tab.has-color
+                ? (root.lit ? tab.pill-hover-bg : tab.pill-bg).with-alpha(Theme.glass-bg-alpha)
+                : (root.lit ? Theme.tab-hover : Theme.tab-bg);
+    drop-shadow-blur: tab.active ? Theme.glass-selected-shadow-blur : 0px;
+    drop-shadow-offset-y: tab.active ? 1px : 0px;
+    drop-shadow-color: tab.active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
     accessible-role: button;
     accessible-label: tab.label;
+
+    // Soft Glass vertical sheen (diffused top cushion -> mid highlight -> bottom darkening;
+    // no hard 1px top stroke so pill rims stay silky-smooth at standard Windows DPI).
+    if !tab.active : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(
+            180deg,
+            (tab.has-color ? Theme.glass-colored-top-lip : Theme.glass-neutral-top-lip) 0%,
+            (tab.has-color ? Theme.glass-colored-top-hi : Theme.glass-neutral-top-hi) 15%,
+            Theme.glass-mid-hi 50%,
+            Theme.glass-bottom-dark 100%
+        );
+    }
 
     if root.drop-hover || root.pulse-op > 0 : PillDropRing {
         drop-hover: root.drop-hover;
@@ -242,7 +283,7 @@ component TextTabChip inherits Rectangle {
     HorizontalLayout {
         padding-left: Theme.tab-pad-x;
         padding-right: Theme.tab-pad-x;
-        spacing: 5px;
+        spacing: CardMetrics.pill-icon-gap;
         alignment: center;
 
         if tab.is-category && tab.private-cat : LockIcon {
@@ -261,7 +302,7 @@ component TextTabChip inherits Rectangle {
                 : tab.has-color ? tab.pill-fg : (root.lit ? Theme.ink : Theme.tab-ink);
             font-family: Theme.font-sans;
             font-size: Theme.tab-font-size;
-            font-weight: Theme.tab-font-weight;
+            font-weight: tab.active ? 600 : Theme.tab-font-weight;
             vertical-alignment: center;
         }
 
@@ -272,7 +313,7 @@ component TextTabChip inherits Rectangle {
                 : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
             font-family: Theme.font-sans;
             font-size: Theme.tab-count-size;
-            font-weight: 500;
+            font-weight: 400;
             vertical-alignment: center;
         }
     }
@@ -317,15 +358,33 @@ component FilterTabChip inherits Rectangle {
 
     height: Theme.tab-height;
     border-radius: self.height / 2;
+    border-width: chip.active && Theme.is-light ? 1px : 0px;
+    border-color: chip.active && Theme.is-light ? #00000014 : transparent;
     background:
-        chip.active ? Theme.tab-active-bg :
-        root.enabled && ta.has-hover ? Theme.tab-hover :
-        Theme.tab-bg;
+        chip.active
+            ? @linear-gradient(180deg, #ffffff 0%, #f5f7fa 52%, #e9edf2 100%)
+            : (root.enabled && ta.has-hover ? Theme.tab-hover : Theme.tab-bg);
+    drop-shadow-blur: chip.active ? Theme.glass-selected-shadow-blur : 0px;
+    drop-shadow-offset-y: chip.active ? 1px : 0px;
+    drop-shadow-color: chip.active ? Theme.glass-selected-shadow : transparent;
 
     animate background { duration: Theme.anim-fast; }
 
     accessible-role: button;
     accessible-label: chip.label;
+
+    if !chip.active : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: parent.border-radius;
+        background: @linear-gradient(
+            180deg,
+            Theme.glass-neutral-top-lip 0%,
+            Theme.glass-neutral-top-hi 15%,
+            Theme.glass-mid-hi 50%,
+            Theme.glass-bottom-dark 100%
+        );
+    }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -343,7 +402,7 @@ component FilterTabChip inherits Rectangle {
             color: chip.active ? Theme.tab-active-fg : root.enabled && ta.has-hover ? Theme.ink : Theme.tab-ink;
             font-family: Theme.font-sans;
             font-size: Theme.tab-font-size;
-            font-weight: Theme.tab-font-weight;
+            font-weight: chip.active ? 600 : Theme.tab-font-weight;
             vertical-alignment: center;
         }
     }
@@ -468,9 +527,9 @@ export component ShelfWindow inherits Window {
     in property <bool> floating: false;
     // Gap from screen edge when floating (logical px; 0px on Wayland uses a symmetric 16px gutter).
     in property <length> edge-gap: 0px;
-    // Shelf size tier: 0 = Extra small, 1 = Small, 2 = Medium (default = today's size),
-    // 3 = Large, 4 = Extra large. Fixed logical targets clamped to the monitor's work area.
+    // Legacy tier index (kept for compatibility) and continuous Shelf breadth (0.0..=1.0; 0.5 = center).
     in property <int> shelf-size-tier: 2;
+    in property <float> shelf-breadth: 0.5;
     out property <bool> vertical: root.edge == NotchEdge.left || root.edge == NotchEdge.right;
     out property <length> near-offset: root.floating ? (root.edge-gap > 0px ? root.edge-gap : 16px) : 0px;
     in property <length> work-along: 1920px;
@@ -483,40 +542,20 @@ export component ShelfWindow inherits Window {
     // Room the canvas keeps around the body along the edge: flares (2 x 16 px) plus the
     // reveal spring's overshoot (or shadow gutter when floating). Across the edge: 16 px.
     private property <length> canvas-slack: 72px;
+    // Continuous Shelf breadth (0.0..=1.0, center 0.5 = 920px row / 1100px column; 7 stops
+    // at k/6 step by 160px horizontally and 140px vertically, always clamped to work area).
     private property <length> tier-row-max-width:
-        root.shelf-size-tier <= 0 ? 640px
-        : root.shelf-size-tier == 1 ? 780px
-        : root.shelf-size-tier == 3 ? 1120px
-        : root.shelf-size-tier >= 4 ? 1320px
-        : 920px;
-    private property <length> tier-row-height-delta:
-        root.shelf-size-tier <= 0 ? -12px
-        : root.shelf-size-tier == 1 ? -6px
-        : root.shelf-size-tier == 3 ? 12px
-        : root.shelf-size-tier >= 4 ? 24px
-        : 0px;
-    private property <length> tier-side-width-delta:
-        root.shelf-size-tier <= 0 ? -32px
-        : root.shelf-size-tier == 1 ? -16px
-        : root.shelf-size-tier == 3 ? 44px
-        : root.shelf-size-tier >= 4 ? 96px
-        : 0px;
+        440px + clamp(root.shelf-breadth, 0.0, 1.0) * 960px;
     private property <length> tier-side-max-length:
-        root.shelf-size-tier <= 0 ? 680px
-        : root.shelf-size-tier == 1 ? 860px
-        : root.shelf-size-tier == 3 ? 1240px
-        : root.shelf-size-tier >= 4 ? 1400px
-        : 1100px;
-    // Top/bottom: the widest body the work area allows for the active tier (920 px at Medium).
+        680px + clamp(root.shelf-breadth, 0.0, 1.0) * 840px;
+    // Top/bottom: the widest body the work area allows for the active breadth tier (920 px at M).
     private property <length> row-max-width: clamp(root.work-along - root.canvas-slack, 320px, root.tier-row-max-width);
-    // Top/bottom card height: scales gently with tier and clamps positive growth to 45% of the
-    // work-area depth so Extra Large still fits comfortably on a 1366x768 laptop.
+    // Card height stays strictly locked to CardMetrics.height — Shelf breadth never resizes cards.
     private property <bool> is-stack: root.mode == UiShelfMode.stack;
-    private property <length> max-row-card-height: max(CardMetrics.height, root.work-depth * 0.45 - 110px - root.effective-top-inset - root.near-offset);
-    private property <length> row-card-height: clamp(CardMetrics.height + root.tier-row-height-delta, 96px, root.max-row-card-height);
-    // Left/right: column width scales with tier and clamps to 36% of monitor width (never
-    // shrinking below Medium's card footprint unless the monitor itself is narrower than 252px).
-    private property <length> side-target-width: max(168px, CardMetrics.width + 24px + root.tier-side-width-delta);
+    private property <length> max-row-card-height: max(CardMetrics.height, root.work-depth * 0.45 - CardMetrics.dock-chrome-height - root.effective-top-inset - root.near-offset);
+    private property <length> row-card-height: clamp(CardMetrics.height, 96px, root.max-row-card-height);
+    // Left/right: column width stays locked to CardMetrics.width + 24px — Shelf breadth only scales length.
+    private property <length> side-target-width: max(168px, CardMetrics.width + 24px);
     private property <length> max-side-width: max(CardMetrics.width + 24px, min(root.work-depth - 40px - root.near-offset, root.work-depth * 0.36));
     private property <length> side-normal-length: clamp(root.work-along - root.canvas-slack, 320px, root.tier-side-max-length);
     private property <length> side-stack-length:
@@ -533,10 +572,11 @@ export component ShelfWindow inherits Window {
     out property <length> side-length: root.is-stack ? root.side-stack-length : root.side-normal-length;
     out property <length> side-width: clamp(min(root.work-depth - 40px - root.near-offset, root.max-side-width), 160px, root.side-target-width);
 
-    // Normal/Drag: 110px of chrome (search, tabs, padding) + cutout + one card row.
-    // Stack: 60px of compact chrome (header bar + padding + lift clearance; search & tab rows hidden) + cutout + same card row.
+    // Normal/Drag: responsive dock chrome (102 / 107.5 / 113px -> total 226 / 241.5 / 257px)
+    // + cutout + one card row.
+    // Stack: 60px of compact chrome + cutout + same card row.
     out property <length> shelf-height:
-        (root.is-stack ? 60px : 110px) + root.effective-top-inset + root.row-card-height;
+        (root.is-stack ? 60px : CardMetrics.dock-chrome-height) + root.effective-top-inset + root.row-card-height;
     out property <bool> search-row-visible: !root.is-stack;
     out property <bool> tab-row-visible: !root.is-stack;
     // The preview panel (ui/preview.slint) grows the canvas away from the edge by
@@ -667,6 +707,7 @@ export component ShelfWindow inherits Window {
     private property <int> preview-edit-focus-seq: 0;
     callback preview-copy();
     callback preview-copy-plain();
+    callback preview-copy-color(row_index: int, transform: string);
     callback preview-edit(focus-title: bool);
     callback preview-edit-save(title: string, body: string);
     callback preview-edit-cancel();
@@ -758,13 +799,14 @@ export component ShelfWindow inherits Window {
     // Quick Send with "+" at the far end on top, and All plus the collections (the only part
     // that scrolls) below. Top/bottom shelves keep one row. `tab-row-*` is the scrolling row.
     private property <length> tab-row-gap: 6px;
-    private property <length> tab-row-b-y: root.vertical ? Theme.tab-height + root.tab-row-gap : 0px;
+    private property <length> tab-row-b-y: root.vertical ? CardMetrics.nav-row-height + root.tab-row-gap : 0px;
+    private property <length> pill-y-inset: (CardMetrics.nav-row-height - Theme.tab-height) / 2;
     // Tab row geometry in window coordinates; pill x/width relative to the row.
     out property <length> tab-row-x: tab-viewport.absolute-position.x - root.tab-scroll-x;
     out property <length> tab-row-y: tab-viewport.absolute-position.y + root.tab-row-b-y;
     out property <length> tab-clip-x: tab-viewport.absolute-position.x;
     out property <length> tab-clip-width: tab-viewport.width;
-    out property <length> tab-row-height: Theme.tab-height;
+    out property <length> tab-row-height: CardMetrics.nav-row-height;
     // Favorites: x relative to the scrolling row (top/bottom shelves), and its window position
     // (left/right shelves, where it sits on the fixed upper row).
     out property <length> fav-pill-x: fav-chip.x;
@@ -782,7 +824,7 @@ export component ShelfWindow inherits Window {
     out property <bool> tab-plus-overflows: !root.show-filter-row
         && !root.vertical
         && tab-viewport.width > 0px
-        && (root.tab-pills-end + Theme.tab-gap + Theme.tab-height > tab-viewport.width);
+        && (root.tab-pills-end + Theme.tab-gap + CardMetrics.pill-icon-btn-width > tab-viewport.width);
     // Left/right shelves: "+" always sits at the right end of the upper row.
     out property <bool> add-input-pinned: !root.show-filter-row
         && tab-viewport.width > 0px
@@ -791,7 +833,7 @@ export component ShelfWindow inherits Window {
     // Width of the right-edge opaque black cover over the scrolling row when "+" (or its
     // input) is pinned there.
     out property <length> tab-pinned-cover: root.add-input-pinned && !root.vertical
-        ? (root.adding-category ? root.add-input-width + 6px : Theme.tab-height + 6px)
+        ? (root.adding-category ? root.add-input-width + 6px : CardMetrics.pill-icon-btn-width + 6px)
         : 0px;
     // Geometry of the "+" button / add-category input in window coordinates (for layout tests).
     out property <length> add-pill-x: tab-viewport.absolute-position.x + add-cat-overlay.pill-x;
@@ -879,11 +921,11 @@ export component ShelfWindow inherits Window {
     animate toast-y { duration: Theme.anim-med; easing: ease-out; }
     callback toast-action-clicked();
 
-    // Card footprint for virtualization: CardMetrics on every edge, scaled modestly by shelf
-    // size tier. A row shelf scrolls cards horizontally; a column shelf stacks them one per row.
+    // Card footprint for virtualization: strictly CardMetrics on every edge (Shelf breadth never
+    // resizes cards). A row shelf scrolls cards horizontally; a column shelf stacks them vertically.
     out property <length> card-width: root.vertical ? root.side-width - 24px : CardMetrics.width;
     out property <length> card-height: root.vertical
-        ? max(96px, CardMetrics.height + root.tier-row-height-delta)
+        ? CardMetrics.height
         : root.row-card-height;
     out property <length> card-gap: CardMetrics.gap;
     out property <length> card-stride: (root.vertical ? root.card-height : root.card-width) + root.card-gap;
@@ -969,11 +1011,12 @@ export component ShelfWindow inherits Window {
     callback card-save-finished(id: string, error: string);
     callback card-secret-copy-finished(id: string, error: string);
     callback card-secret-reveal-finished(id: string, text: string, error: string);
-    callback card-secret-keep(id: string, keep: bool);
     // Right-click "Protect" seals a plain item; "Unprotect" verifies, then restores it.
     callback card-protect(id: string, protect: bool);
     callback card-secret-unprotect-finished(id: string, error: string);
     callback card-move-to-category(item-id: string, category-id: string);
+    callback card-add-to-category(item-id: string, category-id: string);
+    callback card-menu-opened(id: string);
     callback card-send(id: string);
     callback card-reveal(id: string);
     // Whether "Show in folder" applies to the card (a plain file with a user-visible location;
@@ -1336,6 +1379,7 @@ export component ShelfWindow inherits Window {
         root.menu-reveal-ok = root.card-can-reveal(card.id);
         root.category-menu-item-id = card.id;
         root.category-menu-current-cat = card.category-id;
+        root.card-menu-opened(card.id);
         root.category-menu-page = "main";
         root.category-menu-x = root.canvas-left + x - (align-right ? root.menu-width : 0px);
         root.category-menu-y = root.canvas-top + y;
@@ -1656,9 +1700,9 @@ export component ShelfWindow inherits Window {
             // live Shelf-style card row.
             VerticalLayout {
                 visible: !root.show-about;
-                padding-top: (root.is-stack ? 10px : 12px) + root.effective-top-inset;
+                padding-top: (root.is-stack ? 10px : CardMetrics.search-y) + root.effective-top-inset;
                 padding-right: 12px;
-                padding-bottom: 12px;
+                padding-bottom: root.vertical ? 12px : (root.is-stack ? 15px : CardMetrics.dock-bottom-pad);
                 padding-left: 12px;
                 spacing: 0px;
 
@@ -1883,12 +1927,12 @@ export component ShelfWindow inherits Window {
                 Rectangle {
                     z: 1;
                     visible: !root.is-stack;
-                    height: root.is-stack ? 0px : 26px;
+                    height: root.is-stack ? 0px : CardMetrics.search-row-height;
                     clip: root.is-stack;
 
                 HorizontalLayout {
                     width: 100%;
-                    height: 26px;
+                    height: CardMetrics.search-row-height;
                     spacing: 8px;
 
                     // Search field with a native text caret.
@@ -1896,7 +1940,7 @@ export component ShelfWindow inherits Window {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         max-width: root.safe-search-width;
-                        height: 26px;
+                        height: CardMetrics.search-row-height;
 
                         HorizontalLayout {
                             padding-left: 4px;
@@ -1904,10 +1948,10 @@ export component ShelfWindow inherits Window {
                             spacing: 8px;
 
                             SearchIcon {
-                                y: 6px;
+                                y: (CardMetrics.search-row-height - 14px) / 2;
                                 width: 14px;
                                 height: 14px;
-                                icon-color: search-input.has-focus ? Theme.ink : Theme.ink-3;
+                                icon-color: search-input.has-focus ? Theme.ink : Theme.search-icon;
                             }
 
                             Rectangle {
@@ -1919,7 +1963,7 @@ export component ShelfWindow inherits Window {
                                     width: 100%;
                                     height: 100%;
                                     text: search-input.has-focus ? "Search by app or type:link" : "Search";
-                                    color: Theme.ink-3;
+                                    color: Theme.search-placeholder;
                                     font-family: Theme.font-sans;
                                     font-size: 12.5px;
                                     vertical-alignment: center;
@@ -2210,6 +2254,7 @@ export component ShelfWindow inherits Window {
 
                     // Subtle New clip button (Ctrl+N)
                     if root.mode == UiShelfMode.normal : Rectangle {
+                        y: (CardMetrics.search-row-height - 26px) / 2;
                         width: 26px;
                         height: 26px;
                         border-radius: 13px;
@@ -2227,13 +2272,14 @@ export component ShelfWindow inherits Window {
                             y: 6.5px;
                             width: 13px;
                             height: 13px;
-                            icon-color: new-clip-ta.has-hover ? Theme.ink : Theme.ink-3;
+                            icon-color: new-clip-ta.has-hover ? Theme.ink : Theme.search-icon;
                             animate icon-color { duration: Theme.anim-fast; }
                         }
                     }
 
                     // About button: icon only, no border/background, hover tints the icon
                     Rectangle {
+                        y: (CardMetrics.search-row-height - 26px) / 2;
                         width: 26px;
                         height: 26px;
 
@@ -2247,7 +2293,7 @@ export component ShelfWindow inherits Window {
                             y: 6px;
                             width: 14px;
                             height: 14px;
-                            icon-color: about-ta.has-hover ? Theme.ink : Theme.ink-3;
+                            icon-color: about-ta.has-hover ? Theme.ink : Theme.search-icon;
                             animate icon-color { duration: Theme.anim-fast; }
                         }
                     }
@@ -2272,7 +2318,7 @@ export component ShelfWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: root.is-stack ? 0px : 8px; }
+                Rectangle { height: root.is-stack ? 0px : CardMetrics.search-to-nav-gap; }
 
                 // ROW 2: Tab pills (hidden in Stack mode). Wheel scrolls them horizontally;
                 // press-drag never pans.
@@ -2280,20 +2326,20 @@ export component ShelfWindow inherits Window {
                 // upper row and only the lower one scrolls.
                 tab-viewport := Rectangle {
                     visible: !root.is-stack;
-                    height: root.is-stack ? 0px : root.tab-row-b-y + Theme.tab-height;
+                    height: root.is-stack ? 0px : root.tab-row-b-y + CardMetrics.nav-row-height;
                     clip: true;
 
                     TouchArea {
                         y: root.tab-row-b-y;
                         width: 100%;
-                        height: Theme.tab-height;
+                        height: CardMetrics.nav-row-height;
                         scroll-event(ev) => {
                             root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
 
                         tab-row := HorizontalLayout {
                             x: -root.tab-scroll-x;
-                            y: 0px;
+                            y: root.pill-y-inset;
                             width: max(parent.width, self.preferred-width);
                             height: Theme.tab-height;
                             spacing: Theme.tab-gap;
@@ -2314,8 +2360,8 @@ export component ShelfWindow inherits Window {
                                 private property <length> end-reserve:
                                     root.vertical ? 0px :
                                     root.adding-category && !root.add-input-pinned ? root.add-input-width + Theme.tab-gap :
-                                    root.tab-plus-overflows ? Theme.tab-height + 4px + Theme.tab-gap :
-                                    Theme.tab-height + Theme.tab-gap;
+                                    root.tab-plus-overflows ? CardMetrics.pill-icon-btn-width + 4px + Theme.tab-gap :
+                                    CardMetrics.pill-icon-btn-width + Theme.tab-gap;
                                 width: root.show-filter-row
                                     ? filter-group.preferred-width
                                     : tab-group.preferred-width + self.end-reserve;
@@ -2411,29 +2457,62 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Lead pills: Favorites, the type-filter toggle and Quick Send. On top/bottom
-                    // shelves they start the scrolling row; on left/right ones they stay put on
-                    // the upper row. Wheel over them scrolls the row like the rest of it.
+                    // Lead pills (exact Figma 01a order): Drop -> Star (Favorites) -> 4-box Grid (Type Filter).
+                    // On top/bottom shelves they start the scrolling row; on left/right ones they stay
+                    // put on the upper row. Wheel over them scrolls the row like the rest of it.
                     lead-layer := TouchArea {
                         x: root.vertical ? 0px : -root.tab-scroll-x;
                         y: 0px;
                         width: lead.preferred-width;
-                        height: Theme.tab-height;
+                        height: CardMetrics.nav-row-height;
                         scroll-event(ev) => {
                             !root.vertical && root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
 
                         lead := HorizontalLayout {
                             x: 0px;
-                            y: 0px;
+                            y: root.pill-y-inset;
                             width: self.preferred-width;
                             height: Theme.tab-height;
                             spacing: Theme.tab-gap;
 
-                            // Favorites' slot (the chip itself is drawn below, outside the layout).
-                            if !root.vertical : Rectangle { width: fav-chip.width; height: Theme.tab-height; }
+                            // 1. Drop (Quick Send) lane pill at the very left corner.
+                            drop-chip := IconChip {
+                                active: root.active-tab-id == "quick-send";
+                                icon-only: root.vertical;
+                                count: root.vertical ? -1 : root.quick-send-count;
+                                enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
+                                accessible-name: "Drop";
+                                clicked => {
+                                    root.cancel-add-category();
+                                    root.tab-selected("quick-send");
+                                }
 
-                            // Grid (Type-Filter toggle) icon chip
+                                SendIcon {
+                                    y: (Theme.tab-height - CardMetrics.nav-icon-size) / 2;
+                                    width: CardMetrics.nav-icon-size;
+                                    height: CardMetrics.nav-icon-size;
+                                    icon-color: root.active-tab-id == "quick-send"
+                                        ? Theme.tab-active-fg
+                                        : Theme.tab-icon-ink;
+                                }
+
+                                if !root.vertical : Text {
+                                    text: "Drop";
+                                    color: root.active-tab-id == "quick-send"
+                                        ? Theme.tab-active-fg
+                                        : Theme.tab-ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: Theme.tab-font-size;
+                                    font-weight: root.active-tab-id == "quick-send" ? 600 : Theme.tab-font-weight;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // 2. Favorites' slot (the Star chip itself is drawn below at drop-chip.width + gap).
+                            Rectangle { width: fav-chip.width; height: Theme.tab-height; }
+
+                            // 3. 4-box Grid (Type-Filter toggle) icon chip.
                             filter-toggle-chip := IconChip {
                                 active: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging;
                                 icon-only: true;
@@ -2446,61 +2525,22 @@ export component ShelfWindow inherits Window {
                                 }
 
                                 GridIcon {
-                                    y: (Theme.tab-height - 13px) / 2;
-                                    width: 13px;
-                                    height: 13px;
+                                    y: (Theme.tab-height - CardMetrics.nav-icon-size) / 2;
+                                    width: CardMetrics.nav-icon-size;
+                                    height: CardMetrics.nav-icon-size;
                                     icon-color: root.filter-mode && root.mode != UiShelfMode.drag && !root.card-dragging
                                         ? Theme.tab-active-fg
-                                        : Theme.tab-ink;
+                                        : Theme.tab-icon-ink;
                                 }
                             }
-
-                            // Quick Send lane chip: icon-only circle in left/right side layouts. Hidden with the type filters.
-                            if !root.show-filter-row : IconChip {
-                                active: root.active-tab-id == "quick-send";
-                                icon-only: root.vertical;
-                                count: root.vertical ? -1 : root.quick-send-count;
-                                enabled: !root.show-filter-row
-                                    && (!root.pill-fading-out || root.mode == UiShelfMode.drag || root.card-dragging);
-                                opacity: root.pill-stagger-opacity(0);
-                                accessible-name: "Quick Send";
-                                clicked => {
-                                    root.cancel-add-category();
-                                    root.tab-selected("quick-send");
-                                }
-
-                                SendIcon {
-                                    y: (Theme.tab-height - (root.vertical ? 13px : 12px)) / 2;
-                                    width: root.vertical ? 13px : 12px;
-                                    height: root.vertical ? 13px : 12px;
-                                    icon-color: root.active-tab-id == "quick-send"
-                                        ? Theme.tab-active-fg
-                                        : Theme.tab-ink;
-                                }
-
-                                if !root.vertical : Text {
-                                    text: "Quick Send";
-                                    color: root.active-tab-id == "quick-send"
-                                        ? Theme.tab-active-fg
-                                        : Theme.tab-ink;
-                                    font-family: Theme.font-sans;
-                                    font-size: Theme.tab-font-size;
-                                    font-weight: Theme.tab-font-weight;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            if root.vertical : Rectangle { width: fav-chip.width; height: Theme.tab-height; }
                         }
 
-                        // Star (Favorites) icon chip, outside the layout so it can sit first on top/bottom
-                        // shelves and third (after the type filters and Quick Send) on left/right ones.
+                        // Star (Favorites) icon chip right after Drop (exact Figma Balanced Nav).
                         fav-chip := IconChip {
-                            x: root.vertical ? lead.preferred-width - self.width : 0px;
-                            y: 0px;
+                            x: drop-chip.width + Theme.tab-gap;
+                            y: root.pill-y-inset;
                             active: root.active-tab-id == "favorites";
                             icon-only: true;
-                            count: root.favorites-count > 0 ? root.favorites-count : -1;
                             accessible-name: "Favorites";
                             drop-hover: root.card-drop-tab == "favorites";
                             pulse: root.pulse-tab == "favorites";
@@ -2510,30 +2550,26 @@ export component ShelfWindow inherits Window {
                             }
 
                             StarIcon {
-                                y: (Theme.tab-height - 13px) / 2;
-                                width: 13px;
-                                height: 13px;
-                                filled: root.active-tab-id == "favorites";
+                                private property <length> d: CardMetrics.nav-icon-size + 1px;
+                                y: (Theme.tab-height - self.d) / 2;
+                                width: self.d;
+                                height: self.d;
+                                filled: true;
                                 icon-color: root.active-tab-id == "favorites"
                                     ? Theme.tab-active-fg
-                                    : Theme.tab-ink;
+                                    : Theme.tab-icon-ink;
                             }
                         }
                     }
 
                     // S6: "+" button and in-place new-category input.
-                    // When the row doesn't overflow, this sits inline right after the last pill.
-                    // Once pills reach the right edge, it stays pinned at the right edge over a
-                    // black backing with a smooth left-side fade gradient; pressing "+" expands
-                    // that same black area leftward into the text input in place (no scrolling).
-                    // Left/right shelves: always pinned at the right end of the upper row.
                     add-cat-overlay := Rectangle {
                         visible: !root.show-filter-row;
                         y: 0px;
                         width: 100%;
-                        height: Theme.tab-height;
+                        height: CardMetrics.nav-row-height;
 
-                        out property <length> pill-w: root.adding-category ? root.add-input-width : Theme.tab-height;
+                        out property <length> pill-w: root.adding-category ? root.add-input-width : CardMetrics.pill-icon-btn-width;
                         animate pill-w { duration: Theme.anim-med; easing: cubic-bezier(0.2, 0.8, 0.2, 1); }
 
                         out property <length> pill-x: root.add-input-pinned
@@ -2545,7 +2581,7 @@ export component ShelfWindow inherits Window {
                             x: parent.pill-x - 6px - self.width;
                             y: 0px;
                             width: 28px;
-                            height: Theme.tab-height;
+                            height: CardMetrics.nav-row-height;
                             background: @linear-gradient(
                                 90deg,
                                 Theme.fade-clear 0%,
@@ -2560,7 +2596,7 @@ export component ShelfWindow inherits Window {
                             x: max(0px, parent.pill-x - 6px);
                             y: 0px;
                             width: max(0px, parent.width - self.x);
-                            height: Theme.tab-height;
+                            height: CardMetrics.nav-row-height;
                             background: Theme.panel-bg;
 
                             // Shield hidden pills underneath from clicks while still forwarding wheel scroll.
@@ -2574,8 +2610,8 @@ export component ShelfWindow inherits Window {
                         // The "+" button (when not adding)
                         if !root.adding-category : IconChip {
                             x: parent.pill-x;
-                            y: 0px;
-                            width: self.height;
+                            y: root.pill-y-inset;
+                            width: CardMetrics.pill-icon-btn-width;
                             icon-only: true;
                             active: false;
                             enabled: !root.show-filter-row
@@ -2585,17 +2621,18 @@ export component ShelfWindow inherits Window {
                             clicked => { root.start-add-category(); }
 
                             PlusIcon {
-                                y: (Theme.tab-height - 13px) / 2;
-                                width: 13px;
-                                height: 13px;
-                                icon-color: Theme.tab-ink;
+                                private property <length> d: CardMetrics.nav-icon-size - 1px;
+                                y: (Theme.tab-height - self.d) / 2;
+                                width: self.d;
+                                height: self.d;
+                                icon-color: Theme.tab-icon-ink;
                             }
                         }
 
                         // The new-category text input pill (when adding)
                         if root.adding-category : Rectangle {
                             x: parent.pill-x;
-                            y: 0px;
+                            y: root.pill-y-inset;
                             height: Theme.tab-height;
                             width: parent.pill-w;
                             opacity: root.pill-stagger-opacity(root.tabs.length + 1);
@@ -2709,7 +2746,7 @@ export component ShelfWindow inherits Window {
                         x: 0px;
                         y: root.tab-row-b-y;
                         width: 24px;
-                        height: Theme.tab-height;
+                        height: CardMetrics.nav-row-height;
                         background: @linear-gradient(
                             90deg,
                             Theme.fade-solid 0%,
@@ -2724,7 +2761,7 @@ export component ShelfWindow inherits Window {
                         x: parent.width - self.width;
                         y: root.tab-row-b-y;
                         width: 26px;
-                        height: Theme.tab-height;
+                        height: CardMetrics.nav-row-height;
                         background: @linear-gradient(
                             90deg,
                             Theme.fade-clear 0%,
@@ -2770,7 +2807,7 @@ export component ShelfWindow inherits Window {
 
                 // Breathing room between the tab row and the cards (collapsed in Stack mode).
                 Rectangle {
-                    min-height: root.is-stack ? 0px : (root.storage-notice != "" && root.total-card-count > 0 ? 4px : 10px);
+                    min-height: root.is-stack ? 0px : (root.storage-notice != "" && root.total-card-count > 0 ? 4px : CardMetrics.nav-to-card-gap);
                     max-height: root.is-stack ? 0px : (root.vertical ? self.min-height : 1000px);
                     vertical-stretch: root.is-stack || root.vertical ? 0 : 1;
                 }
@@ -3459,11 +3496,11 @@ export component ShelfWindow inherits Window {
                 : (root.height - self.height) / 2;
             opacity: self.r * root.notch-opacity;
             visible: self.r > 0;
-            background: Theme.panel-bg;
+            background: Theme.ql-bg;
             border-radius: 18px;
-            drop-shadow-blur: Theme.is-light ? 10px : 0px;
-            drop-shadow-offset-y: 2px;
-            drop-shadow-color: Theme.preview-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: Theme.ql-shadow;
             clip: true;
 
             PreviewPanel {
@@ -3482,6 +3519,7 @@ export component ShelfWindow inherits Window {
                 edit-focus-seq: root.preview-edit-focus-seq;
                 copy-clicked => { root.preview-copy(); }
                 copy-plain-clicked => { root.preview-copy-plain(); }
+                copy-color-clicked(idx, tr) => { root.preview-copy-color(idx, tr); }
                 edit-clicked(focus-title) => { root.preview-edit(focus-title); }
                 edit-save(title, body) => { root.preview-edit-save(title, body); }
                 edit-cancel => { root.preview-edit-cancel(); }
@@ -3582,19 +3620,6 @@ export component ShelfWindow inherits Window {
                             EditIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
-                        if root.menu-card.secret-concealed : MenuRow {
-                            text: "Keep";
-                            detail: root.menu-card.secret-kept ? "" : "Don't expire";
-                            checked: root.menu-card.secret-kept;
-                            clicked => {
-                                let id = root.menu-card.id;
-                                let next = !root.menu-card.secret-kept;
-                                root.close-card-menu();
-                                root.card-secret-keep(id, next);
-                            }
-                            SaveIcon { y: 6.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
-                        }
-
                         if root.menu-can-open : MenuRow {
                             text: "Open";
                             clicked => {
@@ -3691,8 +3716,8 @@ export component ShelfWindow inherits Window {
                         }
 
                         MenuRow {
-                            text: root.menu-sel-n > 0 ? "Move " + root.menu-sel-n + " to category"
-                                : root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
+                            text: root.menu-sel-n > 0 ? "Add " + root.menu-sel-n + " to category"
+                                : root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
                             submenu: true;
                             clicked => { root.category-menu-page = "categories"; }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
@@ -3841,7 +3866,7 @@ export component ShelfWindow inherits Window {
                         spacing: MenuMetrics.spacing;
 
                         MenuRow {
-                            text: root.menu-card.ttl-text == "" ? "Move to category" : "Save to category";
+                            text: root.menu-card.ttl-text == "" ? "Categories" : "Save to category";
                             clicked => { root.category-menu-page = "main"; }
                             ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
                         }
@@ -3861,7 +3886,7 @@ export component ShelfWindow inherits Window {
                         for cat in root.categories : MenuRow {
                             text: cat.name;
                             detail: cat.count;
-                            checked: root.category-menu-current-cat == cat.id;
+                            checked: cat.checked;
                             clicked => {
                                 let id = root.category-menu-item-id;
                                 root.close-card-menu();

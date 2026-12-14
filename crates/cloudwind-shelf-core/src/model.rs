@@ -274,6 +274,9 @@ pub struct Item {
     #[serde(default)]
     pub has_rich: bool,
     pub category: Option<CategoryId>,
+    /// All categories this item belongs to (deduplicated; includes `category` when present).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<CategoryId>,
     /// When `true`, this categorized item was removed from "All" (History) while staying in its category.
     #[serde(default)]
     pub hidden_from_history: bool,
@@ -321,6 +324,7 @@ impl Item {
             expires_at: n.expires_at,
             favorite: n.favorite,
             has_rich: false,
+            categories: n.category.iter().cloned().collect(),
             category: n.category,
             hidden_from_history: false,
             thumb: n.thumb,
@@ -331,19 +335,38 @@ impl Item {
         }
     }
 
+    /// Whether this item belongs to `id`.
+    pub fn has_category(&self, id: &CategoryId) -> bool {
+        self.categories.iter().any(|c| c == id) || self.category.as_ref() == Some(id)
+    }
+
+    /// Whether this item belongs to at least one category.
+    pub fn is_categorized(&self) -> bool {
+        !self.categories.is_empty() || self.category.is_some()
+    }
+
+    /// All categories this item belongs to (deduplicated, always including `category` if set).
+    pub fn all_categories(&self) -> Vec<CategoryId> {
+        let mut out = self.categories.clone();
+        if let Some(primary) = &self.category {
+            if !out.iter().any(|c| c == primary) {
+                out.insert(0, primary.clone());
+            }
+        }
+        out
+    }
+
     /// Favorites and categorized items never expire (SHELF_PLAN 2.2), except concealed secrets
     /// which always honor their configured `expires_at`.
     pub fn is_exempt(&self) -> bool {
         crate::retention::is_exempt(self)
     }
 
-    /// When this item will actually expire by TTL: `None` if permanent or exempt.
-    /// Concealed secrets always honor `expires_at` even if favorited or categorized.
+    /// When this item will actually expire by TTL: `None` if permanent, exempt, or a concealed secret.
+    /// Concealed secrets stay protected until manually deleted.
     /// (Clipboard items can additionally be evicted by the 500 / 15-day rule.)
     pub fn effective_expires_at(&self) -> Option<u64> {
-        if self.secret_concealed {
-            self.expires_at
-        } else if self.is_exempt() {
+        if self.secret_concealed || self.is_exempt() {
             None
         } else {
             self.expires_at

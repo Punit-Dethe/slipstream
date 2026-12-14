@@ -25,7 +25,7 @@ use {
     crate::shelf_bridge::ShelfBridge,
     cloudwind_shelf_core::{
         clamp_hover_open_delay_ms, CardSize, ShelfAppearance, ShelfEdge, ShelfSettings, ShelfSize,
-        ShelfStyle, ShelfTextSize, ShelfTextWeight, StorageHealth,
+        ShelfStyle, StorageHealth,
     },
     std::sync::MutexGuard,
 };
@@ -157,9 +157,9 @@ impl SettingsPatch {
             patch.hotkey.is_some()
                 || patch.enabled.is_some()
                 || patch.clipboard_capture.is_some()
+                || patch.open_all_hotkey.is_some()
                 || patch.capture_hotkey.is_some()
                 || patch.screenshot_hotkey.is_some()
-                || patch.paste_last_capture_hotkey.is_some()
                 || patch.paste_stack_hotkey.is_some()
                 || patch.collection_shortcuts.is_some()
                 || patch.portal_capture_slots.is_some()
@@ -183,36 +183,25 @@ pub struct ShelfSettingsPatch {
     retention: Option<ClipboardRetentionPatch>,
     link_preview_opt_in: Option<bool>,
     card_size: Option<CardSize>,
-    text_size: Option<ShelfTextSize>,
-    text_weight: Option<ShelfTextWeight>,
     show_previews: Option<bool>,
     style: Option<ShelfStyle>,
     appearance: Option<ShelfAppearance>,
     shelf_size: Option<ShelfSize>,
-    /// Global capture / screenshot / paste-last shortcuts; an empty string turns one off.
+    shelf_breadth: Option<u8>,
+    card_text_size_delta: Option<i16>,
+    card_text_weight: Option<u16>,
+    /// Global open-all / capture / screenshot / paste-stack shortcuts; an empty string turns one off.
+    open_all_hotkey: Option<String>,
     capture_hotkey: Option<String>,
     screenshot_hotkey: Option<String>,
-    paste_last_capture_hotkey: Option<String>,
     paste_stack_hotkey: Option<String>,
-    restore_clipboard_after_capture: Option<bool>,
     /// Replaces the per-collection shortcut map.
     collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
     /// Wayland portal capture slots (collection IDs; empty = All).
     portal_capture_slots: Option<Vec<String>>,
     detect_secrets: Option<bool>,
     require_auth_for_secrets: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_double_option")]
-    secret_auto_expire_secs: Option<Option<u64>>,
     excluded_apps: Option<Vec<String>>,
-}
-
-#[cfg(feature = "shelf")]
-fn deserialize_double_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::Deserialize<'de>,
-{
-    Ok(Some(Option::deserialize(deserializer)?))
 }
 
 #[cfg(feature = "shelf")]
@@ -239,18 +228,15 @@ impl ShelfSettingsPatch {
             s.hotkey = hotkey.trim().to_owned();
         }
         for (field, slot) in [
+            (self.open_all_hotkey, &mut s.open_all_hotkey),
             (self.capture_hotkey, &mut s.capture_hotkey),
             (self.screenshot_hotkey, &mut s.screenshot_hotkey),
-            (self.paste_last_capture_hotkey, &mut s.paste_last_capture_hotkey),
             (self.paste_stack_hotkey, &mut s.paste_stack_hotkey),
         ] {
             if let Some(spec) = field {
                 *slot = checked_shortcut(&spec)?;
             }
         }
-        s.restore_clipboard_after_capture = self
-            .restore_clipboard_after_capture
-            .unwrap_or(s.restore_clipboard_after_capture);
         if let Some(mut map) = self.collection_shortcuts {
             for shortcuts in map.values_mut() {
                 for kind in cloudwind_shelf_core::ShortcutKind::ALL {
@@ -284,19 +270,27 @@ impl ShelfSettingsPatch {
         s.keep_grain_out_of_all = self.keep_grain_out_of_all.unwrap_or(s.keep_grain_out_of_all);
         s.link_preview_opt_in = self.link_preview_opt_in.unwrap_or(s.link_preview_opt_in);
         s.card_size = self.card_size.unwrap_or(s.card_size);
-        s.text_size = self.text_size.unwrap_or(s.text_size);
-        s.text_weight = self.text_weight.unwrap_or(s.text_weight);
         s.show_previews = self.show_previews.unwrap_or(s.show_previews);
         s.style = self.style.unwrap_or(s.style);
         s.appearance = self.appearance.unwrap_or(s.appearance);
-        s.shelf_size = self.shelf_size.unwrap_or(s.shelf_size);
+        if let Some(breadth) = self.shelf_breadth {
+            let clamped = breadth.min(100);
+            s.shelf_breadth = Some(clamped);
+            s.shelf_size = ShelfSize::from_breadth(clamped);
+        } else if let Some(size) = self.shelf_size {
+            s.shelf_size = size;
+            s.shelf_breadth = None;
+        }
+        if let Some(delta) = self.card_text_size_delta {
+            s.card_text_size_delta = delta.clamp(-15, 15);
+        }
+        if let Some(weight) = self.card_text_weight {
+            s.card_text_weight = weight.clamp(300, 600);
+        }
         s.detect_secrets = self.detect_secrets.unwrap_or(s.detect_secrets);
         s.require_auth_for_secrets = self
             .require_auth_for_secrets
             .unwrap_or(s.require_auth_for_secrets);
-        if let Some(expire) = self.secret_auto_expire_secs {
-            s.secret_auto_expire_secs = expire.filter(|&secs| secs > 0);
-        }
         if let Some(apps) = self.excluded_apps {
             let mut cleaned = Vec::new();
             let mut seen = std::collections::HashSet::new();
@@ -1740,7 +1734,6 @@ mod desktop_settings_tests {
             "shelf": {
                 "detect_secrets": false,
                 "require_auth_for_secrets": false,
-                "secret_auto_expire_secs": null,
                 "excluded_apps": ["  Slack.exe ", "slack.exe", "KeePassXC\n", ""]
             }
         }))
@@ -1748,7 +1741,6 @@ mod desktop_settings_tests {
         let shelf = patch.shelf.unwrap();
         assert_eq!(shelf.detect_secrets, Some(false));
         assert_eq!(shelf.require_auth_for_secrets, Some(false));
-        assert_eq!(shelf.secret_auto_expire_secs, Some(None));
         assert_eq!(
             shelf.excluded_apps,
             Some(vec![
@@ -1758,18 +1750,6 @@ mod desktop_settings_tests {
                 "".into()
             ])
         );
-
-        // Omitted secret_auto_expire_secs stays None (unchanged), while numeric sets Some(Some(n)).
-        let omitted: super::SettingsPatch =
-            serde_json::from_value(serde_json::json!({ "shelf": { "detect_secrets": true } }))
-                .unwrap();
-        assert_eq!(omitted.shelf.unwrap().secret_auto_expire_secs, None);
-
-        let timed: super::SettingsPatch = serde_json::from_value(serde_json::json!({
-            "shelf": { "secret_auto_expire_secs": 900 }
-        }))
-        .unwrap();
-        assert_eq!(timed.shelf.unwrap().secret_auto_expire_secs, Some(Some(900)));
     }
 }
 

@@ -32,13 +32,6 @@ pub const DEFAULT_SCREENSHOT_HOTKEY: &str = if cfg!(target_os = "macos") {
 } else {
     "Alt+Shift+S"
 };
-/// Default "paste the last shortcut-captured item" chord (same modifier family as capture and
-/// screenshot; avoids hijacking `Alt+V` View menus on Windows/Linux).
-pub const DEFAULT_PASTE_LAST_CAPTURE_HOTKEY: &str = if cfg!(target_os = "macos") {
-    "Ctrl+Alt+V"
-} else {
-    "Alt+Shift+V"
-};
 /// Default "start / stop Paste Stack collect mode" chord. macOS matches the Paste app (`⇧⌘C`) so
 /// switchers feel at home; Windows/Linux use `Alt+Shift+P` because `Ctrl+Shift+C` is copy in
 /// terminals and the DevTools inspector (docs/research/FAST_CAPTURE_RETRIEVE.md §1.2).
@@ -167,43 +160,19 @@ impl ShelfEdge {
     }
 }
 
-/// Shelf card size. `Default` (188×132) is the default for new installs; configs written
-/// before the setting existed or storing the legacy `"medium"` value load as `Default`. The
-/// smaller in-between size (`Medium`, 172×122) serializes as `"compact"` so existing `"medium"`
-/// configs keep their current card size.
+/// Shelf card size: three tiers (`Small` 156×124, `Default` 172×134, `Large` 188×144).
+/// Legacy `"medium"` and `"compact"` values deserialize to `Default` for seamless upgrades.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CardSize {
     #[serde(rename = "small")]
     Small,
-    /// In-between size (172×122), labelled "Medium" in the UI.
-    #[serde(rename = "compact")]
-    Medium,
-    /// Standard size (188×132), labelled "Default" in the UI (previously serialized as `"medium"`).
+    /// Standard size (172×134), labelled "Default" in the UI.
     #[default]
-    #[serde(rename = "default", alias = "medium")]
+    #[serde(rename = "default", alias = "medium", alias = "compact")]
     Default,
+    /// Full Figma catalog size (188×144), labelled "Large" in the UI.
     #[serde(rename = "large")]
     Large,
-}
-
-/// Type size for shelf cards, independent of the card footprint.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ShelfTextSize {
-    Small,
-    #[default]
-    Medium,
-    Large,
-}
-
-/// Type weight for shelf cards. Regular preserves each text role's original weight.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ShelfTextWeight {
-    Light,
-    #[default]
-    Regular,
-    Bold,
 }
 
 /// Visual attachment style for the shelf panel.
@@ -258,6 +227,28 @@ impl ShelfSize {
             3 => Self::Large,
             4 => Self::ExtraLarge,
             _ => Self::Medium,
+        }
+    }
+
+    /// Map a legacy 5-step tier onto the continuous `0..=100` Shelf breadth scale (50 = center).
+    pub fn default_breadth(self) -> u8 {
+        match self {
+            Self::ExtraSmall => 17,
+            Self::Small => 33,
+            Self::Medium => 50,
+            Self::Large => 67,
+            Self::ExtraLarge => 83,
+        }
+    }
+
+    /// Nearest legacy tier for a `0..=100` Shelf breadth value.
+    pub fn from_breadth(breadth: u8) -> Self {
+        match breadth.min(100) {
+            0..=24 => Self::ExtraSmall,
+            25..=41 => Self::Small,
+            42..=58 => Self::Medium,
+            59..=75 => Self::Large,
+            _ => Self::ExtraLarge,
         }
     }
 }
@@ -324,12 +315,10 @@ pub enum ShortcutAction {
     Capture(Option<CategoryId>),
     /// Screenshot a region into All (`None`) or a collection.
     Screenshot(Option<CategoryId>),
-    /// Paste the last item saved by any capture or screenshot shortcut.
-    PasteLastCapture,
     /// Start or stop Paste Stack collect mode (stacks the shelf selection when it is open).
     PasteStack,
-    /// Open the shelf on a collection.
-    Open(CategoryId),
+    /// Open the shelf on All (`None`) or a collection (`Some`).
+    Open(Option<CategoryId>),
 }
 
 impl ShortcutAction {
@@ -338,11 +327,11 @@ impl ShortcutAction {
         match self {
             Self::Capture(None) => "Capture to All".into(),
             Self::Screenshot(None) => "Screenshot to All".into(),
-            Self::PasteLastCapture => "Paste last capture".into(),
+            Self::Open(None) => "Open All".into(),
             Self::PasteStack => "Paste stack".into(),
             Self::Capture(Some(id)) => format!("Capture to {}", name_of(id)),
             Self::Screenshot(Some(id)) => format!("Screenshot to {}", name_of(id)),
-            Self::Open(id) => format!("Open {}", name_of(id)),
+            Self::Open(Some(id)) => format!("Open {}", name_of(id)),
         }
     }
 }
@@ -377,8 +366,6 @@ pub struct ShelfSettings {
     pub link_preview_opt_in: bool,
     /// Size of the shelf's cards (the shelf re-lays out live when it changes).
     pub card_size: CardSize,
-    pub text_size: ShelfTextSize,
-    pub text_weight: ShelfTextWeight,
     /// Clicking a card opens its preview panel (images, videos, SVG, text, colours). On by
     /// default; configs written before the setting existed load as on. An open preview holds
     /// one raster at panel size and grows the shelf window (docs/SHELF_PREVIEW.md).
@@ -387,21 +374,28 @@ pub struct ShelfSettings {
     pub style: ShelfStyle,
     /// Shelf-only appearance: Dark (default), Light, or Match system.
     pub appearance: ShelfAppearance,
-    /// Overall shelf size tier (Extra small .. Extra large; Medium = default).
+    /// Legacy shelf size tier (Extra small .. Extra large; Medium = default).
     pub shelf_size: ShelfSize,
+    /// Continuous Shelf breadth (`0..=100`, where `50` is centered default). When absent
+    /// (configs written before the slider existed), falls back to `shelf_size.default_breadth()`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shelf_breadth: Option<u8>,
+    /// Card text size adjustment in tenths of a logical pixel (`-15..=15`, `0` = default,
+    /// 3 steps down to 3 steps up in `0.5px` increments).
+    #[serde(default)]
+    pub card_text_size_delta: i16,
+    /// Card base font weight (`300..=600`, default `450`, 3 steps down to 3 steps up in 50-unit increments).
+    #[serde(default = "default_card_text_weight")]
+    pub card_text_weight: u16,
+    /// Global "open the shelf on All" chord. Empty turns it off (off by default).
+    pub open_all_hotkey: String,
     /// Global "capture the selection into All" chord. Empty turns it off. Works even while
     /// `clipboard_capture` is off: pressing it is an explicit request to save.
     pub capture_hotkey: String,
     /// Global "screenshot a region into All" chord. Empty turns it off.
     pub screenshot_hotkey: String,
-    /// Global "paste the last item captured via any capture/screenshot shortcut" chord. Empty
-    /// turns it off.
-    pub paste_last_capture_hotkey: String,
     /// Global "start / stop Paste Stack collect mode" chord. Empty turns it off.
     pub paste_stack_hotkey: String,
-    /// Whether capture and paste-last shortcuts put the user's previous clipboard back once done.
-    /// `true` by default; `false` leaves the captured selection on the system clipboard.
-    pub restore_clipboard_after_capture: bool,
     /// Opt-in per-collection shortcuts keyed by `CategoryId`. Per machine: never synced to
     /// phones (macOS and Windows modifiers differ).
     pub collection_shortcuts: BTreeMap<String, CollectionShortcuts>,
@@ -412,8 +406,6 @@ pub struct ShelfSettings {
     pub detect_secrets: bool,
     /// Require OS authentication (Windows Hello / Touch ID / polkit) to reveal or copy secrets.
     pub require_auth_for_secrets: bool,
-    /// Auto-expire concealed secrets after this many seconds (`None` = never expire).
-    pub secret_auto_expire_secs: Option<u64>,
     /// User-configured app names excluded from clipboard capture (merged with `DEFAULT_BLOCKLIST`).
     pub excluded_apps: Vec<String>,
 }
@@ -430,16 +422,16 @@ impl ShelfSettings {
                 out.push((spec.to_owned(), action));
             }
         };
+        push(&self.open_all_hotkey, ShortcutAction::Open(None));
         push(&self.capture_hotkey, ShortcutAction::Capture(None));
         push(&self.screenshot_hotkey, ShortcutAction::Screenshot(None));
-        push(&self.paste_last_capture_hotkey, ShortcutAction::PasteLastCapture);
         push(&self.paste_stack_hotkey, ShortcutAction::PasteStack);
         for (id, keys) in &self.collection_shortcuts {
             let id = CategoryId(id.clone());
             for kind in ShortcutKind::ALL {
                 if let Some(spec) = keys.get(kind) {
                     let action = match kind {
-                        ShortcutKind::Open => ShortcutAction::Open(id.clone()),
+                        ShortcutKind::Open => ShortcutAction::Open(Some(id.clone())),
                         ShortcutKind::Capture => ShortcutAction::Capture(Some(id.clone())),
                         ShortcutKind::Screenshot => ShortcutAction::Screenshot(Some(id.clone())),
                     };
@@ -481,25 +473,50 @@ impl Default for ShelfSettings {
             retention: RetentionPolicy::default(),
             link_preview_opt_in: false,
             card_size: CardSize::Default,
-            text_size: ShelfTextSize::default(),
-            text_weight: ShelfTextWeight::default(),
             show_previews: true,
             style: ShelfStyle::default(),
             appearance: ShelfAppearance::default(),
             shelf_size: ShelfSize::default(),
+            shelf_breadth: None,
+            card_text_size_delta: 0,
+            card_text_weight: DEFAULT_CARD_TEXT_WEIGHT,
+            open_all_hotkey: String::new(),
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
-            paste_last_capture_hotkey: DEFAULT_PASTE_LAST_CAPTURE_HOTKEY.to_owned(),
             paste_stack_hotkey: DEFAULT_PASTE_STACK_HOTKEY.to_owned(),
-            restore_clipboard_after_capture: true,
             collection_shortcuts: BTreeMap::new(),
             portal_capture_slots: Vec::new(),
             detect_secrets: true,
             require_auth_for_secrets: true,
-            secret_auto_expire_secs: crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS,
             excluded_apps: Vec::new(),
         }
     }
+}
+
+impl ShelfSettings {
+    /// Effective `0..=100` shelf breadth (50 = centered default), honouring explicit slider
+    /// values while falling back cleanly to the legacy `shelf_size` tier.
+    pub fn effective_shelf_breadth(&self) -> u8 {
+        self.shelf_breadth
+            .unwrap_or_else(|| self.shelf_size.default_breadth())
+            .min(100)
+    }
+
+    /// Effective card text size offset in tenths of a logical pixel (`-15..=15`).
+    pub fn effective_card_text_size_delta(&self) -> i16 {
+        self.card_text_size_delta.clamp(-15, 15)
+    }
+
+    /// Effective card base font weight (`300..=600`, default `450`).
+    pub fn effective_card_text_weight(&self) -> u16 {
+        self.card_text_weight.clamp(300, 600)
+    }
+}
+
+pub const DEFAULT_CARD_TEXT_WEIGHT: u16 = 450;
+
+fn default_card_text_weight() -> u16 {
+    DEFAULT_CARD_TEXT_WEIGHT
 }
 
 /// Everything the UI needs from the agent. The UI never talks to the OS or the network directly
@@ -559,6 +576,14 @@ pub trait ShelfApi: Send + Sync {
 
     fn set_category(&self, id: &ItemId, category: Option<CategoryId>) -> Result<()> {
         self.store().set_category(id, category)
+    }
+    /// Add `id` to `category` without removing it from any other categories.
+    fn add_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        self.store().add_category(id, category)
+    }
+    /// Remove `id` from `category`, keeping its other categories intact.
+    fn remove_category(&self, id: &ItemId, category: &CategoryId) -> Result<()> {
+        self.store().remove_category(id, category)
     }
 
     /// Hide or restore a categorized item in "All" (History) while keeping it in its category.
@@ -677,31 +702,6 @@ pub trait ShelfApi: Send + Sync {
     }
     /// End every 60 s secret window (the shelf closed).
     fn end_secret_sessions(&self) {}
-    /// Toggle whether a concealed secret is kept permanently (`keep = true` clears `expires_at`
-    /// so it stays until deleted; `keep = false` restores auto-expiry using the configured secret
-    /// TTL or the default 1 hour).
-    fn set_secret_kept(&self, id: &ItemId, keep: bool) -> Result<()> {
-        let item = self
-            .store()
-            .get(id)
-            .ok_or_else(|| crate::ShelfError::ItemNotFound(id.0.clone()))?;
-        if !item.secret_concealed {
-            return Err(crate::ShelfError::InvalidInput(
-                "Only secret items can toggle Keep".into(),
-            ));
-        }
-        let expires_at = if keep {
-            None
-        } else {
-            let secs = self
-                .settings()
-                .secret_auto_expire_secs
-                .or(crate::secrets::DEFAULT_SECRET_AUTO_EXPIRE_SECS)
-                .unwrap_or(3600);
-            Some(crate::now_secs().saturating_add(secs))
-        };
-        self.store().set_expires_at(id, expires_at)
-    }
     /// Several items as one clipboard write, in the given order: text joined by line breaks,
     /// files as one file list, both formats for a mixed selection
     /// ([`crate::combine_for_clipboard`]). One id is the same as [`Self::copy_to_clipboard`].
@@ -753,17 +753,20 @@ mod tests {
             "legacy 'medium' configs keep today's Default size"
         );
         let compact: ShelfSettings = serde_json::from_str(r#"{"card_size":"compact"}"#).unwrap();
-        assert_eq!(compact.card_size, CardSize::Medium);
+        assert_eq!(compact.card_size, CardSize::Default);
         let default_explicit: ShelfSettings =
             serde_json::from_str(r#"{"card_size":"default"}"#).unwrap();
         assert_eq!(default_explicit.card_size, CardSize::Default);
         let large: ShelfSettings = serde_json::from_str(r#"{"card_size":"large"}"#).unwrap();
         assert_eq!(large.card_size, CardSize::Large);
         assert_eq!(serde_json::to_value(CardSize::Small).unwrap(), "small");
-        assert_eq!(serde_json::to_value(CardSize::Medium).unwrap(), "compact");
         assert_eq!(serde_json::to_value(CardSize::Default).unwrap(), "default");
         assert_eq!(serde_json::to_value(CardSize::Large).unwrap(), "large");
         assert!(serde_json::from_str::<ShelfSettings>(r#"{"card_size":"huge"}"#).is_err());
+        // Legacy text_size / text_weight keys in older config files are silently ignored.
+        let legacy_typo: ShelfSettings =
+            serde_json::from_str(r#"{"text_size":"large","text_weight":"bold"}"#).unwrap();
+        assert_eq!(legacy_typo.card_size, CardSize::Default);
     }
 
     #[test]
@@ -835,21 +838,14 @@ mod tests {
         let old: ShelfSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert_eq!(old.capture_hotkey, DEFAULT_CAPTURE_HOTKEY);
         assert_eq!(old.screenshot_hotkey, DEFAULT_SCREENSHOT_HOTKEY);
-        assert_eq!(old.paste_last_capture_hotkey, DEFAULT_PASTE_LAST_CAPTURE_HOTKEY);
         assert_eq!(old.paste_stack_hotkey, DEFAULT_PASTE_STACK_HOTKEY);
-        assert!(old.restore_clipboard_after_capture);
-        let no_restore: ShelfSettings =
-            serde_json::from_str(r#"{"restore_clipboard_after_capture":false}"#).unwrap();
-        assert!(!no_restore.restore_clipboard_after_capture);
         if cfg!(target_os = "macos") {
             assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Ctrl+Alt+C");
             assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Ctrl+Alt+S");
-            assert_eq!(DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, "Ctrl+Alt+V");
             assert_eq!(DEFAULT_PASTE_STACK_HOTKEY, "Cmd+Shift+C");
         } else {
             assert_eq!(DEFAULT_CAPTURE_HOTKEY, "Alt+Shift+C");
             assert_eq!(DEFAULT_SCREENSHOT_HOTKEY, "Alt+Shift+S");
-            assert_eq!(DEFAULT_PASTE_LAST_CAPTURE_HOTKEY, "Alt+Shift+V");
             assert_eq!(DEFAULT_PASTE_STACK_HOTKEY, "Alt+Shift+P");
         }
         assert!(old.collection_shortcuts.is_empty());
@@ -867,10 +863,6 @@ mod tests {
             s.shortcut_bindings(),
             vec![
                 (DEFAULT_CAPTURE_HOTKEY.to_owned(), ShortcutAction::Capture(None)),
-                (
-                    DEFAULT_PASTE_LAST_CAPTURE_HOTKEY.to_owned(),
-                    ShortcutAction::PasteLastCapture
-                ),
                 (DEFAULT_PASTE_STACK_HOTKEY.to_owned(), ShortcutAction::PasteStack),
                 (
                     "Alt+Shift+I".to_owned(),
@@ -893,12 +885,12 @@ mod tests {
         assert!(s.prune_collection_shortcuts(|_| false));
         assert!(s.collection_shortcuts.is_empty());
         assert_eq!(
-            ShortcutAction::Open(CategoryId("g".into())).describe(|_| "Grain".into()),
+            ShortcutAction::Open(Some(CategoryId("g".into()))).describe(|_| "Grain".into()),
             "Open Grain"
         );
         assert_eq!(
-            ShortcutAction::PasteLastCapture.describe(|_| String::new()),
-            "Paste last capture"
+            ShortcutAction::Open(None).describe(|_| "Grain".into()),
+            "Open All"
         );
     }
 

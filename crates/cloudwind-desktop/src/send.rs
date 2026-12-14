@@ -904,6 +904,7 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             expires_at: drop.expires_at,
             favorite: false,
             category: None,
+            categories: Vec::new(),
             text: drop.name,
             custom_title: None,
             size: drop.size,

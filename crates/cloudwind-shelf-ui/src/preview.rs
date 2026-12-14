@@ -77,8 +77,9 @@ pub const PREVIEW_CHUNK_CHARS: usize = 2_000;
 /// their title without laying out megabytes of editable text.
 pub const MAX_EDIT_CHARS: usize = 100_000;
 
-/// The preview for `item`, or `None` when it has none (files other than images and videos).
-/// Concealed secrets preview in a locked state with an explicit Reveal button.
+/// The preview for `item`, or `None` when it cannot be previewed.
+/// Concealed secrets preview in a locked state with an explicit Authenticate button;
+/// regular files preview as a compact File identity card matching Figma Quick Look.
 pub fn classify(item: &Item) -> Option<PreviewKind> {
     if item.secret_concealed {
         return Some(PreviewKind::Secret);
@@ -97,6 +98,7 @@ pub fn classify(item: &Item) -> Option<PreviewKind> {
             PreviewKind::Image
         }),
         (Kind::Video, Payload::File { .. }) => Some(PreviewKind::Video),
+        (_, Payload::File { .. }) => Some(PreviewKind::File),
         _ => None,
     }
 }
@@ -179,7 +181,7 @@ fn link_extras(meta: &cloudwind_shelf_core::LinkMeta) -> (Option<String>, LinkIm
     (meta.description.clone(), kind)
 }
 
-fn is_svg_file(name: &str, mime: &str) -> bool {
+pub(crate) fn is_svg_file(name: &str, mime: &str) -> bool {
     mime.trim().eq_ignore_ascii_case("image/svg+xml")
         || name
             .rsplit_once('.')
@@ -416,6 +418,27 @@ impl ColorFormats {
         })
     }
 
+    /// Compact RGB display for Figma Quick Look Color rows (`224, 109, 83`).
+    pub fn rgb_display(&self) -> String {
+        let (r, g, b) = self.rgb;
+        if self.alpha == 255 {
+            format!("{r}, {g}, {b}")
+        } else {
+            format!("{r}, {g}, {b}, {}", format_alpha(self.alpha))
+        }
+    }
+
+    /// Compact HSL display for Figma Quick Look Color rows (`11°, 69%, 60%`).
+    pub fn hsl_display(&self) -> String {
+        let (r, g, b) = self.rgb;
+        let (h, s, l) = rgb_to_hsl(r, g, b);
+        if self.alpha == 255 {
+            format!("{h}°, {s}%, {l}%")
+        } else {
+            format!("{h}°, {s}%, {l}%, {}", format_alpha(self.alpha))
+        }
+    }
+
     /// Whether dark text reads better than white on this swatch.
     pub fn prefers_dark_text(&self) -> bool {
         let (r, g, b) = self.rgb;
@@ -470,37 +493,58 @@ pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (u16, u8, u8) {
 // Geometry
 // ---------------------------------------------------------------------------------------------
 
-/// Space between the shelf body and the panel (logical px).
+/// Space between the shelf body and the panel (logical px — exact Figma 265 - 257 = 8px).
 pub const PANEL_GAP: f32 = 8.0;
-/// Inner padding of the panel.
-pub const PANEL_PAD: f32 = 12.0;
-/// The header row (chips and buttons).
+/// Inner padding of the panel (exact Figma 16px on all four sides).
+pub const PANEL_PAD: f32 = 16.0;
+/// The header row (28px pills at y=16..44).
 pub const HEADER_H: f32 = 28.0;
-/// Between the header and the body.
-pub const HEADER_GAP: f32 = 10.0;
-/// The file-name line under media and SVG files (with its gap above).
-pub const FOOTER_H: f32 = 28.0;
+/// Between the header and the body (44 + 18 = y=62).
+pub const HEADER_GAP: f32 = 18.0;
+/// Optional filename/title row above media or code (20px line + 10px gap = 30px).
+pub const FOOTER_H: f32 = 30.0;
 /// Media (images, videos) never get shorter or taller than these, before the work-area limit.
-pub const MIN_MEDIA_H: f32 = 120.0;
+pub const MIN_MEDIA_H: f32 = 140.0;
 pub const MAX_PANEL_H: f32 = 620.0;
-/// Fixed bodies.
-pub const COLOR_BODY_H: f32 = 128.0 + 10.0 + 4.0 * 20.0;
-pub const SVG_RENDER_H: f32 = 150.0;
-pub const SVG_MARKUP_H: f32 = 132.0;
-pub const SVG_BODY_H: f32 = SVG_RENDER_H + 10.0 + 16.0 + SVG_MARKUP_H;
-pub const TEXT_LINE_H: f32 = 16.0;
-pub const TEXT_MIN_H: f32 = 3.0 * TEXT_LINE_H;
-pub const SECRET_HIDDEN_BODY_H: f32 = 152.0;
-pub const SECRET_REVEALED_BAR_H: f32 = 30.0;
-pub const TEXT_MAX_H: f32 = 22.0 * TEXT_LINE_H;
-/// Sticky footer bar (10px gap + 34px bar) in edit mode.
-pub const EDIT_FOOTER_H: f32 = 44.0;
-/// Comfortable editor body (title field + gap + scrollable body) before work-area clamping.
-pub const EDIT_BODY_H: f32 = 320.0;
-/// Compact rename-only editor body (title field + gap + file/color/notice strip).
-pub const EDIT_RENAME_COMPACT_H: f32 = 122.0;
-/// Side panels (left / right mounts) are this wide at most.
-pub const SIDE_PANEL_MAX_W: f32 = 440.0;
+/// Fixed Quick Look bodies (exact Figma 07 Core Quick Look dimensions).
+/// Color: 180px swatch + 14px gap + 3 × 34px format rows + 18px = 314px (total 392px).
+pub const COLOR_BODY_H: f32 = 180.0 + 14.0 + 3.0 * 34.0 + 18.0;
+/// SVG: 180px artwork plate + 12px gap + 22px filename + 10px gap + 90px markup = 314px (total 392px).
+pub const SVG_RENDER_H: f32 = 180.0;
+pub const SVG_MARKUP_H: f32 = 90.0;
+pub const SVG_BODY_H: f32 = SVG_RENDER_H + 12.0 + 22.0 + 10.0 + SVG_MARKUP_H;
+/// File identity card: 100px (total 178px ≈ 180px).
+pub const FILE_BODY_H: f32 = 100.0;
+/// Plain / Rich text: 15.5px Segoe UI renders at ~21px per line + 26px container padding.
+pub const TEXT_LINE_H: f32 = 21.0;
+pub const CODE_LINE_H: f32 = 22.0;
+pub const TEXT_MIN_H: f32 = 52.0;
+pub const TEXT_MAX_H: f32 = 460.0;
+/// Concealed secret locked card: total 264px -> body 186px.
+pub const SECRET_HIDDEN_BODY_H: f32 = 186.0;
+/// Revealed secret: 50px value box + 16px gap + 15px countdown = 81px (total 159px).
+pub const SECRET_REVEALED_BAR_H: f32 = 31.0;
+/// Inline Title field height in Edit mode (52px field + 10px gap below = 62px).
+pub const EDIT_TITLE_FIELD_H: f32 = 62.0;
+/// Footer bar for New Clip mode (12px gap + 28px Save/Cancel row = 40px).
+pub const EDIT_FOOTER_H: f32 = 40.0;
+/// New Clip editor body (full photo-style spacious editing canvas, clamped to work area).
+pub const EDIT_BODY_H: f32 = 440.0;
+/// Compact rename-only editor body fallback.
+pub const EDIT_RENAME_COMPACT_H: f32 = 160.0;
+/// Figma preferred widths per clip type on horizontal shelves (clamped to `layout.panel_width()`).
+pub const QL_WIDTH_MEDIA: f32 = 850.0;
+pub const QL_WIDTH_WIDE: f32 = 760.0;
+pub const QL_WIDTH_MEDIUM: f32 = 680.0;
+/// Short text / rich text / code width (1–3 lines); anything longer jumps straight to `QL_WIDTH_MEDIA`.
+pub const QL_WIDTH_TEXT_SHORT: f32 = 600.0;
+pub const QL_WIDTH_COMPACT: f32 = 560.0;
+/// When a preview's preferred width is at least this fraction of the horizontal shelf's width,
+/// expand it flush to the shelf width for cohesive alignment instead of leaving narrow step-ins.
+pub const QL_SNAP_TO_SHELF_RATIO: f32 = 0.90;
+/// Side panels (left / right mounts) share the exact same max width as top / bottom (`QL_WIDTH_MEDIA`),
+/// clamped down only when the monitor work area beside the column is narrower.
+pub const SIDE_PANEL_MAX_W: f32 = QL_WIDTH_MEDIA;
 pub const SIDE_PANEL_MIN_W: f32 = 240.0;
 /// Room kept between the panel and the far edge of the work area.
 pub const WORK_MARGIN: f32 = 16.0;
@@ -527,8 +571,10 @@ pub struct PanelSize {
 }
 
 impl ShelfLayout {
-    /// Panel width: the notch width on top / bottom, a fixed column beside a side shelf.
-    /// Never exceeds the room available in `work_depth` (e.g. vertical 1080x1920 at 200% DPI).
+    /// Maximum panel width allowed by the shelf and monitor work area.
+    /// - Top / bottom: the notch width (`shelf_along`).
+    /// - Left / right: the room beside the side column, capped at `SIDE_PANEL_MAX_W` (`QL_WIDTH_MEDIA`),
+    ///   never exceeding the room available in `work_depth` (e.g. vertical 1080x1920 at 200% DPI).
     pub fn panel_width(&self) -> f32 {
         if self.vertical {
             let room = self.work_depth - self.canvas_depth - PANEL_GAP - WORK_MARGIN;
@@ -536,7 +582,7 @@ impl ShelfLayout {
             if room < SIDE_PANEL_MIN_W {
                 room.max(120.0).min(hard_cap)
             } else {
-                room.clamp(SIDE_PANEL_MIN_W, SIDE_PANEL_MAX_W)
+                room.clamp(SIDE_PANEL_MIN_W, SIDE_PANEL_MAX_W).min(hard_cap)
             }
         } else {
             self.shelf_along.max(1.0)
@@ -564,6 +610,21 @@ impl ShelfLayout {
         }
     }
 
+    /// Final panel width for a given Figma `preferred_w`:
+    /// - Horizontal shelves snap flush to `shelf_along` whenever `preferred_w` is at least 90%
+    ///   of the shelf width (avoiding awkward small side step-ins), otherwise stay centered at
+    ///   `preferred_w` (clamped to `shelf_along`).
+    /// - Vertical (left / right) shelves follow the exact same per-element `preferred_w` rules
+    ///   (`560 / 600 / 680 / 760 / 850 px`), clamped to the available room beside the column.
+    pub fn resolved_width(&self, preferred_w: f32) -> f32 {
+        let max_w = self.panel_width();
+        if !self.vertical && preferred_w >= max_w * QL_SNAP_TO_SHELF_RATIO {
+            max_w
+        } else {
+            preferred_w.min(max_w).max(max_w.min(360.0))
+        }
+    }
+
     /// Extra canvas depth (across the edge) for a panel of `size`.
     pub fn reserve_for(&self, size: PanelSize) -> f32 {
         if size.width <= 0.0 || size.height <= 0.0 {
@@ -583,56 +644,127 @@ fn panel_chrome_height(width: f32, footer: bool) -> f32 {
     chrome_height(footer) + if width < 480.0 { 30.0 } else { 0.0 }
 }
 
-/// What decides the body's height.
+/// What decides the body's height (and Figma target width on horizontal shelves).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum BodySpec {
     /// Width / height of the media; `None` until known (16:9 meanwhile).
     Media(Option<(u32, u32)>),
     Color,
     Svg,
-    /// Estimated wrapped line count.
+    File,
+    /// Estimated wrapped line count for plain text.
     Text(u32),
-    /// A link with a preview image (its size once known), title above the image, description lines
-    /// (0–2) and URL below.
+    /// Estimated line count and longest line length for syntax-highlighted code.
+    Code {
+        lines: u32,
+        max_line_chars: u32,
+    },
+    /// Estimated visual line count and total character count for formatted rich text.
+    RichText {
+        lines: u32,
+        chars: u32,
+    },
+    /// A link with a preview image (its size once known), thumbnail on top, domain/title/desc/URL below.
     LinkThumb(Option<(u32, u32)>, u8),
-    /// A link without a big image: logo (favicon or globe) beside the title and host, then the
-    /// description lines (0–2) and URL.
+    /// A link without a page preview: globe + domain, title, description (0–2) and URL box.
     LinkCompact(u8),
-    /// A concealed secret in its locked state (lock badge, title, Reveal button).
+    /// A concealed secret in its locked state (lock icon, title, Authenticate button).
     SecretHidden,
-    /// A revealed secret showing monospace text (estimated wrapped line count) + countdown row.
+    /// A revealed secret showing monospace value box + countdown + bottom progress bar.
     SecretRevealed(u32),
     /// Inline editor inside the preview panel (New clip, Edit clip, or Rename).
     Editor {
+        is_new: bool,
         body_editable: bool,
+        preferred_w: f32,
         media_dims: Option<(u32, u32)>,
+        base_body_h: f32,
     },
 }
 
-/// Link text block: title, description lines and URL.
-pub const LINK_TITLE_H: f32 = 20.0;
-pub const LINK_DESC_LINE_H: f32 = 17.0;
-pub const LINK_URL_H: f32 = 16.0;
-pub const LINK_GAP: f32 = 6.0;
-/// The logo row in the compact link body, and the favicon (or globe) size in it.
-pub const LINK_LOGO: f32 = 44.0;
+impl BodySpec {
+    /// Target width from Figma 07 Core Quick Look components (before clamping to shelf/side width).
+    pub fn preferred_width(self) -> f32 {
+        match self {
+            Self::Media(_) => QL_WIDTH_MEDIA,
+            Self::LinkThumb(_, _) => QL_WIDTH_WIDE,
+            Self::LinkCompact(_) => QL_WIDTH_MEDIUM,
+            // Unified 2-mode text width across Plain Text, Rich Text, and Code:
+            // short (1–3 lines) uses `QL_WIDTH_TEXT_SHORT`, anything longer jumps straight to
+            // full media width (`QL_WIDTH_MEDIA`, snapping flush to shelf width at >= 90%).
+            Self::Code {
+                lines,
+                max_line_chars,
+            } => {
+                if lines > 3 || max_line_chars > 52 {
+                    QL_WIDTH_MEDIA
+                } else {
+                    QL_WIDTH_TEXT_SHORT
+                }
+            }
+            Self::RichText { lines, chars } => {
+                if lines > 3 || chars > 180 {
+                    QL_WIDTH_MEDIA
+                } else {
+                    QL_WIDTH_TEXT_SHORT
+                }
+            }
+            Self::Text(lines) => {
+                if lines > 3 {
+                    QL_WIDTH_MEDIA
+                } else {
+                    QL_WIDTH_TEXT_SHORT
+                }
+            }
+            Self::Color
+            | Self::Svg
+            | Self::File
+            | Self::SecretHidden
+            | Self::SecretRevealed(_) => QL_WIDTH_COMPACT,
+            Self::Editor {
+                is_new,
+                preferred_w,
+                ..
+            } => {
+                if is_new {
+                    QL_WIDTH_MEDIA
+                } else if preferred_w > 0.0 {
+                    preferred_w
+                } else {
+                    QL_WIDTH_MEDIA
+                }
+            }
+        }
+    }
+}
+
+/// Link text block (exact Figma 07):
+/// Globe+domain (19px) + 6px + Title (25px) + optional (8px + desc*21px) + 14px + URL well (44px).
+pub const LINK_DOMAIN_H: f32 = 19.0;
+pub const LINK_TITLE_H: f32 = 25.0;
+pub const LINK_DESC_LINE_H: f32 = 21.0;
+pub const LINK_URL_H: f32 = 44.0;
+pub const LINK_GAP: f32 = 8.0;
+/// Thumbnail height inside Link-with-preview (exact Figma 728x220).
+pub const LINK_THUMB_H: f32 = 220.0;
+/// Unused legacy constant kept for any external reference.
 pub const LINK_FAVICON: f32 = 32.0;
 
-/// Height of the text under a link's preview image.
+/// Height of the text stack below a link's preview thumbnail (Figma: 18 + 19 + 6 + 25 + [8 + desc*21] + 14 + 44).
 pub fn link_text_h(desc_lines: u8) -> f32 {
     let desc = desc_lines.min(2) as f32;
     let desc_h = if desc > 0.0 { LINK_GAP + desc * LINK_DESC_LINE_H } else { 0.0 };
-    LINK_TITLE_H + desc_h + LINK_GAP + LINK_URL_H
+    18.0 + LINK_DOMAIN_H + 6.0 + LINK_TITLE_H + desc_h + 14.0 + LINK_URL_H
 }
 
-/// Height of the compact link body (logo row, description, URL).
+/// Height of the compact link body (no thumbnail: domain + title + optional desc + URL well).
 pub fn link_compact_h(desc_lines: u8) -> f32 {
     let desc = desc_lines.min(2) as f32;
-    let desc_h = if desc > 0.0 { 10.0 + desc * LINK_DESC_LINE_H } else { 0.0 };
-    LINK_LOGO + desc_h + 10.0 + LINK_URL_H
+    let desc_h = if desc > 0.0 { LINK_GAP + desc * LINK_DESC_LINE_H } else { 0.0 };
+    LINK_DOMAIN_H + 6.0 + LINK_TITLE_H + desc_h + 24.0 + LINK_URL_H
 }
 
-/// Description lines to reserve: 0 without one, else 1 or 2 by an estimate at 12 px.
+/// Description lines to reserve: 0 without one, else 1 or 2 by an estimate at 14 px.
 pub fn description_lines(description: Option<&str>, content_w: f32) -> u8 {
     match description {
         None => 0,
@@ -642,12 +774,17 @@ pub fn description_lines(description: Option<&str>, content_w: f32) -> u8 {
 
 /// The panel size for `spec` in `layout`, clamped so it always fits the work area.
 pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSize {
-    let width = layout.panel_width();
+    let width = layout.resolved_width(spec.preferred_width());
     let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
-    let chrome = if matches!(spec, BodySpec::Editor { .. }) {
-        2.0 * PANEL_PAD + HEADER_H + HEADER_GAP + EDIT_FOOTER_H
-    } else {
-        panel_chrome_height(width, footer)
+    let chrome = match spec {
+        BodySpec::Editor { is_new: true, .. } => {
+            2.0 * PANEL_PAD + HEADER_H + HEADER_GAP + EDIT_FOOTER_H
+        }
+        BodySpec::Editor { is_new: false, .. } => {
+            // Existing-item edit puts Save/Cancel in the top header and Title field in body.
+            panel_chrome_height(width, false)
+        }
+        _ => panel_chrome_height(width, footer),
     };
     let max_h = layout.max_panel_height();
     let max_body = (max_h - chrome).max(1.0);
@@ -659,48 +796,59 @@ pub fn panel_size(layout: &ShelfLayout, spec: BodySpec, footer: bool) -> PanelSi
         }
         BodySpec::Color => COLOR_BODY_H.min(max_body),
         BodySpec::Svg => SVG_BODY_H.min(max_body),
-        BodySpec::Text(lines) => (lines.max(1) as f32 * TEXT_LINE_H)
+        BodySpec::File => FILE_BODY_H.min(max_body),
+        BodySpec::Text(lines) => (lines.max(1) as f32 * TEXT_LINE_H + 26.0)
             .clamp(TEXT_MIN_H, TEXT_MAX_H)
             .min(max_body),
-        BodySpec::LinkThumb(dims, desc) => {
-            let text = 10.0 + link_text_h(desc);
+        BodySpec::Code { lines, .. } => (lines.max(1) as f32 * CODE_LINE_H + 26.0)
+            .clamp(64.0, TEXT_MAX_H)
+            .min(max_body),
+        BodySpec::RichText { lines, .. } => (lines.max(1) as f32 * 22.0 + 26.0)
+            .clamp(TEXT_MIN_H, TEXT_MAX_H)
+            .min(max_body),
+        BodySpec::LinkThumb(_dims, desc) => {
+            let text = link_text_h(desc);
             let max_media = (max_body - text).max(1.0);
-            let (w, h) = dims.filter(|(w, h)| *w > 0 && *h > 0).unwrap_or((16, 9));
-            let natural = content_w * h as f32 / w as f32;
-            natural.clamp(MIN_MEDIA_H.min(max_media), max_media) + text
+            LINK_THUMB_H.min(max_media).max(MIN_MEDIA_H.min(max_media)) + text
         }
         BodySpec::LinkCompact(desc) => link_compact_h(desc).min(max_body),
         BodySpec::SecretHidden => SECRET_HIDDEN_BODY_H.min(max_body),
-        BodySpec::SecretRevealed(lines) => ((lines.max(2) as f32 * TEXT_LINE_H)
-            + 24.0
+        BodySpec::SecretRevealed(lines) => ((lines.max(1) as f32 * CODE_LINE_H + 28.0)
+            .clamp(50.0, 160.0)
             + SECRET_REVEALED_BAR_H)
-            .clamp(112.0, TEXT_MAX_H)
             .min(max_body),
         BodySpec::Editor {
+            is_new,
             body_editable,
             media_dims,
+            base_body_h,
+            ..
         } => {
-            if body_editable {
+            if is_new {
                 EDIT_BODY_H.min(max_body)
+            } else if base_body_h > 0.0 {
+                (EDIT_TITLE_FIELD_H + base_body_h).min(max_body)
+            } else if body_editable {
+                (EDIT_TITLE_FIELD_H + 180.0).min(max_body)
             } else if let Some((w, h)) = media_dims.filter(|(w, h)| *w > 0 && *h > 0) {
                 let natural = content_w * h as f32 / w as f32;
-                (42.0 + natural.clamp(MIN_MEDIA_H, 240.0)).min(max_body)
+                (EDIT_TITLE_FIELD_H + natural.clamp(MIN_MEDIA_H, 460.0)).min(max_body)
             } else {
                 EDIT_RENAME_COMPACT_H.min(max_body)
             }
         }
     };
     PanelSize {
-        width,
+        width: width.round(),
         height: (body + chrome).round(),
     }
 }
 
-/// A rough wrapped line count for `text` in a body `content_w` px wide (12 px Segoe UI averages
-/// about 6.4 px per character).
+/// A rough wrapped line count for `text` in a body `content_w` px wide (15.5 px Segoe UI averages
+/// about 7.0 px per character).
 pub fn estimate_lines(text: &str, content_w: f32) -> u32 {
     let trimmed = text.trim_end_matches(['\r', '\n']);
-    let per_line = (content_w / 6.4).max(8.0) as usize;
+    let per_line = (content_w / 7.0).max(8.0) as usize;
     let mut lines = 0u32;
     for line in trimmed.split('\n').take(64) {
         let chars = line.chars().count();
@@ -724,7 +872,7 @@ pub fn media_box(size: PanelSize, footer: bool, scale: f32) -> (u32, u32) {
 pub fn link_media_box(size: PanelSize, desc_lines: u8, scale: f32) -> (u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
     let w = (size.width - 2.0 * PANEL_PAD).max(1.0) * scale;
-    let h = (size.height - panel_chrome_height(size.width, false) - 10.0 - link_text_h(desc_lines))
+    let h = (size.height - panel_chrome_height(size.width, false) - link_text_h(desc_lines))
         .max(1.0) * scale;
     (w.round() as u32, h.round() as u32)
 }
@@ -967,6 +1115,8 @@ pub struct LoadJob {
     pub path: Option<PathBuf>,
     /// SVG markup copied as text.
     pub svg_text: Option<String>,
+    /// Optional small link favicon decode: `(path, target_px, is_light_theme, explicit_theme_variant)`.
+    pub favicon: Option<(PathBuf, u32, bool, bool)>,
     /// Decode box in physical px.
     pub box_w: u32,
     pub box_h: u32,
@@ -979,6 +1129,8 @@ pub struct LoadJob {
 pub struct LoadResult {
     pub generation: u64,
     pub pixels: Option<Thumbnail>,
+    /// Small theme-adapted site favicon for Link previews.
+    pub favicon_pixels: Option<Thumbnail>,
     pub media: Option<MediaFacts>,
     /// SVG markup read from a file.
     pub markup: Option<String>,
@@ -1073,10 +1225,23 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
     };
     let outcome: io::Result<()> = (|| {
         match job.kind {
-            PreviewKind::Image | PreviewKind::Link => {
+            PreviewKind::Image => {
                 let path = job.path.as_deref().ok_or_else(missing)?;
                 let side = fit_side(job.src_dims.or_else(|| image_dimensions(path)), job.box_w, job.box_h);
                 result.pixels = Some(decode_bounded(path, side)?);
+            }
+            PreviewKind::Link => {
+                if let Some((ref fav_path, target_px, is_light, explicit)) = job.favicon {
+                    if let Ok(fav) = cloudwind_shelf_core::thumbs::decode_thumbnail(fav_path, 256) {
+                        result.favicon_pixels = Some(crate::placeholder::prepare_favicon(
+                            fav, target_px, is_light, explicit,
+                        ));
+                    }
+                }
+                if let Some(path) = job.path.as_deref() {
+                    let side = fit_side(job.src_dims.or_else(|| image_dimensions(path)), job.box_w, job.box_h);
+                    result.pixels = Some(decode_bounded(path, side)?);
+                }
             }
             PreviewKind::Video => {
                 let path = job.path.as_deref().ok_or_else(missing)?;
@@ -1175,8 +1340,8 @@ mod tests {
         assert_eq!(classify(&file("a.png", "image/png")), Some(PreviewKind::Image));
         assert_eq!(classify(&file("a.svg", "image/svg+xml")), Some(PreviewKind::Svg));
         assert_eq!(classify(&file("a.mp4", "video/mp4")), Some(PreviewKind::Video));
-        assert_eq!(classify(&file("a.pdf", "application/pdf")), None);
-        assert_eq!(classify(&file("a.zip", "application/zip")), None);
+        assert_eq!(classify(&file("a.pdf", "application/pdf")), Some(PreviewKind::File));
+        assert_eq!(classify(&file("a.zip", "application/zip")), Some(PreviewKind::File));
     }
 
     #[test]
@@ -1229,20 +1394,25 @@ mod tests {
         assert_eq!(description_lines(Some("Short"), content_w), 1);
         assert_eq!(description_lines(Some(&"long words ".repeat(80)), content_w), 2);
 
-        let compact = panel_size(&layout, BodySpec::LinkCompact(0), false).height;
-        let compact2 = panel_size(&layout, BodySpec::LinkCompact(2), false).height;
-        assert_eq!(compact, (chrome_height(false) + link_compact_h(0)).round());
-        assert_eq!(compact2 - compact, 10.0 + 2.0 * LINK_DESC_LINE_H);
+        let compact = panel_size(&layout, BodySpec::LinkCompact(0), false);
+        let compact2 = panel_size(&layout, BodySpec::LinkCompact(2), false);
+        // 680 / 920 = 73.9% < 90%: stays cleanly centered at 680px.
+        assert_eq!(compact.width, QL_WIDTH_MEDIUM);
+        assert_eq!(compact.height, (chrome_height(false) + link_compact_h(0)).round());
+        assert_eq!(compact2.height - compact.height, LINK_GAP + 2.0 * LINK_DESC_LINE_H);
 
         let wide = panel_size(&layout, BodySpec::LinkThumb(Some((1200, 400)), 2), false);
-        let expected = content_w * 400.0 / 1200.0 + 10.0 + link_text_h(2) + chrome_height(false);
+        // 760 / 920 = 82.6% < 90%: stays cleanly centered at 760px.
+        assert_eq!(wide.width, QL_WIDTH_WIDE);
+        let expected = LINK_THUMB_H + link_text_h(2) + chrome_height(false);
         assert!((wide.height - expected.round()).abs() <= 1.0);
-        assert!(wide.height > compact2);
+        assert!(wide.height > compact2.height);
         let tall = panel_size(&layout, BodySpec::LinkThumb(Some((600, 3000)), 1), false);
         assert!(tall.height <= layout.max_panel_height());
+        let wide_content_w = wide.width - 2.0 * PANEL_PAD;
         let (bw, bh) = link_media_box(wide, 2, 2.0);
-        assert_eq!(bw, (content_w * 2.0).round() as u32);
-        assert!((bh as f32 - content_w * 2.0 * 400.0 / 1200.0).abs() <= 2.0);
+        assert_eq!(bw, (wide_content_w * 2.0).round() as u32);
+        assert!((bh as f32 - LINK_THUMB_H * 2.0).abs() <= 2.0);
     }
 
     #[test]
@@ -1306,19 +1476,31 @@ mod tests {
     #[test]
     fn media_height_follows_aspect_ratio_with_clamps() {
         let layout = top_layout();
-        let content_w = 920.0 - 2.0 * PANEL_PAD;
+        // On a 920px shelf, 850px / 920px = 92.4% >= 90% so media snaps flush to 920px.
+        let content_w = layout.shelf_along - 2.0 * PANEL_PAD;
         let chrome = chrome_height(true);
 
-        // 2:1 landscape: natural height.
+        // 2:1 landscape: natural height at snapped shelf width (920px).
         let landscape = panel_size(&layout, BodySpec::Media(Some((2000, 1000))), true);
-        assert_eq!(landscape.width, 920.0);
+        assert_eq!(landscape.width, layout.shelf_along);
         assert_eq!(landscape.height, (content_w / 2.0 + chrome).round());
+
+        // On a 1050px shelf, 850px / 1050px = 81% < 90% so media stays centered at 850px.
+        let extra_wide = ShelfLayout {
+            shelf_along: 1050.0,
+            ..layout
+        };
+        let centered = panel_size(&extra_wide, BodySpec::Media(Some((2000, 1000))), true);
+        assert_eq!(centered.width, QL_WIDTH_MEDIA);
+
+        // On a 920px shelf, 560px compact types (< 90%) stay centered at 560px.
+        assert_eq!(panel_size(&layout, BodySpec::Color, false).width, QL_WIDTH_COMPACT);
 
         // Very wide: clamped up to the minimum body.
         let banner = panel_size(&layout, BodySpec::Media(Some((10_000, 100))), true);
         assert_eq!(banner.height, (MIN_MEDIA_H + chrome).round());
 
-        // Portrait: clamped to the panel maximum.
+        // Portrait: clamped to MAX_PANEL_H.
         let portrait = panel_size(&layout, BodySpec::Media(Some((1000, 3000))), true);
         assert_eq!(portrait.height, MAX_PANEL_H);
 
@@ -1332,7 +1514,7 @@ mod tests {
         assert_eq!(tall.height, room.round());
         assert!(238.0 + short.reserve_for(tall) <= 600.0);
 
-        // Unknown size: 16:9.
+        // Unknown size: 16:9 fills the snapped shelf width cleanly.
         let unknown = panel_size(&layout, BodySpec::Media(None), true);
         assert_eq!(unknown.height, (content_w * 9.0 / 16.0 + chrome).round());
     }
@@ -1364,10 +1546,43 @@ mod tests {
             canvas_depth: 228.0,
             work_depth: 1920.0,
         };
+        // Side shelves follow the exact same width, height, and per-element sizing rules as top/bottom.
         let p = panel_size(&side, BodySpec::Media(Some((1000, 3000))), true);
-        assert_eq!(p.width, SIDE_PANEL_MAX_W);
+        assert_eq!(p.width, QL_WIDTH_MEDIA);
         assert_eq!(p.height, MAX_PANEL_H);
-        assert_eq!(side.reserve_for(p), PANEL_GAP + SIDE_PANEL_MAX_W);
+        assert_eq!(side.reserve_for(p), PANEL_GAP + QL_WIDTH_MEDIA);
+
+        let top_wide = ShelfLayout {
+            shelf_along: 1080.0,
+            ..layout
+        };
+        for (spec, footer, expected_w) in [
+            (BodySpec::Color, false, QL_WIDTH_COMPACT),
+            (BodySpec::Svg, false, QL_WIDTH_COMPACT),
+            (BodySpec::File, false, QL_WIDTH_COMPACT),
+            (BodySpec::Text(2), false, QL_WIDTH_TEXT_SHORT),
+            (BodySpec::Text(8), false, QL_WIDTH_MEDIA),
+            (BodySpec::LinkCompact(1), false, QL_WIDTH_MEDIUM),
+            (BodySpec::LinkThumb(Some((1200, 630)), 1), false, QL_WIDTH_WIDE),
+            (BodySpec::Media(Some((1600, 900))), true, QL_WIDTH_MEDIA),
+            (
+                BodySpec::Editor {
+                    is_new: true,
+                    body_editable: true,
+                    preferred_w: QL_WIDTH_MEDIA,
+                    media_dims: None,
+                    base_body_h: 0.0,
+                },
+                false,
+                QL_WIDTH_MEDIA,
+            ),
+        ] {
+            let side_sz = panel_size(&side, spec, footer);
+            let top_sz = panel_size(&top_wide, spec, footer);
+            assert_eq!(side_sz.width, expected_w, "side width mismatch for {spec:?}");
+            assert_eq!(side_sz, top_sz, "side vs top mismatch for {spec:?}");
+        }
+
         let narrow = ShelfLayout {
             work_depth: 500.0,
             ..side
@@ -1412,7 +1627,10 @@ mod tests {
         assert_eq!(fit_side(Some((1000, 3000)), 896, 500), 500);
         assert_eq!(fit_side(Some((64, 32)), 896, 504), 64);
         assert_eq!(fit_side(None, 896, 504), 896);
-        assert_eq!(media_box(PanelSize { width: 920.0, height: 600.0 }, true, 1.5), (1344, 765));
+        assert_eq!(
+            media_box(PanelSize { width: 850.0, height: 568.0 }, true, 1.5),
+            (((850.0 - 2.0 * PANEL_PAD) * 1.5_f32).round() as u32, ((568.0 - chrome_height(true)) * 1.5_f32).round() as u32)
+        );
     }
 
     #[test]
@@ -1422,6 +1640,7 @@ mod tests {
         assert_eq!(estimate_lines("a", 640.0), 1);
         assert_eq!(estimate_lines("a\nb\nc", 640.0), 3);
         assert_eq!(estimate_lines(&"x".repeat(250), 640.0), 3);
+        assert_eq!(estimate_lines(&"x".repeat(300), 640.0), 4);
         assert_eq!(format_duration(65_000), "1:05");
         assert_eq!(format_duration(3_723_000), "1:02:03");
 
@@ -1447,26 +1666,54 @@ mod tests {
         assert!(looks_like_code_or_markup(&minified_html));
         assert!(!looks_like_code_or_markup("Quarterly launch plan for Q4."));
 
-        // Editor geometry stays clamped inside work area.
+        // Editor geometry expands to full media width (snapping to shelf when within 90%)
+        // and stays clamped inside work area.
         let layout = top_layout();
         let ed = panel_size(
             &layout,
             BodySpec::Editor {
+                is_new: true,
                 body_editable: true,
+                preferred_w: QL_WIDTH_MEDIA,
                 media_dims: None,
+                base_body_h: 0.0,
             },
             false,
         );
+        assert_eq!(ed.width, layout.shelf_along);
         assert!(ed.height <= layout.max_panel_height());
-        assert!(ed.height >= 300.0);
+        assert!(ed.height >= 350.0);
+
+        // On a wide shelf where QL_WIDTH_MEDIA is below the 90% snap threshold, width stays QL_WIDTH_MEDIA.
+        let wide_layout = ShelfLayout {
+            shelf_along: 1200.0,
+            ..layout
+        };
+        let ed_wide = panel_size(
+            &wide_layout,
+            BodySpec::Editor {
+                is_new: true,
+                body_editable: true,
+                preferred_w: QL_WIDTH_MEDIA,
+                media_dims: None,
+                base_body_h: 0.0,
+            },
+            false,
+        );
+        assert_eq!(ed_wide.width, QL_WIDTH_MEDIA);
+
         let ren = panel_size(
             &layout,
             BodySpec::Editor {
+                is_new: false,
                 body_editable: false,
+                preferred_w: QL_WIDTH_COMPACT,
                 media_dims: None,
+                base_body_h: FILE_BODY_H,
             },
             false,
         );
+        assert_eq!(ren.width, QL_WIDTH_COMPACT);
         assert!(ren.height < ed.height);
     }
 

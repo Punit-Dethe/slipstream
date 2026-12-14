@@ -72,9 +72,11 @@ pub(super) fn media_info(path: &Path) -> Option<crate::MediaInfo> {
     (info != crate::MediaInfo::default()).then_some(info)
 }
 
-/// Resolve a small icon from an executable or a registered AppsFolder entry.
+/// Resolve a crisp app icon from an executable or a registered AppsFolder entry.
+/// Extracts at native 48×48 (a standard PE icon resource size) so Win32 `PrivateExtractIconsW`
+/// never GDI-stretches a 32×32 icon to an awkward 24×24 intermediate before premultiplied resampling.
 pub(super) fn source_artwork(path: &Path, aumid: Option<&str>) -> (Option<String>, Option<Image>) {
-    const SIZE: u32 = 24;
+    const SIZE: u32 = 48;
     if let Some(id) = aumid {
         let name = format!(r"shell:AppsFolder\{id}");
         if let Ok(package) = ShellItem::open_name(name.as_ref()) {

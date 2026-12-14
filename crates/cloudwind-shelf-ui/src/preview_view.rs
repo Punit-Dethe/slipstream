@@ -17,21 +17,34 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cloudwind_shelf_core::{Item, ItemId, Payload};
+use cloudwind_shelf_core::{Item, ItemId, Payload, RichFormats};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 
 use crate::{
-    format::{file_extension_badge, file_family, format_size, format_ttl_countdown},
+    code_card::{detect_code_language, tokenize_code_with_line_cap},
+    format::{file_extension_badge, file_family, format_size},
     preview::{
         classify, description_lines, estimate_lines, format_duration, image_dimensions,
-        link_facts, link_media_box, looks_like_code_or_markup, media_box, panel_size,
-        prepare_preview_text, run_job, truncate_chars, BodySpec, ColorFormats, LoadJob, MediaFacts, PanelSize,
-        PreviewKind, PreviewMotion, ShelfLayout, Step, LINK_FAVICON, MAX_EDIT_CHARS,
-        MAX_PREVIEW_CHARS, MAX_PREVIEW_LINES, PANEL_PAD, SVG_RENDER_H,
+        link_compact_h, link_facts, link_media_box, link_text_h, looks_like_code_or_markup,
+        media_box, panel_size, prepare_preview_text, run_job, truncate_chars, BodySpec,
+        ColorFormats, LoadJob, MediaFacts, PanelSize, PreviewKind, PreviewMotion, ShelfLayout,
+        Step, COLOR_BODY_H, FILE_BODY_H, LINK_THUMB_H, MAX_EDIT_CHARS, MAX_PREVIEW_CHARS,
+        MAX_PREVIEW_LINES, PANEL_PAD, QL_WIDTH_COMPACT, QL_WIDTH_MEDIA, QL_WIDTH_MEDIUM,
+        QL_WIDTH_TEXT_SHORT, QL_WIDTH_WIDE, SVG_BODY_H, SVG_RENDER_H,
     },
+    rich_card::parse_rich_preview_with_budget,
     video_view::{ScrubPhase, VideoView, FOLLOW_DEBOUNCE},
-    PreviewColorRow, PreviewData, ShelfWindow,
+    CodeLine, CodeSpan, PreviewColorRow, PreviewData, RichLine, RichSpan, ShelfWindow,
 };
+
+/// How long the Copy checkmark feedback stays visible inside the preview pill.
+const COPIED_FEEDBACK_DURATION: Duration = Duration::from_millis(1400);
+/// Maximum syntax-highlighted lines rendered in the Quick Look code/SVG viewer.
+const MAX_HIGHLIGHT_CODE_LINES: usize = 250;
+/// Maximum characters per syntax-highlighted line in Quick Look code/SVG previews.
+const MAX_HIGHLIGHT_LINE_CHARS: usize = 320;
+/// Maximum formatted lines rendered in the Quick Look rich-text viewer.
+const MAX_PREVIEW_RICH_LINES: usize = 48;
 
 /// How long an authenticated secret stays revealed in memory before auto-hiding.
 pub(crate) const SECRET_REVEAL_WINDOW: Duration = Duration::from_secs(60);
@@ -66,21 +79,52 @@ struct RevealedSecretEntry {
 
 fn format_hide_countdown(remaining: Duration) -> String {
     let secs = remaining.as_secs().max(1);
-    format!("Hides in {secs}s")
+    format!("Hiding in {secs}s")
+}
+
+fn secret_remaining_fraction(remaining: Duration) -> f32 {
+    (remaining.as_secs_f32() / SECRET_REVEAL_WINDOW.as_secs_f32()).clamp(0.0, 1.0)
 }
 
 /// A finished load, converted to Slint's pixel buffer on the worker (which is `Send`).
 struct Loaded {
     generation: u64,
     buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    favicon_buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
+    svg_dark_canvas: bool,
     media: Option<MediaFacts>,
     markup: Option<String>,
     error: Option<String>,
 }
 
+fn raster_prefers_dark_canvas(px: &image::RgbaImage) -> bool {
+    let mut lum_sum = 0.0f64;
+    let mut alpha_sum = 0.0f64;
+    for chunk in px.as_raw().chunks_exact(4).step_by(4) {
+        let a = f64::from(chunk[3]) / 255.0;
+        if a > 0.08 {
+            let lum = (0.2126 * f64::from(chunk[0])
+                + 0.7152 * f64::from(chunk[1])
+                + 0.0722 * f64::from(chunk[2]))
+                / 255.0;
+            lum_sum += lum * a;
+            alpha_sum += a;
+        }
+    }
+    alpha_sum > 0.0 && (lum_sum / alpha_sum) > 0.72
+}
+
 fn finish_job(job: &LoadJob) -> Loaded {
     let result = run_job(job);
+    let svg_dark_canvas = (job.kind == PreviewKind::Svg)
+        && result.pixels.as_ref().is_some_and(raster_prefers_dark_canvas);
     let buffer = result.pixels.map(|px| {
+        let (w, h) = (px.width(), px.height());
+        let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(px.as_raw(), w, h);
+        drop(px);
+        buffer
+    });
+    let favicon_buffer = result.favicon_pixels.map(|px| {
         let (w, h) = (px.width(), px.height());
         let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(px.as_raw(), w, h);
         drop(px);
@@ -89,6 +133,8 @@ fn finish_job(job: &LoadJob) -> Loaded {
     Loaded {
         generation: result.generation,
         buffer,
+        favicon_buffer,
+        svg_dark_canvas,
         media: result.media,
         markup: result.markup,
         error: result.error,
@@ -113,6 +159,7 @@ struct Target {
 struct Inner {
     shelf_hiding: bool,
     enabled: bool,
+    is_light: bool,
     reduced_motion: bool,
     /// Load inline instead of on a worker (tests and screenshots).
     sync_loading: bool,
@@ -158,10 +205,14 @@ pub(crate) struct PreviewView {
     reveal_expiry_timer: Timer,
     /// 1s UI-thread countdown ticker active ONLY while a revealed secret is visibly displayed.
     reveal_tick_timer: Timer,
+    /// One-shot timer clearing the brief Copy / Color-row Copied checkmark feedback.
+    copy_feedback_timer: Timer,
     compositor_backed: Cell<Option<bool>>,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
     /// Decides whether the header offers "Show in folder" (see `ShelfApi::can_reveal`).
     reveal_filter: RefCell<Option<Rc<dyn Fn(&Item) -> bool>>>,
+    /// Lazily loads stored HTML/RTF rich formats only when previewing a rich-text item.
+    rich_loader: RefCell<Option<Rc<dyn Fn(&ItemId) -> Option<RichFormats>>>>,
     /// Inline playback for video previews (src/video_view.rs).
     video: Rc<VideoView>,
     this: Weak<PreviewView>,
@@ -175,6 +226,7 @@ impl PreviewView {
             inner: RefCell::new(Inner {
                 shelf_hiding: false,
                 enabled: true,
+                is_light: false,
                 reduced_motion: false,
                 sync_loading,
                 motion: PreviewMotion::default(),
@@ -207,11 +259,60 @@ impl PreviewView {
             timer: Timer::default(),
             reveal_expiry_timer: Timer::default(),
             reveal_tick_timer: Timer::default(),
+            copy_feedback_timer: Timer::default(),
             compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
             reveal_filter: RefCell::new(None),
+            rich_loader: RefCell::new(None),
             this: this.clone(),
         })
+    }
+
+    /// Lazily load stored rich HTML/RTF formats when opening a Rich Text preview.
+    pub(crate) fn set_rich_loader(&self, loader: Rc<dyn Fn(&ItemId) -> Option<RichFormats>>) {
+        self.rich_loader.replace(Some(loader));
+    }
+
+    /// Briefly show the Figma Copied checkmark inside the header Copy button.
+    pub(crate) fn flash_copied(&self) {
+        self.set_copy_feedback(true, -1);
+    }
+
+    /// Briefly show the Figma Copied checkmark on a specific Color format row button.
+    pub(crate) fn flash_copied_color(&self, row_index: i32) {
+        self.set_copy_feedback(false, row_index);
+    }
+
+    fn set_copy_feedback(&self, header_copied: bool, color_row: i32) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        {
+            let mut inner = self.inner.borrow_mut();
+            if !inner.shown.active {
+                return;
+            }
+            inner.shown.copied_feedback = header_copied;
+            inner.shown.copied_color_row = color_row;
+            window.set_preview(inner.shown.clone());
+        }
+        let this = self.this.clone();
+        self.copy_feedback_timer.start(
+            TimerMode::SingleShot,
+            COPIED_FEEDBACK_DURATION,
+            move || {
+                if let Some(view) = this.upgrade() {
+                    if let Some(w) = view.window.upgrade() {
+                        let mut inner = view.inner.borrow_mut();
+                        if inner.shown.copied_feedback || inner.shown.copied_color_row >= 0 {
+                            inner.shown.copied_feedback = false;
+                            inner.shown.copied_color_row = -1;
+                            w.set_preview(inner.shown.clone());
+                        }
+                    }
+                }
+            },
+        );
     }
 
     pub(crate) fn set_fixed_now(&self, now: Option<u64>) {
@@ -241,6 +342,10 @@ impl PreviewView {
 
     pub(crate) fn set_reduced_motion(&self, reduced: bool) {
         self.inner.borrow_mut().reduced_motion = reduced;
+    }
+
+    pub(crate) fn set_light_theme(&self, is_light: bool) {
+        self.inner.borrow_mut().is_light = is_light;
     }
 
     pub(crate) fn set_double_click_interval(&self, interval: Duration) {
@@ -295,17 +400,25 @@ impl PreviewView {
     pub(crate) fn held_bytes(&self) -> usize {
         let inner = self.inner.borrow();
         let bytes = |data: &PreviewData| {
-            if data.has_image {
+            let main = if data.has_image {
                 let size = data.image.size();
                 size.width as usize * size.height as usize * 4
             } else {
                 0
-            }
+            };
+            let fav = if data.has_link_favicon {
+                let size = data.link_favicon.size();
+                size.width as usize * size.height as usize * 4
+            } else {
+                0
+            };
+            main + fav
         };
         bytes(&inner.shown) + inner.pending.as_ref().map_or(0, bytes) + self.video.held_bytes()
     }
 
     /// The preview shows a video (Space plays and pauses it instead of closing the panel).
+    #[allow(dead_code)]
     pub(crate) fn video_active(&self) -> bool {
         self.is_open() && self.video.is_active()
     }
@@ -450,19 +563,6 @@ impl PreviewView {
             .is_some_and(|entry| entry.expires_at > now)
     }
 
-    /// Update header metadata (renamed title, Kept badge/expiry) when an open secret is edited.
-    pub(crate) fn refresh_secret_metadata(&self, item: &Item) {
-        let open_on_item = {
-            let inner = self.inner.borrow();
-            inner.motion.is_open()
-                && !inner.editing
-                && inner.target.as_ref().is_some_and(|t| t.id == item.id)
-        };
-        if open_on_item {
-            self.show(item);
-        }
-    }
-
     /// Advance secret reveal expiry and countdown text to `now` (called by timers and tests).
     pub(crate) fn advance_secret_reveal_at(&self, now: Instant) {
         let Some(window) = self.window.upgrade() else {
@@ -483,12 +583,14 @@ impl PreviewView {
                     if let Some(entry) = inner.reveal_cache.get(&target_id) {
                         let remaining = entry.expires_at.saturating_duration_since(now);
                         inner.shown.secret_countdown = format_hide_countdown(remaining).into();
+                        inner.shown.secret_remaining_frac = secret_remaining_fraction(remaining);
                         window.set_preview(inner.shown.clone());
                         None
                     } else {
                         inner.shown.body_text = Default::default();
                         inner.shown.secret_revealed = false;
                         inner.shown.secret_countdown = Default::default();
+                        inner.shown.secret_remaining_frac = 0.0;
                         window.set_preview(inner.shown.clone());
                         inner.target_secret_item.clone()
                     }
@@ -653,8 +755,11 @@ impl PreviewView {
         self.video.stop();
         let layout = read_layout(&window);
         let spec = BodySpec::Editor {
+            is_new: true,
             body_editable: true,
+            preferred_w: QL_WIDTH_MEDIA,
             media_dims: None,
+            base_body_h: 0.0,
         };
         let size = panel_size(&layout, spec, false);
         window.set_preview_edit_title(Default::default());
@@ -787,12 +892,19 @@ impl PreviewView {
             }
         };
 
-        let existing_image = {
+        let (existing_image, existing_svg_dark, existing_link_favicon) = {
             let inner = self.inner.borrow();
-            if inner.shown.id.as_str() == item.id.as_str() && inner.shown.has_image {
-                Some(inner.shown.image.clone())
+            if inner.shown.id.as_str() == item.id.as_str() {
+                (
+                    inner.shown.has_image.then(|| inner.shown.image.clone()),
+                    inner.shown.svg_dark_canvas,
+                    inner
+                        .shown
+                        .has_link_favicon
+                        .then(|| inner.shown.link_favicon.clone()),
+                )
             } else {
-                None
+                (None, false, None)
             }
         };
 
@@ -804,6 +916,8 @@ impl PreviewView {
             is_code,
             has_rich: item.has_rich,
             rich_label: format_rich_label(item.has_rich, rich_kinds).into(),
+            copied_color_row: -1,
+            svg_dark_canvas: existing_svg_dark,
             editing: true,
             edit_is_new: false,
             edit_body_editable,
@@ -813,70 +927,176 @@ impl PreviewView {
 
         let mut media_dims: Option<(u32, u32)> = None;
         let mut job: Option<LoadJob> = None;
+        let mut preferred_w = QL_WIDTH_WIDE;
+        let mut base_body_h = 0.0f32;
 
-        if !edit_body_editable {
-            match kind {
-                PreviewKind::Image | PreviewKind::Video | PreviewKind::Svg => {
-                    if let Payload::File { name, size, .. } = &item.payload {
-                        data.title = name.as_str().into();
-                        data.size_text = format_size(*size).into();
-                    }
-                    let path = file_path(item);
-                    if kind == PreviewKind::Image {
-                        media_dims = path.as_deref().and_then(image_dimensions);
-                    }
-                    if let Some(img) = existing_image {
-                        data.image = img;
-                        data.has_image = true;
-                    } else if path.is_some() {
-                        let width = layout.panel_width();
-                        let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
-                        let box_w = (content_w * scale).round() as u32;
-                        let box_h = (220.0 * scale).round() as u32;
-                        data.loading = true;
-                        job = Some(LoadJob {
-                            generation: 0,
-                            kind,
-                            path,
-                            svg_text: None,
-                            box_w,
-                            box_h,
-                            src_dims: media_dims,
-                        });
+        match kind {
+            PreviewKind::Image | PreviewKind::Video | PreviewKind::Svg => {
+                preferred_w = if kind == PreviewKind::Svg {
+                    QL_WIDTH_COMPACT
+                } else {
+                    QL_WIDTH_MEDIA
+                };
+                if let Payload::File { name, size, .. } = &item.payload {
+                    data.title = name.as_str().into();
+                    data.size_text = format_size(*size).into();
+                } else if let Payload::Text(t) = &item.payload {
+                    data.size_text = format_size(t.len() as u64).into();
+                }
+                let path = file_path(item);
+                if kind == PreviewKind::Image {
+                    media_dims = path.as_deref().and_then(image_dimensions);
+                    if let Some((w, h)) = media_dims {
+                        data.dims_text = format!("{w} × {h}").into();
                     }
                 }
-                PreviewKind::Color => {
-                    if let Payload::Hex(h) = &item.payload {
-                        if let Some(c) = ColorFormats::from_hex(h) {
-                            let (r, g, b) = c.rgb;
-                            data.swatch = slint::Color::from_argb_u8(c.alpha, r, g, b);
-                            data.dims_text = c.hex.into();
+                if kind == PreviewKind::Svg {
+                    base_body_h = SVG_BODY_H;
+                }
+                if let Some(img) = existing_image {
+                    data.image = img;
+                    data.has_image = true;
+                } else if path.is_some() && !edit_body_editable {
+                    let width = layout.resolved_width(preferred_w);
+                    let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
+                    let box_w = (content_w * scale).round() as u32;
+                    let box_h = (460.0 * scale).round() as u32;
+                    data.loading = true;
+                    job = Some(LoadJob {
+                        generation: 0,
+                        kind,
+                        path,
+                        svg_text: None,
+                        favicon: None,
+                        box_w,
+                        box_h,
+                        src_dims: media_dims,
+                    });
+                }
+            }
+            PreviewKind::Color => {
+                preferred_w = QL_WIDTH_COMPACT;
+                base_body_h = COLOR_BODY_H;
+                if let Payload::Hex(h) = &item.payload {
+                    if let Some(c) = ColorFormats::from_hex(h) {
+                        let (r, g, b) = c.rgb;
+                        data.swatch = slint::Color::from_argb_u8(c.alpha, r, g, b);
+                        data.swatch_dark_text = c.prefers_dark_text();
+                        data.color_rows = build_color_rows(&c);
+                    }
+                }
+            }
+            PreviewKind::File => {
+                preferred_w = QL_WIDTH_COMPACT;
+                base_body_h = FILE_BODY_H;
+                if let Payload::File { name, size, .. } = &item.payload {
+                    let ext = file_extension_badge(name);
+                    let fam = file_family(&ext);
+                    if fam == "audio" {
+                        data.type_label = "Audio".into();
+                    }
+                    data.title = name.as_str().into();
+                    data.dims_text = ext.as_str().into();
+                    data.size_text = format_size(*size).into();
+                    data.file_ext = ext.into();
+                    data.file_family = fam.into();
+                }
+            }
+            PreviewKind::Link => {
+                if let Some(facts) = link_facts(item) {
+                    data.title = item
+                        .custom_title
+                        .clone()
+                        .or_else(|| facts.title.clone())
+                        .unwrap_or_else(|| facts.host.clone())
+                        .into();
+                    data.link_url = facts.url.as_str().into();
+                    data.link_host = facts.host.as_str().into();
+                    let w = if facts.has_thumbnail() {
+                        QL_WIDTH_WIDE
+                    } else {
+                        QL_WIDTH_MEDIUM
+                    };
+                    preferred_w = w;
+                    let content_w = (layout.resolved_width(w) - 2.0 * PANEL_PAD).max(1.0);
+                    let desc_lines = description_lines(facts.description.as_deref(), content_w);
+                    if let Some(desc) = &facts.description {
+                        data.link_description = desc.as_str().into();
+                        data.link_desc_lines = i32::from(desc_lines);
+                    }
+                    if let Some(fav) = existing_link_favicon {
+                        data.link_favicon = fav;
+                        data.has_link_favicon = true;
+                    }
+                    if facts.has_thumbnail() {
+                        data.link_thumb = true;
+                        base_body_h = LINK_THUMB_H + link_text_h(desc_lines);
+                        if let Some(img) = existing_image {
+                            data.image = img;
+                            data.has_image = true;
                         }
+                    } else {
+                        base_body_h = link_compact_h(desc_lines);
                     }
                 }
-                PreviewKind::File => {
-                    if let Payload::File { name, size, .. } = &item.payload {
-                        let ext = file_extension_badge(name);
-                        let fam = file_family(&ext);
-                        if fam == "audio" {
-                            data.type_label = "Audio".into();
+            }
+            PreviewKind::Text => {
+                if let Payload::Text(t) = &item.payload {
+                    let prep = prepare_preview_text(t);
+                    let total_lines = prep.total_lines;
+                    let total_chars = prep.total_chars;
+                    let lines_chip = format!(
+                        "{} {}",
+                        thousands(total_lines),
+                        if total_lines == 1 { "line" } else { "lines" }
+                    );
+                    if is_code {
+                        data.has_rich = false;
+                        data.rich_label = Default::default();
+                        data.type_label = "Code".into();
+                        let lang = detect_code_language(t);
+                        if lang != "Code" {
+                            data.dims_text = lang.into();
                         }
-                        data.title = name.as_str().into();
-                        data.size_text = format_size(*size).into();
-                        data.file_ext = ext.into();
-                        data.file_family = fam.into();
+                        data.size_text = lines_chip.into();
+                    } else if item.has_rich {
+                        data.type_label = "Text".into();
+                        data.dims_text = lines_chip.into();
+                    } else {
+                        data.type_label = "Text".into();
+                        data.dims_text = lines_chip.into();
+                        data.size_text = format!(
+                            "{} {}",
+                            thousands(total_chars),
+                            if total_chars == 1 { "character" } else { "characters" }
+                        )
+                        .into();
+                    }
+
+                    // Always give editable text/rich-text/code clips the full maximum (photo-size)
+                    // editing canvas so users have unrestricted room regardless of how much they type.
+                    if edit_body_editable {
+                        preferred_w = QL_WIDTH_MEDIA;
+                        base_body_h = crate::preview::TEXT_MAX_H;
+                    } else {
+                        preferred_w = QL_WIDTH_TEXT_SHORT;
+                        base_body_h = 120.0;
                     }
                 }
-                PreviewKind::Secret => {
-                    data.type_label = item.secret_kind.map(|k| k.label()).unwrap_or("Secret").into();
-                }
-                PreviewKind::Text | PreviewKind::Link => {}
+            }
+            PreviewKind::Secret => {
+                preferred_w = QL_WIDTH_COMPACT;
+                data.type_label = item.secret_kind.map(|k| k.label()).unwrap_or("Secret").into();
+                base_body_h = 120.0;
             }
         }
 
         let spec = BodySpec::Editor {
+            is_new: false,
             body_editable: edit_body_editable,
+            preferred_w,
             media_dims,
+            base_body_h,
         };
         let size = panel_size(&layout, spec, false);
 
@@ -970,6 +1190,16 @@ impl PreviewView {
         };
         let layout = read_layout(&window);
         let scale = window.window().scale_factor();
+        let is_code_text = kind == PreviewKind::Text
+            && matches!(&item.payload, Payload::Text(t) if looks_like_code_or_markup(t));
+        let rich_formats = if kind == PreviewKind::Text && item.has_rich && !is_code_text {
+            self.rich_loader
+                .borrow()
+                .as_ref()
+                .and_then(|loader| loader(&item.id))
+        } else {
+            None
+        };
         let (mut info, spec, footer, job) = {
             let mut inner = self.inner.borrow_mut();
             if (!inner.enabled && !inner.editing) || inner.shelf_hiding {
@@ -978,7 +1208,7 @@ impl PreviewView {
             if kind == PreviewKind::Secret {
                 inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
             }
-            let now_secs = inner.fixed_now.unwrap_or_else(cloudwind_shelf_core::now_secs);
+            let _ = inner.fixed_now;
             let revealed = if kind == PreviewKind::Secret {
                 inner.reveal_cache.get(&item.id).map(|entry| {
                     (
@@ -989,7 +1219,17 @@ impl PreviewView {
             } else {
                 None
             };
-            build_request(item, kind, rich_kinds, can_edit, &layout, scale, revealed, now_secs)
+            build_request(
+                item,
+                kind,
+                rich_kinds,
+                rich_formats.as_ref(),
+                can_edit,
+                &layout,
+                scale,
+                inner.is_light,
+                revealed,
+            )
         };
         if info.can_reveal {
             let filter = self.reveal_filter.borrow().clone();
@@ -1106,6 +1346,7 @@ impl PreviewView {
             // Playback stops at once; the poster slides away with the panel.
             self.video.stop();
             self.reveal_tick_timer.stop();
+            self.copy_feedback_timer.stop();
             inner.motion.close();
             inner.animating = !inner.reduced_motion;
             inner.generation += 1;
@@ -1130,6 +1371,7 @@ impl PreviewView {
     /// Closing the shelf ends any active 60-second secret reveal window early and wipes plaintext.
     pub(crate) fn begin_shelf_hide(&self) -> bool {
         self.video.stop();
+        self.copy_feedback_timer.stop();
         self.clear_revealed_secrets();
         let mut inner = self.inner.borrow_mut();
         inner.shelf_hiding = true;
@@ -1157,6 +1399,7 @@ impl PreviewView {
             return;
         };
         self.video.stop();
+        self.copy_feedback_timer.stop();
         let changed = {
             let mut inner = self.inner.borrow_mut();
             if inner.shelf_hiding {
@@ -1441,17 +1684,24 @@ impl PreviewView {
             }
             return;
         };
-        // Release the outgoing raster before the incoming one is installed: never two at once.
-        if inner.shown.has_image {
+        // Release outgoing rasters before incoming ones are installed: never two at once.
+        if inner.shown.has_image || inner.shown.has_link_favicon {
             inner.shown.has_image = false;
             inner.shown.image = Image::default();
+            inner.shown.has_link_favicon = false;
+            inner.shown.link_favicon = Image::default();
             window.set_preview(inner.shown.clone());
         }
         pending.loading = false;
         if let Some(buffer) = loaded.buffer {
             pending.image = Image::from_rgba8(buffer);
             pending.has_image = true;
+            pending.svg_dark_canvas = loaded.svg_dark_canvas;
             crate::perf::mark("preview_pixels");
+        }
+        if let Some(fav_buf) = loaded.favicon_buffer {
+            pending.link_favicon = Image::from_rgba8(fav_buf);
+            pending.has_link_favicon = true;
         }
         if let Some(err) = loaded.error {
             pending.error_text = match pending.kind.as_str() {
@@ -1465,6 +1715,7 @@ impl PreviewView {
             let prep = prepare_preview_text(&markup);
             pending.body_text = prep.shown.as_str().into();
             pending.text_chunks = chunks_model(&prep.chunks);
+            pending.code_lines = build_code_lines_model(&prep.shown);
         }
         if let Some(media) = loaded.media {
             if media.width > 0 && media.height > 0 {
@@ -1477,8 +1728,11 @@ impl PreviewView {
                 if media.width > 0 && media.height > 0 {
                     target.spec = if pending.editing {
                         BodySpec::Editor {
+                            is_new: false,
                             body_editable: false,
+                            preferred_w: QL_WIDTH_MEDIA,
                             media_dims: Some((media.width, media.height)),
+                            base_body_h: 0.0,
                         }
                     } else {
                         BodySpec::Media(Some((media.width, media.height)))
@@ -1596,6 +1850,98 @@ fn chunks_model(chunks: &[String]) -> ModelRc<slint::SharedString> {
     ModelRc::new(VecModel::from(items))
 }
 
+fn build_code_lines_model(text: &str) -> ModelRc<CodeLine> {
+    let total_lines = text.lines().count();
+    // Bounded syntax highlighting for snappy, low-RAM previews; very large clips fall back to
+    // chunked monospace `PreviewTextScroller`.
+    if total_lines == 0 || total_lines > MAX_HIGHLIGHT_CODE_LINES {
+        return ModelRc::default();
+    }
+    let tokenized = tokenize_code_with_line_cap(
+        text,
+        MAX_HIGHLIGHT_CODE_LINES,
+        MAX_HIGHLIGHT_LINE_CHARS,
+    );
+    if tokenized.is_empty() {
+        return ModelRc::default();
+    }
+    let lines: Vec<CodeLine> = tokenized
+        .into_iter()
+        .map(|runs| {
+            let spans: Vec<CodeSpan> = runs
+                .into_iter()
+                .map(|r| CodeSpan {
+                    text: r.text.into(),
+                    role: r.role as i32,
+                })
+                .collect();
+            CodeLine {
+                spans: ModelRc::new(VecModel::from(spans)),
+            }
+        })
+        .collect();
+    ModelRc::new(VecModel::from(lines))
+}
+
+fn build_rich_lines_model(formats: &RichFormats, content_w: f32) -> (ModelRc<RichLine>, u32) {
+    // 15.5px Segoe UI averages ~8.2px per unit; 21px Bold heading averages ~11.2px per unit.
+    let body_units = (content_w / 8.2).clamp(24.0, 92.0);
+    let heading_units = (content_w / 11.2).clamp(18.0, 66.0);
+    let Some(parsed) = parse_rich_preview_with_budget(
+        formats,
+        MAX_PREVIEW_RICH_LINES,
+        body_units,
+        heading_units,
+    ) else {
+        return (ModelRc::default(), 0);
+    };
+    let count = parsed.len() as u32;
+    let lines: Vec<RichLine> = parsed
+        .into_iter()
+        .map(|l| {
+            let spans: Vec<RichSpan> = l
+                .spans
+                .into_iter()
+                .map(|s| RichSpan {
+                    text: s.text.into(),
+                    bold: s.bold,
+                    italic: s.italic,
+                    underline: s.underline,
+                    is_link: s.is_link,
+                    serif: s.serif,
+                })
+                .collect();
+            RichLine {
+                is_heading: l.is_heading,
+                is_serif: l.is_serif,
+                spans: ModelRc::new(VecModel::from(spans)),
+            }
+        })
+        .collect();
+    (ModelRc::new(VecModel::from(lines)), count)
+}
+
+fn build_color_rows(c: &ColorFormats) -> ModelRc<PreviewColorRow> {
+    let rows = vec![
+        PreviewColorRow {
+            label: "HEX".into(),
+            value: c.hex.clone().into(),
+            transform: "color_hex".into(),
+        },
+        PreviewColorRow {
+            label: "RGB".into(),
+            value: c.rgb_display().into(),
+            transform: "color_rgb".into(),
+        },
+        PreviewColorRow {
+            label: "HSL".into(),
+            value: c.hsl_display().into(),
+            transform: "color_hsl".into(),
+        },
+    ];
+    ModelRc::new(VecModel::from(rows))
+}
+
 fn format_rich_label(has_rich: bool, rich_kinds: (bool, bool)) -> &'static str {
     if !has_rich {
         return "";
@@ -1608,17 +1954,83 @@ fn format_rich_label(has_rich: bool, rich_kinds: (bool, bool)) -> &'static str {
     }
 }
 
+fn text_view_spec(
+    prep: &crate::preview::PreparedPreviewText,
+    is_code: bool,
+    has_rich: bool,
+    rich_line_count: Option<u32>,
+    layout: &ShelfLayout,
+) -> BodySpec {
+    if is_code {
+        let mut lines = prep.shown.lines().count().max(1) as u32;
+        let max_line_chars = prep
+            .shown
+            .lines()
+            .take(120)
+            .map(|l| l.chars().count())
+            .max()
+            .unwrap_or(0) as u32;
+        if prep.truncated() {
+            lines += 1;
+        }
+        return BodySpec::Code {
+            lines,
+            max_line_chars,
+        };
+    }
+    if has_rich {
+        if let Some(rich_count) = rich_line_count {
+            let mut lines = rich_count.max(1);
+            if prep.truncated() {
+                lines += 1;
+            }
+            return BodySpec::RichText {
+                lines,
+                chars: prep.total_chars as u32,
+            };
+        }
+    }
+    // Two-pass 2-mode width decision:
+    // 1. Check wrapped lines at the compact short-text width (`QL_WIDTH_TEXT_SHORT`).
+    // 2. If > 3 lines, jump straight to full width (`QL_WIDTH_MEDIA`) and recompute exact lines
+    //    at that wider content box so there is never wasted vertical padding at the bottom.
+    let short_w = layout.resolved_width(QL_WIDTH_TEXT_SHORT);
+    let short_content_w = (short_w - 2.0 * PANEL_PAD - 34.0).max(120.0);
+    let short_lines = estimate_lines(&prep.shown, short_content_w);
+    let mut final_lines = if short_lines > 3 {
+        let wide_w = layout.resolved_width(QL_WIDTH_MEDIA);
+        let wide_content_w = (wide_w - 2.0 * PANEL_PAD - 34.0).max(120.0);
+        // Keep >= 4 so `BodySpec::Text` stays on `QL_WIDTH_MEDIA`.
+        estimate_lines(&prep.shown, wide_content_w).max(4)
+    } else {
+        short_lines
+    };
+    if prep.truncated() {
+        final_lines += 1;
+    }
+    if has_rich {
+        BodySpec::RichText {
+            lines: final_lines,
+            chars: prep.total_chars as u32,
+        }
+    } else {
+        BodySpec::Text(final_lines)
+    }
+}
+
 /// The header and body for `item`, how its height is decided, and the decode job if it needs
 /// one.
+#[allow(clippy::too_many_arguments)]
 fn build_request(
     item: &Item,
     kind: PreviewKind,
     rich_kinds: (bool, bool),
+    rich_formats: Option<&RichFormats>,
     can_edit: bool,
     layout: &ShelfLayout,
     scale: f32,
+    is_light: bool,
     revealed_secret: Option<(&str, Duration)>,
-    now_secs: u64,
 ) -> (PreviewData, BodySpec, bool, Option<LoadJob>) {
     let mut data = PreviewData {
         active: true,
@@ -1627,6 +2039,7 @@ fn build_request(
         type_label: kind.label().into(),
         has_rich: item.has_rich,
         rich_label: format_rich_label(item.has_rich, rich_kinds).into(),
+        copied_color_row: -1,
         can_copy: true,
         // Concealed secrets can still open the editor, title only (see `open_edit`).
         can_edit,
@@ -1639,13 +2052,12 @@ fn build_request(
         data.can_reveal = true;
         data.can_open = true;
     }
-    let width = layout.panel_width();
-    let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
     let path = file_path(item);
     let job = |src_dims: Option<(u32, u32)>, size: PanelSize, footer: bool| {
         let (box_w, box_h) = if kind == PreviewKind::Svg {
-            let w = ((content_w - 24.0).max(1.0) * scale).round() as u32;
-            let h = ((SVG_RENDER_H - 24.0) * scale).round() as u32;
+            let content_w = (size.width - 2.0 * PANEL_PAD).max(1.0);
+            let w = ((content_w - 32.0).max(1.0) * scale).round() as u32;
+            let h = ((SVG_RENDER_H - 32.0) * scale).round() as u32;
             (w, h)
         } else {
             media_box(size, footer, scale)
@@ -1655,6 +2067,7 @@ fn build_request(
             kind,
             path: path.clone(),
             svg_text: None,
+            favicon: None,
             box_w,
             box_h,
             src_dims,
@@ -1688,18 +2101,18 @@ fn build_request(
                     data.title = custom.into();
                 }
             }
-            let has_title = !data.title.is_empty();
-            let size = panel_size(layout, BodySpec::Svg, has_title);
-            let mut job = job(None, size, has_title);
+            let size = panel_size(layout, BodySpec::Svg, false);
+            let mut job = job(None, size, false);
             if let Payload::Text(text) = &item.payload {
                 let prep = prepare_preview_text(text);
                 data.body_text = prep.shown.as_str().into();
                 data.text_chunks = chunks_model(&prep.chunks);
+                data.code_lines = build_code_lines_model(&prep.shown);
                 data.size_text = format_size(text.len() as u64).into();
                 job.svg_text = Some(text.clone());
                 job.path = None;
             }
-            (data, BodySpec::Svg, has_title, Some(job))
+            (data, BodySpec::Svg, false, Some(job))
         }
         PreviewKind::Text => {
             let text = match &item.payload {
@@ -1713,19 +2126,9 @@ fn build_request(
             let prep = prepare_preview_text(text);
             data.body_text = prep.shown.as_str().into();
             data.text_chunks = chunks_model(&prep.chunks);
-            data.is_code = looks_like_code_or_markup(text);
-            data.size_text = format!(
-                "{} {}",
-                thousands(prep.total_chars),
-                if prep.total_chars == 1 { "character" } else { "characters" }
-            )
-            .into();
-            data.dims_text = format!(
-                "{} {}",
-                thousands(prep.total_lines),
-                if prep.total_lines == 1 { "line" } else { "lines" }
-            )
-            .into();
+            let is_code = looks_like_code_or_markup(text);
+            data.is_code = is_code;
+
             if prep.truncated_by_chars {
                 data.note = format!(
                     "Showing the first {} of {} characters. Copy takes all of it.",
@@ -1741,11 +2144,55 @@ fn build_request(
                 )
                 .into();
             }
-            let mut lines = estimate_lines(&prep.shown, content_w);
-            if prep.truncated() {
-                lines += 2;
+
+            let lines_chip = format!(
+                "{} {}",
+                thousands(prep.total_lines),
+                if prep.total_lines == 1 { "line" } else { "lines" }
+            );
+
+            if is_code {
+                // Code copied from IDEs/browsers often includes CF_HTML alongside plain text;
+                // match the shelf card and always present it as syntax-highlighted Code.
+                data.has_rich = false;
+                data.rich_label = Default::default();
+                data.type_label = "Code".into();
+                let lang = detect_code_language(text);
+                if lang != "Code" {
+                    data.dims_text = lang.into();
+                }
+                data.size_text = lines_chip.into();
+                data.code_lines = build_code_lines_model(&prep.shown);
+                let spec = text_view_spec(&prep, true, false, None, layout);
+                (data, spec, has_title, None)
+            } else if item.has_rich {
+                data.type_label = "Text".into();
+                data.dims_text = lines_chip.into();
+                let probe_spec = text_view_spec(&prep, false, true, None, layout);
+                let target_w = layout.resolved_width(probe_spec.preferred_width());
+                let content_w = (target_w - 2.0 * PANEL_PAD - 34.0).max(120.0);
+                if let Some(fmts) = rich_formats {
+                    let (rich_model, rich_count) = build_rich_lines_model(fmts, content_w);
+                    if rich_count > 0 {
+                        data.has_rich_preview = true;
+                        data.rich_lines = rich_model;
+                        let spec = text_view_spec(&prep, false, true, Some(rich_count), layout);
+                        return (data, spec, has_title, None);
+                    }
+                }
+                (data, probe_spec, has_title, None)
+            } else {
+                data.type_label = "Text".into();
+                data.dims_text = lines_chip.into();
+                data.size_text = format!(
+                    "{} {}",
+                    thousands(prep.total_chars),
+                    if prep.total_chars == 1 { "character" } else { "characters" }
+                )
+                .into();
+                let spec = text_view_spec(&prep, false, false, None, layout);
+                (data, spec, has_title, None)
             }
-            (data, BodySpec::Text(lines), has_title, None)
         }
         PreviewKind::Color => {
             let hex = match &item.payload {
@@ -1759,20 +2206,8 @@ fn build_request(
             if let Some(c) = ColorFormats::from_hex(hex) {
                 let (r, g, b) = c.rgb;
                 data.swatch = slint::Color::from_argb_u8(c.alpha, r, g, b);
-                data.dims_text = c.hex.clone().into();
-                let rows = [
-                    ("HEX", c.hex),
-                    ("RGB", c.rgb_text),
-                    ("CMYK", c.cmyk),
-                    ("HSL", c.hsl),
-                ]
-                .into_iter()
-                .map(|(label, value)| PreviewColorRow {
-                    label: label.into(),
-                    value: value.into(),
-                })
-                .collect::<Vec<_>>();
-                data.color_rows = ModelRc::new(VecModel::from(rows));
+                data.swatch_dark_text = c.prefers_dark_text();
+                data.color_rows = build_color_rows(&c);
             }
             (data, BodySpec::Color, has_title, None)
         }
@@ -1781,7 +2216,6 @@ fn build_request(
                 return (data, BodySpec::LinkCompact(0), false, None);
             };
             data.can_open = true;
-            data.dims_text = facts.host.as_str().into();
             data.title = item
                 .custom_title
                 .clone()
@@ -1790,34 +2224,53 @@ fn build_request(
                 .into();
             data.link_url = facts.url.as_str().into();
             data.link_host = facts.host.as_str().into();
+            let target_w = layout.resolved_width(if facts.has_thumbnail() {
+                QL_WIDTH_WIDE
+            } else {
+                QL_WIDTH_MEDIUM
+            });
+            let content_w = (target_w - 2.0 * PANEL_PAD).max(1.0);
             let desc_lines = description_lines(facts.description.as_deref(), content_w);
             if let Some(desc) = &facts.description {
                 data.link_description = desc.as_str().into();
                 data.link_desc_lines = i32::from(desc_lines);
             }
-            let image_job = |kind_box: (u32, u32), src_dims: Option<(u32, u32)>| LoadJob {
-                generation: 0,
-                kind,
-                path: facts.image.clone(),
-                svg_text: None,
-                box_w: kind_box.0,
-                box_h: kind_box.1,
-                src_dims,
-            };
+            let fav_px = (16.0 * scale.max(1.0)).round() as u32;
+            let fav_job = item
+                .link_meta
+                .as_ref()
+                .and_then(|meta| crate::placeholder::pick_link_favicon_path(meta, is_light))
+                .map(|(p, explicit)| (p.to_path_buf(), fav_px.clamp(16, 64), is_light, explicit));
             if facts.has_thumbnail() {
-                // A page preview: bounded decode at the panel's width, like an image.
+                // Page preview thumbnail + optional site favicon beside the domain.
                 data.link_thumb = true;
                 data.loading = true;
                 let dims = facts.image.as_deref().and_then(image_dimensions);
                 let spec = BodySpec::LinkThumb(dims, desc_lines);
                 let size = panel_size(layout, spec, false);
-                let job = image_job(link_media_box(size, desc_lines, scale), dims);
+                let (box_w, box_h) = link_media_box(size, desc_lines, scale);
+                let job = LoadJob {
+                    generation: 0,
+                    kind,
+                    path: facts.image.clone(),
+                    svg_text: None,
+                    favicon: fav_job,
+                    box_w,
+                    box_h,
+                    src_dims: dims,
+                };
                 (data, spec, false, Some(job))
             } else {
-                // Only a favicon (or nothing): a small logo beside the title.
-                let job = facts.image.as_ref().map(|_| {
-                    let side = (LINK_FAVICON * scale).round() as u32;
-                    image_job((side, side), None)
+                // Non-preview link: show site favicon beside the domain when available, else globe.
+                let job = fav_job.map(|fav| LoadJob {
+                    generation: 0,
+                    kind,
+                    path: None,
+                    svg_text: None,
+                    favicon: Some(fav),
+                    box_w: 64,
+                    box_h: 64,
+                    src_dims: None,
                 });
                 (data, BodySpec::LinkCompact(desc_lines), false, job)
             }
@@ -1827,9 +2280,7 @@ fn build_request(
                 .secret_kind
                 .map(|k| k.label())
                 .unwrap_or("Secret");
-            let kept = item.expires_at.is_none();
             data.type_label = label.into();
-            data.secret_kept = kept;
             data.secret_is_file =
                 item.secret_kind == Some(cloudwind_shelf_core::secrets::SecretKind::ProtectedFile);
             if let Some(custom) = item.custom_title.as_deref() {
@@ -1838,30 +2289,36 @@ fn build_request(
             } else {
                 data.title = label.into();
             }
-            data.size_text = if kept {
-                "Kept".into()
-            } else {
-                format_ttl_countdown(item, now_secs)
-                    .map(|t| match t.strip_prefix("expires in ") {
-                        Some(rest) => format!("Expires in {rest}"),
-                        None if t == "expired" => "Expired".to_owned(),
-                        None => t,
-                    })
-                    .unwrap_or_default()
-                    .into()
-            };
             if let Some((plaintext, remaining)) = revealed_secret {
                 let (shown, _) = truncate_chars(plaintext, MAX_PREVIEW_CHARS);
                 data.secret_revealed = true;
                 data.body_text = shown.into();
                 data.secret_countdown = format_hide_countdown(remaining).into();
-                let lines = estimate_lines(shown, (content_w - 20.0).max(40.0));
+                data.secret_remaining_frac = secret_remaining_fraction(remaining);
+                let content_w = (layout.resolved_width(QL_WIDTH_COMPACT) - 2.0 * PANEL_PAD - 32.0).max(40.0);
+                let lines = estimate_lines(shown, content_w);
                 (data, BodySpec::SecretRevealed(lines), false, None)
             } else {
                 data.secret_revealed = false;
                 (data, BodySpec::SecretHidden, false, None)
             }
         }
-        PreviewKind::File => (data, BodySpec::Text(3), false, None),
+        PreviewKind::File => {
+            if let Payload::File { name, size, .. } = &item.payload {
+                let ext = file_extension_badge(name);
+                let fam = file_family(&ext);
+                if fam == "audio" {
+                    data.type_label = "Audio".into();
+                } else {
+                    data.type_label = "File".into();
+                }
+                data.title = item.custom_title.as_deref().unwrap_or(name.as_str()).into();
+                data.dims_text = ext.as_str().into();
+                data.size_text = format_size(*size).into();
+                data.file_ext = ext.into();
+                data.file_family = fam.into();
+            }
+            (data, BodySpec::File, false, None)
+        }
     }
 }

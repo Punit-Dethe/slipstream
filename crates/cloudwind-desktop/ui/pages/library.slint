@@ -736,13 +736,6 @@ export component LibraryPage inherits Rectangle {
                         EditIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                     }
                     MenuRow {
-                        text: "Keep";
-                        detail: root.menu-card.secret-kept ? "" : "Don't expire";
-                        checked: root.menu-card.secret-kept;
-                        clicked => { root.act(root.menu-card.secret-kept ? "unkeep-secret" : "keep-secret", ""); }
-                        SaveIcon { y: 7.5px; width: 13px; height: 13px; icon-color: root.menu-card.secret-kept ? Theme.accent : Theme.ink-2; }
-                    }
-                    MenuRow {
                         text: "Move to category";
                         submenu: true;
                         clicked => { root.menu-mode = "move"; }

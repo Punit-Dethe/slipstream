@@ -28,7 +28,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
-use super::{collect_decoded, row_to_item_at, DbResult, SqliteStore, COLS};
+use super::{collect_decoded, row_to_item_at, DbResult, SqliteStore, COLS, ITEM_COL_COUNT};
 use crate::{
     error::{Result, ShelfError},
     model::{CategoryId, Item, ItemId},
@@ -426,7 +426,7 @@ fn items_in_range(
          ORDER BY rev LIMIT ?3"
     );
     let mut st = conn.prepare(&sql)?;
-    let n = COLS.split(',').count();
+    let n = ITEM_COL_COUNT;
     let rows = st.query_map(
         params![lo as i64, hi as i64, i64::try_from(limit).unwrap_or(i64::MAX)],
         |r| {
@@ -643,13 +643,26 @@ impl SqliteStore {
         }
         let moved: Vec<String> = {
             let mut st = tx
-                .prepare("SELECT id FROM items WHERE category = ?1")
+                .prepare(
+                    "SELECT id FROM items WHERE category = ?1
+                     UNION
+                     SELECT item_id FROM item_categories WHERE category_id = ?1",
+                )
                 .db()?;
             let rows = st.query_map([&id.0], |r| r.get(0)).db()?;
             rows.collect::<rusqlite::Result<_>>().db()?
         };
+        tx.execute("DELETE FROM item_categories WHERE category_id = ?1", [&id.0])
+            .db()?;
         tx.execute(
-            "UPDATE items SET category = NULL, hidden_from_history = 0 WHERE category = ?1",
+            "UPDATE items
+             SET category = (SELECT ic.category_id FROM item_categories ic WHERE ic.item_id = items.id LIMIT 1),
+                 hidden_from_history = CASE
+                     WHEN EXISTS (SELECT 1 FROM item_categories ic WHERE ic.item_id = items.id)
+                     THEN hidden_from_history
+                     ELSE 0
+                 END
+             WHERE category = ?1",
             [&id.0],
         )
         .db()?;
@@ -668,7 +681,7 @@ impl SqliteStore {
     /// The item with its last-visible-change time (Unix ms; 0 if never visible to the phone).
     pub fn sync_item(&self, id: &ItemId) -> Option<SyncItem> {
         let conn = self.lock();
-        let n = COLS.split(',').count();
+        let n = ITEM_COL_COUNT;
         conn.query_row(
             &format!("SELECT {COLS}, updated_ms FROM items WHERE id = ?1"),
             [&id.0],

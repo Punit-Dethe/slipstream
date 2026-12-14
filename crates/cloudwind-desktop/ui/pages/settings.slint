@@ -39,13 +39,12 @@ export global SettingsState {
     in-out property <bool> shelf-enabled: true;
     in-out property <string> hotkey-label: "Ctrl+Shift+V";
     in-out property <bool> recording;
-    // What is being recorded: "open" | "capture" | "screenshot" | "paste_last" | "paste_stack" | "<kind>:<collection id>".
+    // What is being recorded: "open" | "open_all" | "capture" | "screenshot" | "paste_stack" | "<kind>:<collection id>".
     in-out property <string> recording-target: "open";
+    in-out property <string> open-all-label: "";
     in-out property <string> capture-label: "";
     in-out property <string> screenshot-label: "";
-    in-out property <string> paste-last-label: "";
     in-out property <string> paste-stack-label: "";
-    in-out property <bool> restore-clipboard-after-capture: true;
     in-out property <[ShortcutRowView]> collection-shortcuts: [];
     // The row the Shelf's "Shortcut…" menu asked for (listed first and highlighted).
     in-out property <string> focus-collection: "";
@@ -75,16 +74,23 @@ export global SettingsState {
     in-out property <float> hover-open-delay-ms: 220;
     in-out property <bool> auto-reveal: true;
     in-out property <bool> link-previews: false;
-    // "small" | "compact" | "default" | "large"
+    // "small" | "default" | "large"
     in-out property <string> card-size: "default";
     // "docked" | "floating"
     in-out property <string> shelf-style: "docked";
     // "dark" | "light" | "system"
     in-out property <string> shelf-appearance: "dark";
-    // "extra_small" | "small" | "medium" | "large" | "extra_large"
+    // "extra_small" | "small" | "medium" | "large" | "extra_large" (legacy)
     in-out property <string> shelf-size: "medium";
-    in-out property <string> text-weight: "regular";
-    in-out property <string> text-size: "medium";
+    // Continuous Shelf breadth (0..=100, 50 = centered default; 3 stops on each side)
+    in-out property <int> shelf-breadth: 50;
+    // Card typography controls (delta in tenths of a px: -15..=15; weight: 300..=600, default 450)
+    in-out property <int> card-text-size-delta: 0;
+    in-out property <int> card-text-weight: 450;
+    in-out property <string> card-text-size-badge: "12.5 px";
+    in-out property <string> card-text-size-readout: "Default card · body 12.5px · meta 10.5px · code 10.5px (double-click to reset)";
+    in-out property <string> card-text-weight-badge: "450";
+    in-out property <string> card-text-weight-readout: "Weight 450 (Default) — double-click to reset";
     in-out property <bool> show-previews: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
@@ -93,8 +99,6 @@ export global SettingsState {
     // Privacy & Secrets + Excluded apps
     in-out property <bool> detect-secrets: true;
     in-out property <bool> require-auth-for-secrets: true;
-    // 0 = Never, 900 = 15m, 3600 = 1h, 86400 = 24h
-    in-out property <int> secret-auto-expire-secs: 3600;
     in-out property <[string]> excluded-apps: [];
     in-out property <string> default-excluded-apps-text: "";
     in-out property <string> new-excluded-app: "";
@@ -123,7 +127,6 @@ export global SettingsState {
     callback save-hotkey(string);
     callback save-shortcut(string, string);
     callback clear-shortcut(string);
-    callback set-restore-clipboard-after-capture(bool);
     callback set-portal-slot(int, int);
     callback set-hot-zone-enabled(bool);
     callback set-shelf-position(string);
@@ -135,15 +138,15 @@ export global SettingsState {
     callback set-shelf-style(string);
     callback set-shelf-appearance(string);
     callback set-shelf-size(string);
-    callback set-text-weight(string);
-    callback set-text-size(string);
+    callback set-shelf-breadth(int);
+    callback set-card-text-size(int);
+    callback set-card-text-weight(int);
     callback set-show-previews(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
     callback save-clipboard-retention(string, string);
     callback set-detect-secrets(bool);
     callback set-require-auth-for-secrets(bool);
-    callback set-secret-auto-expire(int);
     callback add-excluded-app(string);
     callback remove-excluded-app(string);
 
@@ -258,37 +261,18 @@ component ShelfAppearancePreview inherits Rectangle {
     in property <bool> floating: false;
     // "dark" | "light" | "system"
     in property <string> appearance: "dark";
-    // "extra_small" | "small" | "medium" | "large" | "extra_large"
-    in property <string> shelf-size: "medium";
+    // Continuous Shelf breadth (0..=100, 50 = center default).
+    in property <int> shelf-breadth: 50;
 
     private property <bool> vertical: root.edge == "left" || root.edge == "right";
     private property <bool> is-light: root.appearance == "light";
     private property <length> gap: root.floating ? 5px : 0px;
     private property <length> corner: root.floating ? 6px : 7px;
-    private property <length> row-w:
-        root.shelf-size == "extra_small" ? 56px
-        : root.shelf-size == "small" ? 70px
-        : root.shelf-size == "large" ? 100px
-        : root.shelf-size == "extra_large" ? 114px
-        : 84px;
-    private property <length> row-h:
-        root.shelf-size == "extra_small" ? 20px
-        : root.shelf-size == "small" ? 22px
-        : root.shelf-size == "large" ? 26px
-        : root.shelf-size == "extra_large" ? 28px
-        : 24px;
-    private property <length> col-w:
-        root.shelf-size == "extra_small" ? 22px
-        : root.shelf-size == "small" ? 26px
-        : root.shelf-size == "large" ? 36px
-        : root.shelf-size == "extra_large" ? 42px
-        : 30px;
-    private property <length> col-h:
-        root.shelf-size == "extra_small" ? 44px
-        : root.shelf-size == "small" ? 54px
-        : root.shelf-size == "large" ? 66px
-        : root.shelf-size == "extra_large" ? 70px
-        : 60px;
+    private property <float> breadth-t: clamp(root.shelf-breadth, 0, 100) / 100.0;
+    private property <length> row-w: 44px + root.breadth-t * 76px;
+    private property <length> row-h: 24px;
+    private property <length> col-w: 30px;
+    private property <length> col-h: 36px + root.breadth-t * 36px;
     private property <length> panel-w: root.vertical ? root.col-w : root.row-w;
     private property <length> panel-h: root.vertical ? root.col-h : root.row-h;
     private property <color> panel-fill: root.is-light ? #f2f2f6 : #0a0a0c;
@@ -413,6 +397,297 @@ component ShortcutKey inherits HorizontalLayout {
         hpad: 9px;
         enabled: !SettingsState.saving-shortcut;
         clicked => { SettingsState.clear-shortcut(root.target); }
+    }
+}
+
+// Centered continuous slider for Shelf breadth (0..=100, center = 50) with 3 tick stops on
+// either side of the center mark (7 stops total) and smooth minute control between stops.
+component BreadthSlider inherits Rectangle {
+    in-out property <int> value: 50;
+    callback committed(int);
+
+    private property <length> pad-x: 8px;
+    private property <length> track-w: max(1px, root.width - root.pad-x * 2);
+    private property <length> track-y: 12px;
+    private property <float> norm: clamp(root.value, 0, 100) / 100.0;
+    private property <length> thumb-x: root.pad-x + root.track-w * root.norm;
+    private property <length> center-x: root.pad-x + root.track-w * 0.5;
+    private property <bool> dragging: false;
+
+    function value-from-x(mx: length) -> int {
+        let raw = round(clamp((mx - root.pad-x) / root.track-w, 0.0, 1.0) * 100.0);
+        // Gentle magnetic detent right at center (50) so returning to Default is effortless.
+        if raw >= 48 && raw <= 52 {
+            return 50;
+        }
+        return raw;
+    }
+
+    width: 214px;
+    height: 38px;
+    background: transparent;
+    accessible-role: slider;
+    accessible-label: "Shelf breadth";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: root.value;
+
+    // Base track
+    Rectangle {
+        x: root.pad-x;
+        y: root.track-y - 2px;
+        width: root.track-w;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff1a;
+    }
+
+    // Center-origin active fill (extends left from center for shorter, right for longer)
+    Rectangle {
+        x: min(root.center-x, root.thumb-x);
+        y: root.track-y - 2px;
+        width: abs(root.thumb-x - root.center-x);
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    // 7 tick stops: 3 left (0, 1, 2), taller center mark (3), 3 right (4, 5, 6)
+    for stop in [0, 1, 2, 3, 4, 5, 6] : Rectangle {
+        private property <bool> is-center: stop == 3;
+        x: root.pad-x + root.track-w * (stop / 6.0) - (self.is-center ? 1px : 0.75px);
+        y: root.track-y - (self.is-center ? 5px : 3.5px);
+        width: self.is-center ? 2px : 1.5px;
+        height: self.is-center ? 10px : 7px;
+        border-radius: 1px;
+        background: self.is-center ? #ffffff66 : #ffffff2e;
+    }
+
+    // Thumb knob
+    Rectangle {
+        private property <length> d: ta.pressed ? 16px : (ta.has-hover ? 15px : 14px);
+        x: root.thumb-x - self.d / 2;
+        y: root.track-y - self.d / 2;
+        width: self.d;
+        height: self.d;
+        border-radius: self.d / 2;
+        background: #f5f7fa;
+        border-width: 1px;
+        border-color: ta.pressed || ta.has-hover ? Theme.accent : #00000038;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000055;
+        animate width { duration: 100ms; }
+        animate height { duration: 100ms; }
+    }
+
+    // Subtle axis labels
+    Text {
+        x: root.pad-x - 2px;
+        y: 24px;
+        text: "Shorter";
+        color: Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+    }
+    Text {
+        x: root.center-x - self.preferred-width / 2;
+        y: 24px;
+        text: "Default";
+        color: root.value == 50 ? Theme.ink-2 : Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+        font-weight: root.value == 50 ? 600 : 400;
+    }
+    Text {
+        x: root.width - root.pad-x - self.preferred-width + 2px;
+        y: 24px;
+        text: "Longer";
+        color: Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => {
+            root.value = 50;
+            root.committed(50);
+        }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.left {
+                if ev.kind == PointerEventKind.down {
+                    root.dragging = true;
+                    root.value = root.value-from-x(self.mouse-x);
+                } else if ev.kind == PointerEventKind.up && root.dragging {
+                    root.dragging = false;
+                    let v = root.value-from-x(self.mouse-x);
+                    root.value = v;
+                    root.committed(v);
+                }
+            }
+            if ev.kind == PointerEventKind.cancel && root.dragging {
+                root.dragging = false;
+                root.committed(root.value);
+            }
+        }
+        moved => {
+            if root.dragging {
+                root.value = root.value-from-x(self.mouse-x);
+            }
+        }
+    }
+}
+
+// Stepped calibration slider with live step-change emission, tick stops, and double-click reset.
+component SteppedSlider inherits Rectangle {
+    in property <int> min-val: 0;
+    in property <int> max-val: 100;
+    in property <int> step: 5;
+    in property <int> default-val: 0;
+    in-out property <int> value: 0;
+    in property <string> left-label: "";
+    in property <string> default-label: "Default";
+    in property <string> right-label: "";
+    in property <string> accessible-name: "Slider";
+    callback changed-step(int);
+
+    private property <length> pad-x: 8px;
+    private property <length> track-w: max(1px, root.width - root.pad-x * 2);
+    private property <length> track-y: 12px;
+    private property <int> span: max(1, root.max-val - root.min-val);
+    private property <int> ticks: max(1, root.span / max(1, root.step)) + 1;
+    private property <float> norm: clamp((root.value - root.min-val) / root.span, 0.0, 1.0);
+    private property <float> default-norm: clamp((root.default-val - root.min-val) / root.span, 0.0, 1.0);
+    private property <length> thumb-x: root.pad-x + root.track-w * root.norm;
+    private property <length> default-x: root.pad-x + root.track-w * root.default-norm;
+    private property <bool> dragging: false;
+
+    function value-from-x(mx: length) -> int {
+        let ratio = clamp((mx - root.pad-x) / root.track-w, 0.0, 1.0);
+        let raw = root.min-val + ratio * root.span;
+        let snapped = root.min-val + round((raw - root.min-val) / max(1, root.step)) * max(1, root.step);
+        return clamp(snapped, root.min-val, root.max-val);
+    }
+
+    width: 214px;
+    height: 38px;
+    background: transparent;
+    accessible-role: slider;
+    accessible-label: root.accessible-name;
+    accessible-value-minimum: root.min-val;
+    accessible-value-maximum: root.max-val;
+    accessible-value: root.value;
+
+    Rectangle {
+        x: root.pad-x;
+        y: root.track-y - 2px;
+        width: root.track-w;
+        height: 4px;
+        border-radius: 2px;
+        background: #ffffff1a;
+    }
+
+    Rectangle {
+        x: min(root.default-x, root.thumb-x);
+        y: root.track-y - 2px;
+        width: abs(root.thumb-x - root.default-x);
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    for i in root.ticks : Rectangle {
+        private property <int> v: root.min-val + i * root.step;
+        private property <bool> is-def: self.v == root.default-val;
+        x: root.pad-x + root.track-w * ((self.v - root.min-val) / root.span) - (self.is-def ? 1px : 0.75px);
+        y: root.track-y - (self.is-def ? 5px : 3px);
+        width: self.is-def ? 2px : 1.5px;
+        height: self.is-def ? 10px : 6px;
+        border-radius: 1px;
+        background: self.is-def ? #ffffff66 : #ffffff29;
+    }
+
+    Rectangle {
+        private property <length> d: ta.pressed ? 16px : (ta.has-hover ? 15px : 14px);
+        x: root.thumb-x - self.d / 2;
+        y: root.track-y - self.d / 2;
+        width: self.d;
+        height: self.d;
+        border-radius: self.d / 2;
+        background: #f5f7fa;
+        border-width: 1px;
+        border-color: ta.pressed || ta.has-hover ? Theme.accent : #00000038;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000055;
+        animate width { duration: 100ms; }
+        animate height { duration: 100ms; }
+    }
+
+    Text {
+        x: root.pad-x - 2px;
+        y: 24px;
+        text: root.left-label;
+        color: Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+    }
+    Text {
+        x: clamp(root.default-x - self.preferred-width / 2, root.pad-x + 28px, root.width - root.pad-x - self.preferred-width - 28px);
+        y: 24px;
+        text: root.default-label;
+        color: root.value == root.default-val ? Theme.ink-2 : Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+        font-weight: root.value == root.default-val ? 600 : 400;
+    }
+    Text {
+        x: root.width - root.pad-x - self.preferred-width + 2px;
+        y: 24px;
+        text: root.right-label;
+        color: Theme.ink-3;
+        font-family: Theme.font-sans;
+        font-size: 10px;
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => {
+            root.value = root.default-val;
+            root.changed-step(root.default-val);
+        }
+        pointer-event(ev) => {
+            if ev.button == PointerEventButton.left {
+                if ev.kind == PointerEventKind.down {
+                    root.dragging = true;
+                    let v = root.value-from-x(self.mouse-x);
+                    if v != root.value {
+                        root.value = v;
+                        root.changed-step(v);
+                    }
+                } else if ev.kind == PointerEventKind.up && root.dragging {
+                    root.dragging = false;
+                    let v = root.value-from-x(self.mouse-x);
+                    if v != root.value {
+                        root.value = v;
+                        root.changed-step(v);
+                    }
+                }
+            }
+            if ev.kind == PointerEventKind.cancel && root.dragging {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if root.dragging {
+                let v = root.value-from-x(self.mouse-x);
+                if v != root.value {
+                    root.value = v;
+                    root.changed-step(v);
+                }
+            }
+        }
     }
 }
 
@@ -623,28 +898,16 @@ export component SettingsPage inherits Rectangle {
                         Hairline { }
 
                         SettingRow {
-                            title: "Shelf size";
-                            subtitle: "Overall Shelf footprint (clamped to your monitor's work area).";
+                            title: "Shelf breadth";
+                            subtitle: "Slide left for shorter or right for longer along the screen edge (double-click to reset).";
                             HorizontalLayout {
                                 spacing: 14px;
                                 alignment: end;
                                 VerticalLayout {
                                     alignment: center;
-                                    Rectangle {
-                                        height: 30px;
-                                        border-radius: 9px;
-                                        background: Theme.card-surface-subtle;
-                                        border-width: 1px;
-                                        border-color: #ffffff10;
-                                        HorizontalLayout {
-                                            padding: 2px;
-                                            spacing: 2px;
-                                            SegChoice { label: "XS"; active: SettingsState.shelf-size == "extra_small"; clicked => { SettingsState.set-shelf-size("extra_small"); } }
-                                            SegChoice { label: "S"; active: SettingsState.shelf-size == "small"; clicked => { SettingsState.set-shelf-size("small"); } }
-                                            SegChoice { label: "M"; active: SettingsState.shelf-size == "medium"; clicked => { SettingsState.set-shelf-size("medium"); } }
-                                            SegChoice { label: "L"; active: SettingsState.shelf-size == "large"; clicked => { SettingsState.set-shelf-size("large"); } }
-                                            SegChoice { label: "XL"; active: SettingsState.shelf-size == "extra_large"; clicked => { SettingsState.set-shelf-size("extra_large"); } }
-                                        }
+                                    BreadthSlider {
+                                        value <=> SettingsState.shelf-breadth;
+                                        committed(v) => { SettingsState.set-shelf-breadth(v); }
                                     }
                                 }
                                 ShelfAppearancePreview {
@@ -652,7 +915,7 @@ export component SettingsPage inherits Rectangle {
                                     floating: SettingsState.shelf-style == "floating"
                                         || !(SettingsState.shelf-allow-top || SettingsState.shelf-allow-bottom || SettingsState.shelf-allow-left || SettingsState.shelf-allow-right);
                                     appearance: SettingsState.shelf-appearance;
-                                    shelf-size: SettingsState.shelf-size;
+                                    shelf-breadth: SettingsState.shelf-breadth;
                                 }
                             }
                         }
@@ -671,7 +934,6 @@ export component SettingsPage inherits Rectangle {
                                     padding: 2px;
                                     spacing: 2px;
                                     SegChoice { label: "Small"; active: SettingsState.card-size == "small"; clicked => { SettingsState.set-card-size("small"); } }
-                                    SegChoice { label: "Medium"; active: SettingsState.card-size == "compact"; clicked => { SettingsState.set-card-size("compact"); } }
                                     SegChoice { label: "Default"; active: SettingsState.card-size == "default"; clicked => { SettingsState.set-card-size("default"); } }
                                     SegChoice { label: "Large"; active: SettingsState.card-size == "large"; clicked => { SettingsState.set-card-size("large"); } }
                                 }
@@ -681,19 +943,46 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Text size";
-                            subtitle: "Choose the size of text on cards.";
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Small"; active: SettingsState.text-size == "small"; clicked => { SettingsState.set-text-size("small"); } }
-                                    SegChoice { label: "Medium"; active: SettingsState.text-size == "medium"; clicked => { SettingsState.set-text-size("medium"); } }
-                                    SegChoice { label: "Large"; active: SettingsState.text-size == "large"; clicked => { SettingsState.set-text-size("large"); } }
+                            subtitle: SettingsState.card-text-size-readout;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: end;
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    height: 24px;
+                                    min-width: 60px;
+                                    border-radius: 6px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff12;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+                                        Text {
+                                            text: SettingsState.card-text-size-badge;
+                                            color: Theme.ink;
+                                            font-family: Theme.font-mono;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SteppedSlider {
+                                        min-val: -15;
+                                        max-val: 15;
+                                        step: 5;
+                                        default-val: 0;
+                                        left-label: "Smaller";
+                                        default-label: "Default";
+                                        right-label: "Larger";
+                                        accessible-name: "Card text size";
+                                        value <=> SettingsState.card-text-size-delta;
+                                        changed-step(v) => { SettingsState.set-card-text-size(v); }
+                                    }
                                 }
                             }
                         }
@@ -701,19 +990,46 @@ export component SettingsPage inherits Rectangle {
 
                         SettingRow {
                             title: "Text weight";
-                            subtitle: "Choose how light or bold card text appears.";
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "Light"; active: SettingsState.text-weight == "light"; clicked => { SettingsState.set-text-weight("light"); } }
-                                    SegChoice { label: "Regular"; active: SettingsState.text-weight == "regular"; clicked => { SettingsState.set-text-weight("regular"); } }
-                                    SegChoice { label: "Bold"; active: SettingsState.text-weight == "bold"; clicked => { SettingsState.set-text-weight("bold"); } }
+                            subtitle: SettingsState.card-text-weight-readout;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: end;
+                                Rectangle {
+                                    y: (parent.height - self.height) / 2;
+                                    height: 24px;
+                                    min-width: 60px;
+                                    border-radius: 6px;
+                                    background: Theme.card-surface-subtle;
+                                    border-width: 1px;
+                                    border-color: #ffffff12;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+                                        Text {
+                                            text: SettingsState.card-text-weight-badge;
+                                            color: Theme.ink;
+                                            font-family: Theme.font-mono;
+                                            font-size: 11.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    SteppedSlider {
+                                        min-val: 300;
+                                        max-val: 600;
+                                        step: 50;
+                                        default-val: 450;
+                                        left-label: "Lighter";
+                                        default-label: "Default";
+                                        right-label: "Bolder";
+                                        accessible-name: "Card text weight";
+                                        value <=> SettingsState.card-text-weight;
+                                        changed-step(v) => { SettingsState.set-card-text-weight(v); }
+                                    }
                                 }
                             }
                         }
@@ -831,27 +1147,6 @@ export component SettingsPage inherits Rectangle {
                                 checked: SettingsState.require-auth-for-secrets;
                                 y: (parent.height - self.height) / 2;
                                 toggled(v) => { SettingsState.set-require-auth-for-secrets(v); }
-                            }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Auto-expire concealed secrets";
-                            subtitle: "Permanently remove concealed secrets after this duration.";
-                            Rectangle {
-                                height: 30px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 9px;
-                                background: Theme.card-surface-subtle;
-                                border-width: 1px;
-                                border-color: #ffffff10;
-                                HorizontalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    SegChoice { label: "15m"; active: SettingsState.secret-auto-expire-secs == 900; clicked => { SettingsState.set-secret-auto-expire(900); } }
-                                    SegChoice { label: "1h"; active: SettingsState.secret-auto-expire-secs == 3600; clicked => { SettingsState.set-secret-auto-expire(3600); } }
-                                    SegChoice { label: "24h"; active: SettingsState.secret-auto-expire-secs == 86400; clicked => { SettingsState.set-secret-auto-expire(86400); } }
-                                    SegChoice { label: "Never"; active: SettingsState.secret-auto-expire-secs == 0; clicked => { SettingsState.set-secret-auto-expire(0); } }
-                                }
                             }
                         }
                         Hairline { }
@@ -985,31 +1280,23 @@ export component SettingsPage inherits Rectangle {
                                 : "Open the Shelf from any app.";
                             ShortcutKey { target: "open"; label: SettingsState.hotkey-label; clearable: false; }
                         }
-                        Hairline { }
-                        SettingRow {
+                        if SettingsState.compositor-shortcuts: Hairline { }
+                        if SettingsState.compositor-shortcuts: SettingRow {
+                            title: "Open All";
+                            subtitle: "Open the Shelf directly on All. Your desktop manages the keys.";
+                            ShortcutKey { target: "open_all"; label: SettingsState.open-all-label; }
+                        }
+                        if SettingsState.compositor-shortcuts: Hairline { }
+                        if SettingsState.compositor-shortcuts: SettingRow {
                             title: "Capture to All";
-                            subtitle: SettingsState.compositor-shortcuts
-                                ? "Saves the selected text, or what you last copied. Your desktop manages the keys."
-                                : "Save the selected text, files, or image. Works with clipboard capture off.";
+                            subtitle: "Saves the selected text, or what you last copied. Your desktop manages the keys.";
                             ShortcutKey { target: "capture"; label: SettingsState.capture-label; }
                         }
-                        Hairline { }
-                        SettingRow {
+                        if SettingsState.compositor-shortcuts: Hairline { }
+                        if SettingsState.compositor-shortcuts: SettingRow {
                             title: "Screenshot to All";
-                            subtitle: SettingsState.is-macos
-                                ? "Select an area of the screen and save it. Needs Screen Recording permission."
-                                : SettingsState.compositor-shortcuts
-                                ? "Take a screenshot with your desktop's tool and save it. Your desktop manages the keys."
-                                : "Take a screenshot with the system tool and save it.";
+                            subtitle: "Take a screenshot with your desktop's tool and save it. Your desktop manages the keys.";
                             ShortcutKey { target: "screenshot"; label: SettingsState.screenshot-label; }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Paste last capture";
-                            subtitle: SettingsState.compositor-shortcuts
-                                ? "Copies the last item saved by any capture or screenshot shortcut. Your desktop manages the keys."
-                                : "Paste the last item saved by any capture or screenshot shortcut, even if you copied something else.";
-                            ShortcutKey { target: "paste_last"; label: SettingsState.paste-last-label; }
                         }
                         Hairline { }
                         SettingRow {
@@ -1018,18 +1305,6 @@ export component SettingsPage inherits Rectangle {
                                 ? "Collect everything you copy into a stack. Your desktop manages the keys."
                                 : "Collect everything you copy, then paste it back in order. Press again to stop.";
                             ShortcutKey { target: "paste_stack"; label: SettingsState.paste-stack-label; }
-                        }
-                        Hairline { }
-                        SettingRow {
-                            title: "Restore previous clipboard";
-                            subtitle: SettingsState.restore-clipboard-after-capture
-                                ? "After a capture or paste-last shortcut, restore what was already on your clipboard."
-                                : "Keep the captured selection on your clipboard after a capture shortcut.";
-                            ToggleSwitch {
-                                checked: SettingsState.restore-clipboard-after-capture;
-                                y: (parent.height - self.height) / 2;
-                                toggled(v) => { SettingsState.set-restore-clipboard-after-capture(v); }
-                            }
                         }
                     }
                 }
@@ -1057,18 +1332,31 @@ export component SettingsPage inherits Rectangle {
 
                 if !SettingsState.compositor-shortcuts: SurfaceCard {
                     VerticalLayout {
-                        if SettingsState.collection-shortcuts.length == 0: HorizontalLayout {
-                            padding: 16px;
-                            Text {
-                                text: "Create a collection in the Shelf to give it shortcuts.";
-                                wrap: word-wrap;
-                                color: Theme.ink-3;
-                                font-family: Theme.font-sans;
-                                font-size: 12px;
+                        Rectangle {
+                            background: transparent;
+                            border-radius: 10px;
+                            HorizontalLayout {
+                                padding: 14px;
+                                padding-left: 18px;
+                                spacing: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 60px;
+                                    text: "All";
+                                    overflow: elide;
+                                    color: Theme.ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 14px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                }
+                                ShortcutKey { caption: "Open"; target: "open_all"; label: SettingsState.open-all-label; }
+                                ShortcutKey { caption: "Capture"; target: "capture"; label: SettingsState.capture-label; }
+                                ShortcutKey { caption: "Screenshot"; target: "screenshot"; label: SettingsState.screenshot-label; }
                             }
                         }
                         for row[i] in SettingsState.collection-shortcuts: VerticalLayout {
-                            if i > 0: Hairline { }
+                            Hairline { }
                             Rectangle {
                                 background: row.id == SettingsState.focus-collection ? Theme.accent-tint : transparent;
                                 border-radius: 10px;

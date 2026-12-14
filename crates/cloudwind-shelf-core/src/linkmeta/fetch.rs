@@ -9,7 +9,7 @@ use url::{Host, Url};
 
 use crate::LinkImageKind;
 
-use super::html::{self, find_ci};
+use super::html::{self, find_ci, IconScheme};
 use super::net::{classify_io, is_blocked_host_name, is_public_ip, HttpClient, HttpRequest};
 use super::{ImageWriter, LinkError, LinkPreviewConfig};
 
@@ -297,7 +297,18 @@ fn fetch_youtube(
                 image_timeout: remaining.image_timeout / 2,
                 ..remaining.clone()
             };
-            match fetch_image(client, &attempt, writer, file_stem, &page, &page, img_ref, cancelled) {
+            match fetch_image(
+                client,
+                &attempt,
+                Instant::now() + attempt.image_timeout,
+                writer,
+                file_stem,
+                &page,
+                &page,
+                img_ref,
+                false,
+                cancelled,
+            ) {
                 Ok(image) => {
                     out.image = Some(image);
                     return Ok(out);
@@ -362,75 +373,214 @@ fn fetch_page(
     if !cfg.fetch_images {
         return Ok(out);
     }
-    let preview = meta.best_image();
-    let icon = meta.icon.as_deref().filter(|icon| Some(*icon) != preview);
-    if preview.is_none() && icon.is_none() {
-        return Ok(out);
-    }
     let base = meta
         .base_href
         .as_deref()
         .and_then(|b| page_url.join(b).ok())
         .filter(|b| matches!(b.scheme(), "http" | "https"))
         .unwrap_or_else(|| page_url.clone());
-    let mut remaining = cfg.clone();
-    if let Some(preview_ref) = preview {
-        let started = Instant::now();
-        let attempt = LinkPreviewConfig {
-            image_timeout: if icon.is_some() {
-                remaining.image_timeout / 2
-            } else {
-                remaining.image_timeout
-            },
-            ..remaining.clone()
-        };
-        match fetch_image(client, &attempt, writer, file_stem, &base, &page_url, preview_ref, cancelled) {
+    let deadline = Instant::now() + cfg.image_timeout;
+
+    // 1. Prefer a full page preview image (`og:image` / `twitter:image`).
+    if let Some(preview_ref) = meta.best_image() {
+        match fetch_image(
+            client,
+            cfg,
+            deadline,
+            writer,
+            file_stem,
+            &base,
+            &page_url,
+            preview_ref,
+            false,
+            cancelled,
+        ) {
             Ok(image) => {
                 out.image = Some(image);
                 out.image_kind = LinkImageKind::Preview;
                 out.image_error = None;
+                // When the page also declares a raster favicon, grab it for the Quick Look
+                // domain row (bounded within the remaining image budget; never probes `/favicon.ico`
+                // on pages that already have a social preview).
+                let fav_refs: Vec<&str> = meta.ranked_icons(IconScheme::Light).into_iter().take(2).collect();
+                if !fav_refs.is_empty() && remaining_budget(deadline) > Duration::from_millis(300) {
+                    let fav_stem = format!("{file_stem}-favicon");
+                    if let Ok(Some((fav_path, _))) = fetch_first_favicon(
+                        client,
+                        cfg,
+                        deadline,
+                        writer,
+                        &fav_stem,
+                        &base,
+                        &page_url,
+                        &fav_refs,
+                        None,
+                        cancelled,
+                    ) {
+                        out.favicon = Some(fav_path);
+                    }
+                }
+                return Ok(out);
             }
             Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
             Err(error) => out.image_error = Some(error),
         }
-        remaining.image_timeout = remaining.image_timeout.saturating_sub(started.elapsed());
     }
-    if let Some(icon_ref) = icon {
-        if out.image.is_some() {
-            // Preview succeeded: also fetch the website favicon for the preview card title row.
-            if !remaining.image_timeout.is_zero() {
-                let fav_stem = format!("{file_stem}-favicon");
-                match fetch_image(client, &remaining, writer, &fav_stem, &base, &page_url, icon_ref, cancelled) {
-                    Ok(fav) => out.favicon = Some(fav),
-                    Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
-                    Err(_) => {}
-                }
-            }
-        } else {
-            // No preview image (or preview failed): fall back to using the favicon as the main image.
-            match fetch_image(client, &remaining, writer, file_stem, &base, &page_url, icon_ref, cancelled) {
-                Ok(image) => {
-                    out.image = Some(image);
-                    out.image_kind = LinkImageKind::Favicon;
-                    out.image_error = None;
-                }
-                Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
-                Err(error) => out.image_error = Some(error),
-            }
+
+    // 2. No preview image (or it failed): fetch the best crisp raster favicon + optional dark variant.
+    let mut light_candidates: Vec<String> = meta
+        .ranked_icons(IconScheme::Light)
+        .into_iter()
+        .take(3)
+        .map(str::to_owned)
+        .collect();
+    if let Ok(origin_ico) = page_url.join("/favicon.ico") {
+        let origin_str = origin_ico.to_string();
+        let already_listed = light_candidates
+            .iter()
+            .filter_map(|c| base.join(c).ok())
+            .any(|u| u.as_str() == origin_str);
+        if !already_listed {
+            light_candidates.push(origin_str);
         }
     }
+    let light_refs: Vec<&str> = light_candidates.iter().map(String::as_str).collect();
+    let light_result = fetch_first_favicon(
+        client,
+        cfg,
+        deadline,
+        writer,
+        file_stem,
+        &base,
+        &page_url,
+        &light_refs,
+        None,
+        cancelled,
+    )?;
+
+    if let Some((path, winning_url)) = light_result {
+        out.image = Some(path);
+        out.image_kind = LinkImageKind::Favicon;
+        out.image_error = None;
+
+        // If the page declares an explicit `prefers-color-scheme: dark` raster icon distinct from
+        // the light/default one, store it in `out.favicon` (`{stem}-dark.{ext}`) so Dark mode uses
+        // the site's native dark-theme icon without any schema change.
+        let dark_refs: Vec<&str> = meta.ranked_icons(IconScheme::Dark).into_iter().take(2).collect();
+        if !dark_refs.is_empty() && remaining_budget(deadline) > Duration::from_millis(300) {
+            let dark_stem = format!("{file_stem}-dark");
+            match fetch_first_favicon(
+                client,
+                cfg,
+                deadline,
+                writer,
+                &dark_stem,
+                &base,
+                &page_url,
+                &dark_refs,
+                Some(&winning_url),
+                cancelled,
+            ) {
+                Ok(Some((dark_path, _))) => out.favicon = Some(dark_path),
+                Ok(None) => {}
+                Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
+                Err(_) => {}
+            }
+        }
+        return Ok(out);
+    }
+
+    // Rare fallback: site only declared a dark-scheme raster icon.
+    let dark_refs: Vec<&str> = meta.ranked_icons(IconScheme::Dark).into_iter().take(2).collect();
+    if !dark_refs.is_empty() && remaining_budget(deadline) > Duration::from_millis(200) {
+        if let Some((path, _)) = fetch_first_favicon(
+            client,
+            cfg,
+            deadline,
+            writer,
+            file_stem,
+            &base,
+            &page_url,
+            &dark_refs,
+            None,
+            cancelled,
+        )? {
+            out.image = Some(path);
+            out.image_kind = LinkImageKind::Favicon;
+            out.image_error = None;
+        }
+    }
+
     Ok(out)
+}
+
+fn remaining_budget(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_first_favicon(
+    client: &dyn HttpClient,
+    cfg: &LinkPreviewConfig,
+    deadline: Instant,
+    writer: &ImageWriter,
+    file_stem: &str,
+    base: &Url,
+    page_url: &Url,
+    candidates: &[&str],
+    skip_url: Option<&Url>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<(PathBuf, Url)>, LinkError> {
+    let mut seen: Vec<String> = Vec::with_capacity(candidates.len());
+    for &href in candidates {
+        if cancelled() {
+            return Err(LinkError::Cancelled);
+        }
+        if remaining_budget(deadline).is_zero() {
+            break;
+        }
+        let Ok(resolved) = base.join(href) else {
+            continue;
+        };
+        if skip_url.is_some_and(|s| s == &resolved) {
+            continue;
+        }
+        let key = resolved.as_str().to_owned();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        match fetch_image(
+            client,
+            cfg,
+            deadline,
+            writer,
+            file_stem,
+            base,
+            page_url,
+            href,
+            true,
+            cancelled,
+        ) {
+            Ok(path) => return Ok(Some((path, resolved))),
+            Err(LinkError::Cancelled) => return Err(LinkError::Cancelled),
+            Err(_) => continue,
+        }
+    }
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn fetch_image(
     client: &dyn HttpClient,
     cfg: &LinkPreviewConfig,
+    deadline: Instant,
     writer: &ImageWriter,
     file_stem: &str,
     base: &Url,
     page_url: &Url,
     img_ref: &str,
+    allow_octet_stream: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PathBuf, LinkError> {
     if cancelled() {
@@ -441,9 +591,18 @@ fn fetch_image(
     if page_url.scheme() == "https" && img_url.scheme() == "http" {
         return Err(LinkError::InsecureRedirect);
     }
-    let (_, mut resp) = get_following(client, cfg, img_url, ACCEPT_IMAGE, cfg.image_timeout)?;
+    let budget = remaining_budget(deadline);
+    if budget.is_zero() {
+        return Err(LinkError::Timeout);
+    }
+    let (_, mut resp) = get_following(client, cfg, img_url, ACCEPT_IMAGE, budget)?;
     let ct = resp.content_type.clone().unwrap_or_default();
-    if !ct.starts_with("image/") || ct.starts_with("image/svg") {
+    let ct_ok = (ct.starts_with("image/") && !ct.starts_with("image/svg"))
+        || (allow_octet_stream
+            && (ct.is_empty()
+                || ct.eq_ignore_ascii_case("application/octet-stream")
+                || ct.eq_ignore_ascii_case("binary/octet-stream")));
+    if !ct_ok {
         return Err(LinkError::UnsupportedContentType(ct));
     }
     if resp

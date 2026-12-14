@@ -1,18 +1,16 @@
-// Shelf card: one component for every kind (text, rich text, link, image, video, audio/file,
-// colour, secret).
+// Shelf card: one component for every kind (link with/without preview, image, video, color,
+// file, code, secret, text, rich text, SVG).
 //
-// Layout is relative to the card's own width and height, with the type scale taken from
-// `CardMetrics` (Small / Medium / Default / Large), so the same card works in a horizontal row and
-// in a vertical column. Every kind shares one anatomy:
-//   - plain and rich-text cards both show up to 3 lines of content with no generic "Text"/
-//     "Rich text" label (preserving custom titles); image/video cards show a title line only
-//     when explicitly renamed; link cards with a thumbnail show just their single elided title
-//     line over a smooth bottom-up fade, while link cards without a thumbnail retain their domain
-//     line above a title that wraps up to 2 lines;
-//   - the footer holds the source app badge and relative time / TTL on the left, and the Ctrl+N
-//     hint (only while Ctrl/Cmd is held) or "Kept" badge on the right;
-//   - hover shows Delete at top-left (including Quick Send cards) and Star (or Quick Send Save)
-//     at top-right with Eye (preview) right beside it.
+// Styled after the Figma "Apple Interaction" card catalog (Dark & Light) while preserving
+// `CardMetrics` footprints across all four size tiers (Small / Medium / Default / Large):
+//   - Unified footer: `[SourceIcon] [Type] · [compact time]` on the left, optional Ctrl+N hint,
+//     or Paste Stack position badge on the right;
+//   - Media cards (image, video, link preview) use a multi-stop "black frost" bottom scrim;
+//   - File and no-preview Link cards feature centered monochrome-metallic icons;
+//   - Code cards show a top-aligned syntax-highlighted preview and detected language;
+//   - SVG cards rasterize vector artwork onto an auto-contrasting light or dark canvas;
+//   - Hover reveals surface-aware circular glass controls (Trash, Eye preview, gold Star), and
+//     Copied state displays a crisp top-left checkmark.
 //
 // Hover model: every interactive child is nested INSIDE the card's TouchArea. Slint keeps
 // `has-hover` on ancestor TouchAreas while the pointer is over a nested one, so moving from the
@@ -24,51 +22,85 @@ import {
     CheckIcon,
     CloseIcon,
     ExportIcon,
-    StarIcon,
     PlayIcon,
-    TrashIcon,
     ClipboardIcon,
     PhoneIcon,
-    FileGlyph,
-    GlobeIcon,
-    LockIcon,
-    EyeIcon,
+    FileCardGlyph,
+    WebsiteGlobeIcon,
+    SecretLockIcon,
+    GlassTrashIcon,
+    GlassEyeIcon,
+    GlassStarIcon,
 } from "icons.slint";
 
-component OverlayButton inherits Rectangle {
+component GlassButton inherits Rectangle {
     in property <string> label;
-    // Draw the hover/press plate (off for the resting favorite star).
+    // Draw the circular frosted-glass plate (off for the resting favorite star).
     in property <bool> plate: true;
-    // True over dark media scrims / dark colour swatches so hover plates stay bright.
+    // Surface awareness matching Figma 04b circular glass controls (166:6288 / 05_dark_link_states).
     in property <bool> on-media: false;
-    // True over light colour swatches so hover plates stay legible even in dark theme.
+    in property <bool> on-code: false;
+    in property <bool> on-light-surface: false;
     in property <bool> on-light-swatch: false;
+    in property <bool> starred-glow: false;
+    // Disabled glass control (e.g. dimmed Trash on hovered favorited cards).
+    in property <bool> disabled: false;
+    in property <length> diameter: CardMetrics.button;
     callback clicked();
     callback right-clicked(x: length, y: length);
 
-    width: CardMetrics.button;
-    height: CardMetrics.button;
+    width: root.diameter;
+    height: root.diameter;
     border-radius: self.width / 2;
+    border-width: root.plate ? 1px : 0px;
+    border-color: !root.plate ? transparent :
+        root.disabled ? (
+            root.on-light-swatch ? #00000010 :
+            root.on-light-surface ? #0000000e :
+            #ffffff0a
+        ) :
+        root.on-light-swatch ? (ta.has-hover ? #00000024 : #00000016) :
+        root.on-media ? (ta.has-hover ? #ffffff30 : #ffffff1c) :
+        root.on-light-surface ? (ta.has-hover ? #0000001e : #00000012) :
+        (ta.has-hover ? #ffffff20 : #ffffff12);
     background: !root.plate ? transparent :
+        root.disabled ? (
+            root.on-light-swatch ? #0000000a :
+            root.on-media ? #1418204c :
+            root.on-code ? (root.on-light-surface ? #edf0f5cc : #242730c0) :
+            root.on-light-surface ? #00000006 :
+            #ffffff08
+        ) :
         ta.pressed ? (
-            root.on-light-swatch ? Theme.overlay-button-active-light-swatch :
-            root.on-media ? Theme.overlay-button-active-media :
-            Theme.overlay-button-active
+            root.on-light-swatch ? #0000002c :
+            root.on-media ? #141820cc :
+            root.on-code ? (root.on-light-surface ? #dce1eaf0 : #343946f0) :
+            root.on-light-surface ? #0000001f :
+            #ffffff24
         ) :
         ta.has-hover ? (
-            root.on-light-swatch ? Theme.overlay-button-hover-light-swatch :
-            root.on-media ? Theme.overlay-button-hover-media :
-            Theme.overlay-button-hover
-        ) :
-        transparent;
+            root.on-light-swatch ? #00000020 :
+            root.on-media ? #141820b0 :
+            root.on-code ? (root.on-light-surface ? #e6eaf2eb : #2d313ceb) :
+            root.on-light-surface ? #00000014 :
+            @linear-gradient(180deg, #ffffff22 0%, #ffffff16 50%, #ffffff1c 100%)
+        ) : (
+            root.on-light-swatch ? #00000014 :
+            root.on-media ? #1418208a :
+            root.on-code ? (root.on-light-surface ? #f0f2f7e4 : #242730de) :
+            root.on-light-surface ? #0000000b :
+            @linear-gradient(180deg, #ffffff16 0%, #ffffff0e 48%, #ffffff12 100%)
+        );
     accessible-role: button;
     accessible-label: root.label;
 
-    animate background { duration: Theme.anim-fast; }
-
     ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        mouse-cursor: root.disabled ? default : pointer;
+        clicked => {
+            if !root.disabled {
+                root.clicked();
+            }
+        }
         pointer-event(ev) => {
             if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.right {
                 root.right-clicked(
@@ -91,7 +123,7 @@ export component ShelfCard inherits Rectangle {
     in property <bool> focus-visible: false;
     // Quick-pick shortcut shown in the footer ("Ctrl 1" / "⌘1"); empty hides it.
     in property <string> shortcut-hint: "";
-    // Brief "Copied" confirmation pill shown right after copying this card.
+    // Brief "Copied" confirmation checkmark shown right after copying this card.
     in property <bool> copied: false;
     // True when rendered inside the live Paste Stack view (drag reorders, top-left removes from stack).
     in property <bool> in-stack: false;
@@ -122,62 +154,85 @@ export component ShelfCard inherits Rectangle {
     animate overlay-op { duration: Theme.anim-fast; easing: ease-out; }
     private property <float> star-op: root.show-actions || data.favorite ? 1 : 0;
     animate star-op { duration: Theme.anim-fast; easing: ease-out; }
-    private property <length> action-step: CardMetrics.button + 2px;
 
-    // Hover bar:
-    // - Top-left (all cards, including Quick Send): Delete.
-    // - Top-right: Eye right beside Star (regular), Eye right beside Save (Quick Send file),
-    //   or Eye at top-right (Quick Send non-file).
-    out property <length> delete-button-x: 6px;
-    private property <length> star-x: root.width - 6px - CardMetrics.button;
-    out property <length> save-button-x: root.star-x;
-    out property <length> preview-button-x:
-        ((!root.in-stack && !data.is-quick-send) || data.show-save-button)
-            ? root.star-x - root.action-step
-            : root.star-x;
-
+    // Card variant flags
+    private property <bool> is-svg: data.is-svg && !data.secret-concealed;
+    private property <bool> is-svg-light: root.is-svg && !data.svg-dark-canvas;
+    private property <bool> is-svg-dark: root.is-svg && data.svg-dark-canvas;
+    private property <bool> is-code: data.is-code && !data.secret-concealed && !root.is-svg;
     private property <bool> is-photo-video:
-        data.kind == CardKind.image || data.kind == CardKind.video;
+        (data.kind == CardKind.image || data.kind == CardKind.video) && !root.is-svg && !data.secret-concealed;
     private property <bool> is-link-preview:
-        data.kind == CardKind.link && data.link-artwork == LinkArtwork.preview;
-    // True when the top of the card renders artwork (for top hover scrim / star contrast).
+        data.kind == CardKind.link && data.link-artwork == LinkArtwork.preview && !data.secret-concealed;
+    // True when the top of the card renders full-bleed photographic artwork.
     private property <bool> is-media-bg: root.is-photo-video || root.is-link-preview;
-    private property <bool> is-color: data.kind == CardKind.color;
+    private property <bool> is-color: data.kind == CardKind.color && !data.secret-concealed;
     private property <bool> light-swatch: root.is-color && data.swatch-dark-text;
+    // True when the card surface itself is light (either light theme, light SVG canvas, or light color swatch).
+    private property <bool> effective-light-surface:
+        root.is-svg-light || (!root.is-media-bg && !root.is-color && !root.is-svg-dark && Theme.is-light);
 
-    // Geometry. The footer sits on the bottom padding; content bottom-aligns above it.
+    // Hover bar geometry (exact Figma 05: compact buttons inset 7px from corners, 6px gap).
+    private property <length> action-gap: 6px;
+    out property <length> delete-button-x: 7px;
+    private property <length> star-x: root.width - 7px - CardMetrics.star-button;
+    out property <length> save-button-x: root.width - 7px - CardMetrics.button;
+    out property <length> preview-button-x:
+        (!root.in-stack && !data.is-quick-send)
+            ? root.star-x - root.action-gap - CardMetrics.button
+            : data.show-save-button
+                ? root.save-button-x - root.action-gap - CardMetrics.button
+                : root.save-button-x;
+
+    // Geometry: exact Figma 188x144 proportions (footer 13px from bottom, title 9px above footer).
     private property <length> pad: CardMetrics.pad;
     private property <length> footer-h: CardMetrics.footer-h;
-    private property <length> footer-y: root.height - root.pad - root.footer-h;
-    private property <length> content-bottom: root.footer-y - (CardMetrics.size == 0 ? 6px : CardMetrics.size == 1 ? 7px : 8px);
+    private property <length> footer-y: root.height - CardMetrics.footer-bottom - root.footer-h;
+    private property <length> content-bottom: root.footer-y - (CardMetrics.size == 0 ? 7px : CardMetrics.size == 2 ? 9px : 8px);
     private property <length> content-w: root.width - root.pad * 2;
     private property <length> line: CardMetrics.body-line;
     private property <length> content-top: root.pad;
     private property <length> content-h: root.content-bottom - root.content-top;
-    private property <length> meta-spacing: CardMetrics.size == 0 ? 2px : 3px;
-    // Reserved height for the single meta line + gap above a 2-line title.
-    private property <length> meta-h: CardMetrics.label-size + 5px;
-    private property <length> title-avail: max(root.line, root.content-h - root.meta-h - root.meta-spacing);
+    private property <length> meta-spacing: 2px;
+    private property <length> link-logo: CardMetrics.size == 0 ? 12px : 13px;
 
-    private property <length> link-logo: CardMetrics.size == 0 ? 13px : CardMetrics.size == 1 ? 14px : CardMetrics.size == 3 ? 16px : 15px;
-
-    // Clamp titles to at most 2 complete lines (at least 1 line on the smallest size tiers).
+    // Clamp multi-line copy to complete lines (at least 1 line on the smallest size tiers).
     pure function line-budget(available: length, limit: int) -> length {
         return root.line * clamp(floor(available / root.line), 1, limit);
     }
 
-    // Surface colours. Non-image cards keep a flat hover background (no dark charcoal gradient).
+    // Surface-aware contrast tokens
     private property <bool> dark-hover-band: root.is-media-bg || (root.is-color && !root.light-swatch);
     private property <color> hover-icon-ink:
-        root.is-media-bg ? Theme.on-media :
+        root.is-media-bg ? Theme.glass-btn-ink-media :
         root.is-color ? (root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark) :
-        Theme.ink;
-    private property <color> surface: root.show-actions ? Theme.card-hover-bg : Theme.card-bg;
+        root.is-svg-light ? #333b48 :
+        root.is-svg-dark ? #d7dce4 :
+        Theme.glass-btn-ink;
+    private property <color> disabled-trash-ink:
+        root.is-media-bg ? Theme.glass-btn-ink-disabled-media :
+        root.is-color ? (root.light-swatch ? Theme.glass-btn-ink-disabled-swatch : #ffffff48) :
+        root.is-svg-light ? #333b4844 :
+        root.is-svg-dark ? #d7dce440 :
+        Theme.glass-btn-ink-disabled;
+    private property <color> type-ink:
+        root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
+        root.is-media-bg ? Theme.card-meta-on-media :
+        root.is-svg-light ? Theme.svg-card-light-meta :
+        root.is-svg-dark ? Theme.svg-card-dark-type :
+        Theme.card-type-ink;
     private property <color> meta-ink:
         root.is-color ? (root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta) :
-        root.is-media-bg ? Theme.on-media-muted :
+        root.is-media-bg ? Theme.card-meta-on-media :
+        root.is-svg-light ? Theme.svg-card-light-meta :
+        root.is-svg-dark ? Theme.svg-card-dark-meta :
         Theme.card-meta;
-    private property <color> file-accent: Theme.file-color(data.file-family);
+
+    // Footer time display text: Quick Send shows "Saved · 3h left" if also saved to Library.
+    private property <string> footer-time-text:
+        data.has-library-copy && data.compact-time != ""
+            ? "Saved · " + data.compact-time
+            : (data.compact-time != "" ? data.compact-time : data.relative-time);
 
     // Pointer drag tracking
     private property <bool> pointer-down: false;
@@ -190,7 +245,15 @@ export component ShelfCard inherits Rectangle {
     height: CardMetrics.height;
     border-radius: Theme.radius-card;
     clip: true;
-    background: root.is-color ? data.swatch-color : root.surface;
+    background: root.is-color ? data.swatch-color :
+        root.is-link-preview ? (root.show-actions ? #14161a : #111215) :
+        root.is-photo-video ? #000000 :
+        root.is-svg-light ? Theme.svg-card-light-bg :
+        root.is-svg-dark ? @linear-gradient(180deg, #191a1d 0%, #16171a 45%, #141518 100%) :
+        root.is-code ? (root.show-actions ? Theme.card-code-hover-bg : Theme.card-code-bg) :
+        root.show-actions
+            ? @linear-gradient(180deg, Theme.card-hover-top 0%, Theme.card-hover-bg 45%, Theme.card-hover-bottom 100%)
+            : @linear-gradient(180deg, Theme.card-bg-top 0%, Theme.card-bg 45%, Theme.card-bg-bottom 100%);
     drop-shadow-blur: root.stack-grabbed ? 20px : 0px;
     drop-shadow-offset-y: root.stack-grabbed ? 8px : 0px;
     drop-shadow-color: root.stack-grabbed ? #00000066 : transparent;
@@ -198,9 +261,7 @@ export component ShelfCard inherits Rectangle {
     animate drop-shadow-offset-y { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
     animate drop-shadow-color { duration: 150ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
 
-    animate background { duration: Theme.anim-fast; }
-
-    // ── Image / Video artwork: full bleed with independent translucent bottom scrim ──────
+    // ── Image / Video artwork: full-bleed base layer ────────────────────────────────────
     if root.is-photo-video : Image {
         width: 100%;
         height: 100%;
@@ -208,76 +269,234 @@ export component ShelfCard inherits Rectangle {
         image-fit: cover;
     }
 
-    if root.is-photo-video : Rectangle {
-        width: 100%;
-        height: 100%;
-        background: @linear-gradient(
-            180deg,
-            Theme.media-scrim-0 0%,
-            Theme.media-scrim-0 38%,
-            Theme.media-scrim-photo-1 65%,
-            Theme.media-scrim-photo-2 86%,
-            Theme.media-scrim-link-4 100%
-        );
-    }
-
-    // ── Link thumbnail artwork: full bleed with smooth bottom-up scrim (no hard seam/plate) ─
+    // ── Link thumbnail artwork: upper showcase window ending right at the bottom of the
+    //    domain row (~62.5% height) so the focal center of 16:9 / OG thumbnails sits cleanly
+    //    in the visible upper area and tucks safely behind the solid lower floor. ──────────
     if root.is-link-preview : Image {
+        x: 0px;
+        y: 0px;
         width: 100%;
-        height: 100%;
+        height: root.content-bottom - root.line - 1px;
         source: data.thumbnail;
         image-fit: cover;
     }
 
+    // ── SVG artwork: centered vector raster on auto-contrasting light or dark canvas ─────
+    if root.is-svg : Rectangle {
+        width: 100%;
+        height: 100%;
+
+        Rectangle {
+            private property <length> art: CardMetrics.svg-artwork;
+            x: (parent.width - self.width) / 2;
+            y: root.height * 0.195;
+            width: self.art;
+            height: self.art;
+
+            if data.has-svg-artwork : Image {
+                width: 100%;
+                height: 100%;
+                source: data.thumbnail;
+                image-fit: contain;
+            }
+
+            if !data.has-svg-artwork : WebsiteGlobeIcon {
+                width: 100%;
+                height: 100%;
+                on-media: root.is-svg-dark;
+            }
+        }
+    }
+
+    // ── Resting 1px card border (placed UNDER the bottom darkening gradient so the rim
+    //    disappears seamlessly across the lower half exactly as in Figma 01a / 05).
+    //    Photo/video cards clip the resting border cleanly ABOVE the bottom corner curve so
+    //    no border pixels ever trace the rounded bottom corners over the dark scrim. ───────
+    if !root.focus-visible && !root.selected && root.is-photo-video : Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: max(0px, root.height - root.border-radius - 4px);
+        clip: true;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            border-radius: root.border-radius;
+            border-width: 1px;
+            border-color: Theme.is-light ? #00000014 : (root.show-actions ? #ffffff24 : #ffffff14);
+        }
+    }
+
+    if !root.focus-visible && !root.selected && !root.is-media-bg : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color:
+            root.is-color ? #00000018 :
+            root.is-svg-light ? (Theme.is-light ? #00000014 : #ffffff66) :
+            Theme.is-light ? (root.show-actions ? #00000020 : #00000014) :
+            root.is-code && !root.show-actions ? #ffffff0e :
+            root.show-actions ? #ffffff1e :
+            #ffffff12;
+    }
+
+    // ── Bottom darkening gradients (sit OVER card surface AND resting border, UNDER text
+    //    and footer, so the border naturally vanishes wherever the gradient darkens) ──────
+    if root.is-photo-video : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: data.custom-title != ""
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 44%,
+                #00000024 55%,
+                #00000062 66%,
+                #000000a8 76%,
+                #000000de 85%,
+                #000000f5 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 54%,
+                #0000001e 63%,
+                #00000054 72%,
+                #00000099 80%,
+                #000000d9 87%,
+                #000000f2 94%,
+                #000000fa 100%
+            );
+    }
+
+    // Smoked charcoal floor for link-with-preview cards: fades from transparent (38%) into
+    // full solid card-charcoal right at the top of the link domain text (57% -> 100%).
     if root.is-link-preview : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: root.show-actions
+            ? @linear-gradient(
+                180deg,
+                #1d1f2400 0%,
+                #1d1f2400 38%,
+                #1d1f241f 42%,
+                #1d1f2459 46%,
+                #1d1f24a6 50%,
+                #1d1f24e6 54%,
+                #1d1f24ff 57%,
+                #191b1fff 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #17181b00 0%,
+                #17181b00 38%,
+                #17181b1f 42%,
+                #17181b59 46%,
+                #17181ba6 50%,
+                #17181be6 54%,
+                #17181bff 57%,
+                #141518ff 100%
+            );
+    }
+
+    // Resting 1px border for link-with-preview cards: placed ABOVE the smoked charcoal floor
+    // so adjacent link cards separate crisply along their sides, and UNDER the Grounded Bottom
+    // Fade below so the bottom rim dissolves into near-black just like regular cards.
+    if !root.focus-visible && !root.selected && root.is-link-preview : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color: Theme.is-light ? #0000001a : (root.show-actions ? #ffffff1e : #ffffff12);
+    }
+
+    // Grounded Bottom Metadata Defined Fade on link-with-preview cards (exact same dark fade
+    // as regular cards so the lower body and bottom border dissolve cleanly into the shelf).
+    if root.is-link-preview : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.54;
+        width: 100%;
+        height: root.height * 0.54;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000008 22%,
+            #0000001c 44%,
+            #00000040 65%,
+            #00000073 82%,
+            #000000b3 94%,
+            #000000e0 100%
+        );
+    }
+
+    // Smooth bottom fade matching Figma `SVG bottom · smooth fade`
+    if root.is-svg-light : Rectangle {
         width: 100%;
         height: 100%;
         background: @linear-gradient(
             180deg,
-            Theme.media-scrim-0 0%,
-            Theme.media-scrim-0 26%,
-            Theme.media-scrim-link-1 44%,
-            Theme.media-scrim-link-2 60%,
-            Theme.media-scrim-link-3 78%,
-            Theme.media-scrim-link-bottom 100%
+            #f5f5f300 0%,
+            #f5f5f300 44%,
+            #f5f5f321 58%,
+            #f5f5f3a6 76%,
+            #f5f5f3f7 100%
         );
     }
 
-    // Video: translucent play badge centred horizontally and vertically on the card.
-    if data.kind == CardKind.video : Rectangle {
-        private property <length> d: CardMetrics.size == 0 ? 24px : CardMetrics.size == 1 ? 26px : CardMetrics.size == 3 ? 34px : 28px;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: self.d;
-        height: self.d;
-        border-radius: self.d / 2;
-        background: Theme.video-badge-bg;
-        border-width: 1px;
-        border-color: Theme.video-badge-border;
-
-        PlayIcon {
-            x: (parent.width - self.width) / 2 + 1px;
-            y: (parent.height - self.height) / 2;
-            width: parent.d * 0.44;
-            height: parent.d * 0.44;
-            icon-color: Theme.on-media;
-        }
+    if root.is-svg-light : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.40;
+        width: 100%;
+        height: root.height * 0.40;
+        background: Theme.is-light
+            ? @linear-gradient(180deg, #00000000 0%, #0000000c 45%, #00000028 100%)
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000018 26%,
+                #00000042 52%,
+                #00000075 76%,
+                #00000099 90%,
+                #000000b3 100%
+            );
     }
 
-    // ── Image / Video: show a title line only when the user explicitly renamed the item ──
-    if root.is-photo-video : VerticalLayout {
+    if root.is-svg-dark : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.54;
+        width: 100%;
+        height: root.height * 0.54;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000008 22%,
+            #0000001c 44%,
+            #00000040 65%,
+            #00000073 82%,
+            #000000b3 94%,
+            #000000e0 100%
+        );
+    }
+
+    // SVG card filename label (drawn above the SVG bottom fade).
+    if root.is-svg : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
 
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.on-media;
+        Text {
+            text: data.custom-title != "" ? data.custom-title : data.title;
+            color: root.is-svg-light ? Theme.svg-card-light-ink : Theme.svg-card-dark-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(600);
+            font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: no-wrap;
             overflow: elide;
             height: root.line;
@@ -285,159 +504,168 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // ── Link with preview: favicon (or globe fallback) + single elided title line ────────
+    // Grounded Bottom Metadata Defined Fade (exact Figma 01a/04c/05 bottom darkening + border fade)
+    if !root.is-media-bg && !root.is-svg && !root.is-color : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.54;
+        width: 100%;
+        height: root.height * 0.54;
+        background: Theme.is-light
+            ? @linear-gradient(180deg, #00000000 0%, #c8ced80a 28%, #c8ced824 62%, #bcc3cf4d 88%, #b5bcc966 100%)
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000008 22%,
+                #0000001c 44%,
+                #00000040 65%,
+                #00000073 82%,
+                #000000b3 94%,
+                #000000e0 100%
+            );
+    }
+
+    if root.is-color : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.40;
+        width: 100%;
+        height: root.height * 0.40;
+        background: Theme.is-light
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000008 24%,
+                #0000001a 52%,
+                #0000002e 78%,
+                #00000040 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000018 26%,
+                #00000042 52%,
+                #00000075 76%,
+                #00000099 90%,
+                #000000b3 100%
+            );
+    }
+
+    // ── Video: translucent frosted Play indicator centered above the footer ──────────────
+    if data.kind == CardKind.video && !data.secret-concealed : Rectangle {
+        private property <length> d: CardMetrics.size == 0 ? 26px : CardMetrics.size == 2 ? 30px : 28px;
+        x: (parent.width - self.width) / 2;
+        y: (root.footer-y - self.d) / 2;
+        width: self.d;
+        height: self.d;
+        border-radius: self.d / 2;
+        background: @linear-gradient(180deg, #ffffff28 0%, #10151f52 46%, #10151f6e 100%);
+        border-width: 1px;
+        border-color: #ffffff52;
+
+        PlayIcon {
+            x: (parent.width - self.width) / 2 + 1px;
+            y: (parent.height - self.height) / 2;
+            width: parent.d * 0.42;
+            height: parent.d * 0.42;
+            icon-color: Theme.on-media;
+        }
+    }
+
+    // ── Image & Video: show a title line only when explicitly renamed ────────────────────
+    if root.is-photo-video && data.custom-title != "" : VerticalLayout {
+        x: root.pad;
+        y: root.content-top;
+        width: root.content-w;
+        height: root.content-h;
+        alignment: end;
+
+        Text {
+            text: data.custom-title;
+            color: Theme.on-media;
+            font-family: Theme.font-sans;
+            font-size: CardMetrics.body-size;
+            font-weight: CardMetrics.text-weight-med;
+            letter-spacing: 0.15px;
+            wrap: no-wrap;
+            overflow: elide;
+            height: root.line;
+            vertical-alignment: center;
+        }
+    }
+
+    // ── Link with preview: `[globe] domain` directly above 1-line elided title ────────────
     if root.is-link-preview : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
+        spacing: 2px;
 
         HorizontalLayout {
             spacing: 5px;
             alignment: start;
-            height: root.line;
+            height: root.line - 1px;
 
-            Rectangle {
+            WebsiteGlobeIcon {
                 width: root.link-logo;
                 height: self.width;
-                y: (root.line - self.height) / 2;
-
-                if data.has-link-favicon : Image {
-                    width: 100%;
-                    height: 100%;
-                    source: data.link-favicon;
-                    image-fit: contain;
-                }
-
-                if !data.has-link-favicon : GlobeIcon {
-                    width: 100%;
-                    height: 100%;
-                    icon-color: Theme.globe-stroke-on-media;
-                }
+                y: (parent.height - self.height) / 2;
+                on-media: true;
+                stroke-w: 0.85px;
             }
 
             Text {
                 horizontal-stretch: 1;
-                text: data.custom-title != "" ? data.custom-title
-                    : (data.subtitle != "" ? data.subtitle
-                    : (data.title != "" ? data.title : "Home page"));
-                color: Theme.on-media;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.body-size;
-                font-weight: CardMetrics.weight(600);
+                text: data.title;
+                color: Theme.card-domain-on-media;
+                font-family: Theme.font-sans-small;
+                font-size: CardMetrics.label-size + 1px;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.2px;
                 wrap: no-wrap;
                 overflow: elide;
-                height: root.line;
                 vertical-alignment: center;
             }
         }
-    }
 
-    // ── Link without preview: favicon/globe + domain directly above up to 2-line title ───
-    if data.kind == CardKind.link && !root.is-link-preview : VerticalLayout {
-        x: root.pad;
-        y: root.content-top;
-        width: root.content-w;
-        height: root.content-h;
-        alignment: end;
-        spacing: root.meta-spacing;
-
-        HorizontalLayout {
-            spacing: 5px;
-            alignment: start;
-
-            Rectangle {
-                width: root.link-logo;
-                height: self.width;
-
-                if data.link-artwork == LinkArtwork.favicon : Image {
-                    width: 100%;
-                    height: 100%;
-                    source: data.thumbnail;
-                    image-fit: contain;
-                }
-
-                if data.link-artwork == LinkArtwork.globe : GlobeIcon {
-                    width: 100%;
-                    height: 100%;
-                }
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                text: data.has-rich ? data.title + " · Rich" : data.title;
-                color: Theme.link-ink;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.label-size;
-                font-weight: CardMetrics.weight(600);
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-
-        // Custom title replaces page title / URL path; bare host falls back to "Home page".
         Text {
             text: data.custom-title != "" ? data.custom-title
-                : (data.subtitle != "" ? data.subtitle : "Home page");
-            color: data.custom-title != "" || data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
+                : (data.subtitle != "" ? data.subtitle
+                : (data.title != "" ? data.title : "Home page"));
+            color: Theme.on-media;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: data.custom-title != "" || data.subtitle != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
-            wrap: word-wrap;
+            font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
+            wrap: no-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
+            height: root.line;
+            vertical-alignment: center;
         }
     }
 
-    // ── File / Audio: faint family glyph + EXT · size directly above 2-line title ────────
-    if data.kind == CardKind.file : Rectangle {
+    // ── Link without preview: centered site favicon (or metallic globe fallback) + domain + title ──
+    if data.kind == CardKind.link && !root.is-link-preview && !data.secret-concealed : Rectangle {
         width: 100%;
         height: 100%;
 
-        private property <length> g: CardMetrics.glyph;
-
-        // A soft wash of the family accent from the top-right corner.
-        Rectangle {
-            x: parent.width - self.width / 2 - 4px;
-            y: -self.height / 2 + 4px;
-            width: parent.g * 2.4;
-            height: parent.g * 2.4;
-            background: @radial-gradient(circle, root.file-accent.with-alpha(0.2) 0%, root.file-accent.with-alpha(0.07) 38%, root.file-accent.with-alpha(0) 70%);
+        if data.link-artwork == LinkArtwork.favicon : Image {
+            private property <length> icon-d: CardMetrics.center-icon;
+            x: (parent.width - self.width) / 2;
+            y: root.height * 0.215;
+            width: self.icon-d;
+            height: self.icon-d;
+            source: data.thumbnail;
+            image-fit: contain;
         }
 
-        glyph := FileGlyph {
-            x: parent.width - parent.g * 0.8;
-            y: -parent.g * 0.2;
-            width: parent.g;
-            height: parent.g;
-            family: data.file-family;
-            icon-color: root.file-accent.with-alpha(0.38);
-            stroke-w: CardMetrics.size == 0 ? 1.5px : CardMetrics.size == 1 ? 1.65px : CardMetrics.size == 3 ? 2px : 1.75px;
-        }
-
-        // Unknown formats: the extension sits inside the page outline.
-        if data.file-family == "" : Text {
-            x: glyph.x + glyph.width * 0.24;
-            y: glyph.y + glyph.height * 0.42;
-            width: glyph.width * 0.52;
-            height: glyph.height * 0.4;
-            text: data.file-ext;
-            color: root.file-accent.with-alpha(0.55);
-            font-family: Theme.font-sans;
-            font-size: glyph.width * (data.file-ext.character-count > 5 ? 0.1 : data.file-ext.character-count > 3 ? 0.13 : 0.17);
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            overflow: clip;
-        }
-
-        // Fade the glyph into the card surface toward the bottom-left, where the title sits.
-        Rectangle {
-            width: 100%;
-            height: 100%;
-            background: @linear-gradient(196deg, root.surface.with-alpha(0) 0%, root.surface.with-alpha(0) 14%, root.surface.with-alpha(0.6) 36%, root.surface.with-alpha(0.94) 54%, root.surface 70%);
+        if data.link-artwork != LinkArtwork.favicon : WebsiteGlobeIcon {
+            private property <length> icon-d: CardMetrics.center-icon;
+            x: (parent.width - self.width) / 2;
+            y: root.height * 0.215;
+            width: self.icon-d;
+            height: self.icon-d;
+            stroke-w: CardMetrics.size == 0 ? 1.45px : CardMetrics.size == 2 ? 1.65px : 1.55px;
         }
 
         VerticalLayout {
@@ -446,48 +674,197 @@ export component ShelfCard inherits Rectangle {
             width: root.content-w;
             height: root.content-h;
             alignment: end;
-            spacing: root.meta-spacing;
+            spacing: 1px;
 
-            HorizontalLayout {
-                spacing: 0px;
-                alignment: start;
-
-                Text {
-                    text: data.file-ext;
-                    color: Theme.is-light ? root.file-accent : root.file-accent.brighter(0.12);
-                    font-family: Theme.font-sans;
-                    font-size: CardMetrics.label-size;
-                    font-weight: CardMetrics.weight(700);
-                    letter-spacing: 0.3px;
-                }
-
-                if data.size-text != "" : Text {
-                    text: " · " + data.size-text;
-                    color: Theme.card-meta;
-                    font-family: Theme.font-sans;
-                    font-size: CardMetrics.label-size;
-                    font-weight: CardMetrics.weight(500);
-                    overflow: elide;
-                }
+            Text {
+                text: data.title;
+                color: Theme.card-domain-ink;
+                font-family: Theme.font-sans-small;
+                font-size: CardMetrics.label-size + 1px;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.2px;
+                wrap: no-wrap;
+                overflow: elide;
+                height: CardMetrics.label-size + 4px;
+                vertical-alignment: center;
             }
 
-            // Custom title replaces filename.
+            Text {
+                text: data.custom-title != "" ? data.custom-title
+                    : (data.subtitle != "" ? data.subtitle : "Home page");
+                color: data.custom-title != "" || data.subtitle != "" ? Theme.card-ink : Theme.card-ink-2;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.body-size;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.15px;
+                wrap: no-wrap;
+                overflow: elide;
+                height: root.line;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // ── File / Audio: centered 36px monochrome-metallic icon + filename above footer ─────
+    if data.kind == CardKind.file && !root.is-svg && !data.secret-concealed : Rectangle {
+        width: 100%;
+        height: 100%;
+
+        FileCardGlyph {
+            private property <length> d: CardMetrics.center-icon;
+            x: (parent.width - self.width) / 2;
+            y: root.height * 0.215;
+            width: self.d;
+            height: self.d;
+            family: data.file-family;
+            stroke-w: CardMetrics.size == 0 ? 1.85px : CardMetrics.size == 2 ? 2.15px : 2.0px;
+        }
+
+        VerticalLayout {
+            x: root.pad;
+            y: root.content-top;
+            width: root.content-w;
+            height: root.content-h;
+            alignment: end;
+
             Text {
                 text: data.custom-title != "" ? data.custom-title : data.title;
                 color: Theme.card-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.body-size;
-                font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(500);
+                font-weight: data.custom-title != "" ? CardMetrics.text-weight-med : CardMetrics.text-weight;
+                letter-spacing: 0.15px;
                 wrap: word-wrap;
                 overflow: elide;
-                height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+                height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
                 vertical-alignment: top;
             }
         }
     }
 
-    // ── Text / Rich Text: both show up to 3 lines with no generic "Text"/"Rich text" label ─
-    if data.kind == CardKind.text && !data.secret-concealed : VerticalLayout {
+    // ── Code: bottom-aligned syntax-highlighted preview + optional named snippet title ───
+    if root.is-code : Rectangle {
+        width: 100%;
+        height: 100%;
+
+        // Clip region for the monospace syntax lines, bottom-aligned above footer (or custom title).
+        Rectangle {
+            x: root.pad;
+            y: root.pad - 1px;
+            width: root.content-w;
+            height: max(CardMetrics.code-line,
+                root.content-bottom - (root.pad - 1px) - (data.custom-title != "" ? root.line + 4px : 0px));
+            clip: true;
+
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                height: 100%;
+                spacing: 0px;
+                alignment: end;
+
+                for code-line in data.code-lines : HorizontalLayout {
+                    height: CardMetrics.code-line;
+                    spacing: 0px;
+                    alignment: start;
+
+                    for span in code-line.spans : Text {
+                        horizontal-stretch: 0;
+                        text: span.text;
+                        color: Theme.code-color(span.role);
+                        font-family: Theme.font-mono;
+                        font-size: CardMetrics.code-size;
+                        font-weight: CardMetrics.text-weight;
+                        wrap: no-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Named code snippet title sits cleanly between the syntax preview and footer.
+        if data.custom-title != "" : VerticalLayout {
+            x: root.pad;
+            y: root.content-top;
+            width: root.content-w;
+            height: root.content-h;
+            alignment: end;
+
+            Text {
+                text: data.custom-title;
+                color: Theme.card-ink;
+                font-family: Theme.font-sans;
+                font-size: CardMetrics.body-size;
+                font-weight: CardMetrics.text-weight-med;
+                wrap: no-wrap;
+                overflow: elide;
+                height: root.line;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // ── Rich Text (formatted preview): bottom-aligned up to 4 styled lines ───────────────
+    if data.kind == CardKind.text && !data.secret-concealed && !root.is-code && !root.is-svg
+        && data.has-rich-preview && data.custom-title == "" : Rectangle {
+        x: root.pad;
+        y: root.content-top;
+        width: root.content-w;
+        height: root.content-h;
+        clip: true;
+
+        VerticalLayout {
+            x: 0px;
+            y: 0px;
+            height: 100%;
+            spacing: 0px;
+            alignment: end;
+
+            for rich-line in data.rich-lines : HorizontalLayout {
+                height: rich-line.is-heading
+                    ? (CardMetrics.body-line + 3.5px)
+                    : CardMetrics.body-line;
+                spacing: 0px;
+                alignment: start;
+
+                for span in rich-line.spans : Rectangle {
+                    horizontal-stretch: 0;
+                    width: span-txt.preferred-width;
+                    height: parent.height;
+
+                    span-txt := Text {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        text: span.text;
+                        color: span.is-link ? Theme.rich-link-ink : Theme.card-ink;
+                        font-family: Theme.font-sans;
+                        font-size: rich-line.is-heading
+                            ? (CardMetrics.body-size + 3px)
+                            : CardMetrics.body-size;
+                        font-weight: span.bold ? clamp(CardMetrics.text-weight + 300, 600, 800)
+                            : (rich-line.is-heading && !rich-line.is-serif ? CardMetrics.text-weight-strong : CardMetrics.text-weight);
+                        font-italic: span.italic;
+                        wrap: no-wrap;
+                        vertical-alignment: center;
+                    }
+
+                    if span.underline || span.is-link : Rectangle {
+                        x: 0px;
+                        y: parent.height - 2px;
+                        width: span-txt.preferred-width;
+                        height: 1px;
+                        background: span.is-link ? Theme.rich-link-ink : Theme.card-ink;
+                        opacity: span.is-link ? 0.85 : 0.72;
+                    }
+                }
+            }
+        }
+    }
+
+    // ── Plain Text (or renamed Rich Text): bottom-aligned up to 4 lines ──────────────────
+    if data.kind == CardKind.text && !data.secret-concealed && !root.is-code && !root.is-svg
+        && (!data.has-rich-preview || data.custom-title != "") : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
@@ -499,91 +876,81 @@ export component ShelfCard inherits Rectangle {
             color: Theme.card-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(400);
+            font-weight: data.custom-title != "" ? CardMetrics.text-weight-strong : CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.content-h, 3));
+            height: min(self.preferred-height, root.line-budget(root.content-h, 4));
             vertical-alignment: top;
         }
     }
 
-    // ── Concealed secret: lock + type label directly above custom title or concealed dots ─
-    if data.secret-concealed : VerticalLayout {
-        x: root.pad;
-        y: root.content-top;
-        width: root.content-w;
-        height: root.content-h;
-        alignment: end;
-        spacing: root.meta-spacing;
+    // ── Concealed secret: centered warm-metallic padlock + dots or custom title above footer
+    if data.secret-concealed : Rectangle {
+        width: 100%;
+        height: 100%;
 
-        HorizontalLayout {
-            spacing: 4px;
-            alignment: start;
+        SecretLockIcon {
+            private property <length> d: CardMetrics.center-icon;
+            x: (parent.width - self.width) / 2;
+            y: root.height * 0.215;
+            width: self.d;
+            height: self.d;
+            stroke-w: CardMetrics.size == 0 ? 1.85px : CardMetrics.size == 2 ? 2.15px : 2.0px;
+        }
 
-            LockIcon {
-                y: (parent.height - self.height) / 2;
-                width: CardMetrics.size == 0 ? 11px : CardMetrics.size == 3 ? 13px : 12px;
-                height: self.width;
-                icon-color: Theme.orange;
-            }
+        VerticalLayout {
+            x: root.pad;
+            y: root.content-top;
+            width: root.content-w;
+            height: root.content-h;
+            alignment: end;
 
-            Text {
-                horizontal-stretch: 1;
-                text: data.secret-label != "" ? data.secret-label : "Secret";
-                color: Theme.card-meta;
+            if data.custom-title != "" : Text {
+                text: data.custom-title;
+                color: Theme.card-ink;
                 font-family: Theme.font-sans;
-                font-size: CardMetrics.label-size;
-                font-weight: CardMetrics.weight(600);
-                vertical-alignment: center;
+                font-size: CardMetrics.body-size;
+                font-weight: CardMetrics.text-weight-strong;
+                wrap: word-wrap;
                 overflow: elide;
+                height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
+                vertical-alignment: top;
+                accessible-label: data.custom-title + ", " + (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
             }
-        }
 
-        // User-defined custom title when set; otherwise the concealed dot treatment (never
-        // duplicating the secret-type label above and never rendering any secret payload).
-        if data.custom-title != "" : Text {
-            text: data.custom-title;
-            color: Theme.card-ink;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.weight(650);
-            wrap: word-wrap;
-            overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
-            vertical-alignment: top;
-            accessible-label: data.custom-title + ", " + (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
-        }
-
-        if data.custom-title == "" : Text {
-            text: "••••••••••••";
-            color: Theme.card-ink;
-            font-family: Theme.font-mono;
-            font-size: CardMetrics.body-size + 1px;
-            font-weight: CardMetrics.weight(600);
-            letter-spacing: 1.5px;
-            wrap: no-wrap;
-            overflow: elide;
-            height: root.line;
-            vertical-alignment: center;
-            accessible-label: (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
+            if data.custom-title == "" : Text {
+                text: "••••••••••••";
+                color: Theme.card-ink;
+                font-family: Theme.font-mono;
+                font-size: CardMetrics.body-size + 5px;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.5px;
+                wrap: no-wrap;
+                overflow: elide;
+                height: root.line + 4px;
+                vertical-alignment: center;
+                accessible-label: (data.secret-label != "" ? data.secret-label : "Secret") + ", protected";
+            }
         }
     }
 
-    // ── Colour: RGB (or hex when renamed) directly above 2-line title (hex or custom) ────
+    // ── Colour: rgb(...) above monospace #HEX (or custom title), auto-contrast ink ───────
     if root.is-color : VerticalLayout {
         x: root.pad;
         y: root.content-top;
         width: root.content-w;
         height: root.content-h;
         alignment: end;
-        spacing: root.meta-spacing;
+        spacing: 2px;
 
         if data.custom-title != "" || data.subtitle != "" : Text {
             text: data.custom-title != "" ? data.title : data.subtitle;
-            color: root.meta-ink;
-            font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans;
-            font-size: CardMetrics.label-size;
-            font-weight: CardMetrics.weight(600);
+            color: root.light-swatch ? Theme.on-swatch-light-meta : Theme.on-swatch-dark-meta;
+            font-family: data.custom-title != "" ? Theme.font-mono : Theme.font-sans-small;
+            font-size: CardMetrics.label-size + 1px;
+            font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.2px;
             wrap: no-wrap;
             overflow: elide;
         }
@@ -592,16 +959,17 @@ export component ShelfCard inherits Rectangle {
             text: data.custom-title != "" ? data.custom-title : data.title;
             color: root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark;
             font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
-            font-size: data.custom-title != "" ? CardMetrics.body-size : CardMetrics.body-size + 1px;
-            font-weight: data.custom-title != "" ? CardMetrics.weight(600) : CardMetrics.weight(700);
+            font-size: data.custom-title != "" ? CardMetrics.body-size + 1px : CardMetrics.body-size + 2px;
+            font-weight: data.custom-title != "" ? CardMetrics.text-weight-strong : CardMetrics.text-weight-med;
+            letter-spacing: 0.15px;
             wrap: word-wrap;
             overflow: elide;
-            height: min(self.preferred-height, root.line-budget(root.title-avail, 2));
+            height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
             vertical-alignment: top;
         }
     }
 
-    // ── Footer: source + time on the left, shortcut hint (when Ctrl/Cmd held) or Kept ────
+    // ── Footer: `[SourceIcon] [Type] · [compact time]` + optional hints / badges ─────────
     HorizontalLayout {
         x: root.pad;
         y: root.footer-y;
@@ -614,8 +982,8 @@ export component ShelfCard inherits Rectangle {
             width: CardMetrics.icon;
             height: CardMetrics.icon;
             y: (root.footer-h - self.height) / 2;
-            border-radius: CardMetrics.icon * 0.28;
-            clip: true;
+            border-radius: !data.has-source-icon && data.source-glyph == "" ? CardMetrics.icon * 0.28 : 0px;
+            clip: !data.has-source-icon && data.source-glyph == "";
             background: data.has-source-icon || data.source-glyph != "" ? transparent : data.source-badge-color;
 
             if data.has-source-icon : Image {
@@ -629,7 +997,7 @@ export component ShelfCard inherits Rectangle {
                 width: 100%;
                 height: 100%;
                 icon-color: root.meta-ink;
-                stroke-w: CardMetrics.size == 0 ? 1.0px : CardMetrics.size == 1 ? 1.05px : CardMetrics.size == 3 ? 1.2px : 1.1px;
+                stroke-w: CardMetrics.size == 0 ? 1.0px : CardMetrics.size == 2 ? 1.1px : 1.05px;
             }
 
             if !data.has-source-icon && data.source-glyph == "phone" : PhoneIcon {
@@ -651,21 +1019,42 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // Quick Send shows its countdown in the same muted voice as History's relative time.
-        Text {
+        // Unified `[Type] · [time]` metadata cluster (exact Figma 10.5px on Default)
+        HorizontalLayout {
             horizontal-stretch: 1;
-            height: root.footer-h;
-            text: data.ttl-text == "" ? data.relative-time
-                : data.has-library-copy ? "Saved · " + data.ttl-text : data.ttl-text;
-            color: data.ttl-text != "" && data.ttl-urgent && !root.is-color
-                ? (root.is-media-bg ? Theme.card-meta-urgent-on-media : Theme.card-meta-urgent)
-                : root.meta-ink;
-            font-family: Theme.font-sans;
-            font-size: CardMetrics.meta-size;
-            font-weight: CardMetrics.weight(500);
-            vertical-alignment: center;
-            overflow: elide;
-            accessible-label: data.source-name + ", " + self.text;
+            spacing: 0px;
+            alignment: start;
+
+            if data.type-label != "" : Text {
+                horizontal-stretch: 0;
+                height: root.footer-h;
+                text: data.type-label;
+                color: root.type-ink;
+                font-family: Theme.font-sans-small;
+                font-size: CardMetrics.meta-size;
+                font-weight: CardMetrics.text-weight-med;
+                letter-spacing: 0.2px;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                height: root.footer-h;
+                text: (data.type-label != "" && root.footer-time-text != "" ? " · " : "") + root.footer-time-text;
+                color: data.ttl-text != "" && data.ttl-urgent && !root.is-color
+                    ? (root.is-media-bg ? Theme.card-meta-urgent-on-media : Theme.card-meta-urgent)
+                    : root.meta-ink;
+                font-family: Theme.font-sans-small;
+                font-size: CardMetrics.meta-size;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.2px;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+                accessible-label: data.source-name + ", " + data.type-label + ", " + root.footer-time-text;
+            }
         }
 
         if root.shortcut-hint != "" : Rectangle {
@@ -676,59 +1065,41 @@ export component ShelfCard inherits Rectangle {
             border-radius: 4px;
             background: root.is-media-bg || root.is-color
                 ? (root.light-swatch ? Theme.hint-bg-on-light-swatch : Theme.hint-bg-on-dark-media)
+                : root.is-svg-light ? #00000012
                 : Theme.card-hint-bg;
 
             hint-text := Text {
                 width: 100%;
                 height: 100%;
                 text: root.shortcut-hint;
-                color: root.light-swatch ? Theme.on-swatch-light-meta : root.is-media-bg || root.is-color ? Theme.on-swatch-dark-meta : Theme.card-hint-ink;
+                color: root.light-swatch ? Theme.on-swatch-light-meta
+                    : root.is-media-bg || root.is-color ? Theme.on-swatch-dark-meta
+                    : root.is-svg-light ? Theme.svg-card-light-meta
+                    : Theme.card-hint-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.hint-size;
-                font-weight: CardMetrics.weight(600);
+                font-weight: 600;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
         }
 
-        if root.shortcut-hint == "" && data.secret-concealed && data.secret-kept : Rectangle {
-            horizontal-stretch: 0;
-            y: (root.footer-h - self.height) / 2;
-            width: kept-text.preferred-width + 8px;
-            height: min(root.footer-h, CardMetrics.hint-size + 7px);
-            border-radius: 4px;
-            background: Theme.accent-tint;
-
-            kept-text := Text {
-                width: 100%;
-                height: 100%;
-                text: "Kept";
-                color: Theme.accent;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.hint-size;
-                font-weight: CardMetrics.weight(600);
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
-        // Paste Stack position badge (1, 2, 3…) anchored cleanly in the bottom-right footer:
-        // never obstructs card content, never fades on hover/drag, and stays crisp on every surface.
+        // Paste Stack position badge (1, 2, 3…) anchored cleanly in the bottom-right footer.
         if data.stack-order > 0 : Rectangle {
             private property <bool> is-next: data.stack-order == 1;
-            private property <bool> on-dark-surface: root.is-media-bg || (root.is-color && !root.light-swatch);
+            private property <bool> on-dark-surface: root.is-media-bg || (root.is-color && !root.light-swatch) || root.is-svg-dark;
             horizontal-stretch: 0;
             height: max(18px, root.footer-h + 2px);
             width: max(self.height, stack-pos-text.preferred-width + 10px);
             y: (root.footer-h - self.height) / 2;
             border-radius: self.height / 2;
             background: self.is-next
-                ? (root.light-swatch ? Theme.stack-next-light-swatch-bg
+                ? (root.light-swatch || root.is-svg-light ? Theme.stack-next-light-swatch-bg
                     : self.on-dark-surface ? Theme.stack-next-media-bg : Theme.stack-next-bg)
-                : (root.light-swatch ? Theme.stack-pos-light-swatch-bg
+                : (root.light-swatch || root.is-svg-light ? Theme.stack-pos-light-swatch-bg
                     : self.on-dark-surface ? Theme.stack-pos-media-bg : Theme.stack-pos-bg);
             border-width: self.is-next ? 0px : 1px;
-            border-color: root.light-swatch ? Theme.stack-pos-light-swatch-border
+            border-color: root.light-swatch || root.is-svg-light ? Theme.stack-pos-light-swatch-border
                 : self.on-dark-surface ? Theme.stack-pos-media-border : Theme.stack-pos-border;
 
             stack-pos-text := Text {
@@ -736,9 +1107,9 @@ export component ShelfCard inherits Rectangle {
                 height: 100%;
                 text: data.stack-order;
                 color: parent.is-next
-                    ? (root.light-swatch ? Theme.stack-next-light-swatch-fg
+                    ? (root.light-swatch || root.is-svg-light ? Theme.stack-next-light-swatch-fg
                         : parent.on-dark-surface ? Theme.stack-next-media-fg : Theme.stack-next-fg)
-                    : (root.light-swatch ? Theme.stack-pos-light-swatch-fg
+                    : (root.light-swatch || root.is-svg-light ? Theme.stack-pos-light-swatch-fg
                         : parent.on-dark-surface ? Theme.stack-pos-media-fg : Theme.stack-pos-fg);
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.meta-size + 0.5px;
@@ -749,7 +1120,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Corner shade behind a resting favorite star or resting Saved/Saving badge on artwork.
+    // Corner shade behind a resting favorite star or Saved/Saving badge on artwork.
     if ((!root.in-stack && data.favorite && !data.is-quick-send) || (data.is-quick-send && data.show-save-button && data.save-state != ""))
         && !root.show-actions && root.is-media-bg : Rectangle {
         private property <length> r: CardMetrics.button * 2.1;
@@ -760,23 +1131,19 @@ export component ShelfCard inherits Rectangle {
         background: @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
     }
 
-    // Hairline edge + selection / keyboard focus border (border only, no fill overlay).
-    Rectangle {
+    // Solid accent ring when keyboard-focused or selected (resting border is drawn under the
+    // bottom darkening gradient above so it melts away seamlessly at the bottom of the card).
+    if root.focus-visible || root.selected : Rectangle {
         width: 100%;
         height: 100%;
         border-radius: root.border-radius;
-        border-width: root.focus-visible || root.selected ? 2px : 1px;
-        border-color:
-            root.focus-visible || root.selected ? Theme.card-focus-border :
-            root.light-swatch ? Theme.on-swatch-light-border :
-            root.show-actions && !root.is-media-bg && !root.is-color ? Theme.card-hover-border :
-            Theme.card-border;
-        animate border-color { duration: Theme.anim-fast; }
+        border-width: 2px;
+        border-color: Theme.card-focus-border;
     }
 
     // Multi-select paste order (1, 2, 3…, on-screen order) in the top-left corner.
-    // Fades out while hovered so the top-left Delete button never draws over the badge.
-    if root.has-order : Rectangle {
+    // Fades out while hovered so the top-left action button never draws over the badge.
+    if root.has-order && !root.copied : Rectangle {
         x: 7px;
         y: 7px;
         width: max(self.height, order-text.preferred-width + 8px);
@@ -798,41 +1165,6 @@ export component ShelfCard inherits Rectangle {
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
-        }
-    }
-
-    // Brief "Copied" confirmation pill (only instantiated on the just-copied card).
-    if root.copied : Rectangle {
-        x: 7px;
-        y: 7px;
-        width: copied-row.preferred-width;
-        height: root.footer-h + 6px;
-        border-radius: self.height / 2;
-        background: Theme.green;
-        opacity: 1 - root.overlay-op;
-        visible: self.opacity > 0.01;
-
-        copied-row := HorizontalLayout {
-            padding-left: 6px;
-            padding-right: 7px;
-            spacing: 3px;
-            alignment: center;
-
-            CheckIcon {
-                y: (parent.height - 10px) / 2;
-                width: 10px;
-                height: 10px;
-                icon-color: #ffffff;
-            }
-
-            Text {
-                text: "Copied";
-                color: #ffffff;
-                font-family: Theme.font-sans;
-                font-size: CardMetrics.hint-size + 0.5px;
-                font-weight: 700;
-                vertical-alignment: center;
-            }
         }
     }
 
@@ -871,8 +1203,6 @@ export component ShelfCard inherits Rectangle {
                     : (root.absolute-position.x + self.mouse-x);
             } else if ev.kind == PointerEventKind.move && root.pointer-down {
                 if !root.drag-fired {
-                    // In Stack mode, dragging past 6px starts live drag-to-reorder; in Normal mode
-                    // it starts an OS drag-out (gated by the controller for concealed secrets).
                     if abs(self.mouse-x - root.down-x) > 6px || abs(self.mouse-y - root.down-y) > 6px {
                         root.drag-fired = true;
                         if root.in-stack {
@@ -896,8 +1226,6 @@ export component ShelfCard inherits Rectangle {
                 if root.in-stack && root.drag-fired {
                     root.stack-drag-end(true);
                 } else if root.pointer-down && !root.drag-fired {
-                    // First plain click selects; second rapid click (double-click) copies via the
-                    // controller. Ctrl/Cmd+click toggles, Shift+click selects a range.
                     root.card-clicked(data.id, data.model-index,
                         ev.modifiers.control || ev.modifiers.meta, ev.modifiers.shift);
                 }
@@ -919,26 +1247,30 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // Hover band: soft scrim ONLY on image/video/link-thumbnail cards; non-image cards stay flat.
-        // Shows Delete at top-left (including Quick Send cards) and Eye right beside Star (or Quick
-        // Send Save) at top-right.
-        // Instantiated on demand while hovered or fading out so resting cards carry zero extra buttons.
+        // Localized top hover shadow + circular glass action buttons (no upper scrim on Code cards).
         if root.show-actions || root.overlay-op > 0 : Rectangle {
             x: 0px;
             y: 0px;
             width: root.width;
-            height: CardMetrics.button + 20px;
+            height: CardMetrics.button + 18px;
             opacity: root.overlay-op;
-            background: root.is-media-bg
-                ? @linear-gradient(180deg, Theme.overlay-top 0%, Theme.overlay-mid 55%, Theme.overlay-clear 100%)
-                : transparent;
+            background: root.is-code ? transparent :
+                root.is-media-bg
+                    ? @linear-gradient(180deg, #00000078 0%, #00000044 45%, #00000014 78%, #00000000 100%)
+                    : root.effective-light-surface || root.light-swatch
+                        ? @linear-gradient(180deg, #00000014 0%, #00000008 45%, #00000000 100%)
+                        : @linear-gradient(180deg, #0000005e 0%, #0000003b 42%, #0000000f 75%, #00000000 100%);
 
-            if root.in-stack || !data.favorite : OverlayButton {
+            // Top-left Trash (dimmed/disabled when favorited, hidden while Copied checkmark shows).
+            if !root.copied : GlassButton {
                 x: root.delete-button-x;
-                y: 6px;
+                y: 7px;
                 on-media: root.dark-hover-band;
+                on-code: root.is-code;
+                on-light-surface: root.effective-light-surface;
                 on-light-swatch: root.light-swatch;
-                label: root.in-stack ? "Remove from stack" : (data.secret-concealed ? "Delete secret" : "Delete");
+                disabled: !root.in-stack && data.favorite;
+                label: root.in-stack ? "Remove from stack" : (data.favorite ? "Unstar to delete" : (data.secret-concealed ? "Delete secret" : "Delete"));
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 if root.in-stack : CloseIcon {
@@ -948,38 +1280,64 @@ export component ShelfCard inherits Rectangle {
                     height: CardMetrics.button-icon - 2px;
                     icon-color: root.hover-icon-ink;
                 }
-                if !root.in-stack : TrashIcon {
+                if !root.in-stack : GlassTrashIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
                     height: CardMetrics.button-icon;
-                    icon-color: root.hover-icon-ink;
+                    on-light: root.effective-light-surface;
+                    on-light-swatch: root.light-swatch;
+                    dimmed: data.favorite;
                 }
             }
 
-            OverlayButton {
+            // Top-right Preview (Eye) circular glass button.
+            GlassButton {
                 x: root.preview-button-x;
-                y: 6px;
+                y: 7px;
                 on-media: root.dark-hover-band;
+                on-code: root.is-code;
+                on-light-surface: root.effective-light-surface;
                 on-light-swatch: root.light-swatch;
                 label: data.secret-concealed ? "Reveal secret (Space)" : "Preview (Space)";
                 clicked => { root.preview-clicked(data.id, data.model-index); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
-                EyeIcon {
+                GlassEyeIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: CardMetrics.button-icon;
                     height: CardMetrics.button-icon;
-                    icon-color: root.hover-icon-ink;
+                    on-light: root.effective-light-surface;
+                    on-light-swatch: root.light-swatch;
                 }
             }
         }
 
-        if data.show-save-button && (root.show-actions || data.save-state != "") : OverlayButton {
+        // Crisp Copied checkmark at top-left (matches Figma State=Copied in 05).
+        if root.copied : Rectangle {
+            x: root.delete-button-x;
+            y: 7px;
+            width: CardMetrics.button;
+            height: CardMetrics.button;
+
+            CheckIcon {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: CardMetrics.button-icon;
+                height: CardMetrics.button-icon;
+                icon-color: root.is-media-bg ? #ffffff :
+                    root.is-color ? (root.light-swatch ? Theme.on-swatch-light : Theme.on-swatch-dark) :
+                    root.effective-light-surface ? #181a1f :
+                    #f5f5f7;
+            }
+        }
+
+        if data.show-save-button && (root.show-actions || data.save-state != "") : GlassButton {
             x: root.save-button-x;
-            y: 6px;
+            y: 7px;
             plate: root.show-actions;
             on-media: root.dark-hover-band;
+            on-light-surface: root.effective-light-surface;
             on-light-swatch: root.light-swatch;
             label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to PC" : "Save to PC";
             clicked => { if data.save-state == "" { root.save-clicked(data.id); } }
@@ -994,34 +1352,36 @@ export component ShelfCard inherits Rectangle {
             }
         }
 
-        // The star keeps one spot at top-right in Normal mode (hidden inside Paste Stack).
+        // Star button at top-right: gold when starred (resting without plate, frosted disc on hover).
         if !root.in-stack && !data.is-quick-send && (root.show-actions || data.favorite || root.star-op > 0) : Rectangle {
             x: root.star-x;
             y: 6px;
-            width: CardMetrics.button;
-            height: CardMetrics.button;
+            width: CardMetrics.star-button;
+            height: CardMetrics.star-button;
 
-            OverlayButton {
+            GlassButton {
                 x: 0px;
                 y: 0px;
+                diameter: CardMetrics.star-button;
                 plate: root.show-actions;
                 on-media: root.dark-hover-band;
+                on-code: root.is-code;
+                on-light-surface: root.effective-light-surface;
                 on-light-swatch: root.light-swatch;
+                starred-glow: data.favorite;
                 opacity: root.star-op;
                 label: data.favorite ? "Remove from favorites" : "Add to favorites";
                 clicked => { root.favorite-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
 
-                StarIcon {
+                GlassStarIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2 - 0.5px;
                     width: CardMetrics.button-icon + 1px;
                     height: CardMetrics.button-icon + 1px;
                     filled: data.favorite;
-                    icon-color: data.favorite
-                        ? (root.is-media-bg ? Theme.star-on-media : root.light-swatch ? Theme.star-on-light-swatch : root.is-color ? Theme.star-on-media : Theme.star-on)
-                        : (root.is-media-bg ? Theme.star-off-media : root.light-swatch ? Theme.star-off-light-swatch : root.is-color ? Theme.star-off-media : Theme.star-off);
-                    animate icon-color { duration: Theme.anim-fast; }
+                    on-light: root.effective-light-surface;
+                    on-light-swatch: root.light-swatch;
                 }
             }
         }

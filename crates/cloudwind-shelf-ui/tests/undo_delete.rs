@@ -219,21 +219,17 @@ fn delete_undo_and_card_size() {
     assert!(api.store().get(&ItemId(cat_item)).is_none(), "deleted from category");
     ctrl.select_tab("history");
 
-    // Card size: the card row and the shelf grow and shrink across all four sizes.
+    // Card size: the card row and the shelf grow and shrink across all three sizes.
     assert_eq!(ctrl.card_size(), CardSize::Default);
     let default = (w.get_card_width(), w.get_shelf_height());
     ctrl.set_card_size(CardSize::Large);
     assert_eq!(ctrl.card_size(), CardSize::Large);
     let large = (w.get_card_width(), w.get_shelf_height());
     assert!(large.0 > default.0 && large.1 > default.1);
-    ctrl.set_card_size(CardSize::Medium);
-    assert_eq!(ctrl.card_size(), CardSize::Medium);
-    let medium = (w.get_card_width(), w.get_shelf_height());
-    assert!(medium.0 < default.0 && medium.1 < default.1);
     ctrl.set_card_size(CardSize::Small);
     assert_eq!(ctrl.card_size(), CardSize::Small);
     let small = (w.get_card_width(), w.get_shelf_height());
-    assert!(small.0 < medium.0 && small.1 < medium.1);
+    assert!(small.0 < default.0 && small.1 < default.1);
     ctrl.set_card_size(CardSize::Default);
     assert_eq!((w.get_card_width(), w.get_shelf_height()), default);
 }

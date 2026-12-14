@@ -126,9 +126,12 @@ pub(crate) fn run(
         Binding::Pause => {
             crate::shelf_services::toggle_capture_pause();
         }
-        Binding::Action(ShortcutAction::Open(id)) => {
+        Binding::Action(ShortcutAction::Open(None)) => {
+            ui.show(ShowReason::Collection(None));
+        }
+        Binding::Action(ShortcutAction::Open(Some(id))) => {
             if collection_name(runtime, id).is_some() {
-                ui.show(ShowReason::Collection(id.clone()));
+                ui.show(ShowReason::Collection(Some(id.clone())));
             }
         }
         Binding::Action(ShortcutAction::Capture(Some(id)) | ShortcutAction::Screenshot(Some(id)))
@@ -147,9 +150,6 @@ pub(crate) fn run(
         }
         Binding::Action(ShortcutAction::Screenshot(target)) => {
             crate::capture_flow::screenshot(runtime, ui, target.clone())
-        }
-        Binding::Action(ShortcutAction::PasteLastCapture) => {
-            crate::capture_flow::paste_last_capture(runtime, ui, spec.modifiers)
         }
         Binding::Action(ShortcutAction::PasteStack) => ui.toggle_paste_stack(),
     }
@@ -321,8 +321,8 @@ mod tests {
         keys.open = Some("Ctrl+Alt+1".into());
         // Same chord as the default capture shortcut: reported, the default keeps it.
         keys.capture = Some(settings.capture_hotkey.clone());
-        // Same chord as paste-last-capture: also reported.
-        keys.screenshot = Some(settings.paste_last_capture_hotkey.clone());
+        // Same chord as the default screenshot shortcut: also reported.
+        keys.screenshot = Some(settings.screenshot_hotkey.clone());
         settings.collection_shortcuts = BTreeMap::from([("insp".into(), keys)]);
 
         let (list, problems) = wanted(&settings, true, names);
@@ -334,15 +334,14 @@ mod tests {
                 Binding::Pause,
                 Binding::Action(ShortcutAction::Capture(None)),
                 Binding::Action(ShortcutAction::Screenshot(None)),
-                Binding::Action(ShortcutAction::PasteLastCapture),
                 Binding::Action(ShortcutAction::PasteStack),
-                Binding::Action(ShortcutAction::Open(CategoryId("insp".into()))),
+                Binding::Action(ShortcutAction::Open(Some(CategoryId("insp".into())))),
             ]
         );
         assert_eq!(problems.len(), 2);
         assert!(problems[0].contains("Capture to All"));
         assert!(problems[0].contains("Capture to #insp"));
-        assert!(problems[1].contains("Paste last capture"));
+        assert!(problems[1].contains("Screenshot to All"));
         assert!(problems[1].contains("Screenshot to #insp"));
 
         // Pause only while capture is on (and only where the host asks for it).
@@ -360,7 +359,6 @@ mod tests {
         // Turned-off defaults are skipped; a disabled shelf registers nothing.
         settings.capture_hotkey.clear();
         settings.screenshot_hotkey.clear();
-        settings.paste_last_capture_hotkey.clear();
         assert_eq!(wanted(&settings, false, names).0.len(), 5);
         settings.paste_stack_hotkey.clear();
         assert_eq!(wanted(&settings, false, names).0.len(), 4);
