@@ -673,11 +673,20 @@ mod tests {
                 assert!(ro_bridge.reconcile(&drops).is_err());
             }
         }
-        // Restore writable permissions so cleanup and verification succeed.
-        let mut perms = fs::metadata(&db_path).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        perms.set_readonly(false);
-        fs::set_permissions(&db_path, perms).unwrap();
+        // Restore writable permissions on the DB and any SQLite WAL/SHM sidecars so cleanup
+        // and verification succeed on both Windows and Unix (on Unix, SQLite creates `-shm`
+        // inheriting `shelf.db`'s read-only mode during the read-only reopen above).
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut path = db_path.as_os_str().to_os_string();
+            path.push(suffix);
+            let path = PathBuf::from(path);
+            if let Ok(meta) = fs::metadata(&path) {
+                let mut perms = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                fs::set_permissions(&path, perms).unwrap();
+            }
+        }
 
         // Reopen writable: mirror row must still exist because no destructive reconcile ran.
         let verify = e.bridge();

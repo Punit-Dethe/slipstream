@@ -2178,11 +2178,22 @@ fn try_open_file(
     sync::ensure_triggers(&mut conn).db()?;
     schema::ensure_shelf_indexes(&conn)?;
     // Secrets never auto-expire: clear any legacy expiry timers on existing concealed rows.
-    conn.execute(
-        "UPDATE items SET expires_at = NULL WHERE secret_concealed = 1 AND expires_at IS NOT NULL",
-        [],
-    )
-    .db()?;
+    // Check with a read query first so opening an already-migrated or read-only database
+    // never starts a write transaction.
+    let has_expiring_secret: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE secret_concealed = 1 AND expires_at IS NOT NULL)",
+            [],
+            |r| r.get(0),
+        )
+        .db()?;
+    if has_expiring_secret {
+        conn.execute(
+            "UPDATE items SET expires_at = NULL WHERE secret_concealed = 1 AND expires_at IS NOT NULL",
+            [],
+        )
+        .db()?;
+    }
     Ok((conn, fts, wal_warning))
 }
 
