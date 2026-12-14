@@ -903,7 +903,8 @@ export component ShelfCard inherits Rectangle {
                 color: Theme.card-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.body-size;
-                font-weight: CardMetrics.text-weight-strong;
+                font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.15px;
                 wrap: word-wrap;
                 overflow: elide;
                 height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
