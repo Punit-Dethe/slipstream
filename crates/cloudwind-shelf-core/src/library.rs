@@ -129,21 +129,99 @@ impl TypeFilter {
     }
 }
 
-/// Tab + type + search, combined with AND.
+/// Tab + structured facets (type, app, date, domain, device) + free-text search, combined with AND.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct LibraryFilter {
     pub tab: LibraryTab,
     pub kind: Option<TypeFilter>,
-    /// Case-insensitive substring search (same semantics as [`crate::Query::Search`]).
+    /// Case-insensitive source app name filter (e.g. `"Firefox"`). Never matches concealed secrets.
+    pub app: Option<String>,
+    /// Relative creation time window (evaluated against `now`, falling back to `now_secs()`).
+    pub date: Option<crate::DateFilter>,
+    /// URL domain filter for links (e.g. `"github.com"`). Never matches concealed secrets.
+    pub domain: Option<String>,
+    /// Case-insensitive origin device filter (e.g. `"Pixel 8"` or `"pc"`). Never matches concealed secrets.
+    pub device: Option<String>,
+    /// Optional clock override (Unix seconds) used for deterministic date filtering & ranking.
+    pub now: Option<u64>,
+    /// Multi-word AND / typo-tolerant search query (same semantics as [`crate::Query::Search`]).
     pub search: String,
 }
 
 impl LibraryFilter {
+    /// True when any structured facet chip (other than the tab itself) is active.
+    pub fn has_structured_facets(&self) -> bool {
+        self.kind.is_some()
+            || self.app.is_some()
+            || self.date.is_some()
+            || self.domain.is_some()
+            || self.device.is_some()
+    }
+
+    /// Reference clock for date bounds and recency ranking.
+    pub fn effective_now(&self) -> u64 {
+        self.now.unwrap_or_else(crate::now_secs)
+    }
+
+    /// Copy of this filter with free-text `search` cleared (for scoped facet discovery).
+    pub fn without_search(&self) -> Self {
+        Self {
+            search: String::new(),
+            ..self.clone()
+        }
+    }
+
+    /// True if `item` satisfies the tab and all structured facets (ignoring free-text `search`).
+    pub fn matches_facets(&self, item: &Item) -> bool {
+        if !self.tab.matches(item) {
+            return false;
+        }
+        if let Some(k) = self.kind {
+            if !k.matches(item) {
+                return false;
+            }
+        }
+        if let Some(app) = self.app.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if item.secret_concealed {
+                return false;
+            }
+            if !item
+                .origin
+                .app
+                .as_ref()
+                .is_some_and(|a| a.name.eq_ignore_ascii_case(app))
+            {
+                return false;
+            }
+        }
+        if let Some(df) = self.date {
+            if !df.matches_timestamp(item.created_at, self.effective_now()) {
+                return false;
+            }
+        }
+        if let Some(domain) = self.domain.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if item.secret_concealed || item.kind != Kind::Link {
+                return false;
+            }
+            let matched = match &item.payload {
+                Payload::Url(u) => crate::search::url_matches_domain(u, domain),
+                _ => false,
+            };
+            if !matched {
+                return false;
+            }
+        }
+        if let Some(dev) = self.device.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if item.secret_concealed || !item.origin.device.eq_ignore_ascii_case(dev) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Reference semantics (the SQLite store must agree).
     pub fn matches(&self, item: &Item) -> bool {
-        self.tab.matches(item)
-            && self.kind.is_none_or(|k| k.matches(item))
-            && crate::store::search_matches(item, &self.search)
+        self.matches_facets(item) && crate::store::search_matches(item, &self.search)
     }
 }
 

@@ -27,6 +27,7 @@ mod multi_copy;
 pub mod paste_stack;
 pub mod protected;
 mod retention;
+pub mod search;
 pub mod secrets;
 mod store;
 pub mod transforms;
@@ -62,6 +63,12 @@ pub use kind::{
     detect_kind, extract_shared_url, kind_for_file, normalize_category_color, normalize_hex,
 };
 pub use library::{looks_like_code, LibraryFilter, LibraryPage, LibraryTab, TypeFilter};
+pub use search::{
+    apply_tokens_to_filter, damerau_levenshtein_within, extract_url_host, fuzzy_term_matches,
+    fuzzy_terms_match, has_fuzzy_eligible_term, parse_search_terms, suggest_search_filters,
+    text_search_rank, type_filter_aliases, type_icon_kind, url_matches_domain, DateFilter,
+    SearchFacets, SearchSuggestion, SearchSuggestionAction, SearchToken,
+};
 pub use model::{
     Category, CategoryColorPreset, CategoryId, FileProvenance, Item, ItemId, Kind, Lane,
     LinkImageKind, LinkMeta, NewItem, Origin, Payload, RichFormats, SourceApp,

@@ -403,8 +403,13 @@ fn search_body(it: &Item) -> String {
     if let Some(title) = it.custom_title.as_deref() {
         parts.push(title);
     }
-    if let Some(t) = it.link_meta.as_ref().and_then(|m| m.title.as_deref()) {
-        parts.push(t);
+    if let Some(meta) = it.link_meta.as_ref() {
+        if let Some(t) = meta.title.as_deref() {
+            parts.push(t);
+        }
+        if let Some(d) = meta.description.as_deref() {
+            parts.push(d);
+        }
     }
     if let Some(a) = &it.origin.app {
         parts.push(&a.name);
@@ -2332,6 +2337,10 @@ impl ItemStore for SqliteStore {
 
     fn try_present_types(&self, tab: &crate::LibraryTab) -> Result<Vec<crate::TypeFilter>> {
         self.present_types(tab)
+    }
+
+    fn try_search_facets(&self, filter: &crate::LibraryFilter) -> Result<crate::SearchFacets> {
+        self.search_facets(filter)
     }
 
     fn list(&self, q: &Query, limit: usize, offset: usize) -> Vec<Item> {

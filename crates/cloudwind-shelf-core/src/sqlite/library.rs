@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use super::from_db;
+use super::{from_db, to_db};
 
 use rusqlite::{
     params, params_from_iter,
@@ -15,6 +15,17 @@ use super::{
     bad_column, collect_decoded, decode_item, fts_phrase, row_to_item, DbResult, SqliteStore,
     CARD_COLS, COLS, FTS_MIN_CHARS, ORDER_FAVORITES, ORDER_NEWEST,
 };
+
+fn decode_prefix_str(val: ValueRef<'_>) -> Option<&str> {
+    match val {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => match std::str::from_utf8(bytes) {
+            Ok(s) => Some(s),
+            Err(err) if err.error_len().is_none() => std::str::from_utf8(&bytes[..err.valid_up_to()]).ok(),
+            Err(_) => None,
+        },
+        _ => None,
+    }
+}
 
 fn tab_order_sql(tab: &LibraryTab) -> &'static str {
     match tab {
@@ -108,15 +119,19 @@ impl SqliteStore {
         }
     }
 
-    fn build_filter_sql(&self, filter: &LibraryFilter) -> Result<(String, Vec<Value>)> {
-        self.build_filter_sql_excluding(filter, &[])
+    fn ensure_code_backfill(&self, filter: &LibraryFilter) -> Result<()> {
+        if filter.kind == Some(TypeFilter::Code) {
+            self.observe(self.backfill_code(), true)?;
+        }
+        Ok(())
     }
 
-    fn build_filter_sql_excluding(
+    fn build_facet_sql_excluding(
         &self,
         filter: &LibraryFilter,
         exclude_ids: &[ItemId],
-    ) -> Result<(String, Vec<Value>)> {
+        include_grain_hide: bool,
+    ) -> Result<(Vec<String>, Vec<Value>)> {
         let mut clauses: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
         Self::build_tab_clause(&filter.tab, &mut clauses, &mut args);
@@ -129,24 +144,52 @@ impl SqliteStore {
             clauses.push(format!("kind IN ({})", marks.join(",")));
         }
         if filter.kind == Some(TypeFilter::Code) {
-            self.observe(self.backfill_code(), true)?;
             clauses.push("is_code = 1".into());
         }
-        let needle = filter.search.trim().to_lowercase();
-        if needle.is_empty() && self.hide_grain_in(&filter.tab) {
-            clauses.push("grain_dictation_id IS NULL".into());
+        if let Some(app) = filter.app.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            args.push(Value::Text(app.to_lowercase()));
+            clauses.push(format!(
+                "secret_concealed = 0 AND LOWER(app_name) = ?{}",
+                args.len()
+            ));
         }
-        if !needle.is_empty() {
-            if self.fts && needle.chars().count() >= FTS_MIN_CHARS {
-                args.push(Value::Text(fts_phrase(&needle)));
-                clauses.push(format!(
-                    "seq IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?{})",
-                    args.len()
-                ));
-            } else {
-                args.push(Value::Text(needle));
-                clauses.push(format!("instr(search_body, ?{}) > 0", args.len()));
+        if let Some(df) = filter.date {
+            let (min_ts, max_excl) = df.bounds(filter.effective_now());
+            args.push(Value::Integer(to_db(min_ts)));
+            clauses.push(format!("created_at >= ?{}", args.len()));
+            if let Some(max_ts) = max_excl {
+                args.push(Value::Integer(to_db(max_ts)));
+                clauses.push(format!("created_at < ?{}", args.len()));
             }
+        }
+        if let Some(domain) = filter
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let norm = domain.to_ascii_lowercase();
+            let norm = norm.strip_prefix("www.").unwrap_or(&norm).to_owned();
+            args.push(Value::Text(norm));
+            clauses.push(format!(
+                "secret_concealed = 0 AND kind = 'link' AND instr(LOWER(text), ?{}) > 0",
+                args.len()
+            ));
+        }
+        if let Some(dev) = filter
+            .device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            args.push(Value::Text(dev.to_lowercase()));
+            clauses.push(format!(
+                "secret_concealed = 0 AND LOWER(origin_device) = ?{}",
+                args.len()
+            ));
+        }
+        if include_grain_hide && self.hide_grain_in(&filter.tab) {
+            clauses.push("grain_dictation_id IS NULL".into());
         }
         if !exclude_ids.is_empty() {
             let mut marks = Vec::with_capacity(exclude_ids.len());
@@ -156,12 +199,375 @@ impl SqliteStore {
             }
             clauses.push(format!("id NOT IN ({})", marks.join(",")));
         }
-        let filter_sql = if clauses.is_empty() {
+        Ok((clauses, args))
+    }
+
+    fn join_where(clauses: &[String]) -> String {
+        if clauses.is_empty() {
             String::new()
         } else {
             format!("WHERE {}", clauses.join(" AND "))
-        };
-        Ok((filter_sql, args))
+        }
+    }
+
+    fn build_filter_sql(&self, filter: &LibraryFilter) -> Result<(String, Vec<Value>)> {
+        self.build_filter_sql_excluding(filter, &[])
+    }
+
+    fn build_filter_sql_excluding(
+        &self,
+        filter: &LibraryFilter,
+        exclude_ids: &[ItemId],
+    ) -> Result<(String, Vec<Value>)> {
+        let trimmed = filter.search.trim();
+        let (mut clauses, mut args) =
+            self.build_facet_sql_excluding(filter, exclude_ids, trimmed.is_empty())?;
+        if !trimmed.is_empty() {
+            if crate::kind::parse_color_query(trimmed).is_some() {
+                let needle = trimmed.to_lowercase();
+                if self.fts && needle.chars().count() >= FTS_MIN_CHARS {
+                    args.push(Value::Text(fts_phrase(&needle)));
+                    clauses.push(format!(
+                        "seq IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?{})",
+                        args.len()
+                    ));
+                } else {
+                    args.push(Value::Text(needle));
+                    clauses.push(format!("instr(search_body, ?{}) > 0", args.len()));
+                }
+            } else {
+                let terms = crate::search::parse_search_terms(trimmed);
+                let mut fts_terms: Vec<String> = Vec::new();
+                let mut instr_terms: Vec<String> = Vec::new();
+                for t in terms {
+                    if self.fts && t.chars().count() >= FTS_MIN_CHARS {
+                        fts_terms.push(fts_phrase(&t));
+                    } else {
+                        instr_terms.push(t);
+                    }
+                }
+                if !fts_terms.is_empty() {
+                    args.push(Value::Text(fts_terms.join(" AND ")));
+                    clauses.push(format!(
+                        "seq IN (SELECT rowid FROM items_fts WHERE items_fts MATCH ?{})",
+                        args.len()
+                    ));
+                }
+                for t in instr_terms {
+                    args.push(Value::Text(t));
+                    clauses.push(format!("instr(search_body, ?{}) > 0", args.len()));
+                }
+            }
+        }
+        Ok((Self::join_where(&clauses), args))
+    }
+
+    /// True if `filter` can safely use the ultra-fast 1-2 char covering-index prefix scan.
+    fn can_use_short_prefix(&self, filter: &LibraryFilter, exclude_ids: &[ItemId]) -> bool {
+        let trimmed = filter.search.trim();
+        if trimmed.is_empty()
+            || !exclude_ids.is_empty()
+            || filter.app.is_some()
+            || filter.date.is_some()
+            || filter.domain.is_some()
+            || filter.device.is_some()
+            || !matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend)
+        {
+            return false;
+        }
+        let terms = crate::search::parse_search_terms(trimmed);
+        terms.len() == 1 && !(self.fts && terms[0].chars().count() >= FTS_MIN_CHARS)
+    }
+
+    /// Exact domain-verified `(seq, id)` rows in tab order when `filter.domain` is active
+    /// without free-text search.
+    fn domain_filtered_rows(
+        &self,
+        conn: &rusqlite::Connection,
+        filter: &LibraryFilter,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<(i64, ItemId)>> {
+        let domain = filter.domain.as_deref().unwrap_or("");
+        let (filter_sql, args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let order = tab_order_sql(&filter.tab);
+        let mut stmt = conn
+            .prepare_cached(&format!(
+                "SELECT seq, id, text FROM items {filter_sql} {order}"
+            ))
+            .db()?;
+        let mut rows = stmt.query(params_from_iter(args.iter())).db()?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().db()? {
+            let url = row.get_ref(2).db()?.as_str_or_null().ok().flatten().unwrap_or("");
+            if crate::search::url_matches_domain(url, domain) {
+                out.push((row.get::<_, i64>(0).db()?, ItemId(row.get::<_, String>(1).db()?)));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Multi-word AND search with typo-tolerant fallback and deterministic relevance + recency
+    /// ranking. Never loads full large text blobs or thumbnails; streams `search_body` zero-copy
+    /// during fuzzy fallback.
+    fn ranked_text_search_rows(
+        &self,
+        conn: &rusqlite::Connection,
+        filter: &LibraryFilter,
+        exclude_ids: &[ItemId],
+    ) -> Result<Vec<(i64, ItemId)>> {
+        let trimmed = filter.search.trim();
+        let terms = crate::search::parse_search_terms(trimmed);
+        let now = filter.effective_now();
+        let domain_filter = filter
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let (filter_sql, args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+        let mut scored: Vec<(i64, ItemId, f32)> = Vec::new();
+        {
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT seq, id, custom_title, link_title, app_name, file_name,
+                            CASE WHEN ptype = 'url' THEN text ELSE NULL END,
+                            CASE WHEN ptype = 'text' THEN substr(CAST(text AS BLOB), 1, 256) ELSE text END,
+                            created_at, last_used_at
+                     FROM items {filter_sql} {ORDER_NEWEST}"
+                ))
+                .db()?;
+            let mut rows = stmt.query(params_from_iter(args.iter())).db()?;
+            while let Some(row) = rows.next().db()? {
+                let url = row.get_ref(6).db()?.as_str_or_null().ok().flatten();
+                if let Some(dom) = domain_filter {
+                    if !url.is_some_and(|u| crate::search::url_matches_domain(u, dom)) {
+                        continue;
+                    }
+                }
+                let seq: i64 = row.get(0).db()?;
+                let id = ItemId(row.get::<_, String>(1).db()?);
+                let custom_title = row.get_ref(2).db()?.as_str_or_null().ok().flatten();
+                let link_title = row.get_ref(3).db()?.as_str_or_null().ok().flatten();
+                let app_name = row.get_ref(4).db()?.as_str_or_null().ok().flatten();
+                let file_name = row.get_ref(5).db()?.as_str_or_null().ok().flatten();
+                let primary_text = decode_prefix_str(row.get_ref(7).db()?);
+                let created_at = from_db(row.get::<_, i64>(8).db()?);
+                let last_used_at = row.get::<_, Option<i64>>(9).db()?.map(from_db);
+                let score = crate::search::text_search_rank(
+                    trimmed,
+                    &terms,
+                    custom_title,
+                    link_title,
+                    app_name,
+                    file_name,
+                    url,
+                    primary_text,
+                    true,
+                    created_at,
+                    last_used_at,
+                    now,
+                );
+                scored.push((seq, id, score));
+            }
+        }
+
+        // Deterministic typo-tolerant fallback when exact multi-term search returns 0 matches.
+        if scored.is_empty() && crate::search::has_fuzzy_eligible_term(&terms) {
+            let (facet_clauses, facet_args) =
+                self.build_facet_sql_excluding(filter, exclude_ids, false)?;
+            let facet_sql = Self::join_where(&facet_clauses);
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT seq, id, custom_title, link_title, app_name, file_name,
+                            CASE WHEN ptype = 'url' THEN text ELSE NULL END,
+                            CASE WHEN ptype = 'text' THEN substr(CAST(text AS BLOB), 1, 256) ELSE text END,
+                            created_at, last_used_at,
+                            substr(CAST(search_body AS BLOB), 1, 2048)
+                     FROM items {facet_sql} {ORDER_NEWEST} LIMIT 1500"
+                ))
+                .db()?;
+            let mut rows = stmt.query(params_from_iter(facet_args.iter())).db()?;
+            while let Some(row) = rows.next().db()? {
+                let url = row.get_ref(6).db()?.as_str_or_null().ok().flatten();
+                if let Some(dom) = domain_filter {
+                    if !url.is_some_and(|u| crate::search::url_matches_domain(u, dom)) {
+                        continue;
+                    }
+                }
+                let Some(body) = decode_prefix_str(row.get_ref(10).db()?) else {
+                    continue;
+                };
+                if !crate::search::fuzzy_terms_match(&terms, body) {
+                    continue;
+                }
+                let seq: i64 = row.get(0).db()?;
+                let id = ItemId(row.get::<_, String>(1).db()?);
+                let custom_title = row.get_ref(2).db()?.as_str_or_null().ok().flatten();
+                let link_title = row.get_ref(3).db()?.as_str_or_null().ok().flatten();
+                let app_name = row.get_ref(4).db()?.as_str_or_null().ok().flatten();
+                let file_name = row.get_ref(5).db()?.as_str_or_null().ok().flatten();
+                let primary_text = decode_prefix_str(row.get_ref(7).db()?);
+                let created_at = from_db(row.get::<_, i64>(8).db()?);
+                let last_used_at = row.get::<_, Option<i64>>(9).db()?.map(from_db);
+                let score = crate::search::text_search_rank(
+                    trimmed,
+                    &terms,
+                    custom_title,
+                    link_title,
+                    app_name,
+                    file_name,
+                    url,
+                    primary_text,
+                    false,
+                    created_at,
+                    last_used_at,
+                    now,
+                );
+                scored.push((seq, id, score));
+            }
+        }
+
+        // Stable sort preserves ORDER_NEWEST tie-breaking when scores are equal.
+        scored.sort_by(|a, b| b.2.total_cmp(&a.2));
+        Ok(scored.into_iter().map(|(seq, id, _)| (seq, id)).collect())
+    }
+
+    /// Context-aware facet values (types, apps, domains, devices, dates) scoped to the
+    /// already-active structured facets in `filter` (ignoring free-text `filter.search`).
+    pub fn search_facets(&self, filter: &LibraryFilter) -> Result<crate::SearchFacets> {
+        self.observe(self.backfill_code(), true)?;
+        let scoped = filter.without_search();
+        let now = scoped.effective_now();
+        let domain_filter = scoped
+            .domain
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (clauses, args) = self.build_facet_sql_excluding(&scoped, &[], true)?;
+        let where_sql = Self::join_where(&clauses);
+        let res = (|| -> Result<crate::SearchFacets> {
+            let conn = self.lock();
+            let mut stmt = conn
+                .prepare_cached(&format!(
+                    "SELECT kind, COALESCE(is_code, 0), created_at, secret_concealed,
+                            app_name, origin_device,
+                            CASE WHEN kind = 'link' AND secret_concealed = 0 THEN text ELSE NULL END
+                     FROM items {where_sql}"
+                ))
+                .db()?;
+            let mut rows = stmt.query(params_from_iter(args.iter())).db()?;
+
+            let mut type_counts = [0usize; 7];
+            let mut app_counts: HashMap<String, (String, usize, u64)> = HashMap::new();
+            let mut domain_counts: HashMap<String, (usize, u64)> = HashMap::new();
+            let mut device_counts: HashMap<String, (String, usize, u64)> = HashMap::new();
+            let mut date_counts = [0usize; 5];
+
+            while let Some(row) = rows.next().db()? {
+                let url = row.get_ref(6).db()?.as_str_or_null().ok().flatten();
+                if let Some(dom) = domain_filter {
+                    if !url.is_some_and(|u| crate::search::url_matches_domain(u, dom)) {
+                        continue;
+                    }
+                }
+                let kind = row.get_ref(0).db()?.as_str().unwrap_or("");
+                let is_code = row.get::<_, i64>(1).db()? != 0;
+                let created_at = from_db(row.get::<_, i64>(2).db()?);
+                let concealed = row.get::<_, i64>(3).db()? != 0;
+
+                match kind {
+                    "text" => {
+                        type_counts[0] += 1; // Text
+                        if is_code {
+                            type_counts[6] += 1; // Code
+                        }
+                    }
+                    "link" => type_counts[1] += 1,
+                    "image" => type_counts[2] += 1,
+                    "video" => type_counts[3] += 1,
+                    "file" => type_counts[4] += 1,
+                    "color" => type_counts[5] += 1,
+                    _ => {}
+                }
+                for (i, df) in crate::DateFilter::ALL.iter().enumerate() {
+                    if df.matches_timestamp(created_at, now) {
+                        date_counts[i] += 1;
+                    }
+                }
+                if concealed {
+                    continue;
+                }
+                if let Some(app_raw) = row.get_ref(4).db()?.as_str_or_null().ok().flatten() {
+                    let name = app_raw.trim();
+                    if !name.is_empty() && !name.eq_ignore_ascii_case("Clipboard") {
+                        let key = name.to_lowercase();
+                        let entry = app_counts
+                            .entry(key)
+                            .or_insert_with(|| (name.to_owned(), 0, created_at));
+                        entry.1 += 1;
+                        entry.2 = entry.2.max(created_at);
+                    }
+                }
+                if let Some(u) = url {
+                    if let Some(host) = crate::search::extract_url_host(u) {
+                        let entry = domain_counts.entry(host).or_insert((0, created_at));
+                        entry.0 += 1;
+                        entry.1 = entry.1.max(created_at);
+                    }
+                }
+                if let Some(dev_raw) = row.get_ref(5).db()?.as_str_or_null().ok().flatten() {
+                    let dev = dev_raw.trim();
+                    if !dev.is_empty() {
+                        let key = dev.to_lowercase();
+                        let entry = device_counts
+                            .entry(key)
+                            .or_insert_with(|| (dev.to_owned(), 0, created_at));
+                        entry.1 += 1;
+                        entry.2 = entry.2.max(created_at);
+                    }
+                }
+            }
+
+            let types = TypeFilter::ALL
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, tf)| (type_counts[i] > 0).then_some((tf, type_counts[i])))
+                .collect();
+
+            let mut apps: Vec<(String, usize, u64)> = app_counts.into_values().collect();
+            apps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+
+            let mut domains: Vec<(String, usize, u64)> = domain_counts
+                .into_iter()
+                .map(|(h, (c, ts))| (h, c, ts))
+                .collect();
+            domains.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+
+            let has_peer_device = device_counts
+                .values()
+                .any(|(d, _, _)| !d.eq_ignore_ascii_case(crate::Origin::THIS_PC));
+            let mut devices: Vec<(String, usize, u64)> = if has_peer_device {
+                device_counts.into_values().collect()
+            } else {
+                Vec::new()
+            };
+            devices.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+
+            let dates = crate::DateFilter::ALL
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, df)| (date_counts[i] > 0).then_some((df, date_counts[i])))
+                .collect();
+
+            Ok(crate::SearchFacets {
+                types,
+                apps: apps.into_iter().map(|(n, c, _)| (n, c)).collect(),
+                domains: domains.into_iter().map(|(h, c, _)| (h, c)).collect(),
+                devices: devices.into_iter().map(|(d, c, _)| (d, c)).collect(),
+                dates,
+            })
+        })();
+        self.observe(res, false)
     }
 
     /// Which [`TypeFilter`] kinds have at least one item in `tab`, in [`TypeFilter::ALL`] order.
@@ -263,6 +669,48 @@ impl SqliteStore {
         Ok(scored.into_iter().map(|(seq, id, _)| (seq, id)).collect())
     }
 
+    fn fetch_full_items_by_seqs(
+        conn: &rusqlite::Connection,
+        seqs: &[i64],
+    ) -> Result<Vec<crate::Item>> {
+        if seqs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut stmt = conn
+            .prepare_cached(&format!("SELECT {COLS} FROM items WHERE seq = ?1"))
+            .db()?;
+        let mut out = Vec::with_capacity(seqs.len());
+        for &seq in seqs {
+            if let Some(item) = stmt.query_row([seq], row_to_item).optional().db()? {
+                out.push(item);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Resolve a slice of `(seq, id)` rows when a filter requires ranked search (color or
+    /// multi-word/fuzzy text) or exact domain verification. Returns `None` when plain SQL
+    /// paging applies directly.
+    fn resolve_ranked_or_domain_rows(
+        &self,
+        conn: &rusqlite::Connection,
+        filter: &LibraryFilter,
+        exclude_ids: &[ItemId],
+    ) -> Result<Option<Vec<(i64, ItemId)>>> {
+        let trimmed = filter.search.trim();
+        if !trimmed.is_empty() {
+            if let Some(cq) = crate::kind::parse_color_query(trimmed) {
+                let (filter_sql, args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+                return Ok(Some(Self::ranked_color_rows(conn, &filter_sql, &args, cq)?));
+            }
+            return Ok(Some(self.ranked_text_search_rows(conn, filter, exclude_ids)?));
+        }
+        if filter.domain.as_deref().is_some_and(|d| !d.trim().is_empty()) {
+            return Ok(Some(self.domain_filtered_rows(conn, filter, exclude_ids)?));
+        }
+        Ok(None)
+    }
+
     /// Newest-first items matching `filter` without running a separate `COUNT(*)` query.
     pub fn library_items(
         &self,
@@ -270,27 +718,18 @@ impl SqliteStore {
         limit: usize,
         offset: usize,
     ) -> Result<Vec<crate::Item>> {
-        let (filter_sql, mut args) = self.build_filter_sql(filter)?;
-        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Vec<crate::Item>> {
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-            if let Some(cq) = color_query {
-                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+            if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, &[])? {
                 let end = offset.saturating_add(limit).min(ranked.len());
                 if offset >= end {
                     return Ok(Vec::new());
                 }
-                let mut stmt = conn
-                    .prepare_cached(&format!("SELECT {COLS} FROM items WHERE seq = ?1"))
-                    .db()?;
-                let mut out = Vec::with_capacity(end - offset);
-                for (seq, _) in &ranked[offset..end] {
-                    if let Some(item) = stmt.query_row([*seq], row_to_item).optional().db()? {
-                        out.push(item);
-                    }
-                }
-                return Ok(out);
+                let seqs: Vec<i64> = ranked[offset..end].iter().map(|(s, _)| *s).collect();
+                return Self::fetch_full_items_by_seqs(&conn, &seqs);
             }
+            let (filter_sql, mut args) = self.build_filter_sql(filter)?;
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -347,9 +786,14 @@ impl SqliteStore {
 
     /// The shelf's card model carries a text prefix and one encoded allocation per icon ID.
     pub(super) fn library_cards(&self, filter: &LibraryFilter) -> Result<Vec<crate::Item>> {
-        let (filter_sql, args) = self.build_filter_sql(filter)?;
         let res = (|| -> Result<_> {
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
+            if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, &[])? {
+                let seqs: Vec<i64> = ranked.iter().map(|(s, _)| *s).collect();
+                return Self::fetch_cards_by_seqs(&conn, &seqs);
+            }
+            let (filter_sql, args) = self.build_filter_sql(filter)?;
             let mut stmt = conn
                 .prepare(&format!(
                     "SELECT {CARD_COLS} FROM items {filter_sql} {ORDER_NEWEST}"
@@ -488,11 +932,7 @@ impl SqliteStore {
         exclude_ids: &[ItemId],
     ) -> Result<LibraryPage> {
         let needle = filter.search.trim().to_lowercase();
-        let is_search = !needle.is_empty();
-        let use_short_prefix = is_search
-            && exclude_ids.is_empty()
-            && !(self.fts && needle.chars().count() >= FTS_MIN_CHARS)
-            && matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend);
+        let use_short_prefix = self.can_use_short_prefix(filter, exclude_ids);
         let res = (|| -> Result<LibraryPage> {
             if use_short_prefix {
                 if filter.kind == Some(TypeFilter::Code) {
@@ -507,10 +947,9 @@ impl SqliteStore {
                 }
             }
 
-            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-            if let Some(cq) = crate::kind::parse_color_query(&needle) {
-                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+            if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, exclude_ids)? {
                 let total = ranked.len();
                 let end = offset.saturating_add(limit).min(total);
                 let page_seqs: Vec<i64> = if offset < end {
@@ -521,30 +960,8 @@ impl SqliteStore {
                 let items = Self::fetch_cards_by_seqs(&conn, &page_seqs)?;
                 return Ok(LibraryPage { total, items });
             }
-            if is_search {
-                // Single pass over search matches (avoids running FTS5 / instr() twice for
-                // COUNT(*) + SELECT). Collects only the `limit` rowids inside [offset..offset+limit].
-                let mut seq_stmt = conn
-                    .prepare_cached(&format!(
-                        "SELECT seq FROM items {filter_sql} {ORDER_NEWEST}"
-                    ))
-                    .db()?;
-                let mut rows = seq_stmt.query(params_from_iter(args.iter())).db()?;
-                let mut total = 0usize;
-                let end = offset.saturating_add(limit);
-                let mut page_seqs = Vec::with_capacity(limit.min(64));
-                while let Some(row) = rows.next().db()? {
-                    if total >= offset && total < end {
-                        page_seqs.push(row.get::<_, i64>(0).db()?);
-                    }
-                    total += 1;
-                }
-                drop(rows);
-                drop(seq_stmt);
-                let items = Self::fetch_cards_by_seqs(&conn, &page_seqs)?;
-                return Ok(LibraryPage { total, items });
-            }
 
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let total: i64 = conn
                 .prepare_cached(&format!("SELECT COUNT(*) FROM items {filter_sql}"))
                 .db()?
@@ -595,10 +1012,7 @@ impl SqliteStore {
             return Ok(Vec::new());
         }
         let needle = filter.search.trim().to_lowercase();
-        let use_short_prefix = !needle.is_empty()
-            && exclude_ids.is_empty()
-            && !(self.fts && needle.chars().count() >= FTS_MIN_CHARS)
-            && matches!(filter.tab, LibraryTab::History | LibraryTab::QuickSend);
+        let use_short_prefix = self.can_use_short_prefix(filter, exclude_ids);
         let res = (|| -> Result<Vec<crate::Item>> {
             if use_short_prefix {
                 if filter.kind == Some(TypeFilter::Code) {
@@ -611,10 +1025,9 @@ impl SqliteStore {
                     return Self::fetch_cards_by_seqs(&conn, &page_seqs);
                 }
             }
-            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-            if let Some(cq) = crate::kind::parse_color_query(&needle) {
-                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
+            if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, exclude_ids)? {
                 let end = offset.saturating_add(limit).min(ranked.len());
                 let page_seqs: Vec<i64> = if offset < end {
                     ranked[offset..end].iter().map(|(seq, _)| *seq).collect()
@@ -623,6 +1036,7 @@ impl SqliteStore {
                 };
                 return Self::fetch_cards_by_seqs(&conn, &page_seqs);
             }
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -679,19 +1093,20 @@ impl SqliteStore {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
-        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Vec<ItemId>> {
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-            if let Some(cq) = color_query {
-                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
-                let end = offset.saturating_add(limit).min(ranked.len());
-                return Ok(if offset < end {
-                    ranked[offset..end].iter().map(|(_, id)| id.clone()).collect()
-                } else {
-                    Vec::new()
-                });
+            if !self.can_use_short_prefix(filter, exclude_ids) {
+                if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, exclude_ids)? {
+                    let end = offset.saturating_add(limit).min(ranked.len());
+                    return Ok(if offset < end {
+                        ranked[offset..end].iter().map(|(_, id)| id.clone()).collect()
+                    } else {
+                        Vec::new()
+                    });
+                }
             }
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let n = args.len();
             args.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
             args.push(Value::Integer(i64::try_from(offset).unwrap_or(i64::MAX)));
@@ -719,14 +1134,15 @@ impl SqliteStore {
         id: &ItemId,
         exclude_ids: &[ItemId],
     ) -> Result<Option<usize>> {
-        let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
-        let color_query = crate::kind::parse_color_query(&filter.search);
         let res = (|| -> Result<Option<usize>> {
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-            if let Some(cq) = color_query {
-                let ranked = Self::ranked_color_rows(&conn, &filter_sql, &args, cq)?;
-                return Ok(ranked.iter().position(|(_, row_id)| row_id == id));
+            if !self.can_use_short_prefix(filter, exclude_ids) {
+                if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, exclude_ids)? {
+                    return Ok(ranked.iter().position(|(_, row_id)| row_id == id));
+                }
             }
+            let (filter_sql, mut args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
             let joiner = if filter_sql.is_empty() { "WHERE" } else { "AND" };
             let mut probe_args = args.clone();
             probe_args.push(Value::Text(id.0.clone()));
@@ -768,10 +1184,21 @@ impl SqliteStore {
 
     /// Newest-first page of items matching `filter`, plus the total number of matches.
     pub fn library_page(&self, filter: &LibraryFilter, limit: usize, offset: usize) -> Result<LibraryPage> {
-        let (filter_sql, mut args) = self.build_filter_sql(filter)?;
         let res = (|| -> Result<LibraryPage> {
+            self.ensure_code_backfill(filter)?;
             let conn = self.lock();
-
+            if let Some(ranked) = self.resolve_ranked_or_domain_rows(&conn, filter, &[])? {
+                let total = ranked.len();
+                let end = offset.saturating_add(limit).min(total);
+                let seqs: Vec<i64> = if offset < end {
+                    ranked[offset..end].iter().map(|(s, _)| *s).collect()
+                } else {
+                    Vec::new()
+                };
+                let items = Self::fetch_full_items_by_seqs(&conn, &seqs)?;
+                return Ok(LibraryPage { total, items });
+            }
+            let (filter_sql, mut args) = self.build_filter_sql(filter)?;
             let total: i64 = conn
                 .query_row(
                     &format!("SELECT COUNT(*) FROM items {filter_sql}"),
@@ -852,6 +1279,7 @@ mod tests {
             tab: LibraryTab::History,
             kind: None,
             search: "xy".into(),
+            ..Default::default()
         };
         let page = store.try_list_cards_page(&f2, 20, 0, &[]).unwrap();
         let got: Vec<_> = page.items.iter().map(|i| i.id.clone()).collect();
@@ -863,6 +1291,7 @@ mod tests {
             tab: LibraryTab::History,
             kind: Some(TypeFilter::Code),
             search: "xy".into(),
+            ..Default::default()
         };
         let page_code = store.try_list_cards_page(&f_code, 20, 0, &[]).unwrap();
         assert_eq!(page_code.total, 1);
@@ -956,7 +1385,7 @@ mod tests {
         store.set_favorite(&ids[2], true).unwrap();
 
         let page = |tab, kind, search: &str| {
-            let f = LibraryFilter { tab, kind, search: search.into() };
+            let f = LibraryFilter { tab, kind, search: search.into(), ..Default::default() };
             store.library_page(&f, 10, 0).unwrap()
         };
         let p = page(LibraryTab::History, None, "");
@@ -1016,6 +1445,7 @@ mod tests {
             tab: LibraryTab::History,
             kind: None,
             search: "green".into(),
+            ..Default::default()
         };
         let page = store.library_cards_page(&filter, 10, 0, &[]).unwrap();
         let ids: Vec<crate::ItemId> = page.items.iter().map(|it| it.id.clone()).collect();
@@ -1341,5 +1771,206 @@ mod tests {
                 "BENCH present_types ({total} items): cold={cold_us}us, history_avg={hist_avg_us:.1}us, cat_avg={cat_avg_us:.1}us, qs_avg={qs_avg_us:.1}us, sqlite_mem_before={mem_before}B, after={mem_after}B, delta={mem_delta}B"
             );
         }
+    }
+
+    #[test]
+    fn power_search_structured_facets_multiword_typo_ranking_and_secret_safety() {
+        use crate::{
+            fake::FakeStore,
+            model::{LinkMeta, SourceApp},
+            secrets::{SecretKind, TestSealer},
+            DateFilter,
+        };
+
+        const NOW: u64 = 1_800_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let sqlite = SqliteStore::open_in_memory(dir.path()).unwrap();
+        sqlite.set_sealer(std::sync::Arc::new(TestSealer::default()));
+        let fake = FakeStore::new();
+
+        let mk_app = |name: &str| {
+            Origin::pc(Some(SourceApp {
+                name: name.into(),
+                key: None,
+                icon_png: None,
+            }))
+        };
+
+        let link_gh = NewItem::from_text(
+            Lane::Clipboard,
+            "https://docs.github.com/en/actions/pricing",
+            mk_app("Firefox"),
+            NOW - 1_200,
+        )
+        .with_custom_title(Some("GitHub Actions Pricing".into()));
+        let link_figma = NewItem::from_text(
+            Lane::Clipboard,
+            "https://www.figma.com/file/abc/System",
+            mk_app("Chrome"),
+            NOW - 100_000, // Yesterday
+        );
+        let link_fake_gh = NewItem::from_text(
+            Lane::Clipboard,
+            "https://notgithub.com/other",
+            mk_app("Firefox"),
+            NOW - 500,
+        );
+        let note_big = NewItem::from_text(
+            Lane::Clipboard,
+            format!("{} mentions pricing deep in the log", "lorem ipsum ".repeat(20)),
+            mk_app("Notion"),
+            NOW - 100, // Newer than link_gh, but only incidental body mention
+        );
+        let from_phone = NewItem::from_text(
+            Lane::QuickSend,
+            "Boarding pass gate B12",
+            Origin::device("Pixel 8"),
+            NOW - 600,
+        );
+
+        let gh_id = sqlite.insert(link_gh.clone()).unwrap().id;
+        let figma_id = sqlite.insert(link_figma.clone()).unwrap().id;
+        let _fake_gh_id = sqlite.insert(link_fake_gh.clone()).unwrap().id;
+        let big_id = sqlite.insert(note_big.clone()).unwrap().id;
+        let _phone_id = sqlite.insert(from_phone.clone()).unwrap().id;
+
+        let f_gh = fake.insert(link_gh).unwrap().id;
+        let f_figma = fake.insert(link_figma).unwrap().id;
+        let _f_fake_gh = fake.insert(link_fake_gh).unwrap().id;
+        let _f_big = fake.insert(note_big).unwrap().id;
+        let _f_phone = fake.insert(from_phone).unwrap().id;
+
+        // Attach link metadata including link_description (now indexed!).
+        let figma_meta = Some(LinkMeta {
+            title: Some("Design Tokens Spec".into()),
+            description: Some("Shared typography and elevation palette".into()),
+            fetched_at: NOW,
+            ..Default::default()
+        });
+        sqlite.set_link_meta(&figma_id, figma_meta.clone()).unwrap();
+        fake.set_link_meta(&f_figma, figma_meta).unwrap();
+
+        // Insert a concealed secret from Firefox — its app/domain/plaintext must NEVER leak into
+        // structured app filters or search facets!
+        let mut secret = NewItem::from_text(
+            Lane::Clipboard,
+            "ghp_superSecretToken1234567890abcdef",
+            mk_app("Firefox"),
+            NOW - 50,
+        );
+        secret.secret_kind = Some(SecretKind::ApiKey);
+        secret.secret_concealed = true;
+        sqlite.insert(secret).unwrap();
+
+        // 1. Multi-word AND across non-adjacent fields ("firefox pricing").
+        let f_and = LibraryFilter {
+            tab: LibraryTab::History,
+            search: "firefox pricing".into(),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let p_and = sqlite.library_cards_page(&f_and, 10, 0, &[]).unwrap();
+        assert_eq!(p_and.total, 1);
+        assert_eq!(p_and.items[0].id, gh_id);
+
+        // 2. Link description is searchable ("elevation palette").
+        let f_desc = LibraryFilter {
+            tab: LibraryTab::History,
+            search: "elevation palette".into(),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        assert_eq!(
+            sqlite.library_cards_page(&f_desc, 10, 0, &[]).unwrap().items[0].id,
+            figma_id
+        );
+        assert_eq!(
+            fake.try_list_cards_page(&f_desc, 10, 0, &[]).unwrap().items[0].id,
+            f_figma
+        );
+
+        // 3. Domain filter matches subdomain docs.github.com and excludes notgithub.com!
+        let f_dom = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: Some(TypeFilter::Link),
+            domain: Some("github.com".into()),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let p_dom = sqlite.library_cards_page(&f_dom, 10, 0, &[]).unwrap();
+        assert_eq!(p_dom.total, 1);
+        assert_eq!(p_dom.items[0].id, gh_id);
+        assert_eq!(
+            fake.try_list_cards_page(&f_dom, 10, 0, &[]).unwrap().items[0].id,
+            f_gh
+        );
+
+        // 4. Stacked structured facets: Link + App(Firefox) + Date(Today) excludes concealed secret
+        //    and yesterday's Chrome link!
+        let f_stack = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: Some(TypeFilter::Link),
+            app: Some("Firefox".into()),
+            date: Some(DateFilter::Today),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let p_stack = sqlite.library_cards_page(&f_stack, 10, 0, &[]).unwrap();
+        assert_eq!(p_stack.total, 2, "only the two non-secret Firefox links from Today");
+        assert!(p_stack.items.iter().all(|i| !i.secret_concealed));
+
+        // Yesterday preset matches only Figma link.
+        let f_yest = LibraryFilter {
+            tab: LibraryTab::History,
+            date: Some(DateFilter::Yesterday),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let p_yest = sqlite.library_cards_page(&f_yest, 10, 0, &[]).unwrap();
+        assert_eq!(p_yest.total, 1);
+        assert_eq!(p_yest.items[0].id, figma_id);
+
+        // 5. Typo-tolerant fallback: "prcing" finds pricing items; "githb" finds GitHub link.
+        let f_typo = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: Some(TypeFilter::Link),
+            search: "githb".into(),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let p_typo = sqlite.library_cards_page(&f_typo, 10, 0, &[]).unwrap();
+        assert!(p_typo.items.iter().any(|i| i.id == gh_id), "typo 'githb' should find github link");
+
+        // 6. Deterministic relevance + recency ranking:
+        //    Searching "pricing" puts "GitHub Actions Pricing" (title match!) ahead of newer
+        //    incidental body mention in `note_big`.
+        let f_rank = LibraryFilter {
+            tab: LibraryTab::History,
+            search: "pricing".into(),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let ranked = sqlite.library_cards_page(&f_rank, 10, 0, &[]).unwrap();
+        assert_eq!(ranked.total, 2);
+        assert_eq!(ranked.items[0].id, gh_id, "custom title match should outrank incidental body mention");
+        assert_eq!(ranked.items[1].id, big_id);
+
+        // 7. Context-aware progressive facets (SQLite vs FakeStore parity!):
+        //    Scoped to [Links], Notion must NOT appear in `apps`, and secret count must NOT inflate Firefox.
+        let scoped_links = LibraryFilter {
+            tab: LibraryTab::History,
+            kind: Some(TypeFilter::Link),
+            now: Some(NOW),
+            ..Default::default()
+        };
+        let sql_facets = sqlite.search_facets(&scoped_links).unwrap();
+        let fake_facets = fake.try_search_facets(&scoped_links).unwrap();
+        assert_eq!(sql_facets.apps, fake_facets.apps);
+        assert_eq!(sql_facets.domains, fake_facets.domains);
+        assert_eq!(sql_facets.dates, fake_facets.dates);
+        assert!(sql_facets.apps.iter().all(|(a, _)| a != "Notion"));
+        assert!(sql_facets.apps.iter().any(|(a, c)| a == "Firefox" && *c == 2));
+        assert!(sql_facets.domains.iter().any(|(d, _)| d == "docs.github.com"));
+        assert!(sql_facets.domains.iter().any(|(d, _)| d == "figma.com"));
     }
 }

@@ -64,34 +64,82 @@ impl Query {
     }
 }
 
-/// Case-insensitive substring match over the item's text, URL, hex, file name, link title,
-/// source-app name and origin device. An empty / whitespace-only needle matches everything.
+/// Build the lowercased searchable haystack for `item`, matching `sqlite::search_body`.
+/// Concealed secrets expose ONLY their detected type label and optional custom title.
+pub(crate) fn item_search_haystack(item: &Item) -> String {
+    let sep = crate::kind::SEARCH_SEP.to_string();
+    if item.secret_concealed {
+        let mut parts: Vec<&str> = Vec::with_capacity(2);
+        parts.push(item.secret_kind.map(|k| k.label()).unwrap_or("Secret"));
+        if let Some(title) = item.custom_title.as_deref() {
+            parts.push(title);
+        }
+        return parts.join(&sep).to_lowercase();
+    }
+    let mut parts: Vec<&str> = Vec::with_capacity(6);
+    parts.push(match &item.payload {
+        Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
+        Payload::File { name, .. } => name,
+    });
+    if let Some(title) = item.custom_title.as_deref() {
+        parts.push(title);
+    }
+    if let Some(meta) = item.link_meta.as_ref() {
+        if let Some(t) = meta.title.as_deref() {
+            parts.push(t);
+        }
+        if let Some(d) = meta.description.as_deref() {
+            parts.push(d);
+        }
+    }
+    if let Some(a) = &item.origin.app {
+        parts.push(&a.name);
+    }
+    parts.push(&item.origin.device);
+    let mut body = parts.join(&sep).to_lowercase();
+    if let Payload::Hex(hex) = &item.payload {
+        if let Some(terms) = crate::kind::color_search_terms(hex) {
+            body.push(crate::kind::SEARCH_SEP);
+            body.push_str(&terms);
+        }
+    }
+    body
+}
+
+/// Case-insensitive multi-word AND match over the item's text, URL, hex (plus colour names),
+/// file name, custom title, link title & description, source-app name, and origin device.
+/// An empty / whitespace-only needle matches everything.
 /// Concealed secrets match only their detected type label and optional custom title (never their
 /// secret value or source metadata).
 pub(crate) fn search_matches(item: &Item, needle: &str) -> bool {
-    let needle = needle.trim().to_lowercase();
-    if needle.is_empty() {
+    let trimmed = needle.trim();
+    if trimmed.is_empty() {
         return true;
     }
-    let hit = |s: &str| s.to_lowercase().contains(&needle);
-    if item.secret_concealed {
-        let label = item.secret_kind.map(|k| k.label()).unwrap_or("Secret");
-        return hit(label) || item.custom_title.as_deref().is_some_and(hit);
+    let body = item_search_haystack(item);
+    // Color queries like "light grey" match their exact phrase in `color_search_terms`.
+    if crate::kind::parse_color_query(trimmed).is_some() {
+        return body.contains(&trimmed.to_lowercase());
     }
-    let payload_hit = match &item.payload {
-        Payload::Text(s) | Payload::Url(s) => hit(s),
-        Payload::Hex(s) => hit(s) || crate::kind::color_search_terms(s).is_some_and(|t| t.contains(&needle)),
-        Payload::File { name, .. } => hit(name),
-    };
-    payload_hit
-        || item.custom_title.as_deref().is_some_and(hit)
-        || item
-            .link_meta
-            .as_ref()
-            .and_then(|m| m.title.as_deref())
-            .is_some_and(hit)
-        || item.origin.app.as_ref().is_some_and(|a| hit(&a.name))
-        || hit(&item.origin.device)
+    let terms = crate::search::parse_search_terms(trimmed);
+    if terms.is_empty() {
+        return true;
+    }
+    terms.iter().all(|t| body.contains(t.as_str()))
+}
+
+/// Typo-tolerant fallback matching for `item` (used only when exact multi-word search yields 0).
+pub(crate) fn search_matches_fuzzy(item: &Item, needle: &str) -> bool {
+    let trimmed = needle.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let terms = crate::search::parse_search_terms(trimmed);
+    if terms.is_empty() || !crate::search::has_fuzzy_eligible_term(&terms) {
+        return false;
+    }
+    let body = item_search_haystack(item);
+    crate::search::fuzzy_terms_match(&terms, &body)
 }
 
 /// Badge counts for the tab chips.
@@ -318,15 +366,74 @@ pub trait ItemStore: Send + Sync {
         Ok(self.categories())
     }
 
-    /// List items matching a combined tab + type filter + search query, newest first.
+    /// List items matching a combined tab + structured facets + search query.
+    /// Falls back to typo-tolerant matching when exact free-text search yields 0 results,
+    /// and ranks free-text search results by deterministic relevance + recency/usage.
     fn try_list_filtered(
         &self,
         filter: &crate::LibraryFilter,
         limit: usize,
         offset: usize,
     ) -> Result<Vec<Item>> {
-        let mut items = self.try_list(&Query::All, usize::MAX, 0)?;
-        items.retain(|it| filter.matches(it));
+        let all = self.try_list(&Query::All, usize::MAX, 0)?;
+        let facet_matched: Vec<Item> = all
+            .into_iter()
+            .filter(|it| filter.matches_facets(it))
+            .collect();
+        let trimmed = filter.search.trim();
+        if trimmed.is_empty() {
+            return Ok(facet_matched.into_iter().skip(offset).take(limit).collect());
+        }
+        let mut items: Vec<Item> = facet_matched
+            .iter()
+            .filter(|it| search_matches(it, trimmed))
+            .cloned()
+            .collect();
+        let exact = !items.is_empty();
+        if items.is_empty() && crate::kind::parse_color_query(trimmed).is_none() {
+            items = facet_matched
+                .into_iter()
+                .filter(|it| search_matches_fuzzy(it, trimmed))
+                .collect();
+        }
+        let now = filter.effective_now();
+        if let Some(cq) = crate::kind::parse_color_query(trimmed) {
+            items.sort_by(|a, b| {
+                let score = |it: &Item| match &it.payload {
+                    Payload::Hex(hex) => {
+                        crate::kind::color_search_rank(hex, cq, it.created_at, it.last_used_at, now)
+                    }
+                    _ => crate::kind::blend_color_rank(0.55, it.created_at, it.last_used_at, now),
+                };
+                score(b).total_cmp(&score(a))
+            });
+        } else {
+            let terms = crate::search::parse_search_terms(trimmed);
+            items.sort_by(|a, b| {
+                let score = |it: &Item| {
+                    let (file_name, url, primary) = match &it.payload {
+                        Payload::File { name, .. } => (Some(name.as_str()), None, None),
+                        Payload::Url(u) => (None, Some(u.as_str()), Some(u.as_str())),
+                        Payload::Text(t) | Payload::Hex(t) => (None, None, Some(t.as_str())),
+                    };
+                    crate::search::text_search_rank(
+                        trimmed,
+                        &terms,
+                        it.custom_title.as_deref(),
+                        it.link_meta.as_ref().and_then(|m| m.title.as_deref()),
+                        it.origin.app.as_ref().map(|app| app.name.as_str()),
+                        file_name,
+                        url,
+                        primary,
+                        exact,
+                        it.created_at,
+                        it.last_used_at,
+                        now,
+                    )
+                };
+                score(b).total_cmp(&score(a))
+            });
+        }
         Ok(items.into_iter().skip(offset).take(limit).collect())
     }
 
@@ -418,6 +525,16 @@ pub trait ItemStore: Send + Sync {
             .into_iter()
             .filter(|tf| items.iter().any(|it| tf.matches(it)))
             .collect())
+    }
+
+    /// Context-aware facet values (types, apps, domains, devices, dates) present in items
+    /// matching `filter` (ignoring free-text `filter.search`). Used to power progressive
+    /// narrowing suggestions without dead ends.
+    fn try_search_facets(&self, filter: &crate::LibraryFilter) -> Result<crate::SearchFacets> {
+        let all = self.try_list(&Query::All, usize::MAX, 0)?;
+        let now = filter.effective_now();
+        let matched = all.iter().filter(|it| filter.matches_facets(it));
+        Ok(crate::SearchFacets::compute(matched, now))
     }
 }
 

@@ -183,7 +183,7 @@ fn multi_select_copy_and_drag_to_send() {
     assert_eq!(w.get_selected_count(), 71);
     let picked = card_id(&ctrl, 70);
     let selected = store.try_list_cards(&LibraryFilter {
-        tab: LibraryTab::History, search: String::new(), kind: None,
+        tab: LibraryTab::History, search: String::new(), kind: None, ..Default::default()
     }).unwrap().into_iter().take(71).map(|item| item.id).collect::<Vec<_>>();
     ctrl.set_dragged_card_for_test(Some(&picked));
     assert_eq!(ctrl.dragged_items(), selected);

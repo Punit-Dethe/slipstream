@@ -9,6 +9,8 @@ import {
     CardData,
     TabChipData,
     FilterChipData,
+    SearchTokenData,
+    SearchSuggestionData,
     CategoryOption,
     CategoryColorSwatch,
     DeviceChipData,
@@ -39,6 +41,10 @@ import {
     EditIcon,
     StackIcon,
     ReverseIcon,
+    LinkIcon,
+    GlobeIcon,
+    HistoryIcon,
+    PhoneIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -60,6 +66,8 @@ export {
     CardData,
     TabChipData,
     FilterChipData,
+    SearchTokenData,
+    SearchSuggestionData,
     CategoryOption,
     CategoryColorSwatch,
     DeviceChipData,
@@ -618,11 +626,13 @@ export component ShelfWindow inherits Window {
     private property <bool> menu-can-reveal: root.menu-reveal-ok && !root.menu-card.secret-concealed;
     private property <bool> menu-can-copy-plain: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link);
     private property <bool> menu-can-transform: !root.menu-card.secret-concealed && (root.menu-card.kind == CardKind.text || root.menu-card.kind == CardKind.link || root.menu-card.kind == CardKind.color);
+    private property <bool> menu-can-show-context: root.search-query != "" || root.search-tokens.length > 0 || root.active-type-filter != "";
     private property <length> main-menu-height: root.menu-card.secret-concealed
-        ? MenuMetrics.page-height(7 + (root.menu-can-open ? 1 : 0))
+        ? MenuMetrics.page-height(7 + (root.menu-can-open ? 1 : 0) + (root.menu-can-show-context ? 1 : 0))
         : MenuMetrics.page-height(7
             + (root.menu-can-open ? 1 : 0) + (root.menu-can-reveal ? 1 : 0)
             + (root.menu-can-copy-plain ? 1 : 0) + (root.menu-can-transform ? 1 : 0)
+            + (root.menu-can-show-context ? 1 : 0)
             + (root.menu-card.can-save ? 1 : 0));
     private property <int> transform-page-actions: 1
         + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
@@ -750,6 +760,11 @@ export component ShelfWindow inherits Window {
         root.stack-canvas-changed();
     }
     in property <bool> keyboard-active: false;
+    changed keyboard-active => {
+        if !root.keyboard-active && root.search-suggestions-open {
+            root.dismiss-search-suggestions();
+        }
+    }
     in property <string> arriving-item: "";
     in property <bool> arrival-pending: false;
     // Live Paste Stack mode properties: single-card exit animation + fallback/preparing status.
@@ -760,6 +775,11 @@ export component ShelfWindow inherits Window {
 
     // Search & tabs
     in-out property <string> search-query: "";
+    in property <[SearchTokenData]> search-tokens;
+    in property <[SearchSuggestionData]> search-suggestions;
+    in-out property <bool> search-suggestions-open: false;
+    in-out property <int> search-suggestion-index: 0;
+    in-out property <bool> search-suggestion-navigated: false;
     in-out property <string> active-tab-id: "history";
     in property <int> favorites-count: 0;
     in property <int> quick-send-count: 0;
@@ -982,6 +1002,13 @@ export component ShelfWindow inherits Window {
 
     // Callbacks wired to Rust ShelfController / ShelfApi
     callback search-changed(query: string);
+    callback search-token-removed(id: string);
+    callback search-token-popped();
+    callback search-suggestion-accepted(id: string);
+    callback open-search-suggestions();
+    callback dismiss-search-suggestions();
+    callback clear-search-all();
+    callback show-in-context(id: string);
     callback is-search-text(string) -> bool;
     callback tab-selected(tab-id: string);
     callback filter-toggle-clicked();
@@ -1483,7 +1510,72 @@ export component ShelfWindow inherits Window {
 
             if !search-input.has-focus || root.show-about || root.preview.editing || root.adding-category
                 || root.mode != UiShelfMode.normal {
+                // Ctrl+G / Cmd+G: context recovery ("Show in All") while searching/filtering.
+                if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && !ev.modifiers.shift
+                    && (ev.text == "g" || ev.text == "G")
+                    && !root.show-about && !root.preview.editing && !root.adding-category
+                    && root.mode == UiShelfMode.normal
+                    && (root.search-query != "" || root.search-tokens.length > 0 || root.active-type-filter != "")
+                    && root.total-card-count > 0 {
+                    root.dismiss-search-suggestions();
+                    root.show-in-context("");
+                    return accept;
+                }
                 return reject;
+            }
+            if (ev.modifiers.control || ev.modifiers.meta) && !ev.modifiers.alt && !ev.modifiers.shift
+                && (ev.text == "g" || ev.text == "G")
+                && (root.search-query != "" || root.search-tokens.length > 0 || root.active-type-filter != "")
+                && root.total-card-count > 0 {
+                root.dismiss-search-suggestions();
+                root.show-in-context("");
+                return accept;
+            }
+            // Power Search keyboard loop while typing in search:
+            // - Down/Up arrows navigate the inline suggestion dropdown (Down on empty input opens contextual filters).
+            // - Enter accepts an explicitly arrow-selected suggestion, or focuses the filtered cards.
+            // - Backspace on an empty input pops the rightmost filter chip.
+            if ev.text == Key.DownArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+                if root.search-suggestions-open && root.search-suggestions.length > 0 {
+                    root.search-suggestion-index = mod(root.search-suggestion-index + 1, root.search-suggestions.length);
+                    root.search-suggestion-navigated = true;
+                    return accept;
+                } else if root.search-query == "" {
+                    root.open-search-suggestions();
+                    return accept;
+                }
+            }
+            if ev.text == Key.UpArrow && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                && root.search-suggestions-open && root.search-suggestions.length > 0 {
+                root.search-suggestion-index = mod(
+                    root.search-suggestion-index + root.search-suggestions.length - 1,
+                    root.search-suggestions.length,
+                );
+                root.search-suggestion-navigated = true;
+                return accept;
+            }
+            if ev.text == Key.Return && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt {
+                if root.search-suggestions-open && root.search-suggestion-navigated && root.search-suggestions.length > 0 {
+                    let idx = clamp(root.search-suggestion-index, 0, root.search-suggestions.length - 1);
+                    root.search-suggestion-accepted(root.search-suggestions[idx].id);
+                    return accept;
+                }
+            }
+            if ev.text == Key.Backspace && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                && root.search-query == "" && root.search-tokens.length > 0 {
+                root.search-token-popped();
+                return accept;
+            }
+            // Left/Right arrow on an empty search box immediately dismisses suggestions and
+            // jumps straight into card navigation so the dropdown never blocks browsing.
+            if (ev.text == Key.LeftArrow || ev.text == Key.RightArrow)
+                && !ev.modifiers.control && !ev.modifiers.meta && !ev.modifiers.alt
+                && root.search-query == "" && root.total-card-count > 0 {
+                root.dismiss-search-suggestions();
+                key-scope.focus();
+                root.keyboard-nav = true;
+                root.key-navigate(ev.text == Key.LeftArrow ? -1 : 1);
+                return accept;
             }
             if root.is-stack-shortcut(ev) {
                 root.stack-add-selection();
@@ -1528,6 +1620,15 @@ export component ShelfWindow inherits Window {
                 }
                 if root.adding-category {
                     root.cancel-add-category();
+                    return accept;
+                }
+                if root.search-suggestions-open {
+                    root.dismiss-search-suggestions();
+                    return accept;
+                }
+                if root.search-tokens.length > 0 {
+                    root.clear-search-all();
+                    key-scope.focus();
                     return accept;
                 }
                 if root.preview.active {
@@ -1582,7 +1683,8 @@ export component ShelfWindow inherits Window {
                 return accept;
             }
 
-            // Tab / Shift+Tab cycle the lanes; with a search that names a collection, Tab enters it.
+            // Tab / Shift+Tab: when an inline Power Search suggestion is open, Tab promotes the
+            // highlighted filter chip (or jumps to a matched collection); otherwise cycles lanes.
             // When a video preview is open, let Tab move keyboard focus to its Play/Pause & Mute
             // controls (Enter activates them; Space still closes the preview).
             if ev.text == Key.Tab || ev.text == Key.Backtab {
@@ -1591,7 +1693,10 @@ export component ShelfWindow inherits Window {
                 }
                 let back = ev.text == Key.Backtab || ev.modifiers.shift;
                 root.close-pill-menu();
-                if !back && !ev.modifiers.control && root.search-jump-id != "" && root.search-query != "" {
+                if !back && !ev.modifiers.control && root.search-suggestions-open && root.search-suggestions.length > 0 {
+                    let idx = clamp(root.search-suggestion-index, 0, root.search-suggestions.length - 1);
+                    root.search-suggestion-accepted(root.search-suggestions[idx].id);
+                } else if !back && !ev.modifiers.control && root.search-jump-id != "" && root.search-query != "" {
                     root.tab-selected(root.search-jump-id);
                     key-scope.focus();
                 } else {
@@ -1954,19 +2059,79 @@ export component ShelfWindow inherits Window {
                                 icon-color: search-input.has-focus ? Theme.ink : Theme.search-icon;
                             }
 
-                            Rectangle {
+                            // Active inline Power Search filter chips (sleek monochrome glass, zero blue).
+                            for tok[i] in root.search-tokens : Rectangle {
+                                horizontal-stretch: 0;
+                                y: (CardMetrics.search-row-height - 20px) / 2;
+                                width: tok-row.preferred-width;
+                                height: 20px;
+                                border-radius: 10px;
+                                background: tok-rm-ta.has-hover ? Theme.tab-hover : Theme.tab-bg;
+                                border-width: 1px;
+                                border-color: tok-rm-ta.has-hover ? Theme.tab-hover-border : Theme.pill-chip-border;
+                                animate background { duration: Theme.anim-fast; }
+
+                                tok-row := HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 4px;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: tok.label;
+                                        color: Theme.ink;
+                                        font-family: Theme.font-sans;
+                                        font-size: 11px;
+                                        font-weight: 500;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        max-width: 112px;
+                                    }
+
+                                    Rectangle {
+                                        y: 3px;
+                                        width: 14px;
+                                        height: 14px;
+                                        border-radius: 7px;
+                                        background: tok-rm-ta.has-hover ? Theme.popup-hover : transparent;
+                                        accessible-role: button;
+                                        accessible-label: "Remove " + tok.label + " filter";
+
+                                        tok-rm-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.search-token-removed(tok.id);
+                                                root.focus-search();
+                                            }
+                                        }
+
+                                        CloseIcon {
+                                            x: 3px;
+                                            y: 3px;
+                                            width: 8px;
+                                            height: 8px;
+                                            icon-color: tok-rm-ta.has-hover ? Theme.ink : Theme.ink-2;
+                                        }
+                                    }
+                                }
+                            }
+
+                            search-input-wrap := Rectangle {
                                 horizontal-stretch: 1;
+                                min-width: 48px;
                                 height: 100%;
 
                                 if root.search-query == "" : Text {
                                     x: 0px;
                                     width: 100%;
                                     height: 100%;
-                                    text: search-input.has-focus ? "Search by app or type:link" : "Search";
+                                    text: root.search-tokens.length > 0
+                                        ? "Filter by app, site, date, or keyword…"
+                                        : (search-input.has-focus ? "Search links, apps, dates…" : "Search");
                                     color: Theme.search-placeholder;
                                     font-family: Theme.font-sans;
                                     font-size: 12.5px;
                                     vertical-alignment: center;
+                                    overflow: elide;
                                 }
 
                                 search-input := TextInput {
@@ -1975,22 +2140,29 @@ export component ShelfWindow inherits Window {
                                     text <=> root.search-query;
                                     color: Theme.ink;
                                     selection-foreground-color: Theme.ink;
-                                    selection-background-color: Theme.accent-tint;
+                                    selection-background-color: Theme.editor-selection-bg;
                                     font-family: Theme.font-sans;
                                     font-size: 12.5px;
                                     vertical-alignment: center;
                                     single-line: true;
+                                    changed has-focus => {
+                                        if !self.has-focus && root.search-suggestions-open {
+                                            root.dismiss-search-suggestions();
+                                        }
+                                    }
                                     edited => {
+                                        root.search-suggestion-navigated = false;
                                         root.search-changed(self.text);
                                     }
                                     accepted => {
+                                        root.dismiss-search-suggestions();
                                         key-scope.focus();
                                     }
                                 }
                             }
 
-                            // Search-to-jump: Tab enters the collection the query names.
-                            if root.search-jump-id != "" && root.search-query != "" : Rectangle {
+                            // Search-to-jump: Tab enters the collection the query names (when dropdown is closed).
+                            if root.search-jump-id != "" && root.search-query != "" && !root.search-suggestions-open : Rectangle {
                                 y: 3px;
                                 width: jump-row.preferred-width;
                                 height: 20px;
@@ -2040,7 +2212,7 @@ export component ShelfWindow inherits Window {
                                 }
                             }
 
-                            if root.search-query != "" : Rectangle {
+                            if root.search-query != "" || root.search-tokens.length > 0 : Rectangle {
                                 y: 4px;
                                 width: 18px;
                                 height: 18px;
@@ -2050,8 +2222,7 @@ export component ShelfWindow inherits Window {
                                 clear-search-ta := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => {
-                                        root.search-query = "";
-                                        root.search-changed("");
+                                        root.clear-search-all();
                                     }
                                 }
 
@@ -2333,7 +2504,12 @@ export component ShelfWindow inherits Window {
                         y: root.tab-row-b-y;
                         width: 100%;
                         height: CardMetrics.nav-row-height;
+                        clicked => {
+                            if root.search-suggestions-open { root.dismiss-search-suggestions(); }
+                            key-scope.focus();
+                        }
                         scroll-event(ev) => {
+                            if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                             root.scroll-tabs(ev.delta-x, ev.delta-y) ? accept : reject
                         }
 
@@ -2450,7 +2626,10 @@ export component ShelfWindow inherits Window {
                                         chip: fp;
                                         enabled: root.show-filter-row && !root.pill-fading-out;
                                         opacity: root.pill-stagger-opacity(i);
-                                        clicked(id) => { root.type-filter-clicked(id); }
+                                        clicked(id) => {
+                                            root.dismiss-search-suggestions();
+                                            root.type-filter-clicked(id);
+                                        }
                                     }
                                 }
                             }
@@ -2519,6 +2698,7 @@ export component ShelfWindow inherits Window {
                                 enabled: root.mode != UiShelfMode.drag && !root.card-dragging;
                                 accessible-name: root.filter-mode ? "Close type filters" : "Filter by type";
                                 clicked => {
+                                    root.dismiss-search-suggestions();
                                     root.cancel-add-category();
                                     root.close-pill-menu();
                                     root.filter-toggle-clicked();
@@ -2888,9 +3068,12 @@ export component ShelfWindow inherits Window {
                             width: 100%;
                             height: 100%;
 
-                            // A click on empty space between or beside the cards clears the
-                            // selection (cards take their own clicks).
+                            // A click on empty space between or beside the cards dismisses search
+                            // suggestions and clears the selection (cards take their own clicks).
                             clicked => {
+                                if root.search-suggestions-open {
+                                    root.dismiss-search-suggestions();
+                                }
                                 root.keyboard-nav = false;
                                 key-scope.focus();
                                 if root.selected-count > 0 {
@@ -2899,6 +3082,9 @@ export component ShelfWindow inherits Window {
                             }
 
                             scroll-event(ev) => {
+                                if root.search-suggestions-open {
+                                    root.dismiss-search-suggestions();
+                                }
                                 // Vertical wheel maps to horizontal; horizontal wheel / touchpad too.
                                 let d = abs(ev.delta-x) > abs(ev.delta-y) ? ev.delta-x : ev.delta-y;
                                 if d == 0px {
@@ -2968,24 +3154,35 @@ export component ShelfWindow inherits Window {
                                 stack-grabbed: self.is-stack-grabbed || (self.is-stack-settling && !root.stack-settle-animate);
 
                                 card-clicked(id, idx, ctrl, shift) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.keyboard-nav = false;
                                     key-scope.focus();
                                     root.card-clicked(id, idx, ctrl, shift);
                                 }
                                 preview-clicked(id, idx) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.keyboard-nav = false;
                                     key-scope.focus();
                                     root.card-preview-clicked(id, idx);
                                 }
-                                save-clicked(id) => { root.card-save(id); }
-                                delete-clicked(id) => { root.card-delete(id); }
+                                save-clicked(id) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
+                                    root.card-save(id);
+                                }
+                                delete-clicked(id) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
+                                    root.card-delete(id);
+                                }
                                 favorite-clicked(id) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.card-favorite(id);
                                 }
                                 menu-requested(id, x, y, align-right) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.open-card-menu(card, x, y, align-right);
                                 }
                                 drag-started(id) => {
+                                    if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.card-drag-started(id);
                                 }
                                 stack-drag-start(idx) => {
@@ -3460,6 +3657,159 @@ export component ShelfWindow inherits Window {
                 }
             }
 
+            // Power Search inline suggestion dropdown (sleek monochrome glass, capped max height,
+            // real app icons, tracks active input position, and stays out of the way).
+            if root.search-suggestions-open && root.search-suggestions.length > 0
+                && !root.is-stack && root.mode == UiShelfMode.normal
+                && !root.show-about && !root.category-menu-open && !root.pill-menu-open
+                && !root.preview.active : Rectangle {
+                private property <length> body-w: root.vertical ? root.side-width : root.shelf-width;
+                private property <length> max-h: 114px;
+                z: 18;
+                x: clamp(
+                    12px + search-input-wrap.x - 6px,
+                    16px,
+                    max(16px, self.body-w - self.width - 16px),
+                );
+                animate x { duration: Theme.anim-fast; easing: ease-out; }
+                y: CardMetrics.search-y + root.effective-top-inset + CardMetrics.search-row-height + 3px;
+                width: min(260px, max(188px, self.body-w - 32px));
+                height: min(sug-col.preferred-height, self.max-h);
+                border-radius: 10px;
+                background: Theme.popup-bg;
+                border-width: 1px;
+                border-color: Theme.popup-border;
+                drop-shadow-blur: 14px;
+                drop-shadow-offset-y: 4px;
+                drop-shadow-color: Theme.tooltip-shadow;
+                clip: true;
+
+                Flickable {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    content-height: sug-col.preferred-height;
+                    content-y: -clamp(
+                        root.search-suggestion-index * 27px - 80px,
+                        0px,
+                        max(0px, sug-col.preferred-height - parent.height),
+                    );
+                    interactive: true;
+
+                    sug-col := VerticalLayout {
+                        width: parent.width;
+                        padding: 4px;
+                        spacing: 1px;
+
+                        for sug[i] in root.search-suggestions : sug-row := Rectangle {
+                            private property <bool> selected: i == root.search-suggestion-index;
+                            height: 26px;
+                            border-radius: 6px;
+                            background: (self.selected || sug-ta.has-hover) ? Theme.popup-hover : transparent;
+                            accessible-role: button;
+                            accessible-label: sug.label + " " + sug.category-label;
+
+                            sug-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.search-suggestion-accepted(sug.id);
+                                }
+                                moved => {
+                                    if root.search-suggestion-index != i {
+                                        root.search-suggestion-index = i;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 6px;
+                                spacing: 7px;
+
+                                // Clean monochrome glyph per facet kind.
+                                Rectangle {
+                                    width: 14px;
+                                    height: 14px;
+                                    y: 6px;
+
+                                    if sug.icon-kind == "type-link" : LinkIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind == "type-color" : PaletteIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind == "domain" : GlobeIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind == "date" : HistoryIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind == "device" : PhoneIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind == "collection" : FolderIcon {
+                                        x: 0.5px; y: 0.5px; width: 13px; height: 13px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                    if sug.icon-kind != "type-link"
+                                        && sug.icon-kind != "type-color" && sug.icon-kind != "domain"
+                                        && sug.icon-kind != "date" && sug.icon-kind != "device"
+                                        && sug.icon-kind != "collection" : GridIcon {
+                                        x: 1px; y: 1px; width: 12px; height: 12px;
+                                        icon-color: sug-row.selected ? Theme.ink : Theme.ink-2;
+                                    }
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: sug.label;
+                                    color: Theme.ink;
+                                    font-family: Theme.font-sans;
+                                    font-size: 11.5px;
+                                    font-weight: 500;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 0;
+                                    text: sug.count > 0
+                                        ? (sug.category-label + " · " + sug.count)
+                                        : sug.category-label;
+                                    color: Theme.ink-2;
+                                    font-family: Theme.font-sans;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                }
+
+                                if sug-row.selected : Rectangle {
+                                    horizontal-stretch: 0;
+                                    y: 6px;
+                                    width: sug-tab-lbl.preferred-width + 7px;
+                                    height: 14px;
+                                    border-radius: 4px;
+                                    background: Theme.card-hint-bg;
+                                    sug-tab-lbl := Text {
+                                        text: "Tab";
+                                        color: Theme.ink-2;
+                                        font-family: Theme.font-sans;
+                                        font-size: 9px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Toast: drops in at the top of the notch, over the search row, so it never covers
             // or pushes the cards. Created on demand and kept alive while fading out.
             if root.toast-shown || root.toast-opacity > 0 : ShelfToast {
@@ -3638,6 +3988,17 @@ export component ShelfWindow inherits Window {
                                 root.card-reveal(id);
                             }
                             FolderIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        }
+
+                        if root.menu-can-show-context : MenuRow {
+                            text: root.menu-card.is-quick-send ? "Show in Drop" : "Show in All";
+                            detail: root.mac-keys ? "⌘G" : "Ctrl+G";
+                            clicked => {
+                                let id = root.menu-card.id;
+                                root.close-card-menu();
+                                root.show-in-context(id);
+                            }
+                            HistoryIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
                         }
 
                         if root.menu-can-copy-plain : MenuRow {

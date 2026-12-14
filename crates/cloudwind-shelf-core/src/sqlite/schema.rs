@@ -258,6 +258,9 @@ pub(crate) fn ensure_shelf_indexes(conn: &Connection) -> Result<()> {
             WHERE favorite = 1;
          CREATE INDEX IF NOT EXISTS items_counts_cover
             ON items(lane, grain_dictation_id, favorite, category, kind, is_code);
+         CREATE INDEX IF NOT EXISTS items_app_name
+            ON items(app_name COLLATE NOCASE, created_at DESC)
+            WHERE app_name IS NOT NULL;
          CREATE INDEX IF NOT EXISTS items_search_prefix
             ON items(
                 lane,

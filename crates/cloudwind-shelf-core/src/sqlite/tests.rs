@@ -2226,6 +2226,7 @@ fn v13_to_v14_migration_item_formats_lazy_load_and_cascade_delete() {
         tab: LibraryTab::History,
         kind: None,
         search: String::new(),
+        ..Default::default()
     };
     let cards = store.try_list_cards(&filter).unwrap();
     assert!(cards.iter().find(|i| i.id == rich_item.id).unwrap().has_rich);

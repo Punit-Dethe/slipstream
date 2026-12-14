@@ -16,9 +16,10 @@ use std::{
 
 use cloudwind_platform::{start_drag, ShelfWindowHandle};
 use cloudwind_shelf_core::{
-    secrets::SecretKind, CardSize, Category, CategoryId, Counts, DeviceId, Item, ItemId, ItemStore, Kind, Lane, Payload,
-    Result, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge, ShelfSize,
-    StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
+    secrets::SecretKind, suggest_search_filters, CardSize, Category, CategoryId, Counts, DeviceId,
+    Item, ItemId, ItemStore, Kind, Lane, Payload, Result, SearchFacets, SearchSuggestion,
+    SearchSuggestionAction, SearchToken, SendHandle, SendProgress, SendState, ShelfApi, ShelfEdge,
+    ShelfSize, StorageHealth, StorageHealthKind, TransformKind, TypeFilter,
 };
 pub use slint;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
@@ -49,9 +50,10 @@ pub use notch_queue::{
 };
 
 use adapter::{
-    build_category_options, build_device_chips, build_filter_chips, build_send_status,
-    build_tab_chips_for_theme, category_color_swatch_info, category_swatch_rows, empty_send_status,
-    empty_state_copy, item_to_card_data, virtualized_window, ActiveTab, SelectionState,
+    build_category_options, build_device_chips, build_filter_chips, build_search_suggestion_rows,
+    build_search_token_chips, build_send_status, build_tab_chips_for_theme,
+    category_color_swatch_info, category_swatch_rows, empty_send_status,
+    empty_state_copy_with_tokens, item_to_card_data, virtualized_window, ActiveTab, SelectionState,
     SEND_SUCCESS_LINGER,
 };
 use format::{drag_payload_for_items, make_category_id};
@@ -423,6 +425,10 @@ struct ControllerState {
     clock: Box<dyn Fn() -> u64>,
     active_tab: ActiveTab,
     search_query: String,
+    search_tokens: Vec<SearchToken>,
+    search_suggestions: Vec<SearchSuggestion>,
+    search_suggestions_open: bool,
+    search_facets_cache: Option<SearchFacets>,
     filter_mode: bool,
     type_filter: Option<TypeFilter>,
     // Cached present `TypeFilter`s for `active_tab`. Invalidated on tab change and store mutations.
@@ -523,6 +529,11 @@ impl ControllerState {
 
     fn invalidate_present_types(&mut self) {
         self.present_types_cache = None;
+        self.search_facets_cache = None;
+    }
+
+    fn invalidate_search_facets(&mut self) {
+        self.search_facets_cache = None;
     }
 
     fn pending_delete_ids(&self) -> Vec<ItemId> {
@@ -579,7 +590,233 @@ impl ControllerState {
     }
 
     fn active_filter(&self) -> Option<cloudwind_shelf_core::LibraryFilter> {
-        self.active_tab.to_filter(self.type_filter, &self.search_query)
+        self.active_tab.to_filter_with_tokens(
+            self.type_filter,
+            &self.search_tokens,
+            &self.search_query,
+            Some(self.now()),
+        )
+    }
+
+    fn sync_search_tokens_ui(&self, window: &ShelfWindow) {
+        let chips = build_search_token_chips(&self.search_tokens);
+        window.set_search_tokens(ModelRc::new(VecModel::from(chips)));
+    }
+
+    fn dismiss_search_suggestions(&mut self, window: &ShelfWindow) {
+        self.search_suggestions_open = false;
+        self.search_suggestions.clear();
+        window.set_search_suggestions_open(false);
+        window.set_search_suggestion_index(0);
+        window.set_search_suggestion_navigated(false);
+        window.set_search_suggestions(ModelRc::default());
+    }
+
+    /// Recompute inline Power Search suggestions for the current draft + active tokens.
+    /// When `open_if_empty` is `true`, surfaces contextual next-step facets even when the text
+    /// input is empty (e.g. immediately after promoting a chip or pressing Down).
+    fn refresh_search_suggestions(&mut self, window: &ShelfWindow, open_if_empty: bool) {
+        let draft = self.search_query.trim();
+        if draft.is_empty() && !open_if_empty {
+            self.dismiss_search_suggestions(window);
+            return;
+        }
+        // Never show suggestions for explicit legacy `type:<kind>` syntax.
+        if draft
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| w.to_ascii_lowercase().starts_with("type:"))
+        {
+            self.dismiss_search_suggestions(window);
+            return;
+        }
+        let facets = if let Some(cached) = &self.search_facets_cache {
+            cached.clone()
+        } else {
+            let scoped = self
+                .active_tab
+                .to_filter_with_tokens(self.type_filter, &self.search_tokens, "", Some(self.now()))
+                .unwrap_or_else(|| cloudwind_shelf_core::LibraryFilter {
+                    tab: self.active_tab.to_library_tab(),
+                    now: Some(self.now()),
+                    ..Default::default()
+                });
+            let computed = self
+                .api
+                .store()
+                .try_search_facets(&scoped)
+                .unwrap_or_default();
+            self.search_facets_cache = Some(computed.clone());
+            computed
+        };
+        let active_cat = match &self.active_tab {
+            ActiveTab::Category(id) => Some(CategoryId(id.clone())),
+            _ => None,
+        };
+        // Include any active Grid type pill as a virtual Kind token so we never suggest a
+        // conflicting Type chip.
+        let mut effective_tokens = self.search_tokens.clone();
+        if let Some(tf) = self.type_filter {
+            if !effective_tokens
+                .iter()
+                .any(|t| matches!(t, SearchToken::Kind(_)))
+            {
+                effective_tokens.push(SearchToken::Kind(tf));
+            }
+        }
+        let suggestions = suggest_search_filters(
+            draft,
+            &effective_tokens,
+            &facets,
+            &self.categories,
+            active_cat.as_ref(),
+            6,
+        );
+        let open = !suggestions.is_empty();
+        let rows = build_search_suggestion_rows(&suggestions);
+        self.search_suggestions = suggestions;
+        self.search_suggestions_open = open;
+        window.set_search_suggestions(ModelRc::new(VecModel::from(rows)));
+        window.set_search_suggestion_index(0);
+        window.set_search_suggestion_navigated(false);
+        window.set_search_suggestions_open(open);
+    }
+
+    /// Add or replace a filter chip of the same facet dimension, clear the typed draft fragment,
+    /// invalidate cached facets, and open contextual next-step suggestions.
+    fn add_search_token(&mut self, window: &ShelfWindow, token: SearchToken, show_next: bool) {
+        self.search_tokens
+            .retain(|existing| existing.facet_kind() != token.facet_kind());
+        if let SearchToken::Kind(tf) = token {
+            self.type_filter = Some(tf);
+        }
+        self.search_tokens.push(token);
+        self.search_query.clear();
+        window.set_search_query("".into());
+        refresh_search_jump(window, "");
+        self.invalidate_search_facets();
+        self.sync_search_tokens_ui(window);
+        self.first_visible = 0;
+        self.reload_items_only(window);
+        self.refresh_search_suggestions(window, show_next);
+    }
+
+    fn remove_search_token_by_id(&mut self, window: &ShelfWindow, chip_id: &str) {
+        let Some(pos) = self
+            .search_tokens
+            .iter()
+            .position(|t| t.chip_id() == chip_id)
+        else {
+            return;
+        };
+        let removed = self.search_tokens.remove(pos);
+        if matches!(removed, SearchToken::Kind(_)) {
+            self.type_filter = None;
+        }
+        self.invalidate_search_facets();
+        self.sync_search_tokens_ui(window);
+        self.first_visible = 0;
+        self.reload_items_only(window);
+        if !self.search_query.trim().is_empty() || !self.search_tokens.is_empty() {
+            self.refresh_search_suggestions(window, !self.search_tokens.is_empty());
+        } else {
+            self.dismiss_search_suggestions(window);
+        }
+    }
+
+    fn pop_search_token(&mut self, window: &ShelfWindow) {
+        let Some(removed) = self.search_tokens.pop() else {
+            return;
+        };
+        if matches!(removed, SearchToken::Kind(_)) {
+            self.type_filter = None;
+        }
+        self.invalidate_search_facets();
+        self.sync_search_tokens_ui(window);
+        self.first_visible = 0;
+        self.reload_items_only(window);
+        if !self.search_tokens.is_empty() {
+            self.refresh_search_suggestions(window, true);
+        } else {
+            self.dismiss_search_suggestions(window);
+        }
+    }
+
+    fn clear_search_and_tokens(&mut self, window: &ShelfWindow) {
+        let had_kind_token = self
+            .search_tokens
+            .iter()
+            .any(|t| matches!(t, SearchToken::Kind(_)));
+        self.search_query.clear();
+        self.search_tokens.clear();
+        if had_kind_token && !self.filter_mode {
+            self.type_filter = None;
+        }
+        self.invalidate_search_facets();
+        window.set_search_query("".into());
+        refresh_search_jump(window, "");
+        self.sync_search_tokens_ui(window);
+        self.dismiss_search_suggestions(window);
+        self.first_visible = 0;
+        self.reload_items_only(window);
+    }
+
+    /// Context recovery (`Ctrl+G` / `Cmd+G` / "Show in All"): clear active search & filters,
+    /// jump to the card's chronological position in History / Quick Send / its category, and
+    /// return the target index so the caller can scroll & focus after releasing the state borrow.
+    fn show_in_context(&mut self, window: &ShelfWindow, id_hint: Option<&ItemId>) -> Option<usize> {
+        let target_item = if let Some(id) = id_hint {
+            self.api.store().try_get(id).ok().flatten()
+        } else {
+            self.item_at_loaded(self.selection.focused_index)
+        };
+        let item = target_item?;
+        let dest_tab = match item.lane {
+            Lane::QuickSend => ActiveTab::QuickSend,
+            Lane::Clipboard if !item.hidden_from_history => ActiveTab::History,
+            Lane::Clipboard => item
+                .all_categories()
+                .into_iter()
+                .next()
+                .map(|c| ActiveTab::Category(c.0))
+                .unwrap_or(ActiveTab::History),
+        };
+        if dest_tab != self.active_tab {
+            self.active_tab = dest_tab;
+            self.invalidate_present_types();
+        } else {
+            self.invalidate_search_facets();
+        }
+        self.type_filter = None;
+        self.search_query.clear();
+        self.search_tokens.clear();
+        window.set_search_query("".into());
+        refresh_search_jump(window, "");
+        self.sync_search_tokens_ui(window);
+        self.dismiss_search_suggestions(window);
+
+        let dest_filter = cloudwind_shelf_core::LibraryFilter {
+            tab: self.active_tab.to_library_tab(),
+            now: Some(self.now()),
+            ..Default::default()
+        };
+        let exclude = self.pending_delete_ids();
+        let target_index = self
+            .api
+            .store()
+            .try_card_index(&dest_filter, &item.id, &exclude)
+            .ok()
+            .flatten()
+            .unwrap_or(0);
+        self.first_visible = target_index.saturating_sub(1);
+        self.reload_items_only(window);
+        self.selection.clear();
+        self.selection.selected.insert(item.id.clone());
+        self.selection.focused_index = target_index;
+        self.selection.anchor_index = Some(target_index);
+        self.invalidate_selection_order();
+        self.sync_visible_cards(window);
+        Some(target_index)
     }
 
     fn window_end(&self) -> usize {
@@ -870,6 +1107,7 @@ impl ControllerState {
                 tab: lib_tab,
                 kind: None,
                 search: String::new(),
+                ..Default::default()
             },
             usize::MAX,
             0,
@@ -1003,6 +1241,11 @@ impl ControllerState {
             }
             st.filter_mode = false;
             let had_filter = st.type_filter.take().is_some();
+            if st.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
+                st.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+                st.sync_search_tokens_ui(window);
+            }
+            st.invalidate_search_facets();
             if had_filter {
                 st.first_visible = 0;
                 st.reload_items_only(window);
@@ -1124,12 +1367,18 @@ impl ControllerState {
             let desired_offset = self.first_visible.saturating_sub(CARD_WINDOW_MARGIN);
             let desired_limit = CARD_WINDOW_SIZE.max(self.visible_count + CARD_WINDOW_MARGIN * 2);
             let counts_ref = counts.as_ref().or(self.cached_counts.as_ref());
-            let (total_items, window_offset, window_items) =
-                match effective_tab.to_filter(effective_type_filter, &self.search_query) {
+            let (total_items, window_offset, window_items) = match effective_tab
+                .to_filter_with_tokens(
+                    effective_type_filter,
+                    &self.search_tokens,
+                    &self.search_query,
+                    Some(self.now()),
+                ) {
                     Some(filter) => {
-                        // When no search or type filter is active and we have fresh counts,
+                        // When no search or structured filter is active and we have fresh counts,
                         // we already know the exact total and can skip a duplicate COUNT(*).
-                        let known_total = if exclude.is_empty() && filter.kind.is_none()
+                        let known_total = if exclude.is_empty()
+                            && !filter.has_structured_facets()
                             && filter.search.trim().is_empty()
                         {
                             counts_ref.and_then(|c| match &filter.tab {
@@ -1260,9 +1509,10 @@ impl ControllerState {
                     let (empty_title, empty_subtitle) = if !health.is_ok() {
                         storage_error_copy(&health, None)
                     } else {
-                        empty_state_copy(
+                        empty_state_copy_with_tokens(
                             &self.active_tab,
                             self.type_filter,
+                            &self.search_tokens,
                             &self.search_query,
                             &self.categories,
                         )
@@ -1321,6 +1571,7 @@ impl ControllerState {
             return;
         }
         if !self.search_query.trim().is_empty()
+            || !self.search_tokens.is_empty()
             || events.iter().any(|ev| !matches!(ev, ShelfEvent::Changed(_)))
         {
             self.reload_all(window);
@@ -3230,6 +3481,10 @@ impl ShelfController {
             clock,
             active_tab: ActiveTab::History,
             search_query: String::new(),
+            search_tokens: Vec::new(),
+            search_suggestions: Vec::new(),
+            search_suggestions_open: false,
+            search_facets_cache: None,
             filter_mode: false,
             type_filter: None,
             present_types_cache: None,
@@ -3430,6 +3685,8 @@ impl ShelfController {
         // hide/show and only the grid pill leaves filter mode. Only the presence cache and
         // the pill model are dropped here; `resume` recomputes them from the store.
         state.present_types_cache = None;
+        state.search_facets_cache = None;
+        state.dismiss_search_suggestions(&self.window);
         let showing_filters = state.filter_mode;
         state.pill_swap.snap_to(showing_filters);
         state.pill_swap.apply(&self.window, 1 + state.categories.len(), 0);
@@ -3969,7 +4226,7 @@ impl ShelfController {
                 })
         });
 
-        // Search (combines with current tab and active type filter; never invalidates presence cache)
+        // Search (combines with current tab, active filter chips, and type filter; never invalidates presence cache)
         {
             let st = Rc::clone(state);
             let weak = window.as_weak();
@@ -3981,10 +4238,105 @@ impl ShelfController {
                         s.search_query = query.to_string();
                         s.first_visible = 0;
                         s.reload_items_only(&w);
+                        s.refresh_search_suggestions(&w, false);
                     }
                     w.invoke_reset_scroll();
                     #[cfg(windows)]
                     cloudwind_platform::input_trace::mark("search-updated", 0);
+                }
+            });
+        }
+
+        // Inline Power Search filter chips & suggestions
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_search_token_removed(move |chip_id| {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().remove_search_token_by_id(&w, chip_id.as_str());
+                    w.invoke_reset_scroll();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_search_token_popped(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().pop_search_token(&w);
+                    w.invoke_reset_scroll();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_search_suggestion_accepted(move |action_id| {
+                if let Some(w) = weak.upgrade() {
+                    let id = action_id.as_str();
+                    if let Some(cat_id) = id.strip_prefix("cat:") {
+                        w.invoke_tab_selected(cat_id.into());
+                        w.invoke_focus_cards();
+                        return;
+                    }
+                    let token = {
+                        let s = st.borrow();
+                        s.search_suggestions
+                            .iter()
+                            .find(|sug| sug.action_id() == id)
+                            .and_then(|sug| match &sug.action {
+                                SearchSuggestionAction::AddToken(t) => Some(t.clone()),
+                                SearchSuggestionAction::JumpCategory { .. } => None,
+                            })
+                            .or_else(|| SearchToken::from_chip_id(id))
+                    };
+                    if let Some(token) = token {
+                        st.borrow_mut().add_search_token(&w, token, true);
+                        w.invoke_reset_scroll();
+                        w.invoke_focus_search();
+                    }
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_open_search_suggestions(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().refresh_search_suggestions(&w, true);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_dismiss_search_suggestions(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().dismiss_search_suggestions(&w);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_clear_search_all(move || {
+                if let Some(w) = weak.upgrade() {
+                    st.borrow_mut().clear_search_and_tokens(&w);
+                    w.invoke_reset_scroll();
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_show_in_context(move |id| {
+                if let Some(w) = weak.upgrade() {
+                    let hint = (!id.is_empty()).then(|| ItemId(id.to_string()));
+                    let target = st.borrow_mut().show_in_context(&w, hint.as_ref());
+                    if let Some(idx) = target {
+                        w.invoke_ensure_card_visible(idx as i32);
+                        w.invoke_focus_cards();
+                    }
                 }
             });
         }
@@ -4018,9 +4370,14 @@ impl ShelfController {
                             s.invalidate_present_types();
                         }
                         s.search_query.clear();
+                        s.search_tokens.clear();
+                        s.invalidate_search_facets();
                         s.first_visible = 0;
                         s.last_card_click = None;
                         w.set_search_query("".into());
+                        refresh_search_jump(&w, "");
+                        s.sync_search_tokens_ui(&w);
+                        s.dismiss_search_suggestions(&w);
                         s.reload_items_only(&w);
                     }
                     w.invoke_reset_scroll();
@@ -4055,11 +4412,21 @@ impl ShelfController {
                     };
                     {
                         let mut s = st.borrow_mut();
-                        s.type_filter = if s.type_filter == Some(tf) {
+                        let next = if s.type_filter == Some(tf) {
                             None
                         } else {
                             Some(tf)
                         };
+                        s.type_filter = next;
+                        // Keep any inline Kind token in sync with the Grid type filter pills.
+                        if s.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
+                            s.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+                            if let Some(k) = next {
+                                s.search_tokens.insert(0, SearchToken::Kind(k));
+                            }
+                            s.sync_search_tokens_ui(&w);
+                        }
+                        s.invalidate_search_facets();
                         s.first_visible = 0;
                         s.reload_items_only(&w);
                     }
@@ -6413,6 +6780,14 @@ impl ShelfController {
         {
             let mut s = self.state.borrow_mut();
             s.type_filter = filter;
+            if s.search_tokens.iter().any(|t| matches!(t, SearchToken::Kind(_))) {
+                s.search_tokens.retain(|t| !matches!(t, SearchToken::Kind(_)));
+                if let Some(k) = filter {
+                    s.search_tokens.insert(0, SearchToken::Kind(k));
+                }
+                s.sync_search_tokens_ui(&self.window);
+            }
+            s.invalidate_search_facets();
             s.first_visible = 0;
             s.reload_items_only(&self.window);
         }
@@ -6466,15 +6841,21 @@ impl ShelfController {
                 s.invalidate_present_types();
             }
             s.search_query.clear();
+            s.search_tokens.clear();
+            s.invalidate_search_facets();
             s.first_visible = 0;
             s.last_card_click = None;
             self.window.set_search_query("".into());
+            refresh_search_jump(&self.window, "");
+            s.sync_search_tokens_ui(&self.window);
+            s.dismiss_search_suggestions(&self.window);
             s.reload_items_only(&self.window);
         }
         self.window.invoke_reset_scroll();
     }
 
-    /// Apply a search query programmatically (combines with the current tab and active type filter).
+    /// Apply a search query programmatically (combines with the current tab, active filter chips,
+    /// and active type filter).
     pub fn set_search(&self, query: &str) {
         refresh_search_jump(&self.window, query);
         {
@@ -6483,8 +6864,59 @@ impl ShelfController {
             s.first_visible = 0;
             self.window.set_search_query(query.into());
             s.reload_items_only(&self.window);
+            s.refresh_search_suggestions(&self.window, false);
         }
         self.window.invoke_reset_scroll();
+    }
+
+    /// Active inline Power Search filter tokens.
+    pub fn search_tokens(&self) -> Vec<SearchToken> {
+        self.state.borrow().search_tokens.clone()
+    }
+
+    /// Programmatically add an inline Power Search filter token (clearing the draft text and
+    /// surfacing contextual next-step suggestions).
+    pub fn add_search_token(&self, token: SearchToken) {
+        self.state
+            .borrow_mut()
+            .add_search_token(&self.window, token, true);
+        self.window.invoke_reset_scroll();
+    }
+
+    /// Programmatically remove an inline Power Search filter token by its chip ID (e.g. `"type:link"`).
+    pub fn remove_search_token(&self, chip_id: &str) {
+        self.state
+            .borrow_mut()
+            .remove_search_token_by_id(&self.window, chip_id);
+        self.window.invoke_reset_scroll();
+    }
+
+    /// Clear search text, inline filter tokens, and suggestions.
+    pub fn clear_search_all(&self) {
+        self.state
+            .borrow_mut()
+            .clear_search_and_tokens(&self.window);
+        self.window.invoke_reset_scroll();
+    }
+
+    /// Open contextual Power Search suggestions for the current tab / active chips.
+    pub fn open_search_suggestions(&self) {
+        self.state
+            .borrow_mut()
+            .refresh_search_suggestions(&self.window, true);
+    }
+
+    /// Context recovery (`Ctrl+G` / `Cmd+G`): jump from a search/filter result straight to its
+    /// chronological position in All / Drop / its category and focus it.
+    pub fn show_in_context(&self, id: Option<&ItemId>) -> bool {
+        let target = self.state.borrow_mut().show_in_context(&self.window, id);
+        if let Some(idx) = target {
+            self.window.invoke_ensure_card_visible(idx as i32);
+            self.window.invoke_focus_cards();
+            true
+        } else {
+            false
+        }
     }
 
     /// Select specific indices (e.g. for multi-select screenshots/tests).

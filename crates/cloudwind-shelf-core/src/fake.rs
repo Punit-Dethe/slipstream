@@ -674,24 +674,6 @@ impl ItemStore for FakeStore {
         rx
     }
 
-    fn try_list_filtered(
-        &self,
-        filter: &crate::LibraryFilter,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<Item>> {
-        let st = self.lock();
-        let mut v: Vec<Item> = st
-            .items
-            .iter()
-            .rev()
-            .filter(|it| filter.matches(it))
-            .cloned()
-            .collect();
-        v.sort_by_key(|item| std::cmp::Reverse(item.created_at));
-        Ok(v.into_iter().skip(offset).take(limit).collect())
-    }
-
     fn try_present_types(&self, tab: &crate::LibraryTab) -> Result<Vec<crate::TypeFilter>> {
         let st = self.lock();
         let (mut text, mut link, mut image, mut video, mut file, mut color, mut code) =

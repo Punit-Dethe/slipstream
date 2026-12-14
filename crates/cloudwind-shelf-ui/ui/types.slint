@@ -138,6 +138,21 @@ export struct FilterChipData {
     active: bool,
 }
 
+export struct SearchTokenData {
+    id: string,
+    facet: string,
+    label: string,
+    icon-kind: string,
+}
+
+export struct SearchSuggestionData {
+    id: string,
+    label: string,
+    category-label: string,
+    icon-kind: string,
+    count: int,
+}
+
 export struct CategoryOption {
     id: string,
     name: string,

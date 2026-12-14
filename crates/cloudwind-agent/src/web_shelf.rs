@@ -786,7 +786,16 @@ fn list(stream: &mut TcpStream, api: &AgentShelfApi, store: &Arc<SqliteStore>, q
         .and_then(|v| v.parse().ok())
         .unwrap_or(100)
         .min(MAX_PAGE);
-    match store.library_page(&LibraryFilter { tab, kind, search }, limit, offset) {
+    match store.library_page(
+        &LibraryFilter {
+            tab,
+            kind,
+            search,
+            ..Default::default()
+        },
+        limit,
+        offset,
+    ) {
         Ok(page) => {
             let items: Vec<ItemSummary> = page.items.iter().map(|item| summary(item, api)).collect();
             send_json(stream, &json!({ "rev": rev, "total": page.total, "offset": offset, "items": items }));

@@ -4,9 +4,10 @@
 use std::collections::HashSet;
 
 use cloudwind_shelf_core::{
-    Category, CategoryColorPreset, CategoryId, Counts, Device, DeviceId, DeviceType, Item, ItemId,
-    Kind, Lane, LibraryFilter, LibraryTab, LinkImageKind, Payload, Query, SendProgress, SendState,
-    TypeFilter, CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL,
+    apply_tokens_to_filter, Category, CategoryColorPreset, CategoryId, Counts, Device, DeviceId,
+    DeviceType, Item, ItemId, Kind, Lane, LibraryFilter, LibraryTab, LinkImageKind, Payload, Query,
+    SearchSuggestion, SearchToken, SendProgress, SendState, TypeFilter, CATEGORY_COLORS_MUTED,
+    CATEGORY_COLORS_TONAL,
 };
 use slint::{Color, ModelRc, SharedString, VecModel};
 
@@ -20,7 +21,8 @@ use crate::{
     },
     placeholder::{is_svg_item, ThumbnailCache},
     CardData, CardKind, CategoryColorSwatch, CategoryOption, CodeLine, CodeSpan, DeviceChipData,
-    FilterChipData, LinkArtwork, SendStatusData, TabChipData,
+    FilterChipData, LinkArtwork, SearchSuggestionData, SearchTokenData, SendStatusData,
+    TabChipData,
 };
 
 /// Which tab is active in Normal mode. Quick Send is never mixed with other items: there is no
@@ -70,13 +72,37 @@ impl ActiveTab {
         selected_type: Option<TypeFilter>,
         search_query: &str,
     ) -> Option<LibraryFilter> {
+        self.to_filter_with_tokens(selected_type, &[], search_query, None)
+    }
+
+    /// Combine this tab, an optional type filter pill, stacked inline Power Search filter chips,
+    /// and free-text search using AND semantics.
+    pub fn to_filter_with_tokens(
+        &self,
+        selected_type: Option<TypeFilter>,
+        tokens: &[SearchToken],
+        search_query: &str,
+        now: Option<u64>,
+    ) -> Option<LibraryFilter> {
+        // Merge Grid type filter pill with any SearchToken::Kind chip.
+        let token_kind = tokens.iter().find_map(|t| match t {
+            SearchToken::Kind(k) => Some(*k),
+            _ => None,
+        });
+        let base_kind = match (selected_type, token_kind) {
+            (None, k) | (k, None) => k,
+            (Some(a), Some(b)) if a == b => Some(a),
+            (Some(TypeFilter::Text), Some(TypeFilter::Code))
+            | (Some(TypeFilter::Code), Some(TypeFilter::Text)) => Some(TypeFilter::Code),
+            (Some(_), Some(_)) => return None,
+        };
         let trimmed = search_query.trim();
         let (kind, search) = match Query::shelf_search(trimmed) {
             Query::TypedSearch {
                 kind: search_kind,
                 search,
             } => {
-                let merged = match selected_type {
+                let merged = match base_kind {
                     None => Some(search_kind),
                     Some(pill) if pill == search_kind => Some(pill),
                     Some(TypeFilter::Text) if search_kind == TypeFilter::Code => {
@@ -89,14 +115,47 @@ impl ActiveTab {
                 };
                 (merged, search)
             }
-            _ => (selected_type, trimmed.to_owned()),
+            _ => (base_kind, trimmed.to_owned()),
         };
-        Some(LibraryFilter {
+        let mut filter = LibraryFilter {
             tab: self.to_library_tab(),
             kind,
+            now,
             search,
-        })
+            ..Default::default()
+        };
+        apply_tokens_to_filter(&mut filter, tokens);
+        // Preserve merged kind (in case `type:code` narrowed a `Text` pill/token).
+        filter.kind = kind;
+        Some(filter)
     }
+}
+
+/// Build Slint chip rows for the active inline Power Search tokens.
+pub fn build_search_token_chips(tokens: &[SearchToken]) -> Vec<SearchTokenData> {
+    tokens
+        .iter()
+        .map(|t| SearchTokenData {
+            id: t.chip_id().into(),
+            facet: t.facet_kind().into(),
+            label: t.label().into(),
+            icon_kind: t.icon_kind().into(),
+        })
+        .collect()
+}
+
+/// Build Slint suggestion rows for the inline Power Search dropdown.
+pub fn build_search_suggestion_rows(suggestions: &[SearchSuggestion]) -> Vec<SearchSuggestionData> {
+    suggestions
+        .iter()
+        .map(|s| SearchSuggestionData {
+            id: s.action_id().into(),
+            label: s.label.clone().into(),
+            category_label: s.category_label.into(),
+            icon_kind: s.icon_kind.into(),
+            count: s.count.min(i32::MAX as usize) as i32,
+        })
+        .collect()
 }
 
 /// Display order of type filter pills (matches the desktop Library filter strip).
@@ -606,6 +665,32 @@ pub fn empty_send_status() -> SendStatusData {
         finished: false,
         queued: false,
     }
+}
+
+/// Tailored empty-state title and subtitle for the current tab, active filters, or search query.
+pub fn empty_state_copy_with_tokens(
+    active: &ActiveTab,
+    type_filter: Option<TypeFilter>,
+    tokens: &[SearchToken],
+    search_query: &str,
+    categories: &[Category],
+) -> (String, String) {
+    let q = search_query.trim();
+    if !tokens.is_empty() {
+        let labels: Vec<String> = tokens.iter().map(SearchToken::label).collect();
+        let summary = labels.join(" · ");
+        if !q.is_empty() {
+            return (
+                format!("No matches for \"{q}\""),
+                format!("Active filters: {summary}. Press Esc or remove a chip to broaden results."),
+            );
+        }
+        return (
+            format!("No clips matching {summary}"),
+            "Remove a filter chip or press Esc to show everything in this tab.".to_owned(),
+        );
+    }
+    empty_state_copy(active, type_filter, search_query, categories)
 }
 
 /// Tailored empty-state title and subtitle for the current tab, active type filter, or search query.
