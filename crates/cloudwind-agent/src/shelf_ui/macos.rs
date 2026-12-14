@@ -264,6 +264,7 @@ impl Host {
                     settings.effective_card_text_size_delta(),
                     settings.effective_card_text_weight(),
                 );
+                controller.set_card_tone(settings.effective_card_tone());
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
                 if self.visibility.is_open() {
@@ -788,6 +789,7 @@ impl Host {
             settings.effective_card_text_size_delta(),
             settings.effective_card_text_weight(),
         );
+        controller.set_card_tone(settings.effective_card_tone());
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),
@@ -938,6 +940,7 @@ impl Host {
             settings.effective_card_text_size_delta(),
             settings.effective_card_text_weight(),
         );
+        controller.set_card_tone(settings.effective_card_tone());
         controller.set_theme(resolve_theme(
             settings.appearance,
             cloudwind_platform::system_prefers_light(),

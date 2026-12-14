@@ -338,6 +338,7 @@ impl Host {
                     settings.effective_card_text_size_delta(),
                     settings.effective_card_text_weight(),
                 );
+                controller.set_card_tone(settings.effective_card_tone());
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
@@ -914,6 +915,7 @@ impl Host {
             settings.effective_card_text_size_delta(),
             settings.effective_card_text_weight(),
         );
+        controller.set_card_tone(settings.effective_card_tone());
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
@@ -1049,6 +1051,7 @@ impl Host {
             settings.effective_card_text_size_delta(),
             settings.effective_card_text_weight(),
         );
+        controller.set_card_tone(settings.effective_card_tone());
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);

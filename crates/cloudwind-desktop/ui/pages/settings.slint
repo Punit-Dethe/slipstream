@@ -84,13 +84,15 @@ export global SettingsState {
     in-out property <string> shelf-size: "medium";
     // Continuous Shelf breadth (0..=100, 50 = centered default; 3 stops on each side)
     in-out property <int> shelf-breadth: 50;
-    // Card typography controls (delta in tenths of a px: -15..=15; weight: 300..=600, default 450)
+    // Card typography controls (delta in tenths of a px: -10..=10; weight: 300..=500, default 400)
     in-out property <int> card-text-size-delta: 0;
-    in-out property <int> card-text-weight: 450;
-    in-out property <string> card-text-size-badge: "12.5 px";
-    in-out property <string> card-text-size-readout: "Default card · body 12.5px · meta 10.5px · code 10.5px (double-click to reset)";
-    in-out property <string> card-text-weight-badge: "450";
-    in-out property <string> card-text-weight-readout: "Weight 450 (Default) — double-click to reset";
+    in-out property <int> card-text-weight: 400;
+    in-out property <string> card-text-size-badge: "12.0 px";
+    in-out property <string> card-text-size-readout: "Default card · body 12.0px · meta 10.0px · code 10.0px (Default) — double-click to reset";
+    in-out property <string> card-text-weight-badge: "400";
+    in-out property <string> card-text-weight-readout: "Weight 400 (Default) — double-click to reset";
+    // Dark-mode card surface tone: 0 = Dark, 1 = Balanced, 2 = Graphite
+    in-out property <int> card-tone: 2;
     in-out property <bool> show-previews: true;
     in-out property <bool> clipboard-capture: false;
     in-out property <bool> keep-grain-out-of-all: true;
@@ -141,6 +143,7 @@ export global SettingsState {
     callback set-shelf-breadth(int);
     callback set-card-text-size(int);
     callback set-card-text-weight(int);
+    callback set-card-tone(int);
     callback set-show-previews(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
@@ -898,6 +901,26 @@ export component SettingsPage inherits Rectangle {
                         Hairline { }
 
                         SettingRow {
+                            title: "Card surface";
+                            subtitle: "Choose how light or dark cards sit against the dark Shelf.";
+                            Rectangle {
+                                height: 30px;
+                                border-radius: 9px;
+                                background: Theme.card-surface-subtle;
+                                border-width: 1px;
+                                border-color: #ffffff10;
+                                HorizontalLayout {
+                                    padding: 2px;
+                                    spacing: 2px;
+                                    SegChoice { label: "Dark"; active: SettingsState.card-tone == 0; clicked => { SettingsState.set-card-tone(0); } }
+                                    SegChoice { label: "Balanced"; active: SettingsState.card-tone == 1; clicked => { SettingsState.set-card-tone(1); } }
+                                    SegChoice { label: "Graphite"; active: SettingsState.card-tone == 2; clicked => { SettingsState.set-card-tone(2); } }
+                                }
+                            }
+                        }
+                        Hairline { }
+
+                        SettingRow {
                             title: "Shelf breadth";
                             subtitle: "Slide left for shorter or right for longer along the screen edge (double-click to reset).";
                             HorizontalLayout {
@@ -972,8 +995,8 @@ export component SettingsPage inherits Rectangle {
                                 VerticalLayout {
                                     alignment: center;
                                     SteppedSlider {
-                                        min-val: -15;
-                                        max-val: 15;
+                                        min-val: -10;
+                                        max-val: 10;
                                         step: 5;
                                         default-val: 0;
                                         left-label: "Smaller";
@@ -1020,9 +1043,9 @@ export component SettingsPage inherits Rectangle {
                                     alignment: center;
                                     SteppedSlider {
                                         min-val: 300;
-                                        max-val: 600;
+                                        max-val: 500;
                                         step: 50;
-                                        default-val: 450;
+                                        default-val: 400;
                                         left-label: "Lighter";
                                         default-label: "Default";
                                         right-label: "Bolder";

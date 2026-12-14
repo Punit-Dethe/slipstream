@@ -13,9 +13,13 @@ import { ShelfTheme } from "types.slint";
 // Default 188x144). Single source of truth for every mount edge.
 export global CardMetrics {
     in-out property <int> size: 1;
-    // Card typography calibration controls (delta in px: -1.5..+1.5; base weight: 300..600, default 450).
+    // Card typography controls (delta in px: -1.0..+1.0; base weight setting: 300..500, default 400;
+    // Small cards automatically step up +50 -> default 450 for crispness at 11px).
     in-out property <length> text-size-delta: 0px;
-    in-out property <int> text-weight: 450;
+    in-out property <int> text-weight-setting: 400;
+    out property <int> text-weight: size == 0
+        ? clamp(self.text-weight-setting + 50, 350, 550)
+        : clamp(self.text-weight-setting, 300, 500);
     out property <int> text-weight-med: clamp(self.text-weight + 100, 400, 700);
     out property <int> text-weight-strong: clamp(self.text-weight + 200, 500, 800);
 
@@ -47,13 +51,13 @@ export global CardMetrics {
         self.search-y + self.search-row-height + self.search-to-nav-gap
         + self.nav-row-height + self.nav-to-card-gap + self.dock-bottom-pad;
 
-    // Body copy (text cards, file names, link titles): calibrated defaults Small 11.5 / Default 12.5 / Large 13.5
+    // Body copy (text cards, file names, link titles): calibrated defaults Small 11.0 / Default 12.0 / Large 13.0
     // with integer line heights (~1.42×) so baselines land cleanly on physical pixels at 96 DPI (1.0×).
-    out property <length> body-size: max(9px, (size == 0 ? 11.5px : size == 2 ? 13.5px : 12.5px) + self.text-size-delta);
+    out property <length> body-size: max(9px, (size == 0 ? 11px : size == 2 ? 13px : 12px) + self.text-size-delta);
     out property <length> body-line: round((self.body-size / 1px) * 1.42) * 1px;
     // Small labels (link host, RGB) & footer metadata (rendered with Segoe UI Variable Small).
-    out property <length> label-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
-    out property <length> meta-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
+    out property <length> label-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
+    out property <length> meta-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
     out property <length> footer-h: round(max(size == 0 ? 14px : 15px, self.meta-size + 4px) / 1px) * 1px;
     out property <length> footer-bottom: size == 0 ? 11px : size == 2 ? 13px : 12px;
     out property <length> icon: size == 0 ? 14px : size == 2 ? 16px : 15px;
@@ -63,7 +67,7 @@ export global CardMetrics {
     out property <length> center-icon: size == 0 ? 32px : size == 2 ? 36px : 34px;
     out property <length> svg-artwork: size == 0 ? 46px : size == 2 ? 56px : 50px;
     out property <length> lock-icon: size == 0 ? 17px : size == 2 ? 19px : 18px;
-    out property <length> code-size: max(8px, (size == 0 ? 10.5px : size == 2 ? 11.5px : 10.5px) + self.text-size-delta);
+    out property <length> code-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
     out property <length> code-line: round((self.code-size / 1px) * 1.38) * 1px;
     out property <length> button: size == 0 ? 24px : size == 2 ? 26px : 25px;
     out property <length> star-button: size == 0 ? 26px : size == 2 ? 28px : 27px;
@@ -73,6 +77,8 @@ export global CardMetrics {
 export global Theme {
     in-out property <ShelfTheme> variant: ShelfTheme.dark;
     in-out property <bool> reduced-motion: false;
+    // Dark-mode card surface tone: 0 = Dark (#16171a), 1 = Balanced (#1a1b1e), 2 = Graphite (#1e1f22).
+    in-out property <int> card-tone: 2;
 
     out property <bool> is-light: variant == ShelfTheme.light;
     out property <bool> is-oled: !is-light;
@@ -204,19 +210,19 @@ export global Theme {
     out property <color> scrollbar-thumb: is-light ? #00000038 : #ffffff33;
     out property <color> scrollbar-thumb-hover: is-light ? #0000005c : #ffffff59;
 
-    // Cards: quieter obsidian-charcoal surface (#191a1d -> #141518) melting into the bottom
-    // darkening gradient so card content leads, or cool-white elevated cards in light mode.
-    out property <color> card-bg: is-light ? #f9fafc : #16171a;
-    out property <color> card-bg-top: is-light ? #ffffff : #191a1d;
-    out property <color> card-bg-bottom: is-light ? #f7f8fa : #141518;
-    out property <color> card-hover-bg: is-light ? #ffffff : #1b1d21;
-    out property <color> card-hover-top: is-light ? #ffffff : #1f2125;
-    out property <color> card-hover-bottom: is-light ? #f8f9fb : #181a1e;
-    out property <color> card-code-bg: is-light ? #f8f9fb : #14161a;
-    out property <color> card-code-hover-bg: is-light ? #ffffff : #191c22;
-    out property <color> card-code-border: is-light ? #00000012 : #ffffff0c;
-    out property <color> card-border: is-light ? #00000014 : #ffffff10;
-    out property <color> card-hover-border: is-light ? #00000020 : #ffffff1c;
+    // Cards: 3 selectable dark-mode surface tones (0 Dark / 1 Balanced / 2 Graphite Figma),
+    // or cool-white elevated cards in light mode.
+    out property <color> card-bg: is-light ? #f9fafc : (card-tone == 0 ? #16171a : card-tone == 1 ? #1a1b1e : #1e1f22);
+    out property <color> card-bg-top: is-light ? #ffffff : (card-tone == 0 ? #191a1d : card-tone == 1 ? #1e1f22 : #232427);
+    out property <color> card-bg-bottom: is-light ? #f7f8fa : (card-tone == 0 ? #141518 : card-tone == 1 ? #18191c : #1d1e21);
+    out property <color> card-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #1b1d21 : card-tone == 1 ? #1f2024 : #212226);
+    out property <color> card-hover-top: is-light ? #ffffff : (card-tone == 0 ? #1f2125 : card-tone == 1 ? #232428 : #26272b);
+    out property <color> card-hover-bottom: is-light ? #f8f9fb : (card-tone == 0 ? #181a1e : card-tone == 1 ? #1c1d21 : #1f2024);
+    out property <color> card-code-bg: is-light ? #f8f9fb : (card-tone == 0 ? #14161a : card-tone == 1 ? #181a1f : #1c1e23);
+    out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1d1f25 : #202228);
+    out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff10 : #ffffff11);
+    out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff18 : #ffffff1f);
+    out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff24 : #ffffff28);
     out property <color> card-color-border: #00000018;
     // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
     // on blue artwork, dark cards, and white cards alike.

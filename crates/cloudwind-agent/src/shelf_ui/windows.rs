@@ -304,7 +304,7 @@ impl Host {
         }
         let window = self.window.borrow();
         if let Some(window) = window.as_ref() {
-            let (size, style, appearance, shelf_breadth, text_size_delta, text_weight, show_previews) =
+            let (size, style, appearance, shelf_breadth, text_size_delta, text_weight, card_tone, show_previews) =
                 self.runtime.with_shelf_settings(|s| {
                     (
                         s.card_size,
@@ -313,6 +313,7 @@ impl Host {
                         s.effective_shelf_breadth(),
                         s.effective_card_text_size_delta(),
                         s.effective_card_text_weight(),
+                        s.effective_card_tone(),
                         s.show_previews,
                     )
                 });
@@ -323,6 +324,7 @@ impl Host {
                 shelf_breadth,
                 text_size_delta,
                 text_weight,
+                card_tone,
             );
             window.controller.set_previews_enabled(show_previews);
         }
@@ -1250,7 +1252,7 @@ impl DesktopWindow {
                 self.previous_app.replace(None);
             }
         }
-        if let Some((size, style, appearance, shelf_breadth, text_size_delta, text_weight)) =
+        if let Some((size, style, appearance, shelf_breadth, text_size_delta, text_weight, card_tone)) =
             with_host(|host| {
                 host.runtime.with_shelf_settings(|s| {
                     (
@@ -1260,6 +1262,7 @@ impl DesktopWindow {
                         s.effective_shelf_breadth(),
                         s.effective_card_text_size_delta(),
                         s.effective_card_text_weight(),
+                        s.effective_card_tone(),
                     )
                 })
             })
@@ -1271,6 +1274,7 @@ impl DesktopWindow {
                 shelf_breadth,
                 text_size_delta,
                 text_weight,
+                card_tone,
             );
         }
         if !was_shown || drag {
@@ -1497,6 +1501,7 @@ impl DesktopWindow {
         shelf_breadth: u8,
         text_size_delta: i16,
         text_weight: u16,
+        card_tone: u8,
     ) {
         let theme = resolve_theme(appearance, cloudwind_platform::system_prefers_light());
         let theme_changed = self.controller.theme() != theme;
@@ -1506,12 +1511,13 @@ impl DesktopWindow {
         let typo_changed = self
             .controller
             .set_card_typography(text_size_delta, text_weight);
+        let tone_changed = self.controller.set_card_tone(card_tone);
         let floating = style == ShelfStyle::Floating;
         let layout_changed = self.controller.card_size() != size
             || self.controller.shelf_breadth() != shelf_breadth
             || self.controller.shelf_floating() != floating;
         if !layout_changed {
-            if (theme_changed || typo_changed) && self.visibility.is_mapped() {
+            if (theme_changed || typo_changed || tone_changed) && self.visibility.is_mapped() {
                 self.ui().window().request_redraw();
             }
             return;

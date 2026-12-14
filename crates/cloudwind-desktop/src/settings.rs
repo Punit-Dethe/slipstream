@@ -106,6 +106,8 @@ struct ShelfPayload {
     card_text_size_delta: i16,
     #[serde(default = "default_card_text_weight")]
     card_text_weight: u16,
+    #[serde(default = "default_card_tone")]
+    card_tone: u8,
     // Configs and agents from before the setting existed mean "on".
     #[serde(default = "default_true")]
     show_previews: bool,
@@ -329,12 +331,12 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_card_text_size(move |delta| {
-            let clamped = delta.clamp(-15, 15) as i16;
+            let clamped = delta.clamp(-10, 10) as i16;
             if let Some(w) = weak.upgrade() {
                 let g = w.global::<SettingsState>();
                 g.set_card_text_size_delta(clamped as i32);
                 let size = g.get_card_size().to_string();
-                let weight = g.get_card_text_weight().clamp(300, 600) as u16;
+                let weight = g.get_card_text_weight().clamp(300, 500) as u16;
                 update_typography_readouts(&g, &size, clamped, weight);
             }
             patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_size_delta": clamped } }));
@@ -343,15 +345,25 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_card_text_weight(move |weight| {
-            let clamped = weight.clamp(300, 600) as u16;
+            let clamped = weight.clamp(300, 500) as u16;
             if let Some(w) = weak.upgrade() {
                 let g = w.global::<SettingsState>();
                 g.set_card_text_weight(clamped as i32);
                 let size = g.get_card_size().to_string();
-                let delta = g.get_card_text_size_delta().clamp(-15, 15) as i16;
+                let delta = g.get_card_text_size_delta().clamp(-10, 10) as i16;
                 update_typography_readouts(&g, &size, delta, clamped);
             }
             patch_quiet(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_text_weight": clamped } }));
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_card_tone(move |tone| {
+            let clamped = tone.clamp(0, 2) as u8;
+            if let Some(w) = weak.upgrade() {
+                w.global::<SettingsState>().set_card_tone(clamped as i32);
+            }
+            patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_tone": clamped } }), "Card surface updated");
         });
     }
     {
@@ -379,8 +391,8 @@ pub fn attach(window: &MainWindow, api: Api) {
             set_card_size_now(&weak, &size);
             if let Some(w) = weak.upgrade() {
                 let g = w.global::<SettingsState>();
-                let delta = g.get_card_text_size_delta().clamp(-15, 15) as i16;
-                let weight = g.get_card_text_weight().clamp(300, 600) as u16;
+                let delta = g.get_card_text_size_delta().clamp(-10, 10) as i16;
+                let weight = g.get_card_text_weight().clamp(300, 500) as u16;
                 update_typography_readouts(&g, &size, delta, weight);
             }
             patch(weak.clone(), api.clone(), serde_json::json!({ "shelf": { "card_size": size } }), "Card size updated");
@@ -927,10 +939,11 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
                 .unwrap_or_else(|| shelf_size_default_breadth(norm_size));
             s.set_shelf_breadth(breadth as i32);
             let card_size_norm = normalize_card_size(&shelf.card_size);
-            let text_delta = shelf.card_text_size_delta.clamp(-15, 15);
-            let text_weight = shelf.card_text_weight.clamp(300, 600);
+            let text_delta = shelf.card_text_size_delta.clamp(-10, 10);
+            let text_weight = shelf.card_text_weight.clamp(300, 500);
             s.set_card_text_size_delta(text_delta as i32);
             s.set_card_text_weight(text_weight as i32);
+            s.set_card_tone(shelf.card_tone.min(2) as i32);
             update_typography_readouts(&s, card_size_norm, text_delta, text_weight);
             s.set_show_previews(shelf.show_previews);
             s.set_clipboard_capture(shelf.clipboard_capture);
@@ -1118,15 +1131,19 @@ fn default_true() -> bool {
 }
 
 fn default_card_text_weight() -> u16 {
-    450
+    400
+}
+
+fn default_card_tone() -> u8 {
+    2
 }
 
 fn update_typography_readouts(s: &SettingsState<'_>, card_size: &str, delta_tenths: i16, weight: u16) {
-    let delta = delta_tenths.clamp(-15, 15) as f32 / 10.0;
+    let delta = delta_tenths.clamp(-10, 10) as f32 / 10.0;
     let (tier, base_body, base_meta, base_code) = match card_size {
-        "small" => ("Small", 11.5_f32, 10.5_f32, 10.5_f32),
-        "large" => ("Large", 13.5_f32, 11.5_f32, 11.5_f32),
-        _ => ("Default", 12.5_f32, 10.5_f32, 10.5_f32),
+        "small" => ("Small", 11.0_f32, 10.0_f32, 10.0_f32),
+        "large" => ("Large", 13.0_f32, 11.0_f32, 11.0_f32),
+        _ => ("Default", 12.0_f32, 10.0_f32, 10.0_f32),
     };
     let body = (base_body + delta).max(9.0);
     let meta = (base_meta + delta).max(8.0);
@@ -1146,19 +1163,22 @@ fn update_typography_readouts(s: &SettingsState<'_>, card_size: &str, delta_tent
         .into(),
     );
 
-    let w = weight.clamp(300, 600);
-    let w_name = match w {
-        ..=324 => "Light",
-        325..=374 => "Semilight",
-        375..=424 => "Regular",
-        425..=474 => "Default",
-        475..=524 => "Medium",
-        525..=574 => "Demi",
-        _ => "Semibold",
+    let w_setting = weight.clamp(300, 500);
+    let effective_w = if card_size == "small" {
+        (w_setting + 50).clamp(350, 550)
+    } else {
+        w_setting
     };
-    s.set_card_text_weight_badge(format!("{w}").into());
+    let w_step = match w_setting {
+        ..=324 => "Lightest",
+        325..=374 => "Lighter",
+        375..=424 => "Default",
+        425..=474 => "Bolder",
+        _ => "Boldest",
+    };
+    s.set_card_text_weight_badge(format!("{effective_w}").into());
     s.set_card_text_weight_readout(
-        format!("Weight {w} ({w_name}) — double-click to reset").into(),
+        format!("{tier} card · weight {effective_w} ({w_step}) — double-click to reset").into(),
     );
 }
 

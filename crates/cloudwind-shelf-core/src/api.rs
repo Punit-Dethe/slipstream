@@ -380,13 +380,16 @@ pub struct ShelfSettings {
     /// (configs written before the slider existed), falls back to `shelf_size.default_breadth()`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shelf_breadth: Option<u8>,
-    /// Card text size adjustment in tenths of a logical pixel (`-15..=15`, `0` = default,
-    /// 3 steps down to 3 steps up in `0.5px` increments).
+    /// Card text size adjustment in tenths of a logical pixel (`-10..=10`, `0` = default,
+    /// 2 steps down to 2 steps up in `0.5px` increments).
     #[serde(default)]
     pub card_text_size_delta: i16,
-    /// Card base font weight (`300..=600`, default `450`, 3 steps down to 3 steps up in 50-unit increments).
+    /// Card base font weight (`300..=500`, default `400`, 2 steps down to 2 steps up in 50-unit increments).
     #[serde(default = "default_card_text_weight")]
     pub card_text_weight: u16,
+    /// Dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite/default).
+    #[serde(default = "default_card_tone")]
+    pub card_tone: u8,
     /// Global "open the shelf on All" chord. Empty turns it off (off by default).
     pub open_all_hotkey: String,
     /// Global "capture the selection into All" chord. Empty turns it off. Works even while
@@ -480,6 +483,7 @@ impl Default for ShelfSettings {
             shelf_breadth: None,
             card_text_size_delta: 0,
             card_text_weight: DEFAULT_CARD_TEXT_WEIGHT,
+            card_tone: DEFAULT_CARD_TONE,
             open_all_hotkey: String::new(),
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
@@ -502,21 +506,31 @@ impl ShelfSettings {
             .min(100)
     }
 
-    /// Effective card text size offset in tenths of a logical pixel (`-15..=15`).
+    /// Effective card text size offset in tenths of a logical pixel (`-10..=10`).
     pub fn effective_card_text_size_delta(&self) -> i16 {
-        self.card_text_size_delta.clamp(-15, 15)
+        self.card_text_size_delta.clamp(-10, 10)
     }
 
-    /// Effective card base font weight (`300..=600`, default `450`).
+    /// Effective card base font weight (`300..=500`, default `400`).
     pub fn effective_card_text_weight(&self) -> u16 {
-        self.card_text_weight.clamp(300, 600)
+        self.card_text_weight.clamp(300, 500)
+    }
+
+    /// Effective dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite).
+    pub fn effective_card_tone(&self) -> u8 {
+        self.card_tone.min(2)
     }
 }
 
-pub const DEFAULT_CARD_TEXT_WEIGHT: u16 = 450;
+pub const DEFAULT_CARD_TEXT_WEIGHT: u16 = 400;
+pub const DEFAULT_CARD_TONE: u8 = 2;
 
 fn default_card_text_weight() -> u16 {
     DEFAULT_CARD_TEXT_WEIGHT
+}
+
+fn default_card_tone() -> u8 {
+    DEFAULT_CARD_TONE
 }
 
 /// Everything the UI needs from the agent. The UI never talks to the OS or the network directly

@@ -6557,19 +6557,32 @@ impl ShelfController {
         (self.window.get_shelf_breadth().clamp(0.0, 1.0) * 100.0).round() as u8
     }
 
-    /// Apply live card typography (`text_size_delta` in tenths of a px `-15..=15`, `text_weight`
-    /// in `300..=600`, default `450`). Returns `true` if either property changed.
+    /// Apply live card typography (`text_size_delta` in tenths of a px `-10..=10`, `text_weight`
+    /// setting in `300..=500`, default `400`; Small cards automatically apply `+50` → `450`).
+    /// Returns `true` if either property changed.
     pub fn set_card_typography(&self, text_size_delta_tenths: i16, text_weight: u16) -> bool {
-        let delta_px = text_size_delta_tenths.clamp(-15, 15) as f32 / 10.0;
-        let weight = text_weight.clamp(300, 600) as i32;
+        let delta_px = text_size_delta_tenths.clamp(-10, 10) as f32 / 10.0;
+        let weight = text_weight.clamp(300, 500) as i32;
         let metrics = self.window.global::<CardMetrics>();
         let changed = (metrics.get_text_size_delta() - delta_px).abs() > 0.001
-            || metrics.get_text_weight() != weight;
+            || metrics.get_text_weight_setting() != weight;
         if changed {
             metrics.set_text_size_delta(delta_px);
-            metrics.set_text_weight(weight);
+            metrics.set_text_weight_setting(weight);
         }
         changed
+    }
+
+    /// Apply dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite).
+    /// Returns `true` if the value changed.
+    pub fn set_card_tone(&self, tone: u8) -> bool {
+        let clamped = tone.min(2) as i32;
+        let theme = self.window.global::<Theme>();
+        if theme.get_card_tone() == clamped {
+            return false;
+        }
+        theme.set_card_tone(clamped);
+        true
     }
 
     /// Apply the card size (Small / Default / Large). The shelf re-lays out at once in
