@@ -43,12 +43,12 @@ pub const DEFAULT_PASTE_STACK_HOTKEY: &str = if cfg!(target_os = "macos") {
 /// Wayland's GlobalShortcuts portal binds a fixed action list, so per-collection capture there
 /// uses this many "Capture to slot N" actions whose target is picked in Settings.
 pub const PORTAL_CAPTURE_SLOTS: usize = 3;
-/// Default dwell time before resting at the top-center edge opens the shelf.
-pub const DEFAULT_HOVER_OPEN_DELAY_MS: u32 = 220;
-/// Lower bound for the top-center hover dwell delay (avoids accidental fast passes).
-pub const MIN_HOVER_OPEN_DELAY_MS: u32 = 80;
-/// Upper bound for the top-center hover dwell delay.
-pub const MAX_HOVER_OPEN_DELAY_MS: u32 = 1000;
+/// Default dwell time before resting at the screen edge opens the shelf.
+pub const DEFAULT_HOVER_OPEN_DELAY_MS: u32 = 200;
+/// Lower bound for the hover dwell delay (`0` = instant).
+pub const MIN_HOVER_OPEN_DELAY_MS: u32 = 0;
+/// Upper bound for the hover dwell delay (`2000` ms = 2 seconds).
+pub const MAX_HOVER_OPEN_DELAY_MS: u32 = 2000;
 
 /// Clamp a user-supplied hover-open dwell delay into the supported range.
 pub fn clamp_hover_open_delay_ms(ms: u32) -> u32 {
@@ -319,6 +319,8 @@ pub enum ShortcutAction {
     PasteStack,
     /// Open the shelf on All (`None`) or a collection (`Some`).
     Open(Option<CategoryId>),
+    /// Open the shelf directly on Drop (Quick Send).
+    OpenDrop,
 }
 
 impl ShortcutAction {
@@ -328,6 +330,7 @@ impl ShortcutAction {
             Self::Capture(None) => "Capture to All".into(),
             Self::Screenshot(None) => "Screenshot to All".into(),
             Self::Open(None) => "Open All".into(),
+            Self::OpenDrop => "Open Drop".into(),
             Self::PasteStack => "Paste stack".into(),
             Self::Capture(Some(id)) => format!("Capture to {}", name_of(id)),
             Self::Screenshot(Some(id)) => format!("Screenshot to {}", name_of(id)),
@@ -387,14 +390,16 @@ pub struct ShelfSettings {
     /// Card base font weight (`300..=500`, default `400`, 2 steps down to 2 steps up in 50-unit increments).
     #[serde(default = "default_card_text_weight")]
     pub card_text_weight: u16,
-    /// Dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite/default).
+    /// Dark-mode card surface tone (`0..=3`: Dark `#16171a` → Graphite `#1e1f22`).
     #[serde(default = "default_card_tone")]
     pub card_tone: u8,
-    /// Dark-mode shelf background tone (`0` = Black/default, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    /// Dark-mode shelf background tone (`0..=3`: Black `#000000` → Charcoal `#0d0e12`).
     #[serde(default)]
     pub shelf_bg_tone: u8,
     /// Global "open the shelf on All" chord. Empty turns it off (off by default).
     pub open_all_hotkey: String,
+    /// Global "open the shelf on Drop (Quick Send)" chord. Empty turns it off (off by default).
+    pub open_drop_hotkey: String,
     /// Global "capture the selection into All" chord. Empty turns it off. Works even while
     /// `clipboard_capture` is off: pressing it is an explicit request to save.
     pub capture_hotkey: String,
@@ -429,6 +434,7 @@ impl ShelfSettings {
             }
         };
         push(&self.open_all_hotkey, ShortcutAction::Open(None));
+        push(&self.open_drop_hotkey, ShortcutAction::OpenDrop);
         push(&self.capture_hotkey, ShortcutAction::Capture(None));
         push(&self.screenshot_hotkey, ShortcutAction::Screenshot(None));
         push(&self.paste_stack_hotkey, ShortcutAction::PasteStack);
@@ -489,6 +495,7 @@ impl Default for ShelfSettings {
             card_tone: DEFAULT_CARD_TONE,
             shelf_bg_tone: DEFAULT_SHELF_BG_TONE,
             open_all_hotkey: String::new(),
+            open_drop_hotkey: String::new(),
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
             paste_stack_hotkey: DEFAULT_PASTE_STACK_HOTKEY.to_owned(),
@@ -520,19 +527,19 @@ impl ShelfSettings {
         self.card_text_weight.clamp(300, 500)
     }
 
-    /// Effective dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite).
+    /// Effective dark-mode card surface tone (`0..=3`: Dark → Graphite).
     pub fn effective_card_tone(&self) -> u8 {
-        self.card_tone.min(2)
+        self.card_tone.min(3)
     }
 
-    /// Effective dark-mode shelf background tone (`0` = Black, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    /// Effective dark-mode shelf background tone (`0..=3`: Black → Charcoal).
     pub fn effective_shelf_bg_tone(&self) -> u8 {
-        self.shelf_bg_tone.min(4)
+        self.shelf_bg_tone.min(3)
     }
 }
 
 pub const DEFAULT_CARD_TEXT_WEIGHT: u16 = 400;
-pub const DEFAULT_CARD_TONE: u8 = 2;
+pub const DEFAULT_CARD_TONE: u8 = 3;
 pub const DEFAULT_SHELF_BG_TONE: u8 = 0;
 
 fn default_card_text_weight() -> u16 {

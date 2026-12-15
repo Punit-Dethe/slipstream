@@ -3,10 +3,8 @@
 
 /** Domain separation for tickets; bump the version to invalidate every ticket at once. */
 export const TICKET_CONTEXT = "slipstream-wake/v1\n";
-/** FCM drops a wake that could not be delivered within this window (a stale wake is useless). */
-export const WAKE_TTL = "60s";
-/** Same collapse key for every wake, so a phone that was offline gets at most one queued wake. */
-export const COLLAPSE_KEY = "slipstream-wake";
+/** FCM drops a wake that could not be delivered within this window (long enough to survive brief NAT drops). */
+export const WAKE_TTL = "300s";
 /** Largest JSON body either endpoint accepts. */
 export const MAX_BODY_BYTES = 8 * 1024;
 
@@ -72,14 +70,16 @@ export async function tokenKey(token) {
 
 /**
  * The only thing the cloud ever carries: a wake flag and the opaque pairing id.
- * High priority so Android lets the app start a foreground service; short TTL; collapsed.
+ * High priority so Android lets the app start a foreground service; no collapse_key so FCM's
+ * 20-burst / 3-min collapsible throttle cannot silently delay or drop wakes (the PC already
+ * coalesces wakes per episode).
  */
 export function buildWakeMessage(token, pc) {
   return {
     message: {
       token,
       data: { t: "wake", p: pc },
-      android: { priority: "HIGH", ttl: WAKE_TTL, collapse_key: COLLAPSE_KEY },
+      android: { priority: "HIGH", ttl: WAKE_TTL },
     },
   };
 }

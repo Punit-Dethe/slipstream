@@ -117,6 +117,7 @@ pub(super) fn dispatch(command: Command) {
         Command::Show(ShowReason::Hover(point)) => host.hover_open(point),
         Command::Show(ShowReason::Arrival(id)) => host.arrival(id),
         Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
+        Command::Show(ShowReason::Drop) => host.open_drop(),
         Command::Hide => host.hide(),
         Command::Toggle
             if host.is_normal_or_drag_shown()
@@ -128,10 +129,21 @@ pub(super) fn dispatch(command: Command) {
         {
             host.hide()
         }
-        Command::Toggle => host.reveal(Reveal::Browse),
+        Command::Toggle => {
+            let open_drop = host.take_recent_receive();
+            host.reveal(Reveal::Browse { open_drop });
+        }
         Command::Drag => host.reveal(Reveal::Drag),
         Command::PasteStack => host.paste_stack_shortcut(),
         Command::KeepOpen(enabled) => host.set_keep_open(enabled),
+        Command::SuspendShortcuts(suspended) => {
+            if let Some(ui) = host.runtime.shelf_ui.get() {
+                host.inputs
+                    .borrow_mut()
+                    .hotkey
+                    .set_suspended(suspended, &host.runtime, ui);
+            }
+        }
     });
 }
 
@@ -168,6 +180,7 @@ impl DesktopShelf {
                 notch_generation: Cell::new(0),
                 capture_targets: RefCell::new(CaptureTargets::default()),
                 keep_open: Cell::new(false),
+                recent_receive_until: Cell::new(None),
             }));
         });
         super::paste_stack_host::install(super::paste_stack_host::Hooks {
@@ -243,11 +256,11 @@ impl Drop for DesktopShelf {
 
 enum Reveal {
     /// Tray or programmatic open: shown on top, focus stays with the user's app.
-    Browse,
+    Browse { open_drop: bool },
     /// The shelf hotkey: shown on top and focused for keyboard navigation. `WM_HOTKEY` grants
     /// this process the foreground right.
-    Hotkey,
-    Hover(Point),
+    Hotkey { open_drop: bool },
+    Hover { point: Point, open_drop: bool },
     Drag,
     Arrival(ItemId),
     /// A click on the status notch: like `Browse`, and a "Received from" notch also shows the
@@ -257,6 +270,8 @@ enum Reveal {
     /// A collection open shortcut (`Some`) or a click on a "Saved to" notch: shown focused on
     /// that tab (`None` = All).
     Collection(Option<CategoryId>),
+    /// Dedicated global "Open Drop" shortcut: shown focused directly on Drop (Quick Send).
+    Drop,
     /// Live compact Paste Stack Shelf: shown non-activating with search and tab rows hidden.
     Stack(StackShelfStatus),
 }
@@ -288,6 +303,10 @@ struct Host {
     capture_targets: RefCell<CaptureTargets>,
     /// True while the user has "Keep Shelf open" toggled on in Settings for live customization.
     keep_open: Cell<bool>,
+    /// While active (matching the "Received from phone" notch duration), opening the shelf via
+    /// the regular hotkey, hover, or tray jumps straight to Drop unless overridden by a
+    /// collection-specific shortcut.
+    recent_receive_until: Cell<Option<Instant>>,
 }
 
 impl Host {
@@ -383,6 +402,38 @@ impl Host {
         }
     }
 
+    fn is_incoming_receive(notice: StatusNotice) -> bool {
+        matches!(
+            notice,
+            StatusNotice::Received
+                | StatusNotice::ReceivedItems(_)
+                | StatusNotice::BatchProgress {
+                    direction: cloudwind_shelf_ui::TransferDirection::Receiving,
+                    ..
+                }
+                | StatusNotice::BatchComplete {
+                    direction: cloudwind_shelf_ui::TransferDirection::Receiving,
+                    succeeded: 1..,
+                    ..
+                }
+        )
+    }
+
+    fn note_recent_receive(&self, duration: Duration) {
+        let deadline = Instant::now() + duration;
+        let next = match self.recent_receive_until.get() {
+            Some(existing) if existing > deadline => existing,
+            _ => deadline,
+        };
+        self.recent_receive_until.set(Some(next));
+    }
+
+    fn take_recent_receive(&self) -> bool {
+        self.recent_receive_until
+            .take()
+            .is_some_and(|until| Instant::now() <= until)
+    }
+
     fn hotkey(&self) {
         let window = self
             .window
@@ -395,7 +446,10 @@ impl Host {
                 HOVER_STATE.set_open(true, false);
                 window.focus_search();
             }
-            _ => self.reveal(Reveal::Hotkey),
+            _ => {
+                let open_drop = self.take_recent_receive();
+                self.reveal(Reveal::Hotkey { open_drop });
+            }
         }
     }
 
@@ -403,7 +457,8 @@ impl Host {
         if self.is_shown() || self.pending.borrow().is_some() {
             return;
         }
-        self.reveal(Reveal::Hover(point));
+        let open_drop = self.take_recent_receive();
+        self.reveal(Reveal::Hover { point, open_drop });
     }
 
     fn reveal(&self, reason: Reveal) {
@@ -464,7 +519,7 @@ impl Host {
         self.keep_open.set(enabled);
         if enabled {
             if !self.is_shown() {
-                self.reveal(Reveal::Browse);
+                self.reveal(Reveal::Browse { open_drop: false });
             }
         } else if self.is_shown() {
             self.hide();
@@ -492,6 +547,7 @@ impl Host {
             .get(&id)
             .map(|item| item.origin.device)
             .unwrap_or_default();
+        self.note_recent_receive(cloudwind_shelf_ui::NOTCH_HOLD);
         self.handle_notch_event(NotchEvent::Single {
             notice: StatusNotice::Received,
             device,
@@ -501,6 +557,8 @@ impl Host {
 
     /// Open the shelf on a collection (`None` = All), or switch an open shelf to it.
     fn open_collection(&self, target: Option<CategoryId>) {
+        // Explicit collection shortcut always overrides any temporary post-receive Drop redirect.
+        self.recent_receive_until.set(None);
         let shown = self.window.borrow().clone().filter(|window| window.visibility.is_open());
         match shown {
             Some(window) => {
@@ -508,6 +566,19 @@ impl Host {
                 window.activate();
             }
             None => self.reveal(Reveal::Collection(target)),
+        }
+    }
+
+    /// Open the shelf directly on Drop (Quick Send), or switch an open shelf to it.
+    fn open_drop(&self) {
+        self.recent_receive_until.set(None);
+        let shown = self.window.borrow().clone().filter(|window| window.visibility.is_open());
+        match shown {
+            Some(window) => {
+                window.select_quick_send();
+                window.activate();
+            }
+            None => self.reveal(Reveal::Drop),
         }
     }
 
@@ -606,6 +677,9 @@ impl Host {
     fn apply_notch_action(&self, action: NotchAction, reduced: bool) {
         match action {
             NotchAction::Open { presentation, hold } => {
+                if Self::is_incoming_receive(presentation.notice) {
+                    self.note_recent_receive(hold);
+                }
                 // Ensure any previous finished window is gone before creating the fresh one.
                 if let Some(old) = self.notch.borrow_mut().take() {
                     old.motion.stop();
@@ -635,6 +709,11 @@ impl Host {
                 presentation,
                 reschedule_hold,
             } => {
+                if Self::is_incoming_receive(presentation.notice) {
+                    self.note_recent_receive(
+                        reschedule_hold.unwrap_or(cloudwind_shelf_ui::NOTCH_HOLD),
+                    );
+                }
                 if let Some(notch) = self.notch.borrow().clone() {
                     configure_status_notch(
                         &notch.ui,
@@ -653,6 +732,9 @@ impl Host {
                 }
             }
             NotchAction::MorphInPlace { presentation, hold } => {
+                if Self::is_incoming_receive(presentation.notice) {
+                    self.note_recent_receive(hold);
+                }
                 if let Some(notch) = self.notch.borrow().clone() {
                     configure_status_notch(
                         &notch.ui,
@@ -1122,7 +1204,7 @@ impl DesktopWindow {
         ui.on_stack_disarm(|| queue(|_| super::paste_stack_host::clear()));
         ui.on_stack_clear(|| queue(|_| super::paste_stack_host::clear()));
         ui.on_stack_mutated(|| queue(|_| super::paste_stack_host::restage_front()));
-        ui.on_stack_open_shelf(|| queue(|host| host.reveal(Reveal::Browse)));
+        ui.on_stack_open_shelf(|| queue(|host| host.reveal(Reveal::Browse { open_drop: false })));
         ui.on_stack_paste_item(|_| queue(|_| super::paste_stack_host::on_out_of_turn_copy()));
         ui.on_secret_auth_started(|| {
             with_window(|window| {
@@ -1183,6 +1265,10 @@ impl DesktopWindow {
             .select_tab(target.map_or("history", |id| id.0.as_str()));
     }
 
+    fn select_quick_send(&self) {
+        self.controller.select_tab("quick-send");
+    }
+
     fn hwnd(&self) -> HWND {
         self.native
             .hwnd()
@@ -1191,7 +1277,7 @@ impl DesktopWindow {
 
     fn open(self: &Rc<Self>, reason: Reveal) -> Result<()> {
         let was_shown = self.visibility.is_open();
-        let hover = matches!(reason, Reveal::Hover(_));
+        let hover = matches!(reason, Reveal::Hover { .. });
         if was_shown && hover {
             return Ok(());
         }
@@ -1203,7 +1289,7 @@ impl DesktopWindow {
         }
         let drag = matches!(reason, Reveal::Drag);
         let stack = matches!(reason, Reveal::Stack(_));
-        let hotkey = matches!(reason, Reveal::Hotkey | Reveal::Collection(_));
+        let hotkey = matches!(reason, Reveal::Hotkey { .. } | Reveal::Collection(_) | Reveal::Drop);
         let send_failure = matches!(reason, Reveal::SendFailure);
         // An arrival can update the model while the user is already working in the shelf.
         if matches!(reason, Reveal::Arrival(_))
@@ -1231,9 +1317,12 @@ impl DesktopWindow {
             ShelfMode::Normal
         });
         let (monitor_choice, opened_by_hover) = match reason {
-            Reveal::Hover(point) => {
+            Reveal::Hover { point, open_drop } => {
                 self.arrival_idle.set(None);
                 self.auth_grace_until.set(None);
+                if open_drop {
+                    self.select_quick_send();
+                }
                 (MonitorChoice::ContainingPoint(point), true)
             }
             Reveal::Arrival(id) => {
@@ -1255,7 +1344,15 @@ impl DesktopWindow {
                 }
                 (MonitorChoice::UnderCursor, false)
             }
-            Reveal::Browse | Reveal::Hotkey | Reveal::Drag | Reveal::SendFailure | Reveal::Stack(_) => {
+            Reveal::Browse { open_drop } | Reveal::Hotkey { open_drop } => {
+                self.arrival_idle.set(None);
+                self.auth_grace_until.set(None);
+                if open_drop {
+                    self.select_quick_send();
+                }
+                (MonitorChoice::UnderCursor, false)
+            }
+            Reveal::Drag | Reveal::SendFailure | Reveal::Stack(_) => {
                 self.arrival_idle.set(None);
                 self.auth_grace_until.set(None);
                 (MonitorChoice::UnderCursor, false)
@@ -1264,6 +1361,12 @@ impl DesktopWindow {
                 self.arrival_idle.set(None);
                 self.auth_grace_until.set(None);
                 self.select_collection(target.as_ref());
+                (MonitorChoice::UnderCursor, false)
+            }
+            Reveal::Drop => {
+                self.arrival_idle.set(None);
+                self.auth_grace_until.set(None);
+                self.select_quick_send();
                 (MonitorChoice::UnderCursor, false)
             }
         };

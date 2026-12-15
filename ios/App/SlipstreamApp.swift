@@ -31,7 +31,7 @@ struct SlipstreamApp: App {
 }
 
 private enum Route: Hashable {
-    case settings, inbox, favorites, category(String)
+    case settings, inbox, all, favorites, category(String)
 }
 
 struct ShelfHome: View {
@@ -93,15 +93,37 @@ struct ShelfHome: View {
                         }
                     }
                     Section("Shelf") {
+                        NavigationLink(value: Route.all) {
+                            HStack {
+                                Label("All Clips", systemImage: "square.grid.2x2")
+                                Spacer()
+                                Text("\(allClipsCount)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         NavigationLink(value: Route.favorites) {
-                            Label("Favorites", systemImage: "star")
+                            HStack {
+                                Label("Favorites", systemImage: "star")
+                                Spacer()
+                                Text("\(favoritesCount)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         ForEach(model.shelf.ordered) { category in
                             NavigationLink(value: Route.category(category.id)) {
-                                Label {
-                                    Text(category.name)
-                                } icon: {
-                                    Image(systemName: "folder.fill").foregroundStyle(swatch(category.color) ?? .secondary)
+                                HStack {
+                                    Label {
+                                        Text(category.name)
+                                    } icon: {
+                                        Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                            .foregroundStyle(swatch(category.color) ?? .secondary)
+                                    }
+                                    Spacer()
+                                    Text("\(categoryCount(category.id))")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -129,10 +151,12 @@ struct ShelfHome: View {
                         ForEach(model.inbox.received) { receivedRow($0) }
                     }
                     .navigationTitle("From PC")
+                case .all:
+                    ClipGrid(model: model, mode: .all)
                 case .favorites:
-                    ClipGrid(model: model, category: nil, favorites: true)
+                    ClipGrid(model: model, mode: .favorites)
                 case .category(let id):
-                    ClipGrid(model: model, category: model.shelf.categories[id], favorites: false)
+                    ClipGrid(model: model, mode: .category(id))
                         .toolbar { ToolbarItem(placement: .topBarTrailing) { sendMenu(category: id) } }
                 }
             }
@@ -230,6 +254,26 @@ struct ShelfHome: View {
         .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
+    }
+
+    private var excludedCategoryIDs: Set<String> {
+        Set(model.shelf.categories.values.filter(\.isExcludedFromAll).map(\.id))
+    }
+
+    private var allClipsCount: Int {
+        let excluded = excludedCategoryIDs
+        return model.shelf.items.values.filter { clip in
+            guard let cid = clip.category else { return true }
+            return !excluded.contains(cid)
+        }.count
+    }
+
+    private var favoritesCount: Int {
+        model.shelf.items.values.filter(\.favorite).count
+    }
+
+    private func categoryCount(_ id: String) -> Int {
+        model.shelf.items.values.filter { $0.category == id }.count
     }
 
     private func sendMenu(category: String?) -> some View {

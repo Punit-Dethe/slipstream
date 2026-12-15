@@ -42,7 +42,7 @@ private let sharedURLPattern = try? NSRegularExpression(
     pattern: #"(?i)(?<![\p{L}\p{N}])https?://[^\s\p{Cc}<>"\x60{}|^\\]+"#
 )
 
-private func looksLikeCode(_ text: String) -> Bool {
+func looksLikeCode(_ text: String) -> Bool {
     let lines = text.components(separatedBy: .newlines)
     if lines.count < 2 {
         return (text.contains("{") && text.contains("}") && text.contains(";"))

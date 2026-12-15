@@ -134,6 +134,9 @@ pub(crate) fn run(
                 ui.show(ShowReason::Collection(Some(id.clone())));
             }
         }
+        Binding::Action(ShortcutAction::OpenDrop) => {
+            ui.show(ShowReason::Drop);
+        }
         Binding::Action(ShortcutAction::Capture(Some(id)) | ShortcutAction::Screenshot(Some(id)))
             if collection_name(runtime, id).is_none() =>
         {
@@ -162,10 +165,39 @@ pub(crate) struct ShelfShortcuts {
     active: Vec<(Wanted, cloudwind_platform::HotkeyGuard)>,
     /// What the last [`Self::apply`] asked for (including chords that failed to register).
     requested: Option<Vec<Wanted>>,
+    /// Temporarily true while Settings is recording a new shortcut chord so pressing an
+    /// already-bound Slipstream shortcut does not trigger its action instead of being captured.
+    suspended: bool,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 impl ShelfShortcuts {
+    /// Temporarily release (or restore) all registered OS global hotkeys.
+    pub(crate) fn set_suspended(
+        &mut self,
+        suspended: bool,
+        runtime: &Arc<Runtime>,
+        ui: &Arc<dyn ShelfUiHandle>,
+    ) {
+        if self.suspended == suspended {
+            return;
+        }
+        self.suspended = suspended;
+        if suspended {
+            self.active.clear();
+        } else {
+            let next = self.requested.clone().unwrap_or_else(|| {
+                let settings = runtime.with_shelf_settings(Clone::clone);
+                wanted(&settings, true, namer(runtime)).0
+            });
+            let failures = self.sync(&next, runtime, ui);
+            self.requested = Some(next);
+            for failure in failures {
+                runtime.record_error(failure);
+            }
+        }
+    }
+
     /// The new set when `settings` changed what should be registered.
     pub(crate) fn change(&self, runtime: &Runtime, settings: &ShelfSettings) -> Option<Vec<Wanted>> {
         let (next, _) = wanted(settings, true, namer(runtime));
@@ -179,6 +211,10 @@ impl ShelfShortcuts {
         ui: &Arc<dyn ShelfUiHandle>,
     ) {
         let Some(next) = change else { return };
+        if self.suspended {
+            self.requested = Some(next);
+            return;
+        }
         let failures = self.sync(&next, runtime, ui);
         self.requested = Some(next);
         for failure in failures {

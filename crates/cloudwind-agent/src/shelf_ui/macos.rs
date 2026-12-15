@@ -105,10 +105,19 @@ pub(super) fn dispatch(command: Command) {
                 Command::Show(ShowReason::Hover(point)) => host.show(point, true, None),
                 Command::Show(ShowReason::Arrival(id)) => host.show(cursor, false, Some(id)),
                 Command::Show(ShowReason::Collection(id)) => host.open_collection(id),
+                Command::Show(ShowReason::Drop) => host.open_drop(),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
                 Command::KeepOpen(true) => host.show(cursor, false, None),
                 Command::KeepOpen(false) => host.hide(),
+                Command::SuspendShortcuts(suspended) => {
+                    if let Some(ui) = host.runtime.shelf_ui.get() {
+                        host.hotkey
+                            .borrow_mut()
+                            .set_suspended(suspended, &host.runtime, ui);
+                    }
+                    Ok(())
+                }
             };
             host.report(result);
         });
@@ -1133,6 +1142,17 @@ impl Host {
         }
         if let Some(controller) = self.controller.borrow().as_ref() {
             controller.select_tab(target.as_ref().map_or("history", |id| id.0.as_str()));
+        }
+        self.focus_search()
+    }
+
+    /// Open (or switch the open shelf) to Drop (Quick Send), focused for the keyboard.
+    fn open_drop(&self) -> Result<()> {
+        if !self.visibility.is_open() {
+            self.show(macos::pointer(), false, None)?;
+        }
+        if let Some(controller) = self.controller.borrow().as_ref() {
+            controller.select_tab("quick-send");
         }
         self.focus_search()
     }

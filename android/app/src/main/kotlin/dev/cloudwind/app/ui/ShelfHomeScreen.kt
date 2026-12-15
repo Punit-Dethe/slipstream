@@ -168,11 +168,17 @@ fun ShelfHomeScreen(
     onSendFiles: () -> Unit = {},
 ) {
     val col = CwTheme.colors
-    val allCount = ui.shelfItems.size
+    val excludedCatIds = remember(ui.shelfCategories) {
+        ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
+    }
+    val allVisibleItems = remember(ui.shelfItems, excludedCatIds) {
+        if (excludedCatIds.isEmpty()) ui.shelfItems else ui.shelfItems.filterNot { it.category in excludedCatIds }
+    }
+    val allCount = allVisibleItems.size
     val favCount = ui.shelfItems.count { it.favorite }
     val fromPcCount = ui.fromPc.size + ui.pendingFromPc.size
     val countsByCat = ui.shelfItems.groupingBy { it.category }.eachCount()
-    val countsByKind = ui.shelfItems.groupingBy { it.clipType }.eachCount()
+    val countsByKind = allVisibleItems.groupingBy { it.clipType }.eachCount()
 
     val orderedTypes = listOf(
         ShelfSync.KIND_TEXT to "Text",

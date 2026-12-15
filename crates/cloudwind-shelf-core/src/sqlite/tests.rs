@@ -1938,7 +1938,7 @@ fn category_color_persists_normalizes_clears_and_validates() {
     let db = d.path().join("shelf.sqlite3");
     let media = d.path().join("shelf");
 
-    // Verify the built-in 6x2 palette has 12 distinct valid #RRGGBB hex values.
+    // Verify the built-in 5x2 palette has 10 distinct valid #RRGGBB hex values.
     let mut seen = HashSet::new();
     for preset in CATEGORY_COLORS_MUTED.iter().chain(CATEGORY_COLORS_TONAL.iter()) {
         assert_eq!(
@@ -1949,7 +1949,7 @@ fn category_color_persists_normalizes_clears_and_validates() {
         );
         assert!(seen.insert(preset.hex), "duplicate preset hex {}", preset.hex);
     }
-    assert_eq!(seen.len(), 12);
+    assert_eq!(seen.len(), 10);
 
     {
         let s = SqliteStore::open(&db, &media).unwrap();

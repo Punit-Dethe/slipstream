@@ -12,8 +12,35 @@ impl SqliteStore {
     /// The setting is applied at query time, including to existing clips.
     pub fn set_keep_grain_out_of_all(&self, keep_out: bool) {
         if self.keep_grain_out_of_all.swap(keep_out, Ordering::Relaxed) != keep_out {
+            // Bump the Grain category's sync revision so paired phones receive the updated
+            // `exclude_from_all` flag on the next delta sync.
+            let conn = self.lock();
+            if let Ok(Some(grain_id)) = schema::get_meta(&conn, CATEGORY_KEY) {
+                let _ = conn.execute(
+                    "UPDATE sync_state SET rev = rev + 1 WHERE k = 1",
+                    [],
+                );
+                let _ = conn.execute(
+                    "UPDATE categories SET rev = (SELECT rev FROM sync_state WHERE k = 1),
+                         updated_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER)
+                     WHERE id = ?1",
+                    [&grain_id],
+                );
+            }
+            drop(conn);
             self.emit([ShelfEvent::CountsChanged]);
         }
+    }
+
+    /// Returns whether Grain dictations should be hidden from All / Type views.
+    pub fn keep_grain_out_of_all(&self) -> bool {
+        self.keep_grain_out_of_all.load(Ordering::Relaxed)
+    }
+
+    /// Returns the internal category ID of the built-in Grain collection, if created.
+    pub fn grain_category_id(&self) -> Option<String> {
+        let conn = self.lock();
+        schema::get_meta(&conn, CATEGORY_KEY).ok().flatten()
     }
 
     pub(super) fn hide_grain_in(&self, tab: &LibraryTab) -> bool {

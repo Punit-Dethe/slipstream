@@ -7,6 +7,7 @@ import android.content.pm.ServiceInfo
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -74,6 +75,7 @@ class SlipstreamWakeService : Service() {
     private val budgetRecorded = AtomicBoolean(false)
     @Volatile private var fgStartMs = 0L
     private var job: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -108,6 +110,7 @@ class SlipstreamWakeService : Service() {
             fgStartMs = System.currentTimeMillis()
             budgetRecorded.set(false)
         }
+        acquireWakeLock()
         if (job?.isActive == true) {
             wakeAgain.set(true)
             return START_NOT_STICKY
@@ -129,7 +132,7 @@ class SlipstreamWakeService : Service() {
         val active = currentCoroutineContext()
         val receiver = OutboxReceiver(this)
         val deadline = SystemClock.elapsedRealtime() + CONNECT_WINDOW_MS
-        var backoffMs = 1_000L
+        var backoffMs = INITIAL_RETRY_MS
         val onProgress: (TransferProgress) -> Boolean = { progress ->
             Notifications.updateTransferProgress(this, Notifications.RECEIVE_FG_ID, progress)
             true
@@ -165,7 +168,7 @@ class SlipstreamWakeService : Service() {
                 WakeStep.GIVE_UP -> return false
                 WakeStep.RETRY -> {
                     delay(backoffMs)
-                    backoffMs = (backoffMs * 2).coerceAtMost(8_000L)
+                    backoffMs = (backoffMs * 2).coerceAtMost(MAX_RETRY_MS)
                 }
             }
         }
@@ -179,11 +182,33 @@ class SlipstreamWakeService : Service() {
         }
     }
 
+    private fun acquireWakeLock() {
+        try {
+            val wl = wakeLock ?: getSystemService(PowerManager::class.java)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cloudwind:wake")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { wakeLock = it }
+            wl?.acquire(CONNECT_WINDOW_MS + 10_000L)
+        } catch (_: Exception) {
+            // Best-effort: never block wake execution if PowerManager refuses.
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.takeIf { it.isHeld }?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
+    }
+
     private fun finish(scheduleFallback: Boolean = false) {
         handler.removeCallbacks(hardStop)
         job?.cancel()
         recordBudgetOnce()
+        releaseWakeLock()
         if (scheduleFallback && SecureStore(this).hasPairing()) {
+            FromPcNotifications.showPendingTransferNotice(this)
             OutboxScheduler.checkSoon(this)
         }
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -193,6 +218,7 @@ class SlipstreamWakeService : Service() {
     override fun onDestroy() {
         handler.removeCallbacks(hardStop)
         recordBudgetOnce()
+        releaseWakeLock()
         scope.cancel()
         super.onDestroy()
     }
@@ -210,8 +236,11 @@ class SlipstreamWakeService : Service() {
         internal const val MIN_FG_BUDGET_MS = 60_000L
         /** How long to keep looking for the PC after a wake (Wi-Fi may still be waking up). */
         internal const val CONNECT_WINDOW_MS = 30_000L
-        /** Short grace poll after receiving items to avoid FGS flapping on back-to-back sends. */
-        internal const val GRACE_WINDOW_SECS = 2
+        /** Fast initial retry while Wi-Fi associates after waking from Doze. */
+        internal const val INITIAL_RETRY_MS = 250L
+        internal const val MAX_RETRY_MS = 4_000L
+        /** Burst grace poll after receiving items so back-to-back sends arrive in <50 ms without flashing the progress notification. */
+        internal const val GRACE_WINDOW_SECS = 5
         /** Longest receive pass; an unfinished large file resumes via WorkManager. */
         internal const val WORK_TIMEOUT_MS = 10 * 60_000L
         /** Safety net: the service never outlives this, whatever happens to the work. */

@@ -56,9 +56,32 @@ export function createHandler(deps = {}) {
   /** Google access token cached for this isolate (valid ~1 h; refreshed 5 min early). */
   let cached = { token: "", exp: 0, email: "" };
 
+  function oauthCacheKey(sa) {
+    return new Request(`https://slipstream-wake.internal/oauth/${encodeURIComponent(sa.project_id)}/${encodeURIComponent(sa.client_email)}`);
+  }
+
+  function workerCache() {
+    return typeof caches !== "undefined" && caches && caches.default ? caches.default : null;
+  }
+
   async function accessToken(sa) {
     const nowMs = now();
     if (cached.token && cached.email === sa.client_email && nowMs < cached.exp) return cached.token;
+    const cache = workerCache();
+    if (cache) {
+      try {
+        const hit = await cache.match(oauthCacheKey(sa));
+        if (hit) {
+          const data = await hit.json();
+          if (data?.token && typeof data.exp === "number" && nowMs < data.exp) {
+            cached = { token: data.token, exp: data.exp, email: sa.client_email };
+            return cached.token;
+          }
+        }
+      } catch {
+        // Ignore cache read failures and mint a fresh token.
+      }
+    }
     const jwt = await signJwt(sa, Math.floor(nowMs / 1000));
     const res = await doFetch(TOKEN_URL, {
       method: "POST",
@@ -68,7 +91,20 @@ export function createHandler(deps = {}) {
     if (!res.ok) throw new Error(`oauth ${res.status}`);
     const body = await res.json();
     const ttl = Math.max(60, Number(body.expires_in) || 3600);
-    cached = { token: body.access_token, exp: nowMs + (ttl - 300) * 1000, email: sa.client_email };
+    const maxAge = Math.max(30, ttl - 300);
+    cached = { token: body.access_token, exp: nowMs + maxAge * 1000, email: sa.client_email };
+    if (cache) {
+      try {
+        await cache.put(
+          oauthCacheKey(sa),
+          new Response(JSON.stringify({ token: cached.token, exp: cached.exp }), {
+            headers: { "content-type": "application/json", "cache-control": `private, max-age=${maxAge}` },
+          }),
+        );
+      } catch {
+        // Best-effort cache write.
+      }
+    }
     return cached.token;
   }
 
@@ -81,7 +117,13 @@ export function createHandler(deps = {}) {
       body: JSON.stringify(message),
     });
     if (res.ok) return "ok";
-    if (res.status === 401) cached = { token: "", exp: 0, email: "" };
+    if (res.status === 401) {
+      cached = { token: "", exp: 0, email: "" };
+      const cache = workerCache();
+      if (cache) {
+        try { await cache.delete(oauthCacheKey(sa)); } catch {}
+      }
+    }
     return classifyFcmError(res.status, await res.text());
   }
 

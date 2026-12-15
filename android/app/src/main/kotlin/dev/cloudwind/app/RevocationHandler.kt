@@ -30,7 +30,9 @@ object RevocationHandler {
         settings.clearLanHosts()
         settings.clearDiscoveryRateLimit()
 
+        settings.instantReceiveEnabled = false
         SecureStore(app).clear()
+        InstantReceiveService.stop(app)
         SlipstreamWakeService.stop(app)
         SlipstreamPush.onUnpaired(app)
         OutboxScheduler.cancel(app)

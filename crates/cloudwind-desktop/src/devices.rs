@@ -317,7 +317,7 @@ pub fn render_qr_image(payload: &str, scale: usize) -> Option<Image> {
     let width = code.width();
     let quiet = 4usize;
     let total_modules = width + quiet * 2;
-    let scale = scale.max(260 / total_modules);
+    let scale = scale.max(320 / total_modules);
     let side = (total_modules * scale) as u32;
     let mut buf = SharedPixelBuffer::<Rgba8Pixel>::new(side, side);
     let pixels = buf.make_mut_slice();
@@ -358,7 +358,7 @@ fn fetch_pair_qr(weak: Weak<MainWindow>, api: Api) {
             let s = w.global::<DevicesState>();
             match res {
                 Ok(pair) => {
-                    if let Some(img) = render_qr_image(&pair.code, 3) {
+                    if let Some(img) = render_qr_image(&pair.code, 6) {
                         s.set_pair_qr(img);
                         s.set_pair_code(pair.code.into());
                         s.set_pair_available(true);

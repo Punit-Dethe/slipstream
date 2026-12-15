@@ -419,6 +419,7 @@ struct State {
     known_phone: bool,
     last_seen: Option<u64>,
     waiters: usize,
+    waiter_devices: HashMap<String, usize>,
     generation_seed: u64,
     device_generations: HashMap<String, u64>,
     last_outbox_change: HashMap<String, Instant>,
@@ -1129,6 +1130,7 @@ impl Outbox {
             known_phone: dir.join("phone-seen").is_file(),
             last_seen: None,
             waiters: 0,
+            waiter_devices: HashMap::new(),
             generation_seed: OsRng.next_u64(),
             device_generations: HashMap::new(),
             last_outbox_change: HashMap::new(),
@@ -1362,9 +1364,12 @@ impl Outbox {
         self.lock().has_pending_for(device_id)
     }
 
-    /// Whether `device_id` has an Instant receive listener parked right now.
+    /// Whether `device_id` has an active Instant Receive (`/events`) or open-app (`/outbox?wait=`)
+    /// listener parked right now.
     pub(crate) fn has_event_listener(&self, device_id: &str) -> bool {
-        self.lock().event_devices.contains(device_id)
+        let state = self.lock();
+        state.event_devices.contains(device_id)
+            || state.waiter_devices.get(device_id).copied().unwrap_or(0) > 0
     }
 
     pub(crate) fn last_seen(&self) -> Option<u64> {
@@ -2081,6 +2086,7 @@ impl Outbox {
         let start_revoked = state.revoked_epoch;
         if !wait.is_zero() && !state.has_pending_for(device_id) && state.waiters < POLL_LIMIT {
             state.waiters += 1;
+            *state.waiter_devices.entry(device_id.to_owned()).or_insert(0) += 1;
             (state, _) = self
                 .inner
                 .ready
@@ -2092,6 +2098,12 @@ impl Outbox {
                 })
                 .unwrap_or_else(|e| e.into_inner());
             state.waiters -= 1;
+            if let Some(count) = state.waiter_devices.get_mut(device_id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    state.waiter_devices.remove(device_id);
+                }
+            }
         }
         let mut items = Vec::new();
         let mut tickets = Vec::new();

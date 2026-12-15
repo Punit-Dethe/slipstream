@@ -25,7 +25,6 @@ import {
     PlusIcon,
     CloseIcon,
     CopyIcon,
-    InfoIcon,
     CheckIcon,
     TrashIcon,
     FolderIcon,
@@ -49,7 +48,6 @@ import {
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
 import { SendStatusPill } from "send_status.slint";
-import { AboutOverlay } from "about.slint";
 import { ShelfToast } from "toast.slint";
 import { PreviewPanel, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
@@ -519,6 +517,7 @@ export component ShelfWindow inherits Window {
     in-out property <bool> show-about: false;
     // Paste Stack state (driven by Rust ShelfController)
     in property <int> stack-count: 0;
+    in property <bool> previews-enabled: true;
     in property <bool> stack-armed: false;
     in-out property <bool> stack-plain-text: false;
     in property <string> app-version: "0.1.2";
@@ -2246,7 +2245,8 @@ export component ShelfWindow inherits Window {
                     }
 
                     // The pill copies or clears a multi-selection (2+ cards).
-                    if root.selected-count > 1 && root.mode == UiShelfMode.normal : Rectangle {
+                    // Hidden while a paste stack is active so selecting items only offers "Add N to stack".
+                    if root.selected-count > 1 && root.mode == UiShelfMode.normal && !root.stack-armed && root.stack-count == 0 : Rectangle {
                         horizontal-stretch: 0;
                         y: 2px;
                         width: copy-n-row.preferred-width;
@@ -2333,9 +2333,9 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Paste Stack return/add pill shown in Normal mode while a stack is live.
+                    // Paste Stack return/add pill shown in Normal mode while a stack is live (even when empty).
                     // With items selected, clicking queues all selected cards and returns to Stack (like Alt+S).
-                    if root.stack-count > 0 && root.mode == UiShelfMode.normal : HorizontalLayout {
+                    if (root.stack-count > 0 || root.stack-armed) && root.mode == UiShelfMode.normal : HorizontalLayout {
                         horizontal-stretch: 0;
                         spacing: 4px;
 
@@ -2377,7 +2377,7 @@ export component ShelfWindow inherits Window {
                                     height: 14px;
                                     icon-color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
                                 }
-                                if root.selected-count == 0 : Text {
+                                if root.selected-count == 0 && root.stack-count > 0 : Text {
                                     text: root.stack-count;
                                     color: Theme.ink;
                                     font-family: Theme.font-sans;
@@ -2387,7 +2387,7 @@ export component ShelfWindow inherits Window {
                                 }
                                 Text {
                                     text: root.selected-count > 0
-                                        ? "Add " + root.selected-count + " to stack"
+                                        ? (root.selected-count == 1 ? "Add to stack" : "Add " + root.selected-count + " to stack")
                                         : "Stack";
                                     color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
                                     font-family: Theme.font-sans;
@@ -2444,27 +2444,6 @@ export component ShelfWindow inherits Window {
                             width: 13px;
                             height: 13px;
                             icon-color: new-clip-ta.has-hover ? Theme.ink : Theme.search-icon;
-                            animate icon-color { duration: Theme.anim-fast; }
-                        }
-                    }
-
-                    // About button: icon only, no border/background, hover tints the icon
-                    Rectangle {
-                        y: (CardMetrics.search-row-height - 26px) / 2;
-                        width: 26px;
-                        height: 26px;
-
-                        about-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.show-about = true; }
-                        }
-
-                        InfoIcon {
-                            x: 6px;
-                            y: 6px;
-                            width: 14px;
-                            height: 14px;
-                            icon-color: about-ta.has-hover ? Theme.ink : Theme.search-icon;
                             animate icon-color { duration: Theme.anim-fast; }
                         }
                     }
@@ -3150,6 +3129,7 @@ export component ShelfWindow inherits Window {
                                 menu-open: root.category-menu-open && root.category-menu-item-id == card.id;
                                 focus-visible: root.keyboard-nav && card.focused;
                                 in-stack: root.is-stack;
+                                previews-enabled: root.previews-enabled;
                                 stack-vertical: root.vertical;
                                 stack-grabbed: self.is-stack-grabbed || (self.is-stack-settling && !root.stack-settle-animate);
 
@@ -3642,18 +3622,6 @@ export component ShelfWindow inherits Window {
                             TrashIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.red; }
                         }
                     }
-                }
-            }
-
-            // About overlay (required Slint Royalty-Free AboutSlint widget)
-            if root.show-about : AboutOverlay {
-                y: root.effective-top-inset;
-                height: parent.height - root.effective-top-inset;
-                app-version: root.app-version;
-                brand-icon: root.about-icon();
-                close => {
-                    root.show-about = false;
-                    key-scope.focus();
                 }
             }
 

@@ -430,6 +430,20 @@ pub(crate) fn handle(
                 _ => write_response(&mut stream, "503 Service Unavailable", JSON, b""),
             }
         }
+        ("POST", ["shortcuts", "suspend"]) => {
+            #[derive(Deserialize)]
+            struct Req {
+                suspended: bool,
+            }
+            let Some(req) = parse_body::<Req>(&mut stream, body) else { return };
+            match runtime.shelf_ui.get() {
+                Some(ui) => {
+                    ui.set_shortcuts_suspended(req.suspended);
+                    send_json(&mut stream, &json!({ "suspended": req.suspended }));
+                }
+                None => write_response(&mut stream, "503 Service Unavailable", JSON, b""),
+            }
+        }
         ("GET", ["items"]) => list(&mut stream, &api, &store, query),
         ("POST", ["items"]) => {
             #[derive(Deserialize)]

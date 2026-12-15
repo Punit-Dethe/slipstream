@@ -190,9 +190,12 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             event("open", wparam as i64);
             with_host(|host| {
                 let reason = if wparam == 0 {
-                    Reveal::Browse
+                    Reveal::Browse { open_drop: false }
                 } else {
-                    Reveal::Hover(cloudwind_platform::Point { x: 0, y: 0 })
+                    Reveal::Hover {
+                        point: cloudwind_platform::Point { x: 0, y: 0 },
+                        open_drop: false,
+                    }
                 };
                 host.reveal(reason);
             });

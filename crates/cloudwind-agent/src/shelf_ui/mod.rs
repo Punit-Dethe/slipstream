@@ -56,6 +56,8 @@ enum Command {
     PasteStack,
     /// Pin the shelf open for live customization preview, or release it.
     KeepOpen(bool),
+    /// Temporarily suspend or resume global OS hotkeys while recording a shortcut.
+    SuspendShortcuts(bool),
 }
 
 pub(crate) struct SlintShelfUi;
@@ -94,6 +96,10 @@ impl ShelfUiHandle for SlintShelfUi {
 
     fn set_keep_open(&self, enabled: bool) {
         native::dispatch(Command::KeepOpen(enabled));
+    }
+
+    fn set_shortcuts_suspended(&self, suspended: bool) {
+        native::dispatch(Command::SuspendShortcuts(suspended));
     }
 
     fn hover_window_state(&self) -> HoverWindowState {

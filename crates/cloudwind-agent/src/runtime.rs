@@ -158,6 +158,7 @@ impl SettingsPatch {
                 || patch.enabled.is_some()
                 || patch.clipboard_capture.is_some()
                 || patch.open_all_hotkey.is_some()
+                || patch.open_drop_hotkey.is_some()
                 || patch.capture_hotkey.is_some()
                 || patch.screenshot_hotkey.is_some()
                 || patch.paste_stack_hotkey.is_some()
@@ -194,6 +195,7 @@ pub struct ShelfSettingsPatch {
     shelf_bg_tone: Option<u8>,
     /// Global open-all / capture / screenshot / paste-stack shortcuts; an empty string turns one off.
     open_all_hotkey: Option<String>,
+    open_drop_hotkey: Option<String>,
     capture_hotkey: Option<String>,
     screenshot_hotkey: Option<String>,
     paste_stack_hotkey: Option<String>,
@@ -231,6 +233,7 @@ impl ShelfSettingsPatch {
         }
         for (field, slot) in [
             (self.open_all_hotkey, &mut s.open_all_hotkey),
+            (self.open_drop_hotkey, &mut s.open_drop_hotkey),
             (self.capture_hotkey, &mut s.capture_hotkey),
             (self.screenshot_hotkey, &mut s.screenshot_hotkey),
             (self.paste_stack_hotkey, &mut s.paste_stack_hotkey),
@@ -290,10 +293,10 @@ impl ShelfSettingsPatch {
             s.card_text_weight = weight.clamp(300, 500);
         }
         if let Some(tone) = self.card_tone {
-            s.card_tone = tone.min(2);
+            s.card_tone = tone.min(3);
         }
         if let Some(bg_tone) = self.shelf_bg_tone {
-            s.shelf_bg_tone = bg_tone.min(4);
+            s.shelf_bg_tone = bg_tone.min(3);
         }
         s.detect_secrets = self.detect_secrets.unwrap_or(s.detect_secrets);
         s.require_auth_for_secrets = self

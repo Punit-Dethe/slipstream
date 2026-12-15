@@ -8,15 +8,22 @@ struct Category: Codable, Identifiable, Hashable {
     var color: String?
     var order: Int
     var updated: Int64
+    var exclude_from_all: Bool?
+
+    var isExcludedFromAll: Bool {
+        exclude_from_all == true
+            || name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Grain") == .orderedSame
+    }
 }
 
 struct Clip: Codable, Identifiable {
     var id, kind: String
-    var category, text, title, url, color, name, mime, source: String?
+    var category, text, title, custom_title, url, color, name, mime, source, rich_html: String?
     var size, created, updated: Int64
     var favorite, has_file, has_thumb: Bool
+    var has_rich: Bool?
 
-    var label: String { title ?? name ?? text ?? url ?? "Item" }
+    var label: String { custom_title ?? title ?? name ?? text ?? url ?? "Item" }
     var link: URL? { webURL(url ?? text) }
     var subtitle: String? {
         if has_file && ["file", "image"].contains(kind) {

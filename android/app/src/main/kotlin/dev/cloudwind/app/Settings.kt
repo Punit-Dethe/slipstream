@@ -128,5 +128,10 @@ class Settings(context: Context) {
         }
 
 
+    /** Opt-in Hybrid Instant Receive (`connectedDevice` foreground service on home Wi-Fi). Default off. */
+    var instantReceiveEnabled: Boolean
+        get() = sp.getBoolean("instant_receive_enabled", false)
+        set(v) = sp.edit().putBoolean("instant_receive_enabled", v).apply()
+
     fun clear() = sp.edit().clear().apply()
 }

@@ -1,8 +1,11 @@
 package dev.cloudwind.app
 
+import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShelfClipTypeTest {
@@ -15,5 +18,53 @@ class ShelfClipTypeTest {
         assertEquals(ShelfSync.KIND_IMAGE, file.copy(mime = "image/jpeg", name = "image.mov").clipType)
         assertEquals(ShelfSync.KIND_FILE, file.copy(name = "notes.pdf").clipType)
         assertEquals(ShelfSync.KIND_LINK, file.copy(kind = ShelfSync.KIND_LINK, name = "clip.mp4").clipType)
+    }
+
+    @Test
+    fun classifiesSyncedCodeAndRichText() {
+        val codeText = ShelfItem(
+            id = "c1",
+            category = "cat",
+            kind = ShelfSync.KIND_TEXT,
+            text = "fun greet(name: String) {\n    println(\"Hello, \$name\")\n}",
+        )
+        assertEquals(ShelfSync.KIND_CODE, codeText.clipType)
+        assertTrue(codeText.isCodeClip)
+        assertFalse(codeText.isRichTextClip)
+
+        val richText = ShelfItem(
+            id = "r1",
+            category = "cat",
+            kind = ShelfSync.KIND_TEXT,
+            text = "Meeting notes",
+            has_rich = true,
+            rich_html = "<b>Meeting</b> notes with <a href=\"https://example.com\">link</a>",
+        )
+        assertEquals(ShelfSync.KIND_TEXT, richText.clipType)
+        assertFalse(richText.isCodeClip)
+        assertTrue(richText.isRichTextClip)
+
+        val plainText = ShelfItem(
+            id = "t1",
+            category = "cat",
+            kind = ShelfSync.KIND_TEXT,
+            text = "Remember to pick up groceries on the way home.",
+        )
+        assertEquals(ShelfSync.KIND_TEXT, plainText.clipType)
+        assertFalse(plainText.isCodeClip)
+        assertFalse(plainText.isRichTextClip)
+    }
+
+    @Test
+    fun grainCategoryIsExcludedFromAllClips() {
+        val explicit = ShelfCategory(id = "g1", name = "Dictations", exclude_from_all = true)
+        val byName = ShelfCategory(id = "g2", name = "Grain", exclude_from_all = false)
+        val byLowerName = ShelfCategory(id = "g3", name = "  grain ", exclude_from_all = false)
+        val regular = ShelfCategory(id = "c1", name = "Work", exclude_from_all = false)
+
+        assertTrue(explicit.isExcludedFromAll)
+        assertTrue(byName.isExcludedFromAll)
+        assertTrue(byLowerName.isExcludedFromAll)
+        assertFalse(regular.isExcludedFromAll)
     }
 }

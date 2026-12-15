@@ -41,6 +41,8 @@ data class UiState(
     val pendingFromPc: List<PendingOutboxDownload> = emptyList(),
     /** Heads-up notifications for them can be shown (permission granted and channel on). */
     val notificationsOn: Boolean = true,
+    /** Opt-in Hybrid Instant Receive (`connectedDevice` FGS on home Wi-Fi). */
+    val instantReceiveEnabled: Boolean = false,
     /** Whether FCM push wake is active, paused (notifications off), or unavailable on this phone/build. */
     val pushWakeStatus: PushWakeStatus = PushWakeStatus.AVAILABLE,
     /** Why push wake isn't working ([PushWakeStatus.NOT_WORKING]), in plain words. */
@@ -88,6 +90,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     pcHost = settings.lastLanHost,
                     revokedByPc = settings.revokedByPc,
                     revokedPcName = settings.revokedPcName.orEmpty(),
+                    instantReceiveEnabled = settings.instantReceiveEnabled,
                 )
             }
         }
@@ -137,6 +140,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fromPc = list ?: it.fromPc,
                 pendingFromPc = pending ?: it.pendingFromPc,
                 notificationsOn = notifOn,
+                instantReceiveEnabled = settings.instantReceiveEnabled,
                 pushWakeStatus = pushStatus,
                 pushWakeProblem = pushProblem,
             )
@@ -350,6 +354,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 manualSyncRunning.set(false)
             }
         }
+    }
+
+    fun setInstantReceive(enabled: Boolean) {
+        val app = getApplication<Application>()
+        settings.instantReceiveEnabled = enabled
+        val effective = if (enabled) InstantReceiveService.start(app) else {
+            InstantReceiveService.stop(app)
+            false
+        }
+        if (enabled && !effective) {
+            settings.instantReceiveEnabled = false
+        }
+        _state.update { it.copy(instantReceiveEnabled = settings.instantReceiveEnabled) }
     }
 
     fun setDeviceName(name: String) {
@@ -614,6 +631,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unpair() {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
+            InstantReceiveService.stop(app)
             SlipstreamWakeService.stop(app)
             SlipstreamPush.onUnpaired(app)
             OutboxScheduler.cancel(app)
@@ -630,6 +648,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        val STATUS_KEYS = setOf("pc_on_network", "pc_name", "last_lan_host", "revoked_by_pc", "revoked_pc_name")
+        val STATUS_KEYS = setOf("pc_on_network", "pc_name", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
     }
 }

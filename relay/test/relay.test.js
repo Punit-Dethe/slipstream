@@ -112,7 +112,7 @@ test("wake payload carries only the wake flag and pairing id", () => {
     message: {
       token: TOKEN,
       data: { t: "wake", p: "dev-1" },
-      android: { priority: "HIGH", ttl: "60s", collapse_key: "slipstream-wake" },
+      android: { priority: "HIGH", ttl: "300s" },
     },
   });
   assert.equal(m.message.notification, undefined);

@@ -127,6 +127,7 @@ export component ShelfCard inherits Rectangle {
     in property <bool> copied: false;
     // True when rendered inside the live Paste Stack view (drag reorders, top-left removes from stack).
     in property <bool> in-stack: false;
+    in property <bool> previews-enabled: true;
     in property <bool> stack-vertical: false;
     // True while this specific card is being dragged to reorder in Stack mode.
     in property <bool> stack-grabbed: false;
@@ -1287,8 +1288,8 @@ export component ShelfCard inherits Rectangle {
                 }
             }
 
-            // Top-right Preview (Eye) circular glass button.
-            GlassButton {
+            // Top-right Preview (Eye) circular glass button (hidden when card previews are turned off).
+            if root.previews-enabled : GlassButton {
                 x: root.preview-button-x;
                 y: 7px;
                 on-media: root.dark-hover-band;

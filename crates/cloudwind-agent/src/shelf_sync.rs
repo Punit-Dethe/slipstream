@@ -104,6 +104,10 @@ impl SyncReply {
 
 // ---- wire types ------------------------------------------------------------------------------
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub(crate) struct WireCategory {
     id: String,
@@ -111,17 +115,26 @@ pub(crate) struct WireCategory {
     color: Option<String>,
     order: u32,
     updated: u64,
+    #[serde(skip_serializing_if = "is_false")]
+    exclude_from_all: bool,
 }
 
-impl From<SyncCategory> for WireCategory {
-    fn from(c: SyncCategory) -> Self {
+impl WireCategory {
+    fn from_sync(c: SyncCategory, exclude_from_all: bool) -> Self {
         Self {
             id: c.id.0,
             name: c.name,
             color: c.color,
             order: c.position,
             updated: c.updated_ms,
+            exclude_from_all,
         }
+    }
+}
+
+impl From<SyncCategory> for WireCategory {
+    fn from(c: SyncCategory) -> Self {
+        Self::from_sync(c, false)
     }
 }
 
@@ -147,6 +160,10 @@ pub(crate) struct WireItem {
     updated: u64,
     has_file: bool,
     has_thumb: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    has_rich: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rich_html: Option<String>,
 }
 
 /// Contract kinds: video items are sent as `file` (the `mime` says `video/...`).
@@ -177,10 +194,42 @@ fn thumb_path(item: &Item) -> Option<&PathBuf> {
         .or_else(|| item.link_meta.as_ref().and_then(|m| m.image.as_ref()))
 }
 
+const MAX_RICH_HTML_WIRE_BYTES: usize = 3072;
+
+fn compact_rich_html(store: &SqliteStore, id: &ItemId) -> Option<String> {
+    let formats = cloudwind_shelf_core::ItemStore::get_rich_formats(store, id).ok()?;
+    let bytes = formats.html.as_deref()?;
+    let raw = String::from_utf8_lossy(bytes);
+    let lower = raw.to_ascii_lowercase();
+    let frag = if let Some(start) = lower.find("<!--startfragment-->") {
+        let after = &raw[start + "<!--startfragment-->".len()..];
+        let after_lower = &lower[start + "<!--startfragment-->".len()..];
+        if let Some(end) = after_lower.find("<!--endfragment-->") {
+            &after[..end]
+        } else {
+            after
+        }
+    } else if raw.starts_with("Version:") {
+        raw.find('<').map_or(raw.as_ref(), |lt| &raw[lt..])
+    } else {
+        raw.as_ref()
+    };
+    let trimmed = frag.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(truncate_utf8(trimmed, MAX_RICH_HTML_WIRE_BYTES).to_owned())
+}
+
 impl WireItem {
     fn new(s: SyncItem) -> Self {
+        Self::with_rich(s, None)
+    }
+
+    fn with_rich(s: SyncItem, rich_html: Option<String>) -> Self {
         let it = s.item;
         let created = it.created_at.saturating_mul(1000);
+        let has_rich = it.has_rich;
         let mut w = WireItem {
             id: it.id.0.clone(),
             category: it.category.clone().map(|c| c.0).unwrap_or_default(),
@@ -206,6 +255,8 @@ impl WireItem {
             updated: if s.updated_ms == 0 { created } else { s.updated_ms },
             has_file: false,
             has_thumb: thumb_path(&it).is_some_and(|p| p.is_file()),
+            has_rich,
+            rich_html: if has_rich { rich_html } else { None },
         };
         match &it.payload {
             Payload::File { name, mime, .. } => {
@@ -568,17 +619,38 @@ impl ShelfSync {
                 if is_active.is_some_and(|check| !check()) {
                     return SyncReply::error(401, "device_revoked");
                 }
+                let excluded_grain_id = self
+                    .store
+                    .keep_grain_out_of_all()
+                    .then(|| self.store.grain_category_id())
+                    .flatten();
                 return SyncReply::json(&WireChanges {
                     v: 1,
                     cursor: page.cursor,
                     full: page.full,
                     more: page.more,
-                    categories: page.categories.into_iter().map(Into::into).collect(),
+                    categories: page
+                        .categories
+                        .into_iter()
+                        .map(|c| {
+                            let exclude = excluded_grain_id
+                                .as_deref()
+                                .is_some_and(|gid| gid == c.id.0);
+                            WireCategory::from_sync(c, exclude)
+                        })
+                        .collect(),
                     items: page
                         .items
                         .into_iter()
                         .filter(|s| !s.item.secret_concealed)
-                        .map(WireItem::new)
+                        .map(|s| {
+                            let rich = s
+                                .item
+                                .has_rich
+                                .then(|| compact_rich_html(&self.store, &s.item.id))
+                                .flatten();
+                            WireItem::with_rich(s, rich)
+                        })
                         .collect(),
                     deleted: WireDeleted {
                         categories: page.deleted_categories.into_iter().map(|c| c.0).collect(),

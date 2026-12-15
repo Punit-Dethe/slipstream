@@ -1,15 +1,17 @@
 import { NotificationToast, NotificationState } from "notification.slint";
-// Slipstream desktop app shell. Pages live in ui/pages/*.slint.
+// Slipstream desktop app shell: unified Home, Send (phones + QR + queue), and Settings.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
-import { GridIcon, SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
+import { DesktopTheme } from "desktop_theme.slint";
+import { SendIcon } from "../../cloudwind-shelf-ui/ui/icons.slint";
 import { ButtonFocus, PathDisplay, PillButton } from "settings/controls.slint";
 import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "titlebar.slint";
-import { LibraryPage, LibraryState } from "pages/library.slint";
+import { LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
 import { SettingsPage, SettingsState, ActivityView, ShortcutRowView } from "pages/settings.slint";
 
 export {
+    DesktopTheme,
     NotificationState,
     Theme,
     PathDisplay,
@@ -26,38 +28,146 @@ export {
     LibraryState,
 }
 
-component SettingsIcon inherits Rectangle {
-    in property <color> icon-color: #ffffff;
-    width: 14px;
-    height: 14px;
+// ---- Crisp 15x15 vector icons (1.65px stroke, 24x24 viewbox) ----
 
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 24;
-        viewbox-height: 24;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.5px;
-        stroke-line-cap: round;
-        stroke-line-join: round;
-        commands: "M 4 7 H 10 M 14 7 H 20 M 10 5 V 9 M 4 17 H 14 M 18 17 H 20 M 14 15 V 19 M 4 12 H 7 M 11 12 H 20 M 7 10 V 14";
-    }
+component HomeNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 4 10.5 L 12 4 L 20 10.5 V 19 A 1.5 1.5 0 0 1 18.5 20.5 H 14.5 V 15 A 1.5 1.5 0 0 0 13 13.5 H 11 A 1.5 1.5 0 0 0 9.5 15 V 20.5 H 5.5 A 1.5 1.5 0 0 1 4 19 Z";
 }
 
-component NavItem inherits Rectangle {
+component GeneralNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 4 7 H 10 M 14 7 H 20 M 10 5 V 9 M 4 17 H 14 M 18 17 H 20 M 14 15 V 19 M 4 12 H 7 M 11 12 H 20 M 7 10 V 14";
+}
+
+component ShelfNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 4 6 A 2 2 0 0 1 6 4 H 18 A 2 2 0 0 1 20 6 V 18 A 2 2 0 0 1 18 20 H 6 A 2 2 0 0 1 4 18 Z M 4 9.5 H 20";
+}
+
+component ClipboardNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 9 5 H 7 A 2 2 0 0 0 5 7 V 19 A 2 2 0 0 0 7 21 H 17 A 2 2 0 0 0 19 19 V 7 A 2 2 0 0 0 17 5 H 15 M 9 3 H 15 A 1 1 0 0 1 16 4 V 6 A 1 1 0 0 1 15 7 H 9 A 1 1 0 0 1 8 6 V 4 A 1 1 0 0 1 9 3 Z";
+}
+
+component ShortcutsNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 18 3 A 3 3 0 0 0 15 6 V 18 A 3 3 0 1 0 18 15 H 6 A 3 3 0 1 0 9 18 V 6 A 3 3 0 1 0 6 9 H 18 A 3 3 0 0 0 18 3 Z";
+}
+
+component AboutNavIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 15px;
+    height: 15px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.65px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 12 21 A 9 9 0 1 0 12 3 A 9 9 0 1 0 12 21 Z M 12 16 V 11.5 M 12 8.2 V 8";
+}
+
+component SunIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 13px;
+    height: 13px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    commands: "M 12 16 A 4 4 0 1 0 12 8 A 4 4 0 1 0 12 16 Z M 12 3 V 5 M 12 19 V 21 M 3 12 H 5 M 19 12 H 21 M 5.6 5.6 L 7 7 M 17 17 L 18.4 18.4 M 18.4 5.6 L 17 7 M 7 17 L 5.6 18.4";
+}
+
+component MoonIcon inherits Path {
+    in property <color> icon-color: #6b7280;
+    width: 13px;
+    height: 13px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 20 14.5 A 8.5 8.5 0 1 1 9.5 4 A 6.8 6.8 0 0 0 20 14.5 Z";
+}
+
+component SidebarItem inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     callback clicked();
 
-    height: 38px;
-    border-radius: 9px;
-    background: root.active ? #232326 : ta.has-hover ? #ffffff0b : transparent;
-    border-width: focus.has-focus ? 1px : 0px;
-    border-color: Theme.accent;
-    animate background { duration: 100ms; }
+    height: 33px;
+    border-radius: 8px;
+    background: root.active ? DesktopTheme.nav-active-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    border-width: focus.has-focus ? 1.5px : 0px;
+    border-color: DesktopTheme.accent;
+    animate background { duration: 90ms; }
     accessible-role: button;
     accessible-label: root.label;
 
@@ -66,23 +176,23 @@ component NavItem inherits Rectangle {
 
     HorizontalLayout {
         padding-left: 11px;
-        padding-right: 11px;
-        spacing: 10px;
+        padding-right: 10px;
+        spacing: 9px;
         alignment: start;
 
         Rectangle {
-            width: 14px;
-            height: 14px;
+            width: 15px;
+            height: 15px;
             y: (parent.height - self.height) / 2;
             @children
         }
 
         Text {
             text: root.label;
-            color: root.active ? Theme.ink : ta.has-hover ? #ffffffd4 : Theme.ink-2;
+            color: root.active ? DesktopTheme.nav-active-fg : ta.has-hover ? DesktopTheme.ink : DesktopTheme.nav-ink;
             font-family: Theme.font-sans;
             font-size: 13px;
-            font-weight: root.active ? 600 : 400;
+            font-weight: root.active ? 600 : 450;
             vertical-alignment: center;
         }
     }
@@ -92,56 +202,76 @@ export component MainWindow inherits Window {
     title: "Slipstream";
     icon: @image-url("../../../assets/brand/slipstream-icon-64.png");
     no-frame: TitleBarState.no-frame;
-    preferred-width: 1100px;
-    preferred-height: 720px;
+    preferred-width: 820px;
+    preferred-height: 620px;
     min-width: 720px;
-    min-height: 440px;
-    // Dark only (no light mode or theme switch).
-    background: #000000;
+    min-height: 500px;
+    background: DesktopTheme.canvas-bg;
 
-    // "library" | "send" | "settings"
-    in-out property <string> page: "library";
+    // "settings" | "send"
+    in-out property <string> page: "settings";
     callback page-changed(string);
     in property <bool> agent-offline: false;
-    in property <string> agent-message: "Start Slipstream to use the clipboard library and send files.";
+    in property <string> agent-message: "Start Slipstream to manage devices and settings.";
     callback start-agent();
+
+    function select-settings-tab(tab: string) {
+        SettingsState.set-recording(false);
+        if tab != "Shelf" && SettingsState.keep-shelf-open {
+            SettingsState.set-keep-shelf-open(false);
+        }
+        SettingsState.category = tab;
+        if root.page != "settings" {
+            root.page = "settings";
+            root.page-changed("settings");
+        }
+    }
+
+    function open-send-tab(open-qr: bool) {
+        SettingsState.set-recording(false);
+        if SettingsState.keep-shelf-open {
+            SettingsState.set-keep-shelf-open(false);
+        }
+        if open-qr && !DevicesState.pair-panel-open {
+            DevicesState.toggle-pair-panel();
+        }
+        root.page = "send";
+        root.page-changed("send");
+    }
 
     HorizontalLayout {
         x: 0px;
         width: 100%;
         height: 100%;
 
-        // Sidebar with a drag strip above the brand and navigation.
+        // Clean unified macOS sidebar
         sidebar := Rectangle {
-            width: root.width < 950px ? 148px : 200px;
-            background: #0b0b0c;
+            width: 192px;
+            background: DesktopTheme.sidebar-bg;
 
             VerticalLayout {
                 width: 100%;
                 height: 100%;
                 spacing: 0px;
-                alignment: start;
 
-                // Continue the title-bar drag region across the sidebar (and leave room
-                // for native macOS traffic lights when full-size content view is active).
                 Rectangle {
                     height: TitleBarState.bar-height;
                     visible: TitleBarState.bar-height > 0px;
                     background: transparent;
-
                     TitleDragArea { }
                 }
 
+                // Brand lockup
                 HorizontalLayout {
-                    height: 48px;
-                    padding-left: 12px;
-                    padding-right: 10px;
-                    spacing: 7px;
+                    height: 36px;
+                    padding-left: 16px;
+                    padding-right: 12px;
+                    spacing: 8px;
                     alignment: start;
 
                     Image {
-                        width: 28px;
-                        height: 28px;
+                        width: 20px;
+                        height: 20px;
                         y: (parent.height - self.height) / 2;
                         source: @image-url("../../../assets/brand/slipstream-icon-64.png");
                         image-fit: contain;
@@ -149,51 +279,159 @@ export component MainWindow inherits Window {
 
                     Text {
                         text: "Slipstream";
-                        color: Theme.ink;
+                        color: DesktopTheme.ink;
                         font-family: Theme.font-sans;
-                        font-size: 20px;
-                        font-weight: 700;
+                        font-size: 14.5px;
+                        font-weight: 650;
+                        letter-spacing: -0.2px;
                         vertical-alignment: center;
                     }
                 }
 
-                // Navigation links
                 if !root.agent-offline: VerticalLayout {
+                    vertical-stretch: 1;
                     padding-left: 10px;
                     padding-right: 10px;
                     padding-top: 10px;
                     padding-bottom: 12px;
-                    spacing: 3px;
-                    alignment: start;
+                    spacing: 2px;
 
-                    NavItem {
-                        label: "Library";
-                        active: root.page == "library";
-                        clicked => { root.page = "library"; root.page-changed("library"); }
-                        GridIcon { icon-color: root.page == "library" ? Theme.ink : Theme.ink-2; }
+                    // Primary hub
+                    SidebarItem {
+                        label: "Home";
+                        active: root.page == "settings" && SettingsState.category == "Home";
+                        clicked => { root.select-settings-tab("Home"); }
+                        HomeNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Home") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
                     }
-                    NavItem {
+
+                    SidebarItem {
                         label: "Send";
                         active: root.page == "send";
-                        clicked => { root.page = "send"; root.page-changed("send"); }
-                        SendIcon { icon-color: root.page == "send" ? Theme.ink : Theme.ink-2; }
+                        clicked => { root.open-send-tab(false); }
+                        SendIcon { icon-color: root.page == "send" ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
                     }
-                    NavItem {
-                        label: "Settings";
-                        active: root.page == "settings";
-                        clicked => { root.page = "settings"; root.page-changed("settings"); }
-                        SettingsIcon { icon-color: root.page == "settings" ? Theme.ink : Theme.ink-2; }
+
+                    Rectangle { height: 8px; }
+                    Rectangle { height: 1px; background: DesktopTheme.hairline; }
+                    Rectangle { height: 8px; }
+
+                    // Settings group
+                    if SettingsState.shelf-available: SidebarItem {
+                        label: "Shelf";
+                        active: root.page == "settings" && SettingsState.category == "Shelf";
+                        clicked => { root.select-settings-tab("Shelf"); }
+                        ShelfNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shelf") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                    }
+
+                    if SettingsState.shelf-available: SidebarItem {
+                        label: "Clipboard";
+                        active: root.page == "settings" && SettingsState.category == "Clipboard";
+                        clicked => { root.select-settings-tab("Clipboard"); }
+                        ClipboardNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Clipboard") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                    }
+
+                    if SettingsState.shelf-available: SidebarItem {
+                        label: "Shortcuts";
+                        active: root.page == "settings" && SettingsState.category == "Shortcuts";
+                        clicked => { root.select-settings-tab("Shortcuts"); }
+                        ShortcutsNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "Shortcuts") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                    }
+
+                    SidebarItem {
+                        label: "General";
+                        active: root.page == "settings" && SettingsState.category == "General";
+                        clicked => { root.select-settings-tab("General"); }
+                        GeneralNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "General") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    Rectangle { height: 1px; background: DesktopTheme.hairline; }
+                    Rectangle { height: 8px; }
+
+                    SidebarItem {
+                        label: "About";
+                        active: root.page == "settings" && SettingsState.category == "About";
+                        clicked => { root.select-settings-tab("About"); }
+                        AboutNavIcon { icon-color: (root.page == "settings" && SettingsState.category == "About") ? DesktopTheme.nav-active-fg : DesktopTheme.nav-icon; }
+                    }
+
+                    Rectangle { height: 8px; }
+
+                    // Independent Desktop Light / Dark appearance switcher
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 8px;
+                        background: DesktopTheme.recessed-bg;
+                        border-width: 1px;
+                        border-color: DesktopTheme.recessed-border;
+
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 6px;
+                                background: !DesktopTheme.dark ? DesktopTheme.seg-thumb : light-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+                                border-width: !DesktopTheme.dark ? 1px : 0px;
+                                border-color: DesktopTheme.seg-thumb-border;
+                                light-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { DesktopTheme.dark = false; }
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 5px;
+                                    SunIcon { y: (parent.height - self.height) / 2; icon-color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
+                                    Text {
+                                        text: "Light";
+                                        color: !DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2;
+                                        font-family: Theme.font-sans;
+                                        font-size: 11.5px;
+                                        font-weight: !DesktopTheme.dark ? 600 : 450;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 6px;
+                                background: DesktopTheme.dark ? DesktopTheme.seg-thumb : dark-ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+                                border-width: DesktopTheme.dark ? 1px : 0px;
+                                border-color: DesktopTheme.seg-thumb-border;
+                                dark-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { DesktopTheme.dark = true; }
+                                }
+                                HorizontalLayout {
+                                    alignment: center;
+                                    spacing: 5px;
+                                    MoonIcon { y: (parent.height - self.height) / 2; icon-color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2; }
+                                    Text {
+                                        text: "Dark";
+                                        color: DesktopTheme.dark ? DesktopTheme.ink : DesktopTheme.ink-2;
+                                        font-family: Theme.font-sans;
+                                        font-size: 11.5px;
+                                        font-weight: DesktopTheme.dark ? 600 : 450;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
+        // Crisp sidebar divider
         Rectangle {
             width: 1px;
-            background: #ffffff10;
+            background: DesktopTheme.divider;
         }
 
-        // Main pane: custom top title bar + active page
+        // Main content pane
         VerticalLayout {
             horizontal-stretch: 1;
             spacing: 0px;
@@ -203,23 +441,29 @@ export component MainWindow inherits Window {
             Rectangle {
                 vertical-stretch: 1;
                 clip: true;
-                if !root.agent-offline && root.page == "library": LibraryPage { window-width: root.width; window-height: root.height; }
+                background: DesktopTheme.canvas-bg;
+
                 if !root.agent-offline && root.page == "send": SendPage { }
-                if !root.agent-offline && root.page == "settings": SettingsPage { }
+                if !root.agent-offline && root.page != "send": SettingsPage {
+                    open-send(open-qr) => { root.open-send-tab(open-qr); }
+                }
+
                 if root.agent-offline: VerticalLayout {
                     alignment: center;
                     spacing: 12px;
-                    padding: 24px;
+                    padding: 28px;
                     Text {
                         text: "Slipstream isn't running";
-                        color: Theme.ink;
+                        color: DesktopTheme.ink;
                         font-family: Theme.font-sans;
-                        font-size: 24px;
+                        font-size: 20px;
+                        font-weight: 600;
                         horizontal-alignment: center;
                     }
                     Text {
                         text: root.agent-message;
-                        color: Theme.ink-2;
+                        color: DesktopTheme.ink-2;
+                        font-size: 13px;
                         wrap: word-wrap;
                         horizontal-alignment: center;
                     }
@@ -232,6 +476,7 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+
                 NotificationToast { pane-width: parent.width; pane-height: parent.height; }
             }
         }

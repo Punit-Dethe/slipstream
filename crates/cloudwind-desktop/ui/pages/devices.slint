@@ -1,11 +1,9 @@
-// Devices section embedded in Settings: This PC identity, paired Slipstream phones, and pairing QR.
+// Device identity & expandable Pairing QR components used by General and Send.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "../desktop_theme.slint";
 import {
-    SectionHeader,
     SurfaceCard,
-    Hairline,
     PillButton,
-    StatusPill,
     DarkInput,
     FeedbackBar,
 } from "../settings/controls.slint";
@@ -38,7 +36,7 @@ export global DevicesState {
     in-out property <[PairedPhoneView]> paired-phones: [];
     in-out property <string> confirm-unpair-id: "";
 
-    // Pairing QR flow
+    // Pairing QR flow (collapsed by default; expanded inline on demand in Send)
     in-out property <bool> pair-panel-open: false;
     in-out property <bool> pair-available: false;
     in-out property <string> pair-code: "";
@@ -57,364 +55,282 @@ export global DevicesState {
     callback confirm-unpair-phone(string);
 }
 
-export component DevicesSection inherits VerticalLayout {
-    in property <length> container-width: 800px;
+component MonitorGlyph inherits Path {
+    in property <color> icon-color: DesktopTheme.tile-blue-fg;
+    width: 17px;
+    height: 17px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.7px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 4 5 A 2 2 0 0 1 6 3 H 18 A 2 2 0 0 1 20 5 V 14 A 2 2 0 0 1 18 16 H 6 A 2 2 0 0 1 4 14 Z M 8 20 H 16 M 12 16 V 20";
+}
 
-    in property <bool> identity-only;
-    spacing: 10px;
-    alignment: start;
+component QrGlyph inherits Path {
+    in property <color> icon-color: DesktopTheme.tile-blue-fg;
+    width: 20px;
+    height: 20px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.75px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 4 4 H 10 V 10 H 4 Z M 14 4 H 20 V 10 H 14 Z M 4 14 H 10 V 20 H 4 Z M 14 14 H 16.5 V 16.5 M 19.5 14 V 19.5 H 14";
+}
 
-    if !root.identity-only: SectionHeader {
-        title: "Paired phones";
-        badge: DevicesState.paired-phones.length > 0
-            ? (DevicesState.paired-phones.length + (DevicesState.paired-phones.length == 1 ? " phone" : " phones"))
-            : "";
-        badge-fg: DevicesState.phone-online ? Theme.green : Theme.ink-2;
-        badge-bg: DevicesState.phone-online ? Theme.green-tint : Theme.chip-bg;
-    }
+component ShieldCheckGlyph inherits Path {
+    in property <color> icon-color: DesktopTheme.green;
+    width: 14px;
+    height: 14px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 1.8px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 12 3 L 5 6 V 11.5 C 5 16.2 8 19.8 12 21 C 16 19.8 19 16.2 19 11.5 V 6 Z M 9 12.2 L 11.2 14.4 L 15.5 9.8";
+}
 
-    if root.identity-only && DevicesState.load-error != "": FeedbackBar {
-        message: DevicesState.load-error;
-        is-error: true;
-    }
+// Embedded at the top of General settings.
+export component ThisDeviceCard inherits SurfaceCard {
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        padding-top: 13px;
+        padding-bottom: 13px;
+        spacing: 14px;
+        alignment: space-between;
 
-    if root.identity-only: SurfaceCard {
-        VerticalLayout {
-            // 1. This PC name
-            if root.identity-only: HorizontalLayout {
-                padding: 18px;
-                spacing: 16px;
-                alignment: space-between;
+        HorizontalLayout {
+            spacing: 12px;
+            horizontal-stretch: 1;
 
-                VerticalLayout {
-                    spacing: 2px;
-                    horizontal-stretch: 1;
-                    alignment: center;
-                    Text {
-                        text: "Device name";
-                        color: Theme.ink;
-                        font-family: Theme.font-sans;
-                        font-size: 13.5px;
-                        font-weight: 500;
-                    }
-                    Text {
-                        wrap: word-wrap;
-                        text: "Shown on paired phones. Clear the field to use the computer name.";
-                        color: Theme.ink-2;
-                        font-family: Theme.font-sans;
-                        font-size: 11.5px;
-                    }
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: DesktopTheme.tile-blue-bg;
+                MonitorGlyph {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    icon-color: DesktopTheme.tile-blue-fg;
                 }
+            }
+
+            VerticalLayout {
+                spacing: 2px;
+                alignment: center;
+                horizontal-stretch: 1;
 
                 HorizontalLayout {
                     spacing: 8px;
-                    DarkInput {
-                        width: root.container-width < 740px ? 170px : 220px;
-                        text <=> DevicesState.pc-name;
-                        placeholder: "My PC";
-                        enabled: !DevicesState.pc-name-saving;
-                        edited(_) => { DevicesState.pc-name-dirty = true; }
-                        accepted(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
-                        blurred(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+                    alignment: start;
+                    Text {
+                        text: DevicesState.pc-name != "" ? DevicesState.pc-name : "This PC";
+                        color: DesktopTheme.ink;
+                        font-family: Theme.font-sans;
+                        font-size: 13.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: "This PC";
+                        color: DesktopTheme.accent;
+                        font-family: Theme.font-sans;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if DevicesState.pc-lan-info != "": Text {
+                    text: DevicesState.pc-lan-info;
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-mono;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+        }
+
+        DarkInput {
+            width: 175px;
+            y: (parent.height - self.height) / 2;
+            text <=> DevicesState.pc-name;
+            placeholder: "Device name";
+            enabled: !DevicesState.pc-name-saving;
+            edited(_) => { DevicesState.pc-name-dirty = true; }
+            accepted(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+            blurred(name) => { if DevicesState.pc-name-dirty { DevicesState.save-pc-name(name); } }
+        }
+    }
+}
+
+// Expandable Pairing QR card shown on demand inside Send with a large, easy-to-scan 260x260 QR code.
+export component PairingQrCard inherits VerticalLayout {
+    spacing: 10px;
+
+    if DevicesState.pair-error != "": FeedbackBar {
+        message: DevicesState.pair-error;
+        is-error: true;
+    }
+
+    SurfaceCard {
+        VerticalLayout {
+            padding-top: 24px;
+            padding-bottom: 24px;
+            padding-left: 22px;
+            padding-right: 22px;
+            spacing: 12px;
+            alignment: center;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 11px;
+                    background: DesktopTheme.tile-blue-bg;
+                    QrGlyph {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        icon-color: DesktopTheme.tile-blue-fg;
                     }
                 }
             }
 
-        }
-    }
-
-    if !root.identity-only: SurfaceCard {
-        VerticalLayout {
-            // 2. Paired phones + Pair QR toggle
             VerticalLayout {
-                padding: 15px;
-                spacing: 14px;
+                spacing: 3px;
+                Text {
+                    text: "Scan the pairing code";
+                    color: DesktopTheme.ink;
+                    font-family: Theme.font-sans;
+                    font-size: 17px;
+                    font-weight: 650;
+                    letter-spacing: -0.25px;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Open Slipstream on your phone and scan to connect over Wi-Fi.";
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
 
-                HorizontalLayout {
-                    alignment: space-between;
-                    spacing: 16px;
+            // Large, razor-sharp 260x260 QR plate for effortless scanning
+            HorizontalLayout {
+                padding-top: 4px;
+                padding-bottom: 2px;
+                alignment: center;
 
-                    VerticalLayout {
-                        spacing: 2px;
-                        horizontal-stretch: 1;
-                        alignment: center;
-                        Text {
-                            text: DevicesState.paired-phones.length > 0
-                                ? "Paired phones"
-                                : "No paired phones yet";
-                            color: Theme.ink;
-                            font-family: Theme.font-sans;
-                            font-size: 13.5px;
-                            font-weight: 500;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: DevicesState.paired-phones.length > 0
-                                ? "Manage which phones can send and receive."
-                                : "Scan the pairing QR code from the Slipstream Android app to connect over Wi-Fi.";
-                            color: Theme.ink-2;
-                            font-family: Theme.font-sans;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                        }
-                    }
+                if DevicesState.pair-available: Rectangle {
+                    width: 272px;
+                    height: 272px;
+                    border-radius: 18px;
+                    background: #ffffff;
+                    border-width: 1px;
+                    border-color: DesktopTheme.card-border;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-offset-y: 5px;
+                    drop-shadow-color: DesktopTheme.dark ? #00000048 : #00000014;
 
-                    VerticalLayout {
-                        alignment: center;
-                        // Sleek shelf-aligned monochrome pill CTA for Pair phone / QR
-                        pair-btn := Rectangle {
-                            height: 30px;
-                            horizontal-stretch: 0;
-                            border-radius: 15px;
-                            background: DevicesState.pair-panel-open
-                                ? (pair-ta.pressed ? #2c2c2e : pair-ta.has-hover ? Theme.tab-hover : Theme.tab-bg)
-                                : (pair-ta.pressed ? #d8d8dc : pair-ta.has-hover ? #ffffff : #f2f2f4);
-                            border-width: DevicesState.pair-panel-open ? 1px : 0px;
-                            border-color: #ffffff18;
-                            animate background { duration: 100ms; }
-                            accessible-role: button;
-                            accessible-label: DevicesState.pair-panel-open ? "Hide QR" : "Pair phone";
-
-                            HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                alignment: center;
-                                Text {
-                                    text: DevicesState.pair-panel-open ? "Hide QR" : "Pair phone";
-                                    color: DevicesState.pair-panel-open ? Theme.ink : #000000;
-                                    font-family: Theme.font-sans;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            pair-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { DevicesState.toggle-pair-panel(); }
-                            }
-                        }
+                    Image {
+                        x: 6px;
+                        y: 6px;
+                        width: 260px;
+                        height: 260px;
+                        source: DevicesState.pair-qr;
+                        image-fit: contain;
+                        image-rendering: pixelated;
                     }
                 }
 
-                if DevicesState.paired-phones.length > 0: VerticalLayout {
-                    spacing: 8px;
+                if !DevicesState.pair-available: Rectangle {
+                    width: 272px;
+                    height: 272px;
+                    border-radius: 18px;
+                    background: DesktopTheme.recessed-bg;
+                    border-width: 1px;
+                    border-color: DesktopTheme.recessed-border;
 
-                    for phone in DevicesState.paired-phones: Rectangle {
-                        border-radius: 11px;
-                        background: Theme.card-surface-subtle;
-                        border-width: 1px;
-                        border-color: DevicesState.confirm-unpair-id == phone.id ? #ff453a55
-                            : phone.online ? #30d15830
-                            : #ffffff0e;
-
-                        VerticalLayout {
-                            padding: 12px;
-                            spacing: 10px;
-
-                            HorizontalLayout {
-                                alignment: space-between;
-                                spacing: 12px;
-
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    horizontal-stretch: 1;
-
-                                    Rectangle {
-                                        width: 36px;
-                                        height: 36px;
-                                        border-radius: 10px;
-                                        background: phone.online ? Theme.green-tint : Theme.chip-bg;
-                                        border-width: 1px;
-                                        border-color: phone.online ? #30d15844 : #ffffff18;
-                                        // Crisp vector phone silhouette
-                                        Rectangle {
-                                            width: 13px;
-                                            height: 20px;
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            border-radius: 3px;
-                                            border-width: 1.5px;
-                                            border-color: phone.online ? Theme.green : Theme.ink-2;
-                                            background: transparent;
-                                            Rectangle {
-                                                width: 4.5px;
-                                                height: 1.5px;
-                                                x: (parent.width - self.width) / 2;
-                                                y: parent.height - 4px;
-                                                border-radius: 1px;
-                                                background: phone.online ? Theme.green : Theme.ink-2;
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        spacing: 3px;
-                                        alignment: center;
-                                        horizontal-stretch: 1;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            alignment: start;
-                                            Text {
-                                                text: phone.name;
-                                                color: Theme.ink;
-                                                font-family: Theme.font-sans;
-                                                font-size: 13.5px;
-                                                font-weight: 600;
-                                                vertical-alignment: center;
-                                                overflow: elide;
-                                            }
-                                            StatusPill {
-                                                text: phone.online ? "Online" : "Offline";
-                                                tone: phone.online ? "green" : "neutral";
-                                                show-dot: true;
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                            if phone.legacy: StatusPill {
-                                                text: "Legacy";
-                                                tone: "orange";
-                                                y: (parent.height - self.height) / 2;
-                                            }
-                                        }
-                                        Text {
-                                            text: "Last seen: " + phone.last-seen
-                                                + (phone.legacy ? " · Shared-key pairing" : "");
-                                            color: Theme.ink-2;
-                                            font-family: Theme.font-sans;
-                                            font-size: 11.5px;
-                                            overflow: elide;
-                                        }
-                                    }
-                                }
-
-                                if DevicesState.confirm-unpair-id != phone.id: VerticalLayout {
-                                    alignment: center;
-                                    PillButton {
-                                        label: "Unpair";
-                                        variant: "danger";
-                                        btn-height: 26px;
-                                        clicked => { DevicesState.request-unpair-phone(phone.id); }
-                                    }
-                                }
-                            }
-
-                            // Inline confirm unpair step
-                            if DevicesState.confirm-unpair-id == phone.id: HorizontalLayout {
-                                spacing: 10px;
-                                alignment: space-between;
-                                Text {
-                                    horizontal-stretch: 1;
-                                    text: phone.legacy
-                                        ? "Unpair \"" + phone.name + "\"? This revokes the legacy shared-key LAN link immediately."
-                                        : "Unpair \"" + phone.name + "\"? Its LAN access will be revoked immediately.";
-                                    color: Theme.orange;
-                                    font-family: Theme.font-sans;
-                                    font-size: 12px;
-                                    wrap: word-wrap;
-                                    vertical-alignment: center;
-                                }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    PillButton {
-                                        label: "Confirm Unpair";
-                                        variant: "danger";
-                                        btn-height: 28px;
-                                        clicked => { DevicesState.confirm-unpair-phone(phone.id); }
-                                    }
-                                    PillButton {
-                                        label: "Cancel";
-                                        variant: "default";
-                                        btn-height: 28px;
-                                        clicked => { DevicesState.cancel-unpair-phone(); }
-                                    }
-                                }
-                            }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+                        padding: 16px;
+                        Text {
+                            text: DevicesState.pair-error != "" ? "Unavailable" : "Generating QR…";
+                            color: DesktopTheme.ink-2;
+                            font-family: Theme.font-sans;
+                            font-size: 12.5px;
+                            horizontal-alignment: center;
                         }
-                    }
-                }
-
-                // Expandable Pairing QR + code flow
-                if DevicesState.pair-panel-open: VerticalLayout {
-                    spacing: 12px;
-                    Hairline { }
-
-                    if DevicesState.pair-error != "": Text {
-                        text: DevicesState.pair-error;
-                        color: Theme.orange;
-                        font-family: Theme.font-sans;
-                        font-size: 12.5px;
-                        wrap: word-wrap;
-                    }
-
-                    if DevicesState.pair-available: HorizontalLayout {
-                        spacing: 20px;
-                        alignment: start;
-
-                        // Crisp white QR card shown at native pixel size so phone cameras scan cleanly.
-                        Rectangle {
-                            width: DevicesState.pair-qr.width * 1px;
-                            height: DevicesState.pair-qr.height * 1px;
-                            border-radius: 10px;
-                            clip: true;
-                            background: #ffffff;
-                            Image {
-                                source: DevicesState.pair-qr;
-                                width: parent.width;
-                                height: parent.height;
-                                image-rendering: pixelated;
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 10px;
-                            horizontal-stretch: 1;
+                        HorizontalLayout {
                             alignment: center;
-
-                            Text {
-                                text: "Scan with the Slipstream Android app";
-                                color: Theme.ink;
-                                font-family: Theme.font-sans;
-                                font-size: 14px;
-                                font-weight: 600;
-                            }
-                            Text {
-                                text: "This code is private and works once.";
-                                color: Theme.orange;
-                                font-family: Theme.font-sans;
-                                font-size: 12px;
-                                wrap: word-wrap;
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                alignment: start;
-                                PillButton {
-                                    label: "Copy pairing code";
-                                    variant: "default";
-                                    clicked => { DevicesState.copy-pair-code(); }
-                                }
-                                PillButton {
-                                    label: "New QR";
-                                    variant: "ghost";
-                                    clicked => { DevicesState.regenerate-pair-qr(); }
-                                }
+                            PillButton {
+                                label: "Generate code";
+                                variant: "primary";
+                                clicked => { DevicesState.regenerate-pair-qr(); }
                             }
                         }
                     }
                 }
+            }
 
-                if !DevicesState.unpair-supported: VerticalLayout {
-                    spacing: 0px;
-                    Hairline { }
-                    HorizontalLayout {
-                        padding-top: 10px;
-                        Text {
-                            text: "Pairing uses your PC's library key. To switch phones or revoke access, re-initialize keys with `cloudwind init`.";
-                            color: Theme.ink-3;
-                            font-family: Theme.font-sans;
-                            font-size: 11.5px;
-                            wrap: word-wrap;
-                        }
-                    }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                ShieldCheckGlyph {
+                    y: (parent.height - self.height) / 2;
+                    icon-color: DesktopTheme.green;
+                }
+                Text {
+                    text: "End-to-end encrypted · Single-use code";
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 11.5px;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                }
+            }
+
+            if DevicesState.pair-available: HorizontalLayout {
+                padding-top: 2px;
+                alignment: center;
+                spacing: 8px;
+
+                PillButton {
+                    label: "Copy pairing code";
+                    variant: "default";
+                    clicked => { DevicesState.copy-pair-code(); }
+                }
+
+                PillButton {
+                    label: "New QR";
+                    variant: "default";
+                    clicked => { DevicesState.regenerate-pair-qr(); }
+                }
+
+                PillButton {
+                    label: "Done";
+                    variant: "ghost";
+                    clicked => { DevicesState.toggle-pair-panel(); }
                 }
             }
         }

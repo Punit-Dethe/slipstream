@@ -24,8 +24,22 @@ internal val ShelfItem.clipType: String
     get() = when (kind) {
         ShelfSync.KIND_FILE -> fileClipType(mime, name)
         ShelfSync.KIND_IMAGE -> if (fileClipType(mime, name) == CLIP_VIDEO) CLIP_VIDEO else kind
+        ShelfSync.KIND_TEXT -> {
+            val rawText = text
+            if (!has_rich && rawText != null && ShelfSync.looksLikeCode(rawText)) {
+                ShelfSync.KIND_CODE
+            } else {
+                ShelfSync.KIND_TEXT
+            }
+        }
         else -> kind
     }
+
+internal val ShelfItem.isCodeClip: Boolean
+    get() = clipType == ShelfSync.KIND_CODE
+
+internal val ShelfItem.isRichTextClip: Boolean
+    get() = kind == ShelfSync.KIND_TEXT && has_rich && !isCodeClip
 
 internal val ShelfItem.isFileClip: Boolean
     get() = kind == ShelfSync.KIND_FILE || kind == ShelfSync.KIND_IMAGE

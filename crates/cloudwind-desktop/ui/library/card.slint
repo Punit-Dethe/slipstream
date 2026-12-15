@@ -2,7 +2,7 @@
 // larger, variable size of the Library grid, with room for more text.
 
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
-import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, LockIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
+import { CopyIcon, StarIcon, PlayIcon, LinkIcon, MoreIcon, ExportIcon, LockIcon, FileCardGlyph } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { LibCard } from "types.slint";
 
 component HoverButton inherits Rectangle {
@@ -49,10 +49,12 @@ export component LibraryCard inherits Rectangle {
     private property <length> down-x;
     private property <length> down-y;
 
-    border-radius: Theme.radius-card;
+    border-radius: 13px;
     clip: true;
-    background: color-card ? data.swatch : data.kind == "code" ? #101012 : show-actions ? Theme.card-hover-bg : Theme.card-bg;
-    animate background { duration: Theme.anim-fast; }
+    background: color-card ? data.swatch
+        : data.kind == "code"
+            ? (show-actions ? @linear-gradient(180deg, #181a20 0%, #13151a 100%) : @linear-gradient(180deg, #14161a 0%, #101216 100%))
+            : (show-actions ? @linear-gradient(180deg, #1d1f25 0%, #17191e 100%) : @linear-gradient(180deg, #17181c 0%, #131418 100%));
 
     // Full-bleed artwork
     if media && data.has-thumb : Image {
@@ -110,7 +112,7 @@ export component LibraryCard inherits Rectangle {
                     background: Theme.chip-bg;
                     border-width: 1px;
                     border-color: Theme.card-border;
-                    LockIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: Theme.orange; }
+                    LockIcon { x: 6px; y: 6px; width: 14px; height: 14px; icon-color: #c4c9d4; }
                 }
             }
         }
@@ -219,7 +221,7 @@ export component LibraryCard inherits Rectangle {
         }
     }
 
-    // Link without artwork
+    // Link without artwork: quiet monochrome badge + clean typography
     if data.kind == "link" && !data.has-thumb : VerticalLayout {
         x: pad;
         y: pad;
@@ -233,21 +235,25 @@ export component LibraryCard inherits Rectangle {
             Rectangle {
                 width: 22px;
                 border-radius: 11px;
-                background: Theme.accent-tint;
-                LinkIcon { x: 4px; y: 4px; width: 14px; height: 14px; icon-color: Theme.accent; }
+                background: #1d2027;
+                border-width: 1px;
+                border-color: #ffffff14;
+                LinkIcon { x: 4px; y: 4px; width: 14px; height: 14px; icon-color: #c8cdd8; }
             }
             Text {
                 text: data.title;
-                color: Theme.ink-2;
+                color: #9aa0ae;
+                font-family: Theme.font-sans;
                 font-size: 11.5px;
-                font-weight: 600;
+                font-weight: 550;
                 vertical-alignment: center;
                 overflow: elide;
             }
         }
         Text {
             text: data.subtitle;
-            color: Theme.ink;
+            color: #eef0f4;
+            font-family: Theme.font-sans;
             font-size: 12.5px;
             wrap: char-wrap;
             overflow: elide;
@@ -256,43 +262,50 @@ export component LibraryCard inherits Rectangle {
         }
     }
 
-    // File without a thumbnail: extension pill + name
-    if data.kind == "file" && !data.has-thumb : VerticalLayout {
-        x: pad;
-        y: pad;
-        width: parent.width - pad * 2;
-        height: parent.height - pad * 2 - 24px;
-        spacing: 8px;
-        alignment: start;
-        HorizontalLayout {
-            alignment: start;
-            Rectangle {
-                height: 20px;
-                border-radius: 10px;
-                background: data.ext-color;
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: data.file-ext;
-                        color: #ffffff;
-                        font-family: Theme.font-mono;
-                        font-size: 10px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                }
-            }
+    // File without a thumbnail: brushed-metallic FileCardGlyph matching desktop Shelf
+    if data.kind == "file" && !data.has-thumb : Rectangle {
+        width: 100%;
+        height: 100%;
+
+        FileCardGlyph {
+            x: (parent.width - self.width) / 2;
+            y: max(18px, (parent.height - 82px) / 2);
+            width: 38px;
+            height: 38px;
+            family: (data.file-ext == "PDF" || data.file-ext == "DOC" || data.file-ext == "DOCX" || data.file-ext == "TXT" || data.file-ext == "MD" || data.file-ext == "RTF") ? "doc"
+                : (data.file-ext == "ZIP" || data.file-ext == "RAR" || data.file-ext == "7Z" || data.file-ext == "TAR" || data.file-ext == "GZ") ? "archive"
+                : (data.file-ext == "MP3" || data.file-ext == "WAV" || data.file-ext == "FLAC" || data.file-ext == "M4A" || data.file-ext == "OGG") ? "audio"
+                : (data.file-ext == "XLS" || data.file-ext == "XLSX" || data.file-ext == "CSV") ? "sheet"
+                : (data.file-ext == "PPT" || data.file-ext == "PPTX" || data.file-ext == "KEY") ? "slides"
+                : (data.file-ext == "EXE" || data.file-ext == "MSI" || data.file-ext == "APK" || data.file-ext == "DMG") ? "app"
+                : (data.file-ext == "RS" || data.file-ext == "TS" || data.file-ext == "JS" || data.file-ext == "PY" || data.file-ext == "KT" || data.file-ext == "SWIFT" || data.file-ext == "JSON" || data.file-ext == "HTML" || data.file-ext == "CSS" || data.file-ext == "SQL") ? "code"
+                : "generic";
         }
-        Text {
-            text: data.title;
-            color: Theme.ink;
-            font-size: 13px;
-            font-weight: 500;
-            wrap: word-wrap;
-            overflow: elide;
-            vertical-stretch: 1;
-            vertical-alignment: top;
+
+        VerticalLayout {
+            x: pad;
+            y: parent.height - pad - 24px - self.preferred-height;
+            width: parent.width - pad * 2;
+            spacing: 2px;
+            alignment: end;
+
+            Text {
+                text: data.title;
+                color: #f0f2f6;
+                font-family: Theme.font-sans;
+                font-size: 12.5px;
+                font-weight: 500;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+            if data.file-ext != "" : Text {
+                text: data.file-ext;
+                color: #7c8290;
+                font-family: Theme.font-mono;
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.4px;
+            }
         }
     }
 
@@ -429,13 +442,16 @@ export component LibraryCard inherits Rectangle {
         }
     }
 
-    // Edge + selection ring
+    // Edge + selection ring (renders cleanly over full-bleed media too)
     Rectangle {
         width: 100%;
         height: 100%;
         border-radius: root.border-radius;
-        border-width: root.selected ? 2px : 1px;
-        border-color: root.selected ? #ffffffb0 : (color-card && data.swatch-dark-text) ? #0000001a : Theme.card-border;
+        border-width: root.selected ? 1.5px : 1px;
+        border-color: root.selected ? #f3f4f6
+            : (color-card && data.swatch-dark-text) ? #0000001a
+            : show-actions ? #ffffff22
+            : #ffffff0e;
         animate border-color { duration: Theme.anim-fast; }
     }
 

@@ -32,7 +32,10 @@ internal object LocalNetworkMonitor {
                 networks.remove(network)
                 networks.add(network)
             }
-            if (changed) LanSession.onNetworkChanged()
+            if (changed) {
+                LanSession.onNetworkChanged()
+                InstantReceiveService.onNetworkAvailable()
+            }
         }
 
         override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -42,7 +45,10 @@ internal object LocalNetworkMonitor {
                 val prev = subnetKeys.put(network.networkHandle, key)
                 prev != null && prev != key
             }
-            if (changed) LanSession.onNetworkChanged()
+            if (changed) {
+                LanSession.onNetworkChanged()
+                InstantReceiveService.onNetworkAvailable()
+            }
         }
 
         override fun onLost(network: Network) {
@@ -115,8 +121,21 @@ internal object LocalNetworkMonitor {
             }
             if (best != null) return best
         }
-        val active = cm.activeNetwork ?: return null
-        return active.takeIf { isNonVpnLocal(cm, it) }
+        val active = cm.activeNetwork
+        if (active != null && isNonVpnLocal(cm, active)) return active
+        // Cold-start fallback (e.g. FCM wake): registerNetworkCallback delivers onAvailable
+        // asynchronously, and activeNetwork may point to a VPN. Scan allNetworks synchronously
+        // so the first LAN attempt never falsely reports OffNetwork.
+        @Suppress("DEPRECATION")
+        val fallback = try {
+            cm.allNetworks.firstOrNull { isNonVpnLocal(cm, it) }
+        } catch (_: Exception) {
+            null
+        }
+        if (fallback != null) {
+            synchronized(lock) { networks.add(fallback) }
+        }
+        return fallback
     }
 
     private fun isNonVpnLocal(cm: ConnectivityManager, network: Network): Boolean {

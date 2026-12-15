@@ -1,13 +1,14 @@
 package dev.cloudwind.app.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -40,13 +42,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -55,8 +60,9 @@ import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.PendingShelfOp
 import dev.cloudwind.app.clipType
-import dev.cloudwind.app.isFileClip
 import dev.cloudwind.app.formatBytes
+import dev.cloudwind.app.isFileClip
+import dev.cloudwind.app.isRichTextClip
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
@@ -137,6 +143,8 @@ fun ClipDetailContent(
 ) {
     val col = CwTheme.colors
     var catMenuOpen by remember { mutableStateOf(false) }
+    var moreMenuOpen by remember { mutableStateOf(false) }
+    var readerExpanded by remember(item.id) { mutableStateOf(false) }
     var fullText by remember(item.id, item.text) { mutableStateOf(item.text) }
     var loadingFullText by remember(item.id) { mutableStateOf(false) }
 
@@ -155,10 +163,15 @@ fun ClipDetailContent(
 
     val currentCategory = categories.firstOrNull { it.id == item.category }
     val kind = item.clipType
+    val isCode = kind == ShelfSync.KIND_CODE
+    val isRich = item.isRichTextClip
+    val isTextual = kind == ShelfSync.KIND_TEXT || isCode
     val catName = currentCategory?.name ?: if (onMoveCategory == null) kindLabel(kind) else "Collection"
     val catColor = parseHexColor(currentCategory?.color, col.blue)
     val isPending = PendingShelfOp.isPendingId(item.id)
     val openAction = onOpen.takeIf { kind == ShelfSync.KIND_LINK || item.isFileClip }
+    val resolvedBody = fullText.orEmpty()
+    val canExpandReader = isTextual && (resolvedBody.length > 180 || resolvedBody.count { it == '\n' } >= 5 || item.has_file)
 
     Column(
         modifier = Modifier
@@ -166,10 +179,10 @@ fun ClipDetailContent(
             .background(col.sheetBg)
             .navigationBarsPadding()
             .verticalScroll(rememberScrollState())
-            .padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // ---- Top Action Bar: Kind + Category Dropdown | Star | Delete | Close ----
+        // ---- Clean Header Bar: Collection Mover | Star | Overflow (Delete) ----
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -178,25 +191,29 @@ fun ClipDetailContent(
             Box {
                 Row(
                     modifier = Modifier
-                        .height(36.dp)
+                        .height(34.dp)
                         .clip(CircleShape)
                         .background(col.pillBg)
                         .border(0.5.dp, col.cardBorder, CircleShape)
                         .then(if (onMoveCategory != null && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    KindIcon(kind, catColor, Modifier.size(15.dp))
+                    if (currentCategory != null) {
+                        FolderFilledIcon(catColor, Modifier.size(14.dp))
+                    } else {
+                        KindIcon(kind, catColor, Modifier.size(14.dp))
+                    }
                     Text(
                         text = catName,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = col.ink1,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (onMoveCategory != null) ChevronIcon(col.ink3, Modifier.size(11.dp).rotate(90f))
+                    if (onMoveCategory != null) ChevronIcon(col.ink3, Modifier.size(10.dp).rotate(90f))
                 }
                 DropdownMenu(
                     expanded = catMenuOpen,
@@ -228,7 +245,7 @@ fun ClipDetailContent(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (onToggleFavorite != null) DetailIconButton(
                     label = if (item.favorite) "Unfavorite" else "Favorite",
                     bg = if (item.favorite) col.amberTint else col.pillBg,
@@ -237,24 +254,54 @@ fun ClipDetailContent(
                     StarIcon(
                         tint = if (item.favorite) col.amberSolid else col.ink2,
                         filled = item.favorite,
-                        modifier = Modifier.size(17.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                if (onDelete != null) DetailIconButton(label = removeLabel, bg = col.redTint, onClick = onDelete) {
-                    TrashIcon(col.red, Modifier.size(16.dp))
-                }
-                DetailIconButton(label = "Close details", bg = col.pillBg, onClick = onDismiss) {
-                    CloseIcon(col.ink2, Modifier.size(13.dp))
+                if (onDelete != null) {
+                    Box {
+                        DetailIconButton(
+                            label = "More options",
+                            bg = col.pillBg,
+                            onClick = { moreMenuOpen = true },
+                        ) {
+                            MoreDotsIcon(col.ink2, Modifier.size(16.dp))
+                        }
+                        DropdownMenu(
+                            expanded = moreMenuOpen,
+                            onDismissRequest = { moreMenuOpen = false },
+                            containerColor = col.menuBg,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        TrashIcon(col.red, Modifier.size(15.dp))
+                                        Text(removeLabel, fontSize = 15.sp, color = col.red)
+                                    }
+                                },
+                                onClick = {
+                                    moreMenuOpen = false
+                                    onDelete()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // ---- Preview Area ----
+        // ---- Hero Content Preview ----
         when (kind) {
             ShelfSync.KIND_COLOR -> {
                 val hex = (item.color ?: item.text ?: "#0A84FF").trim().uppercase()
                 val swatch = parseHexColor(hex, col.blue)
                 val ink = contrastInkOn(swatch)
+                val r = (swatch.red * 255).toInt()
+                val g = (swatch.green * 255).toInt()
+                val b = (swatch.blue * 255).toInt()
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -265,13 +312,21 @@ fun ClipDetailContent(
                         .padding(18.dp),
                     contentAlignment = Alignment.BottomStart,
                 ) {
-                    Text(
-                        text = hex,
-                        fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        color = ink,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = hex,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = ink,
+                        )
+                        Text(
+                            text = "RGB($r, $g, $b)",
+                            fontSize = 12.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = ink.copy(alpha = 0.78f),
+                        )
+                    }
                 }
             }
 
@@ -279,109 +334,129 @@ fun ClipDetailContent(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .height(228.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(col.bgCard)
-                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp)),
+                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp))
+                        .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier),
                     contentAlignment = Alignment.Center,
                 ) {
                     ShelfThumbImage(
                         path = thumbPath,
                         mediaUri = mediaUri,
-                        modifier = Modifier.fillMaxWidth().height(220.dp),
+                        modifier = Modifier.fillMaxWidth().height(228.dp),
                         contentScale = ContentScale.Crop,
                         placeholder = {
                             if (kind == ShelfSync.KIND_IMAGE) ArtworkThumbnail(
                                 art = thumbArtForItem(item.name.orEmpty(), "", false, item.id.hashCode().toLong()),
-                                modifier = Modifier.fillMaxWidth().height(220.dp),
+                                modifier = Modifier.fillMaxWidth().height(228.dp),
                                 cornerRadius = 0.dp,
                             )
                         },
                     )
                     if (kind == CLIP_VIDEO) VideoPlayBadge()
                 }
-                item.name?.takeIf { it.isNotBlank() }?.let {
-                    Text(it, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                }
-            }
-
-            ShelfSync.KIND_LINK -> {
-                val url = item.url ?: item.text.orEmpty()
-                if (thumbPath != null) {
-                    ShelfThumbImage(
-                        path = thumbPath,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(160.dp)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Crop,
-                    )
-                }
-                val itemTitle = item.title
-                if (!itemTitle.isNullOrBlank()) {
+                val titleText = item.custom_title?.takeIf { it.isNotBlank() } ?: item.name?.takeIf { it.isNotBlank() }
+                if (titleText != null) {
                     Text(
-                        text = itemTitle,
-                        fontSize = 17.sp,
+                        text = titleText,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = col.ink1,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Row(
+            }
+
+            ShelfSync.KIND_LINK -> {
+                val url = item.url ?: item.text.orEmpty()
+                val titleText = item.custom_title?.takeIf { it.isNotBlank() } ?: item.title?.takeIf { it.isNotBlank() }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(18.dp))
                         .background(col.bgCard)
-                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(14.dp))
-                        .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier)
-                        .padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp))
+                        .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier),
                 ) {
-                    Text(
-                        text = url,
-                        fontSize = 14.sp,
-                        color = col.ink1,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (openAction != null) Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(col.bgElevated),
-                        contentAlignment = Alignment.Center,
+                    if (thumbPath != null) {
+                        ShelfThumbImage(
+                            path = thumbPath,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(156.dp),
+                            contentScale = ContentScale.Crop,
+                        )
+                    }
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        ExternalLinkIcon(col.ink1, Modifier.size(14.dp))
+                        if (titleText != null) {
+                            Text(
+                                text = titleText,
+                                fontSize = 16.5.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = col.ink1,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = url,
+                            fontSize = 13.5.sp,
+                            color = if (col.isDark) Color(0xFF6CB4FF) else col.blue,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
 
             ShelfSync.KIND_FILE -> {
+                val family = remember(item.name, item.mime) { classifyFileFamily(item.name, item.mime) }
+                val extBadge = remember(item.name, item.mime) { fileExtensionBadge(item.name, item.mime) }
+                val fileTitle = item.custom_title?.takeIf { it.isNotBlank() }
+                    ?: item.name?.takeIf { it.isNotBlank() }
+                    ?: "File"
+                val fileMeta = listOfNotNull(
+                    extBadge,
+                    item.size.takeIf { it > 0L }?.let(::formatBytes),
+                    item.mime?.takeIf { it.isNotBlank() && it != "application/octet-stream" },
+                ).joinToString(" · ").ifEmpty { "Stored on PC" }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(col.bgCard)
-                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(16.dp))
-                        .padding(16.dp),
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            if (col.isDark) {
+                                Brush.verticalGradient(listOf(Color(0xFF191A1D), Color(0xFF141518)))
+                            } else {
+                                Brush.verticalGradient(listOf(col.bgCard, col.bgCard))
+                            },
+                        )
+                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp))
+                        .then(if (openAction != null) Modifier.clickable(onClick = openAction) else Modifier)
+                        .padding(18.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(46.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(col.bgElevated),
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (col.isDark) Color(0x16FFFFFF) else col.bgElevated)
+                            .border(0.5.dp, col.cardBorder, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FileDocTileIcon(col.ink1, Modifier.size(22.dp))
+                        FileCardGlyph(family = family, modifier = Modifier.size(34.dp))
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = item.name?.takeIf { it.isNotBlank() } ?: "File",
+                            text = fileTitle,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = col.ink1,
@@ -389,44 +464,191 @@ fun ClipDetailContent(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = listOfNotNull(
-                                item.mime?.takeIf { it.isNotBlank() },
-                                item.size.takeIf { it > 0L }?.let(::formatBytes),
-                            ).joinToString(" · ").ifEmpty { "Stored on PC" },
+                            text = fileMeta,
                             fontSize = 13.sp,
                             color = col.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
             }
 
-            else -> {
-                val isCode = item.kind == ShelfSync.KIND_CODE
-                Box(
+            ShelfSync.KIND_CODE -> {
+                val lang = remember(resolvedBody) { detectCodeLanguage(resolvedBody) }
+                val highlighted = remember(resolvedBody, col.isDark, readerExpanded) {
+                    highlightCode(
+                        resolvedBody,
+                        isDark = col.isDark,
+                        maxLines = if (readerExpanded) 250 else 14,
+                        maxLineChars = 240,
+                    )
+                }
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 240.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(col.bgCard)
-                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(16.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(15.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = fullText?.takeIf { it.isNotEmpty() } ?: "(empty)",
-                            fontSize = if (isCode) 13.sp else 15.sp,
-                            lineHeight = if (isCode) 19.sp else 21.sp,
-                            fontFamily = if (isCode) FontFamily.Monospace else FontFamily.Default,
-                            color = col.ink1,
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            if (col.isDark) {
+                                Brush.verticalGradient(listOf(Color(0xFF14161A), Color(0xFF111317)))
+                            } else {
+                                Brush.verticalGradient(listOf(col.bgCard, col.bgCard))
+                            },
                         )
-                        if (loadingFullText) {
+                        .border(0.5.dp, if (col.isDark) Color(0x12FFFFFF) else col.cardBorder, RoundedCornerShape(18.dp)),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            CodeTypeIcon(
+                                tint = if (col.isDark) Color(0xFFC5A4ED) else Color(0xFF8250DF),
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = item.custom_title?.takeIf { it.isNotBlank() } ?: lang,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (canExpandReader) {
+                            ReaderTogglePill(
+                                expanded = readerExpanded,
+                                onClick = { readerExpanded = !readerExpanded },
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 88.dp, max = if (readerExpanded) 460.dp else 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .horizontalScroll(rememberScrollState())
+                            .padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 14.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SelectionContainer {
+                                Text(
+                                    text = if (highlighted.isNotEmpty()) highlighted else androidx.compose.ui.text.AnnotatedString("(empty)"),
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    softWrap = false,
+                                )
+                            }
+                            if (loadingFullText) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
+                                    Text("Loading full snippet from PC…", fontSize = 12.sp, color = col.ink2)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                val richStyled = remember(item.rich_html, isRich, col.isDark, readerExpanded) {
+                    if (isRich) {
+                        parseRichHtmlToAnnotatedString(
+                            item.rich_html,
+                            isDark = col.isDark,
+                            baseTextColor = col.ink1,
+                            maxBlocks = if (readerExpanded) 120 else 16,
+                        )
+                    } else null
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(col.bgCard)
+                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(18.dp)),
+                ) {
+                    if (isRich || canExpandReader || !item.custom_title.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 15.dp, end = 10.dp, top = 10.dp, bottom = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
-                                Text("Loading full text from PC…", fontSize = 12.sp, color = col.ink2)
+                                if (isRich) {
+                                    Text(
+                                        text = "Aa",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = FontFamily.Serif,
+                                        color = if (col.isDark) Color(0xFF6CB4FF) else Color(0xFF0969DA),
+                                    )
+                                }
+                                val headerLabel = item.custom_title?.takeIf { it.isNotBlank() }
+                                    ?: if (isRich) "Rich Text" else "Text"
+                                Text(
+                                    text = headerLabel,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = col.ink2,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (canExpandReader) {
+                                ReaderTogglePill(
+                                    expanded = readerExpanded,
+                                    onClick = { readerExpanded = !readerExpanded },
+                                )
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 92.dp, max = if (readerExpanded) 460.dp else 220.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 15.dp, vertical = 12.dp),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SelectionContainer {
+                                if (richStyled != null && !readerExpanded) {
+                                    Text(
+                                        text = richStyled,
+                                        lineHeight = 22.sp,
+                                    )
+                                } else {
+                                    Text(
+                                        text = resolvedBody.takeIf { it.isNotEmpty() } ?: "(empty)",
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp,
+                                        color = col.ink1,
+                                    )
+                                }
+                            }
+                            if (loadingFullText) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = col.blue)
+                                    Text("Loading full text from PC…", fontSize = 12.sp, color = col.ink2)
+                                }
                             }
                         }
                     }
@@ -434,86 +656,226 @@ fun ClipDetailContent(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            val createdMs = item.created.takeIf { it > 0L } ?: item.updated
-            if (createdMs > 0L) DetailMetaChip(label = "Created", value = formatClipDate(createdMs))
-            val itemSource = item.source
-            if (!itemSource.isNullOrBlank()) {
-                DetailMetaChip(label = "Source", value = itemSource)
-            }
-            if (item.size > 0L) {
-                DetailMetaChip(label = "Size", value = formatBytes(item.size))
-            }
-            if (isPending) {
-                DetailMetaChip(label = "Sync", value = "Queued — will sync when PC is reachable", valueColor = col.amber)
-            }
-        }
-
-        // ---- Primary Copy Button + Open / Share Secondary Row ----
-        val copyBg = if (col.isDark) Color.White else col.blue
-        val copyFg = if (col.isDark) Color(0xFF0A0A0C) else Color.White
-        if (onCopy != null) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(copyBg)
-                .springClickable(pressedScale = 0.98f) { onCopy(fullText) },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (primaryLabel == null) {
-                CopyIcon(copyFg, Modifier.size(17.dp))
-                Spacer(Modifier.width(8.dp))
-            }
-            Text(
-                text = primaryLabel ?: if (item.isFileClip) "Copy / Save to Phone" else "Copy to clipboard",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = copyFg,
-            )
-        }
-
-        if (openAction != null || onShare != null) Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (openAction != null) {
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(col.pillBg)
-                        .border(0.5.dp, col.cardBorder, RoundedCornerShape(13.dp))
-                        .springClickable(onClick = openAction),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ExternalLinkIcon(col.ink1, Modifier.size(15.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Open", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
+        // ---- Quiet 1-line Metadata Strip ----
+        val createdMs = item.created.takeIf { it > 0L } ?: item.updated
+        val metaLine = listOfNotNull(
+            item.source?.takeIf { it.isNotBlank() },
+            createdMs.takeIf { it > 0L }?.let(::formatClipDate),
+            item.size.takeIf { it > 0L && kind != ShelfSync.KIND_FILE }?.let(::formatBytes),
+        ).joinToString(" · ")
+        if (metaLine.isNotEmpty() || isPending) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (metaLine.isNotEmpty()) {
+                    Text(
+                        text = metaLine,
+                        fontSize = 12.5.sp,
+                        color = col.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (isPending) {
+                    Text(
+                        text = "Queued",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = col.amber,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(col.amberTint)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
                 }
             }
-            if (onShare != null) Row(
+        }
+
+        // ---- Context-Smart Thumb-Zone Action Hierarchy ----
+        val primaryBg = if (col.isDark) Color.White else col.blue
+        val primaryFg = if (col.isDark) Color(0xFF0A0A0C) else Color.White
+
+        if (kind == ShelfSync.KIND_LINK && openAction != null && primaryLabel == null) {
+            // Links: Open is #1 action; Copy URL + Share sit neatly side by side.
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(col.pillBg)
-                    .border(0.5.dp, col.cardBorder, RoundedCornerShape(13.dp))
-                    .springClickable { onShare(fullText) },
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(primaryBg)
+                    .springClickable(pressedScale = 0.98f, onClick = openAction),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ShareIcon(col.ink1, Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Share", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
+                ExternalLinkIcon(primaryFg, Modifier.size(16.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Open Link", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = primaryFg)
+            }
+            if (onCopy != null || onShare != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (onCopy != null) SecondaryActionButton(
+                        label = "Copy URL",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onCopy(fullText) },
+                    ) { CopyIcon(col.ink1, Modifier.size(15.dp)) }
+                    if (onShare != null) SecondaryActionButton(
+                        label = "Share",
+                        modifier = Modifier.weight(1f),
+                        onClick = { onShare(fullText) },
+                    ) { ShareIcon(col.ink1, Modifier.size(15.dp)) }
+                }
+            }
+        } else {
+            // Text / Code / Rich Text / Color / File / Media
+            val computedPrimaryLabel = primaryLabel ?: when {
+                item.isFileClip -> "Save to Phone"
+                isCode -> "Copy Code"
+                kind == ShelfSync.KIND_COLOR -> "Copy Hex"
+                else -> "Copy"
+            }
+            if (onCopy != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(primaryBg)
+                        .springClickable(pressedScale = 0.98f) { onCopy(fullText) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (primaryLabel == null && !item.isFileClip) {
+                        CopyIcon(primaryFg, Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = computedPrimaryLabel,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primaryFg,
+                    )
+                }
+            }
+
+            val showReadSecondary = canExpandReader
+            if (openAction != null || showReadSecondary || onShare != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (openAction != null) {
+                        SecondaryActionButton(
+                            label = "Open",
+                            modifier = Modifier.weight(1f),
+                            onClick = openAction,
+                        ) { ExternalLinkIcon(col.ink1, Modifier.size(15.dp)) }
+                    } else if (showReadSecondary) {
+                        SecondaryActionButton(
+                            label = if (readerExpanded) "Compact" else "Read",
+                            modifier = Modifier.weight(1f),
+                            onClick = { readerExpanded = !readerExpanded },
+                        ) { ExpandReadIcon(col.ink1, expanded = readerExpanded, modifier = Modifier.size(15.dp)) }
+                    }
+                    if (onShare != null) {
+                        SecondaryActionButton(
+                            label = "Share",
+                            modifier = Modifier.weight(1f),
+                            onClick = { onShare(fullText) },
+                        ) { ShareIcon(col.ink1, Modifier.size(15.dp)) }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun SecondaryActionButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    icon: @Composable () -> Unit,
+) {
+    val col = CwTheme.colors
+    Row(
+        modifier = modifier
+            .height(46.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(col.pillBg)
+            .border(0.5.dp, col.cardBorder, RoundedCornerShape(13.dp))
+            .springClickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        icon()
+        Spacer(Modifier.width(7.dp))
+        Text(label, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = col.ink1)
+    }
+}
+
+@Composable
+private fun ReaderTogglePill(
+    expanded: Boolean,
+    onClick: () -> Unit,
+) {
+    val col = CwTheme.colors
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (col.isDark) Color(0x18FFFFFF) else col.pillBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ExpandReadIcon(col.ink2, expanded = expanded, modifier = Modifier.size(12.dp))
+        Text(
+            text = if (expanded) "Less" else "Read",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = col.ink2,
+        )
+    }
+}
+
+@Composable
+private fun MoreDotsIcon(tint: Color, modifier: Modifier = Modifier.size(16.dp)) {
+    Canvas(modifier) {
+        val r = size.minDimension * 0.085f
+        val cy = size.height / 2f
+        drawCircle(tint, r, Offset(size.width * 0.24f, cy))
+        drawCircle(tint, r, Offset(size.width * 0.50f, cy))
+        drawCircle(tint, r, Offset(size.width * 0.76f, cy))
+    }
+}
+
+@Composable
+private fun ExpandReadIcon(tint: Color, expanded: Boolean, modifier: Modifier = Modifier.size(15.dp)) {
+    Canvas(modifier) {
+        val s = size.minDimension / 24f
+        val sw = 2.0f * s
+        val p = Path().apply {
+            if (!expanded) {
+                moveTo(14f * s, 4f * s); lineTo(20f * s, 4f * s); lineTo(20f * s, 10f * s)
+                moveTo(20f * s, 4f * s); lineTo(13.5f * s, 10.5f * s)
+                moveTo(10f * s, 20f * s); lineTo(4f * s, 20f * s); lineTo(4f * s, 14f * s)
+                moveTo(4f * s, 20f * s); lineTo(10.5f * s, 13.5f * s)
+            } else {
+                moveTo(20f * s, 10f * s); lineTo(14f * s, 10f * s); lineTo(14f * s, 4f * s)
+                moveTo(14f * s, 10f * s); lineTo(20f * s, 4f * s)
+                moveTo(4f * s, 14f * s); lineTo(10f * s, 14f * s); lineTo(10f * s, 20f * s)
+                moveTo(10f * s, 14f * s); lineTo(4f * s, 20f * s)
+            }
+        }
+        drawPath(p, tint, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 
@@ -526,7 +888,7 @@ private fun DetailIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
+            .size(34.dp)
             .clip(CircleShape)
             .background(bg)
             .semantics { contentDescription = label }
@@ -537,41 +899,18 @@ private fun DetailIconButton(
     }
 }
 
-@Composable
-private fun DetailMetaChip(
-    label: String,
-    value: String,
-    valueColor: Color = CwTheme.colors.ink1,
-) {
-    val col = CwTheme.colors
-    Text(
-        text = buildAnnotatedString {
-            withStyle(SpanStyle(color = col.ink2)) { append(label) }
-            append("  ")
-            append(value)
-        },
-        modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(col.pillBg)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-        color = valueColor,
-    )
-}
-
 /** Modal bottom sheet for creating or editing a shared collection. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryEditorSheet(
     editing: ShelfCategory?,
     onDismiss: () -> Unit,
-    onSave: (name: String, colorHex: String) -> Unit,
+    onSave: (name: String, colorHex: String?) -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
     val col = CwTheme.colors
-    var name by remember(editing) { mutableStateOf(editing?.name.orEmpty()) }
-    var selectedHex by remember(editing) { mutableStateOf(editing?.color ?: CollectionPalette.first().first) }
+    var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
+    var selectedHex by remember(editing?.id) { mutableStateOf(editing?.color?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -607,22 +946,58 @@ fun CategoryEditorSheet(
                 ),
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                CollectionPalette.forEach { (hex, swatch) ->
-                    val active = hex.equals(selectedHex, ignoreCase = true)
+            // Exact 6x2 Liquid Glass palette matching desktop Shelf + Default (no color).
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Color", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = col.ink2)
+                    val isDefault = selectedHex == null
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(swatch)
-                            .then(if (active) Modifier.border(2.5.dp, Color.White, CircleShape) else Modifier)
-                            .clickable { selectedHex = hex },
-                        contentAlignment = Alignment.Center,
+                            .background(if (isDefault) col.blueTint else col.pillBg)
+                            .border(
+                                width = if (isDefault) 1.dp else 0.5.dp,
+                                color = if (isDefault) col.blue else col.cardBorder,
+                                shape = CircleShape,
+                            )
+                            .clickable { selectedHex = null }
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
                     ) {
-                        if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
+                        Text(
+                            text = "Default",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isDefault) col.blue else col.ink2,
+                        )
+                    }
+                }
+                listOf(CollectionPaletteMuted, CollectionPaletteTonal).forEach { row ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        row.forEach { (hex, swatch) ->
+                            val active = hex.equals(selectedHex, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(
+                                        width = if (active) 2.5.dp else 0.75.dp,
+                                        color = if (active) Color.White else Color(0x28FFFFFF),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { selectedHex = hex },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
+                            }
+                        }
                     }
                 }
             }

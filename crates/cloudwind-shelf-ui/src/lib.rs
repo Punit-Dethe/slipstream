@@ -6573,10 +6573,10 @@ impl ShelfController {
         changed
     }
 
-    /// Apply dark-mode card surface tone (`0` = Dark, `1` = Balanced, `2` = Graphite).
+    /// Apply dark-mode card surface tone (`0..=3`: Dark `#16171a` → Graphite `#1e1f22`).
     /// Returns `true` if the value changed.
     pub fn set_card_tone(&self, tone: u8) -> bool {
-        let clamped = tone.min(2) as i32;
+        let clamped = tone.min(3) as i32;
         let theme = self.window.global::<Theme>();
         if theme.get_card_tone() == clamped {
             return false;
@@ -6585,10 +6585,10 @@ impl ShelfController {
         true
     }
 
-    /// Apply dark-mode shelf background tone (`0` = Black, `1` = Pitch, `2` = Obsidian, `3` = Onyx, `4` = Charcoal).
+    /// Apply dark-mode shelf background tone (`0..=3`: Black `#000000` → Charcoal `#0d0e12`).
     /// Returns `true` if the value changed.
     pub fn set_shelf_bg_tone(&self, tone: u8) -> bool {
-        let clamped = tone.min(4) as i32;
+        let clamped = tone.min(3) as i32;
         let theme = self.window.global::<Theme>();
         if theme.get_shelf_bg_tone() == clamped {
             return false;
@@ -6641,6 +6641,7 @@ impl ShelfController {
     /// frees an open preview, and a click only selects again.
     pub fn set_previews_enabled(&self, enabled: bool) {
         self.preview().set_enabled(enabled);
+        self.window.set_previews_enabled(enabled);
     }
 
     pub fn previews_enabled(&self) -> bool {

@@ -291,13 +291,10 @@ actor Discovery {
             let a = tier($0.element), b = tier($1.element)
             return a == b ? $0.offset < $1.offset : a < b
         }.map(\.element)
-        for ip in ordered {
-            let result = try await Self.attempt(ip, pairing: pairing, name: name)
-            if let match = result {
-                lastScan = nil
-                misses = 0
-                return try await Self.connected(match, name: name)
-            }
+        if !ordered.isEmpty, let match = try await scan(ordered, pairing: pairing, name: name) {
+            lastScan = nil
+            misses = 0
+            return try await Self.connected(match, name: name)
         }
         if networks != lastNetworks {
             lastNetworks = networks

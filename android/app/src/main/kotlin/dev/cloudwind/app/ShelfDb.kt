@@ -16,7 +16,7 @@ import java.util.UUID
  * offline pending-operations queue, and recently-picked categories for the Share sheet.
  */
 class ShelfDb(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "shelf.db", null, 3),
+    SQLiteOpenHelper(context.applicationContext, "shelf.db", null, 4),
     ShelfOpStore {
 
     private val appCtx = context.applicationContext
@@ -34,7 +34,8 @@ class ShelfDb(context: Context) :
                 name TEXT NOT NULL,
                 color TEXT,
                 sort_order INTEGER NOT NULL DEFAULT 0,
-                updated INTEGER NOT NULL DEFAULT 0
+                updated INTEGER NOT NULL DEFAULT 0,
+                exclude_from_all INTEGER NOT NULL DEFAULT 0
             )""",
         )
         db.execSQL(
@@ -44,6 +45,7 @@ class ShelfDb(context: Context) :
                 kind TEXT NOT NULL,
                 text TEXT,
                 title TEXT,
+                custom_title TEXT,
                 url TEXT,
                 color TEXT,
                 name TEXT,
@@ -55,6 +57,8 @@ class ShelfDb(context: Context) :
                 updated INTEGER NOT NULL DEFAULT 0,
                 has_file INTEGER NOT NULL DEFAULT 0,
                 has_thumb INTEGER NOT NULL DEFAULT 0,
+                has_rich INTEGER NOT NULL DEFAULT 0,
+                rich_html TEXT,
                 sha256 TEXT
             )""",
         )
@@ -110,6 +114,12 @@ class ShelfDb(context: Context) :
         }
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE items ADD COLUMN sha256 TEXT")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE categories ADD COLUMN exclude_from_all INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE items ADD COLUMN custom_title TEXT")
+            db.execSQL("ALTER TABLE items ADD COLUMN has_rich INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE items ADD COLUMN rich_html TEXT")
         }
     }
 
@@ -201,7 +211,7 @@ class ShelfDb(context: Context) :
         val db = readableDatabase
         val cats = LinkedHashMap<String, ShelfCategory>()
         db.rawQuery(
-            "SELECT id, name, color, sort_order, updated FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
+            "SELECT id, name, color, sort_order, updated, exclude_from_all FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -211,14 +221,15 @@ class ShelfDb(context: Context) :
                     color = if (c.isNull(2)) null else c.getString(2),
                     order = c.getInt(3),
                     updated = c.getLong(4),
+                    exclude_from_all = c.getInt(5) == 1,
                 )
                 cats[cat.id] = cat
             }
         }
         val items = LinkedHashMap<String, ShelfItem>()
         db.rawQuery(
-            """SELECT id, category, kind, text, title, url, color, name, mime, size, favorite,
-                      source, created, updated, has_file, has_thumb, sha256
+            """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
+                      source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256
                FROM items
                ORDER BY created DESC, updated DESC""",
             null,
@@ -305,6 +316,7 @@ class ShelfDb(context: Context) :
             if (cat.color != null) put("color", cat.color) else putNull("color")
             put("sort_order", cat.order)
             put("updated", cat.updated)
+            put("exclude_from_all", if (cat.exclude_from_all) 1 else 0)
         }
         db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -316,6 +328,7 @@ class ShelfDb(context: Context) :
             put("kind", item.kind)
             if (item.text != null) put("text", item.text) else putNull("text")
             if (item.title != null) put("title", item.title) else putNull("title")
+            if (item.custom_title != null) put("custom_title", item.custom_title) else putNull("custom_title")
             if (item.url != null) put("url", item.url) else putNull("url")
             if (item.color != null) put("color", item.color) else putNull("color")
             if (item.name != null) put("name", item.name) else putNull("name")
@@ -327,12 +340,14 @@ class ShelfDb(context: Context) :
             put("updated", item.updated)
             put("has_file", if (item.has_file) 1 else 0)
             put("has_thumb", if (item.has_thumb) 1 else 0)
+            put("has_rich", if (item.has_rich) 1 else 0)
+            if (item.rich_html != null) put("rich_html", item.rich_html) else putNull("rich_html")
             if (item.sha256 != null) put("sha256", item.sha256) else putNull("sha256")
         }
         db.insertWithOnConflict("items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
 
         db.delete("items_fts", "item_id=?", arrayOf(item.id))
-        val searchable = listOfNotNull(item.text, item.title, item.url, item.name, item.source, item.color)
+        val searchable = listOfNotNull(item.custom_title, item.text, item.title, item.url, item.name, item.source, item.color)
             .joinToString(" ")
         val fts = ContentValues().apply {
             put("item_id", item.id)
@@ -362,18 +377,21 @@ class ShelfDb(context: Context) :
         kind = c.getString(2),
         text = if (c.isNull(3)) null else c.getString(3),
         title = if (c.isNull(4)) null else c.getString(4),
-        url = if (c.isNull(5)) null else c.getString(5),
-        color = if (c.isNull(6)) null else c.getString(6),
-        name = if (c.isNull(7)) null else c.getString(7),
-        mime = if (c.isNull(8)) null else c.getString(8),
-        size = c.getLong(9),
-        favorite = c.getInt(10) == 1,
-        source = if (c.isNull(11)) null else c.getString(11),
-        created = c.getLong(12),
-        updated = c.getLong(13),
-        has_file = c.getInt(14) == 1,
-        has_thumb = c.getInt(15) == 1,
-        sha256 = if (c.isNull(16)) null else c.getString(16),
+        custom_title = if (c.isNull(5)) null else c.getString(5),
+        url = if (c.isNull(6)) null else c.getString(6),
+        color = if (c.isNull(7)) null else c.getString(7),
+        name = if (c.isNull(8)) null else c.getString(8),
+        mime = if (c.isNull(9)) null else c.getString(9),
+        size = c.getLong(10),
+        favorite = c.getInt(11) == 1,
+        source = if (c.isNull(12)) null else c.getString(12),
+        created = c.getLong(13),
+        updated = c.getLong(14),
+        has_file = c.getInt(15) == 1,
+        has_thumb = c.getInt(16) == 1,
+        has_rich = c.getInt(17) == 1,
+        rich_html = if (c.isNull(18)) null else c.getString(18),
+        sha256 = if (c.isNull(19)) null else c.getString(19),
     )
 
     // ==================== Pending Operations Queue ====================

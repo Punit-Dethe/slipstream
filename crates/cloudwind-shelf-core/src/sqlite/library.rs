@@ -134,7 +134,12 @@ impl SqliteStore {
     ) -> Result<(Vec<String>, Vec<Value>)> {
         let mut clauses: Vec<String> = Vec::new();
         let mut args: Vec<Value> = Vec::new();
-        Self::build_tab_clause(&filter.tab, &mut clauses, &mut args);
+        // Searching while on All (History) searches across every collection and lane,
+        // including items hidden from All that still belong to a collection, Grain dictations,
+        // and Drop items. Browsing with an empty query keeps the standard All view.
+        if include_grain_hide || filter.tab != LibraryTab::History {
+            Self::build_tab_clause(&filter.tab, &mut clauses, &mut args);
+        }
         if let Some(kind) = filter.kind {
             let mut marks = Vec::new();
             for k in kind.kinds() {
@@ -826,16 +831,16 @@ impl SqliteStore {
         offset: usize,
         need_total: bool,
     ) -> Result<Option<(usize, Vec<i64>)>> {
-        let lane = match filter.tab {
-            LibraryTab::History => "clipboard",
-            LibraryTab::QuickSend => "quick_send",
+        let mut clauses: Vec<String> = Vec::new();
+        let mut args: Vec<Value> = vec![Value::Text(needle.to_owned())];
+        match filter.tab {
+            LibraryTab::History => {}
+            LibraryTab::QuickSend => {
+                args.push(Value::Text("quick_send".into()));
+                clauses.push(format!("lane = ?{}", args.len()));
+            }
             _ => return Ok(None),
-        };
-        let mut clauses: Vec<String> = vec!["lane = ?1".into()];
-        if filter.tab == LibraryTab::History {
-            clauses.push("hidden_from_history = 0".into());
         }
-        let mut args: Vec<Value> = vec![Value::Text(lane.into()), Value::Text(needle.to_owned())];
         if let Some(kind) = filter.kind {
             let mut marks = Vec::new();
             for k in kind.kinds() {
@@ -847,17 +852,17 @@ impl SqliteStore {
         if filter.kind == Some(TypeFilter::Code) {
             clauses.push("is_code = 1".into());
         }
+        let where_sql = Self::join_where(&clauses);
         let sql = format!(
             "SELECT seq,
                     CASE
-                        WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST(?2 AS BLOB)) > 0 THEN 1
+                        WHEN instr(substr(CAST(search_body AS BLOB), 1, 128), CAST(?1 AS BLOB)) > 0 THEN 1
                         WHEN length(CAST(search_body AS BLOB)) <= 128 THEN 0
                         ELSE -1
                     END
              FROM items
-             WHERE {}
-             {ORDER_NEWEST}",
-            clauses.join(" AND ")
+             {where_sql}
+             {ORDER_NEWEST}"
         );
         let mut scan = conn.prepare_cached(&sql).db()?;
         let mut fallback = conn
@@ -1490,6 +1495,34 @@ mod tests {
             .library_page(&LibraryFilter { tab: LibraryTab::History, ..Default::default() }, 10, 0)
             .unwrap();
         assert_eq!(hist.total, 0);
+        // Searching in All (History) still finds items hidden from All that live in a collection
+        // (both normal search and 1-2 char short prefix search).
+        let search_full = store
+            .library_page(
+                &LibraryFilter {
+                    tab: LibraryTab::History,
+                    search: "snippet".into(),
+                    ..Default::default()
+                },
+                10,
+                0,
+            )
+            .unwrap();
+        assert_eq!(search_full.total, 1);
+        assert_eq!(search_full.items[0].id, item.id);
+        let search_short = store
+            .library_page(
+                &LibraryFilter {
+                    tab: LibraryTab::History,
+                    search: "sn".into(),
+                    ..Default::default()
+                },
+                10,
+                0,
+            )
+            .unwrap();
+        assert_eq!(search_short.total, 1);
+        assert_eq!(search_short.items[0].id, item.id);
         let work = store
             .library_page(
                 &LibraryFilter {

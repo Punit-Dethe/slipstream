@@ -24,7 +24,12 @@ data class ShelfCategory(
     val color: String? = null,
     val order: Int = 0,
     val updated: Long = 0,
-)
+    val exclude_from_all: Boolean = false,
+) {
+    /** True for built-in collections like Grain that stay out of "All Clips" and Type views. */
+    val isExcludedFromAll: Boolean
+        get() = exclude_from_all || name.trim().equals("Grain", ignoreCase = true)
+}
 
 /** One clip/item inside a shared shelf category. Times are Unix milliseconds. */
 @Serializable
@@ -34,6 +39,7 @@ data class ShelfItem(
     val kind: String,
     val text: String? = null,
     val title: String? = null,
+    val custom_title: String? = null,
     val url: String? = null,
     val color: String? = null,
     val name: String? = null,
@@ -45,6 +51,8 @@ data class ShelfItem(
     val updated: Long = 0,
     val has_file: Boolean = false,
     val has_thumb: Boolean = false,
+    val has_rich: Boolean = false,
+    val rich_html: String? = null,
     val sha256: String? = null,
 )
 
@@ -345,7 +353,7 @@ object ShelfSync {
         }
     }
 
-    private fun looksLikeCode(text: String): Boolean {
+    fun looksLikeCode(text: String): Boolean {
         val lines = text.lines()
         if (lines.size < 2) {
             return (text.contains("{") && text.contains("}") && text.contains(";")) ||

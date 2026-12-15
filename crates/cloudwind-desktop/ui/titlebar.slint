@@ -1,5 +1,6 @@
 // Custom frameless window title bar with native Windows caption geometry and vector icons.
 import { Theme } from "../../cloudwind-shelf-ui/ui/theme.slint";
+import { DesktopTheme } from "desktop_theme.slint";
 
 export global TitleBarState {
     in-out property <bool> maximized: false;
@@ -97,7 +98,7 @@ component CaptionButton inherits Rectangle {
     height: 36px;
     background: root.is-close
         ? (root.down ? #b02517 : root.hovered ? #c42b1c : transparent)
-        : (root.down ? #ffffff22 : root.hovered ? #ffffff14 : transparent);
+        : (root.down ? DesktopTheme.caption-down : root.hovered ? DesktopTheme.caption-hover : transparent);
     animate background { duration: 90ms; }
 
     accessible-role: button;
@@ -233,7 +234,7 @@ export component CustomTitleBar inherits Rectangle {
     visible: TitleBarState.bar-height > 0px;
     background: transparent;
 
-    private property <color> glyph-color: TitleBarState.window-active ? #ffffffc8 : #ffffff59;
+    private property <color> glyph-color: TitleBarState.window-active ? DesktopTheme.caption-glyph : DesktopTheme.caption-glyph-inactive;
 
     HorizontalLayout {
         width: 100%;
@@ -255,7 +256,7 @@ export component CustomTitleBar inherits Rectangle {
             MinimizeGlyph {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                icon-color: min-btn.hovered || min-btn.down ? #ffffff : root.glyph-color;
+                icon-color: min-btn.hovered || min-btn.down ? DesktopTheme.ink : root.glyph-color;
             }
         }
 
@@ -268,12 +269,12 @@ export component CustomTitleBar inherits Rectangle {
             if !TitleBarState.maximized: MaximizeGlyph {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                icon-color: max-btn.hovered || max-btn.down ? #ffffff : root.glyph-color;
+                icon-color: max-btn.hovered || max-btn.down ? DesktopTheme.ink : root.glyph-color;
             }
             if TitleBarState.maximized: RestoreGlyph {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                icon-color: max-btn.hovered || max-btn.down ? #ffffff : root.glyph-color;
+                icon-color: max-btn.hovered || max-btn.down ? DesktopTheme.ink : root.glyph-color;
             }
         }
 

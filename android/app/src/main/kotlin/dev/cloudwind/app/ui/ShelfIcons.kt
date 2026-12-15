@@ -44,16 +44,26 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** Curated collection folder colors (iOS-like dark palette). */
-val CollectionPalette: List<Pair<String, Color>> = listOf(
-    "#0A84FF" to Color(0xFF0A84FF),
-    "#30D158" to Color(0xFF30D158),
-    "#FF9F0A" to Color(0xFFFF9F0A),
-    "#FF375F" to Color(0xFFFF375F),
-    "#64D2FF" to Color(0xFF64D2FF),
-    "#FFD60A" to Color(0xFFFFD60A),
-    "#32ADE6" to Color(0xFF32ADE6),
-    "#8E8E93" to Color(0xFF8E8E93),
+/** Row 1 of the PC Liquid Glass collection palette (Cool & classic smoked glass). */
+val CollectionPaletteMuted: List<Pair<String, Color>> = listOf(
+    "#1A2B45" to Color(0xFF1A2B45), // Navy
+    "#3E1D24" to Color(0xFF3E1D24), // Wine
+    "#1B3328" to Color(0xFF1B3328), // Pine
+    "#18353B" to Color(0xFF18353B), // Teal
+    "#262F3D" to Color(0xFF262F3D), // Slate
 )
+
+/** Row 2 of the PC Liquid Glass collection palette (Warm, earth & dusk smoked glass). */
+val CollectionPaletteTonal: List<Pair<String, Color>> = listOf(
+    "#282442" to Color(0xFF282442), // Indigo
+    "#3D2433" to Color(0xFF3D2433), // Rose
+    "#40271E" to Color(0xFF40271E), // Terracotta
+    "#3A2E1B" to Color(0xFF3A2E1B), // Ochre
+    "#2B3321" to Color(0xFF2B3321), // Olive
+)
+
+/** Full 10-color low-saturation Liquid Glass palette matching desktop Shelf 1:1. */
+val CollectionPalette: List<Pair<String, Color>> = CollectionPaletteMuted + CollectionPaletteTonal
 
 /** Safely parses `#RGB`, `#RRGGBB`, or `#AARRGGBB` hex colors without throwing. */
 fun parseHexColor(raw: String?, fallback: Color): Color {

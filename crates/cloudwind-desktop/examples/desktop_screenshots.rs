@@ -377,43 +377,15 @@ fn main() -> anyhow::Result<()> {
     window.show()?;
 
     let settings_only = std::env::args().nth(1).as_deref() == Some("settings");
-    if !settings_only {
-        // 1. Send page (full tall capture: targets, drop zone, compose bar, outgoing transfers, received)
-        window.global::<TitleBarState>().set_maximized(false);
-        window.set_page("send".into());
-        render_window_to_png(&window, 1100.0, 1080.0, &out.join("01_send.png"))?;
+    window.global::<TitleBarState>().set_maximized(false);
+    window.global::<DesktopTheme>().set_dark(false);
 
-        // 2. Send page during active drag-over
-        let send = window.global::<SendState>();
-        send.set_drag_active(true);
-        send.set_drag_label("Release to send 2 files".into());
-        send.set_compose_text("Meet by the station.\nThe trail starts across the bridge.\nBring a jacket.\nSee you there!".into());
-        render_window_to_png(&window, 1100.0, 760.0, &out.join("02_send_drag_hover.png"))?;
-        send.set_drag_active(false);
-
-        // 3. Send page empty state (no paired phone, no transfers, no received items)
-        populate_send_empty(&window);
-        render_window_to_png(&window, 1100.0, 760.0, &out.join("03_send_empty.png"))?;
-        populate_send_fake(&window);
-    }
-
-    window.set_page("settings".into());
     let settings = window.global::<SettingsState>();
-    for (category, name, width, height) in [
-        ("General", "04_settings_general.png", 1100.0, 980.0),
-        ("Shelf", "05_settings_shelf.png", 1100.0, 1040.0),
-        ("Clipboard", "06_settings_clipboard.png", 1100.0, 760.0),
-        // Full Clipboard page down to "Privacy & Secrets" (the Windows Hello toggle).
-        ("Clipboard", "14_settings_privacy_secrets.png", 1100.0, 1400.0),
-        ("About", "10_settings_about.png", 1100.0, 640.0),
-    ] {
-        settings.set_category(category.into());
-        render_window_to_png(&window, width, height, &out.join(name))?;
-    }
-
-    // Settings → Shortcuts, opened from a collection pill's "Shortcut…" (its row first).
+    settings.set_open_all_label("Alt+Shift+A".into());
     settings.set_capture_label("Alt+Shift+C".into());
     settings.set_screenshot_label("Alt+Shift+S".into());
+    settings.set_paste_stack_label("Alt+Shift+P".into());
+    settings.set_cert_fingerprint("f03b369bf92fb5bf9f9bfbd4415c2c9c077a2a5f".into());
     let row = |id: &str, name: &str, open: &str, capture: &str| ShortcutRowView {
         id: id.into(),
         name: name.into(),
@@ -426,28 +398,41 @@ fn main() -> anyhow::Result<()> {
         row("grain", "Grain", "Alt+Shift+G", ""),
         row("work", "Work notes", "", ""),
     ])));
-    settings.set_focus_collection("insp".into());
-    settings.set_category("Shortcuts".into());
-    render_window_to_png(&window, 1100.0, 820.0, &out.join("12_settings_shortcuts.png"))?;
-    settings.set_recording_target("capture:work".into());
-    settings.set_recording(true);
-    render_window_to_png(&window, 1100.0, 820.0, &out.join("13_settings_shortcuts_recording.png"))?;
-    settings.set_recording(false);
-    settings.set_focus_collection("".into());
-    settings.set_category("About".into());
 
-    settings.set_advanced_open(true);
-    settings.set_cert_fingerprint("f03b369bf92fb5bf9f9bfbd4415c2c9c077a2a5f975316ba50334b91408bcfff".into());
-    render_window_to_png(&window, 820.0, 760.0, &out.join("11_settings_advanced.png"))?;
+    // Light Mode captures
+    window.set_page("settings".into());
+    for (category, name, width, height) in [
+        ("Home", "01_home_light.png", 820.0, 620.0),
+        ("Shelf", "04_shelf_light.png", 820.0, 990.0),
+        ("Clipboard", "05_clipboard_light.png", 820.0, 700.0),
+        ("Shortcuts", "06_shortcuts_light.png", 820.0, 660.0),
+        ("General", "07_general_light.png", 820.0, 640.0),
+    ] {
+        settings.set_category(category.into());
+        render_window_to_png(&window, width, height, &out.join(name))?;
+    }
+
+    // Send collapsed (default) and Send with expanded big QR
+    window.set_page("send".into());
+    window.global::<DevicesState>().set_pair_panel_open(false);
+    render_window_to_png(&window, 820.0, 720.0, &out.join("02_send_light.png"))?;
+    window.global::<DevicesState>().set_pair_panel_open(true);
+    render_window_to_png(&window, 820.0, 720.0, &out.join("03_send_qr_light.png"))?;
+
+    // Dark Mode captures
+    window.global::<DesktopTheme>().set_dark(true);
+    window.set_page("settings".into());
+    settings.set_category("Home".into());
+    render_window_to_png(&window, 820.0, 620.0, &out.join("08_home_dark.png"))?;
+    settings.set_category("Shelf".into());
+    render_window_to_png(&window, 820.0, 990.0, &out.join("09_shelf_dark.png"))?;
+    window.set_page("send".into());
+    window.global::<DevicesState>().set_pair_panel_open(true);
+    render_window_to_png(&window, 820.0, 720.0, &out.join("10_send_qr_dark.png"))?;
 
     if settings_only {
         return Ok(());
     }
-
-    // 7. Maximized title bar state (Restore icon + sidebar wordmark + Send page)
-    window.set_page("send".into());
-    window.global::<TitleBarState>().set_maximized(true);
-    render_window_to_png(&window, 1280.0, 760.0, &out.join("07_titlebar_maximized.png"))?;
 
     Ok(())
 }

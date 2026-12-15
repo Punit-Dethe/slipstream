@@ -1456,7 +1456,7 @@ fn main() -> anyhow::Result<()> {
                 ("cat-invoices", "Invoices", None, true),
                 ("cat-recipes", "Recipes", Some(CATEGORY_COLORS_TONAL[3].hex), false),
                 ("cat-snippets", "Snippets", Some(CATEGORY_COLORS_MUTED[4].hex), false),
-                ("cat-travel", "Travel", Some(CATEGORY_COLORS_TONAL[5].hex), false),
+                ("cat-travel", "Travel", Some(CATEGORY_COLORS_TONAL[4].hex), false),
                 ("cat-reading", "Reading list", Some(CATEGORY_COLORS_TONAL[0].hex), false),
             ];
             overflow_store.set_category_color(&CategoryId(CAT_COLORS.into()), Some(CATEGORY_COLORS_MUTED[0].hex))?;
@@ -1508,7 +1508,6 @@ fn main() -> anyhow::Result<()> {
                 ("Assets", CATEGORY_COLORS_MUTED[2]),
                 ("Notes", CATEGORY_COLORS_MUTED[3]),
                 ("Prompts", CATEGORY_COLORS_MUTED[4]),
-                ("Links", CATEGORY_COLORS_MUTED[5]),
             ]
             .into_iter()
             .enumerate()
@@ -1598,7 +1597,6 @@ fn main() -> anyhow::Result<()> {
                 ("Assets", CATEGORY_COLORS_TONAL[2]),
                 ("Notes", CATEGORY_COLORS_TONAL[3]),
                 ("Prompts", CATEGORY_COLORS_TONAL[4]),
-                ("Links", CATEGORY_COLORS_TONAL[5]),
             ]
             .into_iter()
             .enumerate()

@@ -9,6 +9,15 @@ func swatch(_ value: String?) -> Color? {
                  blue: Double(rgb & 255) / 255)
 }
 
+private func hexRGBReadout(_ value: String?) -> String? {
+    guard let value, matches(value, #"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"#),
+          let rgb = UInt32(value.dropFirst().prefix(6), radix: 16) else { return nil }
+    let r = (rgb >> 16) & 255
+    let g = (rgb >> 8) & 255
+    let b = rgb & 255
+    return "rgb(\(r), \(g), \(b))"
+}
+
 func clipIcon(_ kind: String, _ mime: String?) -> String {
     if mime?.hasPrefix("video/") == true { return "play.rectangle" }
     if mime?.hasPrefix("image/") == true { return "photo" }
@@ -16,37 +25,452 @@ func clipIcon(_ kind: String, _ mime: String?) -> String {
     case "image": return "photo"
     case "link": return "link"
     case "color": return "paintpalette"
-    case "text", "code": return "text.alignleft"
+    case "code": return "chevron.left.forwardslash.chevron.right"
+    case "text": return "text.alignleft"
     default: return "doc"
     }
 }
 
+private func isCodeClip(_ clip: Clip) -> Bool {
+    if clip.kind == "code" { return true }
+    guard clip.kind == "text", clip.has_rich != true, (clip.rich_html ?? "").isEmpty,
+          let text = clip.text, !text.isEmpty else { return false }
+    return looksLikeCode(text)
+}
+
+private func isRichTextClip(_ clip: Clip) -> Bool {
+    guard clip.kind == "text" else { return false }
+    return clip.has_rich == true || !(clip.rich_html ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+}
+
+// MARK: - Desktop-Matched Card Styling (Figma Dark Tokens)
+
+private enum CardPalette {
+    static let fileTop = Color(red: 0x19 / 255, green: 0x1A / 255, blue: 0x1D / 255)
+    static let fileMid = Color(red: 0x16 / 255, green: 0x17 / 255, blue: 0x1A / 255)
+    static let fileBottom = Color(red: 0x14 / 255, green: 0x15 / 255, blue: 0x18 / 255)
+
+    static let codeTop = Color(red: 0x14 / 255, green: 0x16 / 255, blue: 0x1A / 255)
+    static let codeBottom = Color(red: 0x11 / 255, green: 0x13 / 255, blue: 0x17 / 255)
+
+    static let border = Color.white.opacity(0.07)
+    static let subtleFill = Color.white.opacity(0.05)
+
+    static let metallicStops: [Color] = [
+        Color(red: 0xD8 / 255, green: 0xDD / 255, blue: 0xE4 / 255),
+        Color(red: 0xA0 / 255, green: 0xA8 / 255, blue: 0xB4 / 255),
+        Color(red: 0xC7 / 255, green: 0xCE / 255, blue: 0xD8 / 255),
+        Color(red: 0x90 / 255, green: 0x99 / 255, blue: 0xA7 / 255)
+    ]
+
+    static let codeDefault = Color(red: 0xD0 / 255, green: 0xD5 / 255, blue: 0xDE / 255)
+    static let codeKeyword = Color(red: 0xC5 / 255, green: 0xA4 / 255, blue: 0xED / 255)
+    static let codeFunction = Color(red: 0x92 / 255, green: 0xBD / 255, blue: 0xF5 / 255)
+    static let codeType = Color(red: 0xE1 / 255, green: 0xC2 / 255, blue: 0x93 / 255)
+    static let codeLiteral = Color(red: 0xE3 / 255, green: 0xA7 / 255, blue: 0x8B / 255)
+    static let codeComment = Color(red: 0x7D / 255, green: 0x85 / 255, blue: 0x94 / 255)
+    static let richLink = Color(red: 0x6C / 255, green: 0xB4 / 255, blue: 0xFF / 255)
+}
+
+private enum FileFamily {
+    case document, code, audio, archive, spreadsheet, presentation, app, generic
+
+    static func classify(name: String?, mime: String?) -> FileFamily {
+        let ext = ((name ?? "") as NSString).pathExtension.lowercased()
+        let m = (mime ?? "").lowercased()
+        if ["pdf", "doc", "docx", "rtf", "txt", "md", "pages", "odt", "epub"].contains(ext)
+            || m.contains("pdf") || m.contains("word") || m.hasPrefix("text/plain") {
+            return .document
+        }
+        if ["swift", "kt", "kts", "rs", "ts", "tsx", "js", "jsx", "py", "go", "c", "h", "cpp", "hpp",
+            "java", "rb", "php", "sh", "zsh", "ps1", "json", "toml", "yaml", "yml", "xml", "html", "css", "sql"].contains(ext) {
+            return .code
+        }
+        if ["mp3", "wav", "m4a", "flac", "aac", "ogg", "opus", "aiff"].contains(ext) || m.hasPrefix("audio/") {
+            return .audio
+        }
+        if ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"].contains(ext)
+            || m.contains("zip") || m.contains("archive") || m.contains("compressed") {
+            return .archive
+        }
+        if ["xls", "xlsx", "csv", "tsv", "numbers", "ods"].contains(ext)
+            || m.contains("spreadsheet") || m.contains("excel") || m.contains("csv") {
+            return .spreadsheet
+        }
+        if ["ppt", "pptx", "key", "odp"].contains(ext) || m.contains("presentation") || m.contains("powerpoint") {
+            return .presentation
+        }
+        if ["apk", "ipa", "dmg", "exe", "msi", "pkg", "deb", "appimage", "wasm"].contains(ext)
+            || m.contains("android.package") || m.contains("x-msdownload") {
+            return .app
+        }
+        return .generic
+    }
+
+    var symbol: String {
+        switch self {
+        case .document: return "doc.text"
+        case .code: return "chevron.left.forwardslash.chevron.right"
+        case .audio: return "waveform"
+        case .archive: return "archivebox"
+        case .spreadsheet: return "tablecells"
+        case .presentation: return "play.rectangle.on.rectangle"
+        case .app: return "shippingbox"
+        case .generic: return "doc"
+        }
+    }
+}
+
+private struct MetallicFileGlyph: View {
+    var name: String?
+    var mime: String?
+    var size: CGFloat = 34
+
+    var body: some View {
+        let family = FileFamily.classify(name: name, mime: mime)
+        ZStack {
+            RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.08), Color.white.opacity(0.02)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: size * 0.34, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.10), lineWidth: 0.8)
+                )
+            Image(systemName: family.symbol)
+                .font(.system(size: size * 0.56, weight: .light))
+                .foregroundStyle(
+                    LinearGradient(
+                        colors: CardPalette.metallicStops,
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+        }
+        .frame(width: size * 1.45, height: size * 1.45)
+    }
+}
+
+private func fileExtensionBadge(name: String?, mime: String?) -> String? {
+    let ext = ((name ?? "") as NSString).pathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+    if (1...6).contains(ext.count) { return ext.uppercased() }
+    if let slash = mime?.split(separator: "/").last {
+        let cleaned = slash.split(separator: "+").first ?? slash
+        let str = String(cleaned)
+        if (1...6).contains(str.count) && str != "octet-stream" { return str.uppercased() }
+    }
+    return nil
+}
+
+private func fileFooter(name: String?, mime: String?, size: Int64) -> String {
+    let ext = fileExtensionBadge(name: name, mime: mime)
+    let bytes = size > 0 ? ByteCountFormatter.string(fromByteCount: size, countStyle: .file) : nil
+    return [ext, bytes].compactMap { $0 }.joined(separator: " · ")
+}
+
+private func detectCodeLanguage(_ raw: String) -> String {
+    let sample = String(raw.prefix(1200))
+    let trimmed = sample.trimmingCharacters(in: .whitespacesAndNewlines)
+    if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+        if sample.contains("\":") { return "JSON" }
+    }
+    if sample.contains("fn ") && (sample.contains("let ") || sample.contains("impl ") || sample.contains("pub ")) { return "Rust" }
+    if sample.contains("func ") && (sample.contains("var ") || sample.contains("let ") || sample.contains("struct ")) { return "Swift" }
+    if sample.contains("fun ") && (sample.contains("val ") || sample.contains("var ")) { return "Kotlin" }
+    if sample.contains("interface ") || sample.contains(": string") || sample.contains(": number") { return "TypeScript" }
+    if sample.contains("function ") || sample.contains("const ") || sample.contains("=>") { return "JavaScript" }
+    if sample.contains("def ") || (sample.contains("import ") && sample.contains(":\n")) { return "Python" }
+    if sample.range(of: #"(?i)\b(SELECT|INSERT|UPDATE|DELETE|CREATE TABLE)\b"#, options: .regularExpression) != nil { return "SQL" }
+    if sample.contains("package ") && sample.contains("func ") { return "Go" }
+    if trimmed.hasPrefix("#!/") || trimmed.hasPrefix("curl ") || trimmed.hasPrefix("git ") || trimmed.hasPrefix("npm ") { return "Shell" }
+    if sample.contains("</") && sample.contains(">") { return "HTML" }
+    return "Code"
+}
+
+private let codeKeywords: Set<String> = [
+    "func", "fun", "fn", "def", "function", "class", "struct", "enum", "protocol", "interface", "trait",
+    "impl", "let", "var", "val", "const", "mut", "pub", "private", "public", "internal", "static", "async",
+    "await", "return", "if", "else", "for", "while", "switch", "case", "match", "guard", "try", "catch",
+    "throw", "throws", "import", "from", "export", "default", "package", "use", "mod", "where", "in", "as",
+    "true", "false", "nil", "null", "None", "self", "Self", "this", "super", "new", "select", "SELECT",
+    "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "JOIN", "ORDER", "GROUP", "BY", "LIMIT"
+]
+
+private func dedentLines(_ raw: String, maxLines: Int) -> [String] {
+    let capped = String(raw.prefix(6144))
+    var lines = capped.components(separatedBy: .newlines)
+    while lines.first?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeFirst() }
+    while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+    let slice = Array(lines.prefix(maxLines))
+    let minIndent = slice
+        .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        .map { line -> Int in
+            line.prefix { $0 == " " || $0 == "\t" }.count
+        }
+        .min() ?? 0
+    return slice.map { line in
+        if line.count >= minIndent { return String(line.dropFirst(minIndent)) }
+        return line
+    }
+}
+
+private func highlightCode(_ raw: String, maxLines: Int) -> AttributedString {
+    let lines = dedentLines(raw, maxLines: maxLines)
+    var output = AttributedString()
+    for (idx, line) in lines.enumerated() {
+        if idx > 0 { output.append(AttributedString("\n")) }
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("--") {
+            var comment = AttributedString(line)
+            comment.foregroundColor = CardPalette.codeComment
+            output.append(comment)
+            continue
+        }
+        let chars = Array(line)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if ch == "/" && i + 1 < chars.count && chars[i + 1] == "/" {
+                var rest = AttributedString(String(chars[i...]))
+                rest.foregroundColor = CardPalette.codeComment
+                output.append(rest)
+                break
+            }
+            if ch == "\"" || ch == "'" || ch == "`" {
+                let quote = ch
+                var j = i + 1
+                while j < chars.count {
+                    if chars[j] == "\\" && j + 1 < chars.count { j += 2; continue }
+                    if chars[j] == quote { j += 1; break }
+                    j += 1
+                }
+                var lit = AttributedString(String(chars[i..<j]))
+                lit.foregroundColor = CardPalette.codeLiteral
+                output.append(lit)
+                i = j
+                continue
+            }
+            if ch.isNumber {
+                var j = i + 1
+                while j < chars.count && (chars[j].isNumber || chars[j] == "." || chars[j] == "_" || chars[j] == "x") {
+                    j += 1
+                }
+                var num = AttributedString(String(chars[i..<j]))
+                num.foregroundColor = CardPalette.codeLiteral
+                output.append(num)
+                i = j
+                continue
+            }
+            if ch.isLetter || ch == "_" {
+                var j = i + 1
+                while j < chars.count && (chars[j].isLetter || chars[j].isNumber || chars[j] == "_") {
+                    j += 1
+                }
+                let word = String(chars[i..<j])
+                var token = AttributedString(word)
+                if codeKeywords.contains(word) {
+                    token.foregroundColor = CardPalette.codeKeyword
+                } else if j < chars.count && chars[j] == "(" {
+                    token.foregroundColor = CardPalette.codeFunction
+                } else if word.first?.isUppercase == true {
+                    token.foregroundColor = CardPalette.codeType
+                } else {
+                    token.foregroundColor = CardPalette.codeDefault
+                }
+                output.append(token)
+                i = j
+                continue
+            }
+            var plain = AttributedString(String(ch))
+            plain.foregroundColor = CardPalette.codeDefault
+            output.append(plain)
+            i += 1
+        }
+    }
+    return output
+}
+
+private func decodeHTMLEntities(_ text: String) -> String {
+    text.replacingOccurrences(of: "&nbsp;", with: " ")
+        .replacingOccurrences(of: "&amp;", with: "&")
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&#39;", with: "'")
+        .replacingOccurrences(of: "&apos;", with: "'")
+}
+
+private func parseRichHTML(_ html: String, fallback: String, baseSize: CGFloat = 14) -> AttributedString {
+    let bounded = String(html.prefix(4096))
+    var result = AttributedString()
+    var boldDepth = 0
+    var italicDepth = 0
+    var underlineDepth = 0
+    var headingDepth = 0
+    var codeDepth = 0
+    var linkDepth = 0
+
+    func appendText(_ raw: String) {
+        let decoded = decodeHTMLEntities(raw)
+        guard !decoded.isEmpty else { return }
+        var piece = AttributedString(decoded)
+        let size: CGFloat = headingDepth > 0 ? baseSize + 2 : baseSize
+        if codeDepth > 0 {
+            piece.font = .system(size: max(12, baseSize - 1), design: .monospaced)
+        } else if (boldDepth > 0 || headingDepth > 0) && italicDepth > 0 {
+            piece.font = .system(size: size, weight: .semibold).italic()
+        } else if boldDepth > 0 || headingDepth > 0 {
+            piece.font = .system(size: size, weight: .semibold)
+        } else if italicDepth > 0 {
+            piece.font = .system(size: size).italic()
+        } else {
+            piece.font = .system(size: size)
+        }
+        if underlineDepth > 0 {
+            piece.underlineStyle = .single
+        }
+        if linkDepth > 0 {
+            piece.foregroundColor = CardPalette.richLink
+            piece.underlineStyle = .single
+        }
+        result.append(piece)
+    }
+
+    var cursor = bounded.startIndex
+    while cursor < bounded.endIndex {
+        guard let lt = bounded[cursor...].firstIndex(of: "<") else {
+            appendText(String(bounded[cursor...]))
+            break
+        }
+        if lt > cursor {
+            appendText(String(bounded[cursor..<lt]))
+        }
+        guard let gt = bounded[lt...].firstIndex(of: ">") else {
+            appendText(String(bounded[lt...]))
+            break
+        }
+        let rawTag = bounded[bounded.index(after: lt)..<gt].trimmingCharacters(in: .whitespacesAndNewlines)
+        let closing = rawTag.hasPrefix("/")
+        let name = (closing ? String(rawTag.dropFirst()) : rawTag)
+            .split(whereSeparator: { $0.isWhitespace || $0 == "/" })
+            .first.map { String($0).lowercased() } ?? ""
+
+        switch name {
+        case "b", "strong":
+            boldDepth = max(0, boldDepth + (closing ? -1 : 1))
+        case "i", "em":
+            italicDepth = max(0, italicDepth + (closing ? -1 : 1))
+        case "u":
+            underlineDepth = max(0, underlineDepth + (closing ? -1 : 1))
+        case "h1", "h2", "h3", "h4":
+            headingDepth = max(0, headingDepth + (closing ? -1 : 1))
+            if closing && !result.characters.isEmpty { appendText("\n") }
+        case "code", "pre":
+            codeDepth = max(0, codeDepth + (closing ? -1 : 1))
+        case "a":
+            linkDepth = max(0, linkDepth + (closing ? -1 : 1))
+        case "br":
+            appendText("\n")
+        case "p", "div":
+            if closing && !result.characters.isEmpty { appendText("\n") }
+        case "li":
+            if !closing {
+                if !result.characters.isEmpty { appendText("\n") }
+                appendText("• ")
+            }
+        default:
+            break
+        }
+        cursor = bounded.index(after: gt)
+    }
+
+    let plainCheck = String(result.characters).trimmingCharacters(in: .whitespacesAndNewlines)
+    if plainCheck.isEmpty {
+        return AttributedString(fallback)
+    }
+    return result
+}
+
+// MARK: - Clip Grid
+
+enum ClipGridMode: Hashable {
+    case all
+    case favorites
+    case category(String)
+}
+
 struct ClipGrid: View {
     @ObservedObject var model: ShelfModel
-    var category: Category?
-    var favorites: Bool
+    var mode: ClipGridMode
     @State private var selection: Clip?
     @State private var search = ""
     @State private var renaming = false
     @State private var deleting = false
     @State private var name = ""
 
+    private var category: Category? {
+        guard case .category(let id) = mode else { return nil }
+        return model.shelf.categories[id]
+    }
+
+    private var excludedCategoryIDs: Set<String> {
+        Set(model.shelf.categories.values.filter(\.isExcludedFromAll).map(\.id))
+    }
+
+    private var navigationTitle: String {
+        switch mode {
+        case .all: return "All Clips"
+        case .favorites: return "Favorites"
+        case .category: return category?.name ?? "Category"
+        }
+    }
+
+    private var emptyIcon: String {
+        if !search.isEmpty { return "magnifyingglass" }
+        switch mode {
+        case .all: return "square.grid.2x2"
+        case .favorites: return "star"
+        case .category: return category?.isExcludedFromAll == true ? "mic" : "folder"
+        }
+    }
+
     private var clips: [Clip] {
-        model.shelf.items.values.filter { clip in
-            (favorites ? clip.favorite : category != nil && clip.category == category?.id)
-                && (search.isEmpty || [clip.label, clip.text, clip.url, clip.source].compactMap { $0 }
-                    .contains { $0.localizedCaseInsensitiveContains(search) })
+        let excluded = excludedCategoryIDs
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.shelf.items.values.filter { clip in
+            let scopeMatch: Bool
+            switch mode {
+            case .all:
+                if !query.isEmpty {
+                    scopeMatch = true
+                } else if let cid = clip.category, excluded.contains(cid) {
+                    scopeMatch = false
+                } else {
+                    scopeMatch = true
+                }
+            case .favorites:
+                scopeMatch = clip.favorite
+            case .category(let id):
+                scopeMatch = clip.category == id
+            }
+            guard scopeMatch else { return false }
+            if query.isEmpty { return true }
+            return [clip.label, clip.text, clip.url, clip.source, clip.name].compactMap { $0 }
+                .contains { $0.localizedCaseInsensitiveContains(query) }
         }.sorted { ($0.created, $0.id) > ($1.created, $1.id) }
     }
 
     var body: some View {
         ScrollView {
             if clips.isEmpty {
-                ContentUnavailableView(search.isEmpty ? "No Items" : "No Results",
-                                       systemImage: search.isEmpty ? (favorites ? "star" : "folder") : "magnifyingglass")
+                ContentUnavailableView(search.isEmpty ? "No Items" : "No Results", systemImage: emptyIcon)
                     .padding(.top, 70)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 155), spacing: 12)], spacing: 12) {
                     ForEach(clips) { clip in
                         Button { selection = clip } label: { ClipTile(model: model, clip: clip) }
                             .buttonStyle(.plain)
@@ -56,7 +480,7 @@ struct ClipGrid: View {
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle(favorites ? "Favorites" : category?.name ?? "Category")
+        .navigationTitle(navigationTitle)
         .searchable(text: $search, prompt: "Search items")
         .toolbar {
             if let category {
@@ -64,9 +488,14 @@ struct ClipGrid: View {
                     Menu {
                         Button("Rename") { name = category.name; renaming = true }
                         Menu("Color") {
-                            ForEach(["#91A5B9", "#8A9E90", "#A297AF", "#BF938A", "#B1A186"], id: \.self) { color in
-                                Button { model.edit(path(category, "update"), ["color": color]) } label: {
-                                    Label(color, systemImage: "circle.fill")
+                            ForEach([
+                                ("Navy", "#1A2B45"), ("Wine", "#3E1D24"), ("Pine", "#1B3328"),
+                                ("Teal", "#18353B"), ("Slate", "#262F3D"),
+                                ("Indigo", "#282442"), ("Rose", "#3D2433"), ("Terracotta", "#40271E"),
+                                ("Ochre", "#3A2E1B"), ("Olive", "#2B3321"),
+                            ], id: \.1) { name, hex in
+                                Button { model.edit(path(category, "update"), ["color": hex]) } label: {
+                                    Label(name, systemImage: "circle.fill")
                                 }
                             }
                             Button("Clear Color") { model.edit(path(category, "update"), ["color": NSNull()]) }
@@ -97,12 +526,178 @@ struct ClipGrid: View {
     }
 }
 
+// MARK: - Clip Tile (File, Code, Rich Text Polished to Desktop Figma)
+
 private struct ClipTile: View {
     @ObservedObject var model: ShelfModel
     var clip: Clip
     @State private var thumbnail: UIImage?
 
+    private var isVideoOrImage: Bool {
+        clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || clip.mime?.hasPrefix("video/") == true
+    }
+
     var body: some View {
+        Group {
+            if thumbnail != nil || isVideoOrImage {
+                standardTile
+            } else if clip.kind == "file" {
+                fileTile
+            } else if isCodeClip(clip) {
+                codeTile
+            } else if isRichTextClip(clip) {
+                richTextTile
+            } else {
+                standardTile
+            }
+        }
+        .task(id: "\(clip.updated)-\(model.connected)") {
+            guard clip.has_thumb,
+                  let url = try? await model.clipFile(clip, thumbnail: true) else { return }
+            thumbnail = UIImage(contentsOfFile: url.path)
+        }
+    }
+
+    private var fileTile: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Spacer()
+                if clip.favorite {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(height: 14)
+
+            HStack {
+                Spacer()
+                MetallicFileGlyph(name: clip.name ?? clip.label, mime: clip.mime, size: 32)
+                Spacer()
+            }
+            .padding(.vertical, 10)
+
+            Spacer(minLength: 6)
+
+            Text(clip.custom_title ?? clip.name ?? clip.label)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .truncationMode(.middle)
+
+            let meta = fileFooter(name: clip.name ?? clip.label, mime: clip.mime, size: clip.size)
+            if !meta.isEmpty {
+                Text(meta)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.top, 3)
+            }
+        }
+        .padding(14)
+        .frame(minHeight: 152, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            in: .rect(cornerRadius: 14)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(CardPalette.border, lineWidth: 0.8)
+        )
+    }
+
+    private var codeTile: some View {
+        let codeText = clip.text ?? clip.label
+        let lang = detectCodeLanguage(codeText)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(highlightCode(codeText, maxLines: 6))
+                .font(.system(size: 11.5, design: .monospaced))
+                .lineSpacing(3)
+                .lineLimit(6)
+                .multilineTextAlignment(.leading)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 5) {
+                Image(systemName: "chevron.left.forwardslash.chevron.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(CardPalette.codeFunction.opacity(0.85))
+                Text(lang)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                if clip.favorite {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(13)
+        .frame(minHeight: 152, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [CardPalette.codeTop, CardPalette.codeBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            in: .rect(cornerRadius: 14)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(CardPalette.border, lineWidth: 0.8)
+        )
+    }
+
+    private var richTextTile: some View {
+        let rendered = parseRichHTML(clip.rich_html ?? "", fallback: clip.text ?? clip.label, baseSize: 13.5)
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(rendered)
+                .lineLimit(5)
+                .multilineTextAlignment(.leading)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 5) {
+                Text("Aa")
+                    .font(.system(size: 10, weight: .semibold, design: .serif))
+                    .foregroundStyle(.secondary)
+                Text("Rich Text")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if clip.favorite {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(14)
+        .frame(minHeight: 152, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            LinearGradient(
+                colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            in: .rect(cornerRadius: 14)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(CardPalette.border, lineWidth: 0.8)
+        )
+    }
+
+    private var standardTile: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let thumbnail {
                 GeometryReader { geometry in
@@ -129,13 +724,10 @@ private struct ClipTile: View {
         .frame(minHeight: 121, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
-        .task(id: "\(clip.updated)-\(model.connected)") {
-            guard clip.has_thumb,
-                  let url = try? await model.clipFile(clip, thumbnail: true) else { return }
-            thumbnail = UIImage(contentsOfFile: url.path)
-        }
     }
 }
+
+// MARK: - Refined Item Detail ("Open Menu")
 
 struct ItemDetail: View {
     @ObservedObject var model: ShelfModel
@@ -144,6 +736,7 @@ struct ItemDetail: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var loadedURL: URL?
+    @State private var thumbnail: UIImage?
     @State private var preview: URL?
     @State private var text: String?
     @State private var loading = false
@@ -151,60 +744,160 @@ struct ItemDetail: View {
     @State private var saving = false
     @State private var exporter: URL?
     @State private var deleting = false
+    @State private var expandedReading = false
+    @State private var copiedFeedback = false
 
     private var current: Clip? { clip.flatMap { model.shelf.items[$0.id] ?? $0 } }
     private var bodyText: String? { text ?? current?.text ?? received?.item.text }
-    private var link: URL? { current?.link ?? webURL(received?.item.kind == "link" ? bodyText : nil) }
+    private var link: URL? {
+        if let current, current.kind == "link" { return current.link }
+        if let received, received.item.kind == "link" { return webURL(bodyText) }
+        return nil
+    }
     private var file: URL? { loadedURL ?? received.flatMap { model.receivedFile($0) } }
     private var mime: String? { current?.mime ?? received?.item.mime }
-    private var isMedia: Bool {
-        mime?.hasPrefix("image/") == true || mime?.hasPrefix("video/") == true || current?.kind == "image"
+    private var fileName: String? { current?.custom_title ?? current?.name ?? received?.filename ?? current?.label }
+    private var fileSize: Int64 { current?.size ?? received?.item.size ?? 0 }
+    private var isImage: Bool { mime?.hasPrefix("image/") == true || current?.kind == "image" }
+    private var isVideo: Bool { mime?.hasPrefix("video/") == true }
+    private var isMedia: Bool { isImage || isVideo }
+    private var isCode: Bool {
+        if let current { return isCodeClip(current) }
+        return bodyText.map(looksLikeCode) == true
+    }
+    private var isRichText: Bool { current.map(isRichTextClip) == true }
+    private var isColor: Bool { current?.kind == "color" && swatch(current?.color) != nil }
+    private var isFileHero: Bool {
+        !isMedia && !isColor && link == nil && (current?.kind == "file" || (bodyText == nil && (file != nil || current?.has_file == true)))
+    }
+    private var isLongText: Bool {
+        guard let bodyText else { return false }
+        return bodyText.count > 240 || bodyText.components(separatedBy: .newlines).count > 7
+    }
+    private var currentCategory: Category? {
+        guard let cid = current?.category else { return nil }
+        return model.shelf.categories[cid]
+    }
+    private var metadataLine: String {
+        var parts: [String] = []
+        if let source = current?.source, !source.isEmpty {
+            parts.append(source)
+        } else if received != nil {
+            parts.append("From PC")
+        }
+        let epoch = current?.created ?? received?.item.created ?? 0
+        if epoch > 0 {
+            let seconds = epoch > 10_000_000_000 ? TimeInterval(epoch) / 1000 : TimeInterval(epoch)
+            let formatter = RelativeDateTimeFormatter()
+            formatter.unitsStyle = .short
+            parts.append(formatter.localizedString(for: Date(timeIntervalSince1970: seconds), relativeTo: Date()))
+        }
+        if fileSize > 0 && (isFileHero || isMedia) {
+            parts.append(ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
+        } else if let bodyText, !isColor && link == nil {
+            let words = bodyText.split(whereSeparator: \.isWhitespace).count
+            if words > 1 { parts.append("\(words) words") }
+        }
+        return parts.joined(separator: " · ")
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let color = swatch(current?.color) {
-                        RoundedRectangle(cornerRadius: 14).fill(color).frame(height: 100)
+                VStack(alignment: .leading, spacing: 16) {
+                    heroPreview
+
+                    if !metadataLine.isEmpty {
+                        Text(metadataLine)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    if let bodyText {
-                        Text(bodyText).font(.body).textSelection(.enabled)
-                    } else {
-                        Label(current?.label ?? received?.label ?? "Item", systemImage: clipIcon(current?.kind ?? "file", mime))
-                            .font(.title3.weight(.semibold))
+
+                    if loading {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Loading from PC…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.top, 4)
                     }
-                    if let source = current?.source { Text(source).font(.subheadline).foregroundStyle(.secondary) }
-                    if let size = current?.size ?? received?.item.size, bodyText == nil {
-                        Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if loading { ProgressView("Loading…") }
-                    actions
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 24)
             }
-            .navigationTitle(received == nil ? "Item" : "From PC")
+            .background(Color(uiColor: .systemGroupedBackground))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 if let current {
                     ToolbarItem(placement: .topBarLeading) {
                         Menu {
-                            Button(current.favorite ? "Remove Favorite" : "Add Favorite",
-                                   systemImage: current.favorite ? "star.slash" : "star") {
-                                model.edit(path(current, "update"), ["favorite": !current.favorite])
+                            ForEach(model.shelf.ordered) { category in
+                                Button {
+                                    guard category.id != current.category else { return }
+                                    model.edit(path(current, "update"), ["category": category.id])
+                                } label: {
+                                    Label(
+                                        category.name,
+                                        systemImage: category.id == current.category ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                    )
+                                }
                             }
-                            Menu("Move to Category") {
-                                ForEach(model.shelf.ordered.filter { $0.id != current.category }) { category in
-                                    Button(category.name) { model.edit(path(current, "update"), ["category": category.id]); dismiss() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(swatch(currentCategory?.color) ?? Color.secondary)
+                                    .frame(width: 8, height: 8)
+                                Text(currentCategory?.name ?? "Unsorted")
+                                    .font(.subheadline.weight(.medium))
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Capsule())
+                        }
+                    }
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {
+                            model.edit(path(current, "update"), ["favorite": !current.favorite])
+                        } label: {
+                            Image(systemName: current.favorite ? "star.fill" : "star")
+                                .foregroundStyle(current.favorite ? Color.yellow : Color.primary)
+                                .accessibilityLabel(current.favorite ? "Remove Favorite" : "Add Favorite")
+                        }
+                        Menu {
+                            if isLongText || (current.has_file && bodyText != nil && text == nil) {
+                                Button(expandedReading ? "Collapse Reader" : "Read Full", systemImage: "doc.plaintext") {
+                                    toggleReadMode()
                                 }
                             }
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
-                        } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Item Options") }
+                        } label: {
+                            Image(systemName: "ellipsis.circle")
+                                .accessibilityLabel("More Options")
+                        }
+                    }
+                } else {
+                    ToolbarItem(placement: .principal) {
+                        Text("From PC").font(.headline)
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
                     }
                 }
+            }
+            .safeAreaInset(edge: .bottom) {
+                actionDock
+            }
+            .task(id: current?.updated) {
+                guard let current, current.has_thumb, isMedia,
+                      let url = try? await model.clipFile(current, thumbnail: true) else { return }
+                thumbnail = UIImage(contentsOfFile: url.path)
             }
             .confirmationDialog("Delete this item?", isPresented: $deleting, titleVisibility: .visible) {
                 if let current {
@@ -219,44 +912,411 @@ struct ItemDetail: View {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
         }
+        .presentationDragIndicator(.visible)
     }
 
-    private var actions: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            if bodyText != nil {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    if let current, current.has_file, text == nil {
-                        load { url in
-                            let full = try String(contentsOf: url, encoding: .utf8)
-                            text = full
-                            UIPasteboard.general.string = full
-                        }
-                    } else {
-                        UIPasteboard.general.string = bodyText
+    // MARK: - Hero Previews
+
+    @ViewBuilder
+    private var heroPreview: some View {
+        if isColor, let color = swatch(current?.color), let hexCode = current?.color {
+            VStack(alignment: .leading, spacing: 14) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(color)
+                    .frame(height: 140)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(hexCode.uppercased())
+                        .font(.title3.weight(.semibold).monospaced())
+                        .textSelection(.enabled)
+                    if let rgb = hexRGBReadout(hexCode) {
+                        Text(rgb)
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                     }
                 }
             }
-            if let link { Button("Open", systemImage: "arrow.up.right") { openURL(link) } }
-            if let file {
-                if bodyText == nil { Button("Open", systemImage: "eye") { preview = file } }
-                ShareLink(item: file)
-                Button("Save to Files", systemImage: "folder") { exporter = file }
-                if isMedia {
-                    Button("Save to Photos", systemImage: "square.and.arrow.down") { savePhotos(file) }.disabled(saving)
-                }
-            } else if let current, current.has_file {
-                Button(bodyText == nil ? "Open File" : "Load Full Text", systemImage: "arrow.down.circle") {
-                    load { url in
-                        if bodyText == nil { preview = url }
-                        else { text = try String(contentsOf: url, encoding: .utf8) }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+        } else if isMedia {
+            VStack(alignment: .leading, spacing: 12) {
+                if let file, isImage, let uiImage = UIImage(contentsOfFile: file.path) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 320)
+                        .clipShape(.rect(cornerRadius: 14))
+                } else if let thumbnail {
+                    ZStack {
+                        Image(uiImage: thumbnail)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: .infinity, maxHeight: 300)
+                            .clipShape(.rect(cornerRadius: 14))
+                        if isVideo {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 48))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .shadow(radius: 8)
+                        }
                     }
+                } else {
+                    HStack {
+                        Spacer()
+                        Image(systemName: clipIcon(current?.kind ?? "file", mime))
+                            .font(.system(size: 42, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                    .frame(height: 150)
+                    .background(Color.white.opacity(0.04), in: .rect(cornerRadius: 14))
+                }
+                if let fileName {
+                    Text(fileName)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+        } else if isFileHero {
+            VStack(spacing: 16) {
+                MetallicFileGlyph(name: fileName, mime: mime, size: 46)
+                    .padding(.top, 12)
+                VStack(spacing: 5) {
+                    Text(fileName ?? "File")
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .truncationMode(.middle)
+                    let meta = fileFooter(name: fileName, mime: mime, size: fileSize)
+                    if !meta.isEmpty {
+                        Text(meta)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.bottom, 8)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(
+                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: .rect(cornerRadius: 18)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(CardPalette.border, lineWidth: 1)
+            )
+        } else if let link {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CardPalette.richLink)
+                    Text(link.host ?? "Link")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CardPalette.richLink)
+                        .lineLimit(1)
+                }
+                if let title = current?.custom_title ?? current?.title, !title.isEmpty, title != link.absoluteString {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(3)
+                }
+                Text(link.absoluteString)
+                    .font(.footnote.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .lineLimit(expandedReading ? nil : 4)
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 18))
+        } else if isCode, let bodyText {
+            let lang = detectCodeLanguage(bodyText)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left.forwardslash.chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CardPalette.codeFunction)
+                        Text(lang)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if isLongText || (current?.has_file == true && text == nil) {
+                        Button(expandedReading ? "Collapse" : "Read") {
+                            toggleReadMode()
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CardPalette.codeFunction)
+                    }
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(highlightCode(bodyText, maxLines: expandedReading ? 400 : 16))
+                        .font(.system(size: 13, design: .monospaced))
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [CardPalette.codeTop, CardPalette.codeBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: .rect(cornerRadius: 18)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(CardPalette.border, lineWidth: 1)
+            )
+        } else if let bodyText {
+            VStack(alignment: .leading, spacing: 12) {
+                if let custom = current?.custom_title, !custom.isEmpty {
+                    Text(custom)
+                        .font(.headline)
+                }
+                if isRichText, let html = current?.rich_html, !html.isEmpty {
+                    Text(parseRichHTML(html, fallback: bodyText, baseSize: 16))
+                        .lineSpacing(4)
+                        .lineLimit(expandedReading ? nil : 12)
+                        .textSelection(.enabled)
+                } else {
+                    Text(bodyText)
+                        .font(.body)
+                        .lineSpacing(4)
+                        .lineLimit(expandedReading ? nil : 12)
+                        .textSelection(.enabled)
+                }
+                if isLongText || (current?.has_file == true && text == nil) {
+                    Button {
+                        toggleReadMode()
+                    } label: {
+                        Label(expandedReading ? "Show Less" : "Read Full", systemImage: expandedReading ? "chevron.up" : "doc.plaintext")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(CardPalette.richLink)
+                    }
+                    .padding(.top, 2)
+                }
+            }
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [CardPalette.fileTop, CardPalette.fileMid, CardPalette.fileBottom],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                in: .rect(cornerRadius: 18)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(CardPalette.border, lineWidth: 1)
+            )
+        }
+    }
+
+    // MARK: - Context-Smart Thumb-Zone Action Dock
+
+    private var actionDock: some View {
+        VStack(spacing: 10) {
+            primaryActionButton
+            secondaryActionRow
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 14)
+        .background(.ultraThinMaterial)
+        .overlay(alignment: .top) {
+            Divider().opacity(0.4)
+        }
+        .disabled(loading)
+    }
+
+    @ViewBuilder
+    private var primaryActionButton: some View {
+        if let link {
+            Button { openURL(link) } label: {
+                Label("Open Link", systemImage: "arrow.up.right")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        } else if isFileHero || isMedia {
+            if let file {
+                Button {
+                    exporter = file
+                } label: {
+                    Label("Save to Files", systemImage: "folder")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
+            } else if current?.has_file == true {
+                Button {
+                    load { url in preview = url }
+                } label: {
+                    Label("Open File", systemImage: "arrow.down.circle")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.white)
+                .foregroundStyle(.black)
+            }
+        } else if bodyText != nil || isColor {
+            Button {
+                copyPrimaryText()
+            } label: {
+                let title: String = {
+                    if copiedFeedback { return "Copied" }
+                    if isColor { return "Copy Hex" }
+                    if isCode { return "Copy Code" }
+                    return "Copy"
+                }()
+                Label(title, systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        }
+    }
+
+    @ViewBuilder
+    private var secondaryActionRow: some View {
+        HStack(spacing: 10) {
+            if let link {
+                Button {
+                    UIPasteboard.general.string = link.absoluteString
+                    triggerCopied()
+                } label: {
+                    Label(copiedFeedback ? "Copied" : "Copy URL", systemImage: copiedFeedback ? "checkmark" : "doc.on.doc")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+
+                ShareLink(item: link) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            } else if isFileHero || isMedia {
+                if let file {
+                    Button { preview = file } label: {
+                        Label("Preview", systemImage: "eye")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    ShareLink(item: file) {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+
+                    if isMedia {
+                        Button { savePhotos(file) } label: {
+                            Label("Photos", systemImage: "square.and.arrow.down")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(saving)
+                    }
+                } else if current?.has_file == true {
+                    Button {
+                        load { url in exporter = url }
+                    } label: {
+                        Label("Save to Files", systemImage: "folder")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
                 }
             } else if let bodyText {
-                if let link { ShareLink(item: link) } else { ShareLink(item: bodyText) }
+                if isLongText || (current?.has_file == true && text == nil) {
+                    Button {
+                        toggleReadMode()
+                    } label: {
+                        Label(expandedReading ? "Collapse" : "Read", systemImage: "doc.plaintext")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                ShareLink(item: bodyText) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
         }
-        .buttonStyle(.bordered)
-        .disabled(loading)
+        .font(.subheadline.weight(.medium))
+    }
+
+    // MARK: - Actions
+
+    private func toggleReadMode() {
+        if let current, current.has_file, text == nil {
+            load { url in
+                text = try String(contentsOf: url, encoding: .utf8)
+                expandedReading = true
+            }
+        } else {
+            withAnimation(.easeInOut(duration: 0.2)) {
+                expandedReading.toggle()
+            }
+        }
+    }
+
+    private func copyPrimaryText() {
+        if isColor, let hex = current?.color {
+            UIPasteboard.general.string = hex
+            triggerCopied()
+            return
+        }
+        if let current, current.has_file, text == nil {
+            load { url in
+                let full = try String(contentsOf: url, encoding: .utf8)
+                text = full
+                UIPasteboard.general.string = full
+                triggerCopied()
+            }
+        } else if let bodyText {
+            UIPasteboard.general.string = bodyText
+            triggerCopied()
+        }
+    }
+
+    private func triggerCopied() {
+        copiedFeedback = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copiedFeedback = false
+        }
     }
 
     private func path(_ clip: Clip, _ operation: String) -> String {

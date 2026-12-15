@@ -44,6 +44,8 @@ pub(crate) enum ShowReason {
     Arrival(ItemId),
     /// Open on All (`None`) or a specific collection (`Some`).
     Collection(Option<cloudwind_shelf_core::CategoryId>),
+    /// Open directly on Drop (Quick Send).
+    Drop,
 }
 
 /// Result of a capture or screenshot shortcut, shown in the status notch.
@@ -106,6 +108,8 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     /// Pin the shelf open (suppressing focus-loss/outside-click dismiss) for live appearance
     /// customization in Settings, or release it.
     fn set_keep_open(&self, _enabled: bool) {}
+    /// Temporarily suspend (or resume) global shortcuts while Settings is recording a chord.
+    fn set_shortcuts_suspended(&self, _suspended: bool) {}
     /// Snapshot of window visibility, hover-open origin, engagement and native HWND for the
     /// hover auto-close monitor. Safe to call from any thread.
     #[cfg_attr(not(windows), allow(dead_code))]

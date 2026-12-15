@@ -123,9 +123,21 @@ pub(super) fn dispatch(command: Command) {
                     host.select_collection(id.as_ref());
                     host.focus(false)
                 }
+                Command::Show(ShowReason::Drop) if host.visibility.is_open() => {
+                    if host.is_stack_open() {
+                        let _ = host.expand_from_stack(false);
+                    }
+                    if let Some(controller) = host.controller.borrow().as_ref() {
+                        controller.select_tab("quick-send");
+                    }
+                    host.focus(false)
+                }
                 Command::Toggle if host.visibility.is_open() => host.hide(),
                 Command::Show(ShowReason::Collection(id)) => host
                     .show(ShowReason::Collection(id))
+                    .and_then(|()| host.focus(false)),
+                Command::Show(ShowReason::Drop) => host
+                    .show(ShowReason::Drop)
                     .and_then(|()| host.focus(false)),
                 Command::Show(reason) => host.show(reason),
                 Command::Toggle => host.show(ShowReason::Hotkey),
@@ -138,6 +150,7 @@ pub(super) fn dispatch(command: Command) {
                 Command::PasteStack => host.paste_stack_shortcut(),
                 Command::KeepOpen(true) => host.show(ShowReason::Hotkey),
                 Command::KeepOpen(false) => host.hide(),
+                Command::SuspendShortcuts(_) => Ok(()),
             };
             host.report(result);
         });
@@ -1067,6 +1080,9 @@ impl Host {
                 None => controller.select_tab("history"),
             }
         }
+        if matches!(reason, ShowReason::Drop) {
+            controller.select_tab("quick-send");
+        }
         if matches!(reason, ShowReason::Arrival(_)) {
             controller.select_tab("quick-send");
             self.arrival_timer
@@ -1472,6 +1488,11 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         trigger: spec_of(&Binding::Action(ShortcutAction::Open(None))),
     });
     bindings.push(PortalBinding {
+        id: "open-drop".into(),
+        description: "Open Shelf on Drop".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::OpenDrop)),
+    });
+    bindings.push(PortalBinding {
         id: "capture".into(),
         description: "Capture the selection to All".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::Capture(None))),
@@ -1507,6 +1528,7 @@ fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
     let action = match id {
         "pause" => return Some(Binding::Pause),
         "open-all" => ShortcutAction::Open(None),
+        "open-drop" => ShortcutAction::OpenDrop,
         "capture" => ShortcutAction::Capture(None),
         "screenshot" => ShortcutAction::Screenshot(None),
         "paste-stack" => ShortcutAction::PasteStack,

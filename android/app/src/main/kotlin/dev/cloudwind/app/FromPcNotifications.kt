@@ -47,6 +47,7 @@ object FromPcNotifications {
     private const val GROUP = "dev.cloudwind.FROM_PC"
     private const val SUMMARY_ID = 999
     private const val FAILURE_ID = 998
+    private const val PENDING_WAKE_ID = 997
     const val ACTION_COPY = "dev.cloudwind.app.FROM_PC_COPY"
     const val ACTION_DOWNLOAD = "dev.cloudwind.app.FROM_PC_DOWNLOAD"
     const val EXTRA_TEXT = "text"
@@ -108,6 +109,8 @@ object FromPcNotifications {
                 }
             }
             NotificationManagerCompat.from(ctx).notify(id, b.build())
+            // Clear any earlier "pending on Wi-Fi" wake notice now that an item arrived.
+            try { ctx.getSystemService(NotificationManager::class.java).cancel(PENDING_WAKE_ID) } catch (_: Exception) {}
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS not granted: the item is still saved and listed in the app.
         }
@@ -191,6 +194,35 @@ object FromPcNotifications {
                 .setSilent(true)
                 .build()
             NotificationManagerCompat.from(ctx).notify(FAILURE_ID, n)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    /**
+     * Quiet notice shown when a high-priority FCM wake arrived while the phone was off home Wi-Fi
+     * or couldn't reach the PC. Keeps the user informed and ensures high-priority wakes always
+     * result in a visible notification (preventing FCM 7-day deprioritization).
+     */
+    fun showPendingTransferNotice(ctx: Context) {
+        if (!enabled(ctx)) return
+        try {
+            Notifications.ensureChannel(ctx)
+            val pcLabel = Settings(ctx).pcName ?: "your PC"
+            val open = PendingIntent.getActivity(
+                ctx,
+                PENDING_WAKE_ID,
+                Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            val n = NotificationCompat.Builder(ctx, CHANNEL)
+                .setSmallIcon(R.drawable.ic_stat)
+                .setContentTitle("Waiting to receive from $pcLabel")
+                .setContentText("Will download automatically on home Wi-Fi, or tap to open.")
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setSilent(true)
+                .build()
+            NotificationManagerCompat.from(ctx).notify(PENDING_WAKE_ID, n)
         } catch (_: SecurityException) {
         }
     }

@@ -21,19 +21,27 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,9 +67,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -233,103 +248,174 @@ fun PairingScreen(
 ) {
     val col = CwTheme.colors
     var pasted by remember { mutableStateOf("") }
+    var showManual by remember { mutableStateOf(false) }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(col.bgApp)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+            .imePadding(),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BrandGlyphIcon(col.blue)
-            Text("Slipstream", fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.5).sp, color = col.ink1)
-        }
-
-        Spacer(Modifier.height(12.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val viewportHeight = maxHeight
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = viewportHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+        // Quiet top brand mark
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            BrandGlyphIcon(col.blue, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.size(8.dp))
             Text(
-                text = "Share and back up files\nwith your PC.",
-                fontSize = 30.sp,
-                lineHeight = 35.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = (-0.9).sp,
+                text = "Slipstream",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.4).sp,
                 color = col.ink1,
             )
+        }
+
+        Spacer(Modifier.weight(1f, fill = true))
+        Spacer(Modifier.height(24.dp))
+
+        // Minimalist QR viewfinder emblem
+        PairingQrEmblem(isDark = col.isDark, accent = col.blue)
+
+        Spacer(Modifier.height(28.dp))
+
+        Text(
+            text = "Connect your PC",
+            fontSize = 28.sp,
+            lineHeight = 33.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.8).sp,
+            color = col.ink1,
+            textAlign = TextAlign.Center,
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            text = "Open Slipstream on your PC and scan the QR code.",
+            fontSize = 14.5.sp,
+            lineHeight = 20.sp,
+            color = col.ink2,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp),
+        )
+
+        if (ui.revokedByPc) {
+            Spacer(Modifier.height(18.dp))
+            val revokedFrom = ui.revokedPcName.ifBlank { "your PC" }
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(col.amberTint)
+                    .border(0.5.dp, col.amber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Unpaired from $revokedFrom · Scan a new code to reconnect",
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = col.amber,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        Spacer(Modifier.weight(1.15f, fill = true))
+        Spacer(Modifier.height(24.dp))
+
+        ui.message?.let {
             Text(
-                text = "Sync shared collections two ways over your home Wi-Fi, send clips either way in an instant, and optionally back up your phone.",
-                fontSize = 15.sp,
-                lineHeight = 21.sp,
+                text = it,
+                fontSize = 13.sp,
+                color = col.red,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(bottom = 12.dp, start = 8.dp, end = 8.dp),
+            )
+        }
+
+        // Primary thumb-zone Scan CTA (high-contrast white on dark, crisp ink on light)
+        val ctaBg = if (col.isDark) Color(0xFFF5F7FA) else Color(0xFF141518)
+        val ctaFg = if (col.isDark) Color(0xFF111317) else Color.White
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (ui.busy) ctaBg.copy(alpha = 0.65f) else ctaBg)
+                .springClickable(enabled = !ui.busy, pressedScale = 0.98f, onClick = onScan),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            QrScanMiniIcon(tint = ctaFg, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(9.dp))
+            Text(
+                text = if (ui.busy) "Connecting…" else "Scan QR Code",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp,
+                color = ctaFg,
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        // Quiet manual paste disclosure
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { showManual = !showManual }
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (showManual) "Hide manual code" else "Enter code manually",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
                 color = col.ink2,
             )
         }
 
-        if (ui.revokedByPc) {
-            InsetCard {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    val revokedFrom = ui.revokedPcName.ifBlank { "your PC" }
-                    Text(
-                        text = "Unpaired from $revokedFrom",
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = col.amber,
-                    )
-                    Text(
-                        text = "This phone was removed on $revokedFrom. Syncing with $revokedFrom has stopped and your local clips, downloads, and settings were kept. Scan a new QR code on your PC to pair again.",
-                        fontSize = 13.5.sp,
-                        lineHeight = 19.sp,
-                        color = col.ink2,
-                    )
-                }
-            }
-        }
-
-        InsetCard {
+        AnimatedVisibility(
+            visible = showManual,
+            enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
+        ) {
             Column(
-                Modifier
+                modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (col.isDark) {
+                            Brush.verticalGradient(listOf(Color(0xFF191A1D), Color(0xFF141518)))
+                        } else {
+                            Brush.verticalGradient(listOf(col.bgCard, col.bgCard))
+                        },
+                    )
+                    .border(0.5.dp, if (col.isDark) Color(0x14FFFFFF) else col.cardBorder, RoundedCornerShape(16.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Pair with your PC", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                Text(
-                    "Open Slipstream on your PC and click Pair Phone, then scan the QR code.",
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    color = col.ink2,
-                )
-                PillPrimaryButton(
-                    text = if (ui.busy) "Connecting…" else "Scan QR Code",
-                    onClick = onScan,
-                    enabled = !ui.busy,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        InsetCard {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("Or paste pairing code", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
                 OutlinedTextField(
                     value = pasted,
                     onValueChange = { pasted = it },
                     placeholder = { Text("Paste pairing code…", color = col.ink3, fontSize = 13.5.sp) },
                     modifier = Modifier.fillMaxWidth(),
-                    minLines = 2,
+                    singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = col.blue,
@@ -339,16 +425,105 @@ fun PairingScreen(
                     ),
                 )
                 PillSecondaryButton(
-                    text = if (ui.busy) "Connecting…" else "Pair with Code",
+                    text = if (ui.busy) "Connecting…" else "Pair",
                     onClick = { if (pasted.isNotBlank() && !ui.busy) onPair(pasted) },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
 
-        ui.message?.let {
-            Text(it, fontSize = 13.5.sp, color = col.red, modifier = Modifier.padding(horizontal = 4.dp))
+        Spacer(Modifier.height(6.dp))
         }
+    }
+}
+
+@Composable
+private fun PairingQrEmblem(
+    isDark: Boolean,
+    accent: Color,
+) {
+    val shape = RoundedCornerShape(28.dp)
+    val bg = if (isDark) {
+        Brush.verticalGradient(listOf(Color(0xFF191A1D), Color(0xFF16171A), Color(0xFF141518)))
+    } else {
+        Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFF3F4F8)))
+    }
+    val border = if (isDark) Color(0x16FFFFFF) else Color(0x12000000)
+    val bracketColor = if (isDark) Color(0xFFD0D5DE) else Color(0xFF2C313A)
+    val matrixColor = if (isDark) Color(0xFF8E96A4) else Color(0xFF5A6270)
+
+    Box(
+        modifier = Modifier
+            .size(132.dp)
+            .clip(shape)
+            .background(bg)
+            .border(0.75.dp, border, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.size(72.dp)) {
+            val w = size.width
+            val h = size.height
+            val stroke = 2.6.dp.toPx()
+            val arm = 15.dp.toPx()
+            val inset = 2.dp.toPx()
+            val cr = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+
+            // Four sleek corner viewfinder brackets
+            fun bracket(x1: Float, y1: Float, dx: Float, dy: Float) {
+                drawLine(bracketColor, Offset(x1, y1), Offset(x1 + dx, y1), strokeWidth = stroke, cap = StrokeCap.Round)
+                drawLine(bracketColor, Offset(x1, y1), Offset(x1, y1 + dy), strokeWidth = stroke, cap = StrokeCap.Round)
+            }
+            bracket(inset, inset, arm, arm)
+            bracket(w - inset, inset, -arm, arm)
+            bracket(inset, h - inset, arm, -arm)
+            bracket(w - inset, h - inset, -arm, -arm)
+
+            // Minimal geometric QR finder squares inside
+            val box = 15.dp.toPx()
+            val pad = 16.dp.toPx()
+            val innerStroke = Stroke(width = 2.dp.toPx())
+            drawRoundRect(matrixColor, topLeft = Offset(pad, pad), size = Size(box, box), cornerRadius = cr, style = innerStroke)
+            drawRoundRect(matrixColor, topLeft = Offset(w - pad - box, pad), size = Size(box, box), cornerRadius = cr, style = innerStroke)
+            drawRoundRect(matrixColor, topLeft = Offset(pad, h - pad - box), size = Size(box, box), cornerRadius = cr, style = innerStroke)
+
+            // Subtle accent dot in bottom-right quadrant
+            val dot = 6.dp.toPx()
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(w - pad - box + 4.dp.toPx(), h - pad - box + 4.dp.toPx()),
+                size = Size(dot, dot),
+                cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
+            )
+            drawRoundRect(
+                color = matrixColor.copy(alpha = 0.7f),
+                topLeft = Offset(w - pad - dot, h - pad - box),
+                size = Size(4.dp.toPx(), 4.dp.toPx()),
+                cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QrScanMiniIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val s = 1.8.dp.toPx()
+        val a = w * 0.28f
+        val i = s * 0.5f
+        fun corner(x: Float, y: Float, dx: Float, dy: Float) {
+            drawLine(tint, Offset(x, y), Offset(x + dx, y), strokeWidth = s, cap = StrokeCap.Round)
+            drawLine(tint, Offset(x, y), Offset(x, y + dy), strokeWidth = s, cap = StrokeCap.Round)
+        }
+        corner(i, i, a, a)
+        corner(w - i, i, -a, a)
+        corner(i, h - i, a, -a)
+        corner(w - i, h - i, -a, -a)
+        drawLine(tint, Offset(w * 0.25f, h * 0.5f), Offset(w * 0.75f, h * 0.5f), strokeWidth = s, cap = StrokeCap.Round)
     }
 }
 
@@ -491,6 +666,10 @@ fun ClipboardFirstHost(
                 },
                 onOpenHomePc = { homePcSheetOpen = true },
                 onOpenNotifications = homeActions.notificationSettings,
+                onSetInstantReceive = { enabled ->
+                    vm.setInstantReceive(enabled)
+                    showToast(if (enabled) "Instant Receive on" else "Instant Receive off")
+                },
             )
 
         }

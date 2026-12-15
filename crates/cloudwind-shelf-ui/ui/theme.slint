@@ -77,9 +77,9 @@ export global CardMetrics {
 export global Theme {
     in-out property <ShelfTheme> variant: ShelfTheme.dark;
     in-out property <bool> reduced-motion: false;
-    // Dark-mode card surface tone: 0 = Dark (#16171a), 1 = Balanced (#1a1b1e), 2 = Graphite (#1e1f22).
-    in-out property <int> card-tone: 2;
-    // Dark-mode shelf background tone: 0 = Black (#000000), 1 = Pitch (#040405), 2 = Obsidian (#07080a), 3 = Onyx (#0a0b0e), 4 = Charcoal (#0d0e12).
+    // Dark-mode card surface tone: 4 stops (0 = #16171a Dark, 1 = #191a1d, 2 = #1b1c20, 3 = #1e1f22 Graphite).
+    in-out property <int> card-tone: 3;
+    // Dark-mode shelf background tone: 4 stops (0 = #000000 Black, 1 = #07080a Obsidian, 2 = #0a0b0e Onyx, 3 = #0d0e12 Charcoal).
     in-out property <int> shelf-bg-tone: 0;
 
     out property <bool> is-light: variant == ShelfTheme.light;
@@ -145,12 +145,11 @@ export global Theme {
     out property <length> radius-input: 9px;
     out property <length> radius-menu: 12px;
 
-    // Surfaces (dark: 5-step Black -> Charcoal shell with lifted greys; light: cool neutral shell with white cards)
+    // Surfaces (dark: 4-step Black -> Charcoal shell; light: cool neutral shell with white cards)
     out property <color> panel-bg: is-light ? #f2f2f6 : (
-        shelf-bg-tone == 4 ? #0d0e12 :
-        shelf-bg-tone == 3 ? #0a0b0e :
-        shelf-bg-tone == 2 ? #07080a :
-        shelf-bg-tone == 1 ? #040405 :
+        shelf-bg-tone >= 3 ? #0d0e12 :
+        shelf-bg-tone == 2 ? #0a0b0e :
+        shelf-bg-tone == 1 ? #07080a :
         #000000
     );
     out property <color> panel-border: is-light ? #00000018 : #ffffff10;
@@ -218,19 +217,19 @@ export global Theme {
     out property <color> scrollbar-thumb: is-light ? #00000038 : #ffffff33;
     out property <color> scrollbar-thumb-hover: is-light ? #0000005c : #ffffff59;
 
-    // Cards: 3 selectable dark-mode surface tones (0 Dark / 1 Balanced / 2 Graphite Figma),
+    // Cards: 4 selectable dark-mode surface tones (0 #16171a .. 3 #1e1f22),
     // or cool-white elevated cards in light mode.
-    out property <color> card-bg: is-light ? #f9fafc : (card-tone == 0 ? #16171a : card-tone == 1 ? #1a1b1e : #1e1f22);
-    out property <color> card-bg-top: is-light ? #ffffff : (card-tone == 0 ? #191a1d : card-tone == 1 ? #1e1f22 : #232427);
-    out property <color> card-bg-bottom: is-light ? #f7f8fa : (card-tone == 0 ? #141518 : card-tone == 1 ? #18191c : #1d1e21);
-    out property <color> card-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #1b1d21 : card-tone == 1 ? #1f2024 : #212226);
-    out property <color> card-hover-top: is-light ? #ffffff : (card-tone == 0 ? #1f2125 : card-tone == 1 ? #232428 : #26272b);
-    out property <color> card-hover-bottom: is-light ? #f8f9fb : (card-tone == 0 ? #181a1e : card-tone == 1 ? #1c1d21 : #1f2024);
-    out property <color> card-code-bg: is-light ? #f8f9fb : (card-tone == 0 ? #14161a : card-tone == 1 ? #181a1f : #1c1e23);
-    out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1d1f25 : #202228);
-    out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff10 : #ffffff11);
-    out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff18 : #ffffff1f);
-    out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff24 : #ffffff28);
+    out property <color> card-bg: is-light ? #f9fafc : (card-tone == 0 ? #16171a : card-tone == 1 ? #191a1d : card-tone == 2 ? #1b1c20 : #1e1f22);
+    out property <color> card-bg-top: is-light ? #ffffff : (card-tone == 0 ? #191a1d : card-tone == 1 ? #1c1d21 : card-tone == 2 ? #1f2024 : #232427);
+    out property <color> card-bg-bottom: is-light ? #f7f8fa : (card-tone == 0 ? #141518 : card-tone == 1 ? #16171a : card-tone == 2 ? #191a1e : #1d1e21);
+    out property <color> card-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #1b1d21 : card-tone == 1 ? #1d1f23 : card-tone == 2 ? #1f2125 : #212226);
+    out property <color> card-hover-top: is-light ? #ffffff : (card-tone == 0 ? #1f2125 : card-tone == 1 ? #212327 : card-tone == 2 ? #232529 : #26272b);
+    out property <color> card-hover-bottom: is-light ? #f8f9fb : (card-tone == 0 ? #181a1e : card-tone == 1 ? #1a1c20 : card-tone == 2 ? #1d1e22 : #1f2024);
+    out property <color> card-code-bg: is-light ? #f8f9fb : (card-tone == 0 ? #14161a : card-tone == 1 ? #16181d : card-tone == 2 ? #191b20 : #1c1e23);
+    out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1b1e24 : card-tone == 2 ? #1e2026 : #202228);
+    out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff0f : card-tone == 2 ? #ffffff10 : #ffffff11);
+    out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff16 : card-tone == 2 ? #ffffff1a : #ffffff1f);
+    out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff22 : card-tone == 2 ? #ffffff25 : #ffffff28);
     out property <color> card-color-border: #00000018;
     // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
     // on blue artwork, dark cards, and white cards alike.

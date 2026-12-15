@@ -23,6 +23,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -75,6 +76,7 @@ fun SettingsScreen(
     onSyncNow: () -> Unit,
     onOpenHomePc: () -> Unit,
     onOpenNotifications: () -> Unit,
+    onSetInstantReceive: (Boolean) -> Unit = {},
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
@@ -146,7 +148,6 @@ fun SettingsScreen(
                     }
                 }
             }
-            SectionFootnote("Shown on your PC when syncing clips or transferring files over your home network.")
         }
 
         // ---- Paired PC ----
@@ -236,6 +237,22 @@ fun SettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(54.dp)
+                        .clickable { onSetInstantReceive(!ui.instantReceiveEnabled) }
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Instant Receive (Wi-Fi)", fontSize = 16.sp, color = col.ink1)
+                    Switch(
+                        checked = ui.instantReceiveEnabled,
+                        onCheckedChange = onSetInstantReceive,
+                    )
+                }
+                Hairline()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -244,7 +261,6 @@ fun SettingsScreen(
                     Text("Dark", fontSize = 14.sp, color = col.ink2)
                 }
             }
-            SectionFootnote(pushWakeSettingsFootnote(ui.pushWakeStatus, ui.pushWakeProblem))
         }
 
         // ---- About ----
@@ -253,19 +269,12 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
                 text = "Slipstream ${BuildConfig.VERSION_NAME}",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = col.ink2,
-                textAlign = TextAlign.Center,
-            )
-            Text(
-                text = "Private clipboard & fast two-way transfer with your PC.",
-                fontSize = 12.5.sp,
-                color = col.ink3,
                 textAlign = TextAlign.Center,
             )
         }
@@ -287,12 +296,6 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Text("Device Name", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
-                Text(
-                    text = "This name is sent to your PC over your home network so you can identify this phone.",
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    color = col.ink2,
-                )
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },

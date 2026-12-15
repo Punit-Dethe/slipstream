@@ -118,6 +118,8 @@ struct ShelfPayload {
     #[serde(default)]
     open_all_hotkey: String,
     #[serde(default)]
+    open_drop_hotkey: String,
+    #[serde(default)]
     capture_hotkey: String,
     #[serde(default)]
     screenshot_hotkey: String,
@@ -245,6 +247,18 @@ pub fn attach(window: &MainWindow, api: Api) {
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_recording(move |active| {
+            let Some(w) = weak.upgrade() else { return };
+            let state = w.global::<SettingsState>();
+            let prev = state.get_recording();
+            state.set_recording(active);
+            if prev != active {
+                suspend_shortcuts(api.clone(), active);
+            }
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
         s.on_save_hotkey(move |hotkey| {
             let Some(w) = weak.upgrade() else { return };
             let state = w.global::<SettingsState>();
@@ -254,15 +268,17 @@ pub fn attach(window: &MainWindow, api: Api) {
                 let res: anyhow::Result<SettingsPayload> = api.post(
                     "/api/settings", &serde_json::json!({ "shelf": { "hotkey": hotkey.as_str() } }),
                 );
+                let _: anyhow::Result<serde_json::Value> = api.post(
+                    "/api/shelf/shortcuts/suspend",
+                    &serde_json::json!({ "suspended": false }),
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = weak.upgrade() else { return };
                     let state = w.global::<SettingsState>();
                     state.set_saving_shortcut(false);
                     match res {
                         Ok(snap) => {
-                            if let Some(shelf) = snap.shelf {
-                                state.set_hotkey_label(shortcut_label(&shelf.hotkey).into());
-                            }
+                            apply_settings(&w, snap);
                             crate::notifications::show(&weak, "Shortcut saved", false);
                         }
                         Err(err) => crate::notifications::show(&weak, err.to_string(), true),
@@ -361,7 +377,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_card_tone(move |tone| {
-            let clamped = tone.clamp(0, 2) as u8;
+            let clamped = tone.clamp(0, 3) as u8;
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>().set_card_tone(clamped as i32);
             }
@@ -371,7 +387,7 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_set_shelf_bg_tone(move |tone| {
-            let clamped = tone.clamp(0, 4) as u8;
+            let clamped = tone.clamp(0, 3) as u8;
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>().set_shelf_bg_tone(clamped as i32);
             }
@@ -568,13 +584,24 @@ pub fn attach(window: &MainWindow, api: Api) {
     {
         let (weak, api) = (weak.clone(), api.clone());
         s.on_save_shortcut(move |target, spec| {
-            if target == "open" {
+            let target_str = target.to_string();
+            let spec_str = spec.to_string();
+            if let Some(owner) = SHORTCUTS.with_borrow(|cache| find_shortcut_conflict(cache, &target_str, &spec_str)) {
+                suspend_shortcuts(api.clone(), false);
+                crate::notifications::show(
+                    &weak,
+                    format!("{} is already used by {owner}", shortcut_label(&spec_str)),
+                    true,
+                );
+                return;
+            }
+            if target_str == "open" {
                 if let Some(w) = weak.upgrade() {
                     w.global::<SettingsState>().invoke_save_hotkey(spec);
                 }
                 return;
             }
-            save_shortcut(weak.clone(), api.clone(), target.to_string(), spec.to_string());
+            save_shortcut(weak.clone(), api.clone(), target_str, spec_str);
         });
     }
     {
@@ -703,7 +730,7 @@ pub fn refresh(window: &MainWindow) {
 
 pub fn refresh_activity(window: &MainWindow, api: Api) {
     let state = window.global::<SettingsState>();
-    if state.get_category() != "About" || !state.get_advanced_open() {
+    if (state.get_category() != "About" && state.get_category() != "General") || !state.get_advanced_open() {
         return;
     }
     let weak = window.as_weak();
@@ -748,14 +775,18 @@ pub fn handle_shortcut_event(
     let state = window.global::<SettingsState>();
     match event {
         WindowEvent::ModifiersChanged(current) => *modifiers = current.state(),
-        WindowEvent::Focused(false) => state.set_recording(false),
+        WindowEvent::Focused(false) => {
+            if state.get_recording() {
+                state.invoke_set_recording(false);
+            }
+        }
         WindowEvent::KeyboardInput { event, .. }
             if window.get_page() == "settings" && state.get_recording() =>
         {
             if event.state == ElementState::Pressed && !event.repeat {
                 let key = event.key_without_modifiers();
                 match key {
-                    Key::Named(NamedKey::Escape) => state.set_recording(false),
+                    Key::Named(NamedKey::Escape) => state.invoke_set_recording(false),
                     Key::Named(NamedKey::Control | NamedKey::Shift | NamedKey::Alt | NamedKey::AltGraph | NamedKey::Super | NamedKey::Meta) => {}
                     _ => match recorded_spec(&key, *modifiers) {
                         Ok(spec) => {
@@ -978,8 +1009,8 @@ fn apply_settings(w: &MainWindow, snap: SettingsPayload) {
             let text_weight = shelf.card_text_weight.clamp(300, 500);
             s.set_card_text_size_delta(text_delta as i32);
             s.set_card_text_weight(text_weight as i32);
-            s.set_card_tone(shelf.card_tone.min(2) as i32);
-            s.set_shelf_bg_tone(shelf.shelf_bg_tone.min(4) as i32);
+            s.set_card_tone(shelf.card_tone.min(3) as i32);
+            s.set_shelf_bg_tone(shelf.shelf_bg_tone.min(3) as i32);
             update_typography_readouts(&s, card_size_norm, text_delta, text_weight);
             s.set_show_previews(shelf.show_previews);
             s.set_clipboard_capture(shelf.clipboard_capture);
@@ -1037,9 +1068,90 @@ fn apply_status(w: &MainWindow, st: StatusPayload) {
 /// used to build the replacement map a change sends (UI thread only).
 #[derive(Default)]
 struct ShortcutCache {
+    open: String,
+    open_all: String,
+    open_drop: String,
+    capture: String,
+    screenshot: String,
+    paste_stack: String,
     keys: BTreeMap<String, CollectionKeys>,
     collections: Vec<CollectionPayload>,
     slots: Vec<String>,
+}
+
+fn suspend_shortcuts(api: Api, suspended: bool) {
+    thread::spawn(move || {
+        let _: anyhow::Result<serde_json::Value> = api.post(
+            "/api/shelf/shortcuts/suspend",
+            &serde_json::json!({ "suspended": suspended }),
+        );
+    });
+}
+
+fn canonical_chord(spec: &str) -> Option<String> {
+    let parts: Vec<String> = spec
+        .split('+')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let key = parts.last()?.clone();
+    let mut mods: Vec<String> = parts[..parts.len() - 1]
+        .iter()
+        .map(|m| match m.as_str() {
+            "control" => "ctrl".to_owned(),
+            "command" | "cmd" | "meta" | "win" | "super" => "super".to_owned(),
+            "option" => "alt".to_owned(),
+            other => other.to_owned(),
+        })
+        .collect();
+    mods.sort();
+    mods.dedup();
+    mods.push(key);
+    Some(mods.join("+"))
+}
+
+/// If `spec` is already bound to a different shortcut target, returns that owner's display label.
+fn find_shortcut_conflict(cache: &ShortcutCache, target: &str, spec: &str) -> Option<String> {
+    let needle = canonical_chord(spec)?;
+    let globals = [
+        ("open", cache.open.as_str(), "Open Shelf"),
+        ("open_all", cache.open_all.as_str(), "Open All"),
+        ("open_drop", cache.open_drop.as_str(), "Open Drop"),
+        ("capture", cache.capture.as_str(), "Capture to All"),
+        ("screenshot", cache.screenshot.as_str(), "Screenshot to All"),
+        ("paste_stack", cache.paste_stack.as_str(), "Paste stack"),
+    ];
+    for (id, existing, label) in globals {
+        if id != target && canonical_chord(existing).as_deref() == Some(needle.as_str()) {
+            return Some(label.to_owned());
+        }
+    }
+    for (col_id, keys) in &cache.keys {
+        let col_name = cache
+            .collections
+            .iter()
+            .find(|c| &c.id == col_id)
+            .map(|c| c.name.as_str())
+            .unwrap_or("another collection");
+        for (kind, existing, prefix) in [
+            ("open", keys.open.as_deref(), "Open"),
+            ("capture", keys.capture.as_deref(), "Capture to"),
+            ("screenshot", keys.screenshot.as_deref(), "Screenshot to"),
+        ] {
+            let full_target = format!("{kind}:{col_id}");
+            if full_target != target {
+                if let Some(ex) = existing {
+                    if canonical_chord(ex).as_deref() == Some(needle.as_str()) {
+                        return Some(format!("{prefix} {col_name}"));
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 thread_local! {
@@ -1057,6 +1169,7 @@ fn shortcut_patch(
     let field = match target {
         "open" if !spec.is_empty() => "hotkey",
         "open_all" => "open_all_hotkey",
+        "open_drop" => "open_drop_hotkey",
         "capture" => "capture_hotkey",
         "screenshot" => "screenshot_hotkey",
         "paste_stack" => "paste_stack_hotkey",
@@ -1104,6 +1217,7 @@ fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
 
 fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<CollectionPayload>, focus: Option<String>) {
     s.set_open_all_label(shortcut_label(&shelf.open_all_hotkey).into());
+    s.set_open_drop_label(shortcut_label(&shelf.open_drop_hotkey).into());
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
     s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
     s.set_paste_stack_label(shortcut_label(&shelf.paste_stack_hotkey).into());
@@ -1125,6 +1239,12 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
         })
         .collect();
     SHORTCUTS.with_borrow_mut(|cache| {
+        cache.open = shelf.hotkey.clone();
+        cache.open_all = shelf.open_all_hotkey.clone();
+        cache.open_drop = shelf.open_drop_hotkey.clone();
+        cache.capture = shelf.capture_hotkey.clone();
+        cache.screenshot = shelf.screenshot_hotkey.clone();
+        cache.paste_stack = shelf.paste_stack_hotkey.clone();
         cache.keys = shelf.collection_shortcuts.clone();
         cache.collections = collections;
         cache.slots = shelf.portal_capture_slots.clone();
@@ -1145,6 +1265,10 @@ fn save_shortcut(weak: Weak<MainWindow>, api: Api, target: String, spec: String)
     let message = if spec.trim().is_empty() { "Shortcut removed" } else { "Shortcut saved" };
     thread::spawn(move || {
         let res: anyhow::Result<SettingsPayload> = api.post("/api/settings", &body);
+        let _: anyhow::Result<serde_json::Value> = api.post(
+            "/api/shelf/shortcuts/suspend",
+            &serde_json::json!({ "suspended": false }),
+        );
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = weak.upgrade() {
                 w.global::<SettingsState>().set_saving_shortcut(false);
@@ -1171,7 +1295,7 @@ fn default_card_text_weight() -> u16 {
 }
 
 fn default_card_tone() -> u8 {
-    2
+    3
 }
 
 fn update_typography_readouts(s: &SettingsState<'_>, card_size: &str, delta_tenths: i16, weight: u16) {
@@ -1345,6 +1469,37 @@ mod shortcut_tests {
         assert_eq!(
             shortcut_patch(&keys, "open_all", ""),
             Some(serde_json::json!({ "shelf": { "open_all_hotkey": "" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "open_drop", " Alt+Shift+D "),
+            Some(serde_json::json!({ "shelf": { "open_drop_hotkey": "Alt+Shift+D" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "open_drop", ""),
+            Some(serde_json::json!({ "shelf": { "open_drop_hotkey": "" } }))
+        );
+
+        let cache = ShortcutCache {
+            open: "Alt+Q".into(),
+            open_drop: "Alt+Shift+D".into(),
+            keys: keys.clone(),
+            collections: vec![CollectionPayload {
+                id: "insp".into(),
+                name: "Inspiration".into(),
+            }],
+            ..ShortcutCache::default()
+        };
+        assert_eq!(
+            find_shortcut_conflict(&cache, "open_drop", "alt+q"),
+            Some("Open Shelf".to_owned())
+        );
+        assert_eq!(
+            find_shortcut_conflict(&cache, "open", "Alt+Q"),
+            None
+        );
+        assert_eq!(
+            find_shortcut_conflict(&cache, "open_all", "Alt+Ctrl+i"),
+            Some("Open Inspiration".to_owned())
         );
         assert_eq!(
             shortcut_patch(&keys, "capture", " Alt+Shift+C "),

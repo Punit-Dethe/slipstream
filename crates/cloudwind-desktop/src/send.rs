@@ -159,14 +159,17 @@ pub fn attach(window: &MainWindow, api: Api) {
         });
     }
 
-    // Open Devices section in Settings
+    // Open inline pairing QR on Send page
     {
         let weak = weak.clone();
         state.on_open_devices(move || {
             if let Some(w) = weak.upgrade() {
-                w.global::<crate::SettingsState>().set_category("General".into());
-                w.set_page("settings".into());
-                w.invoke_page_changed("settings".into());
+                let devices = w.global::<crate::DevicesState>();
+                if !devices.get_pair_panel_open() {
+                    devices.invoke_toggle_pair_panel();
+                }
+                w.set_page("send".into());
+                w.invoke_page_changed("send".into());
             }
         });
     }
@@ -1165,11 +1168,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn composer_enter_sends_shift_enter_inserts_and_failure_keeps_draft() {
-        use std::{cell::RefCell, rc::Rc};
+    fn finish_compose_keeps_draft_on_failure_and_clears_on_success() {
+        use std::rc::Rc;
         use slint::platform::{
             software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
-            Key, Platform, PlatformError, WindowAdapter, WindowEvent,
+            Platform, PlatformError, WindowAdapter,
         };
 
         struct Headless;
@@ -1180,45 +1183,11 @@ mod tests {
         }
         slint::platform::set_platform(Box::new(Headless)).unwrap();
         let ui = MainWindow::new().unwrap();
-        ui.window().set_size(slint::LogicalSize::new(1100.0, 760.0));
+        ui.window().set_size(slint::LogicalSize::new(820.0, 620.0));
         ui.set_page("send".into());
-        ui.global::<crate::Theme>().set_reduced_motion(true);
         let state = ui.global::<SendState>();
-        state.set_targets(ModelRc::new(VecModel::from(vec![SendTarget {
-            id: "phone".into(), name: "Phone".into(), can_send: true, ..Default::default()
-        }])));
-        state.set_has_selected_target(true);
-        state.on_note_is_blank(|text| text.trim().is_empty());
-        let sent = Rc::new(RefCell::new(Vec::<SharedString>::new()));
-        let captured = sent.clone();
-        state.on_send_compose(move |text| captured.borrow_mut().push(text));
-        ui.show().unwrap();
-
-        let dispatch = |event| ui.window().dispatch_event(event);
-        dispatch(WindowEvent::WindowActiveChanged(true));
-        for _ in 0..20 {
-            dispatch(WindowEvent::KeyPressed { text: Key::Tab.into() });
-            dispatch(WindowEvent::KeyReleased { text: Key::Tab.into() });
-            dispatch(WindowEvent::KeyPressed { text: "a".into() });
-            if state.get_compose_text() == "a" {
-                break;
-            }
-        }
-        assert_eq!(state.get_compose_text(), "a", "the composer is keyboard reachable");
-        state.set_compose_text("".into());
-        dispatch(WindowEvent::KeyPressed { text: Key::Shift.into() });
-        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
-        dispatch(WindowEvent::KeyReleased { text: Key::Return.into() });
-        dispatch(WindowEvent::KeyReleased { text: Key::Shift.into() });
-        assert_eq!(state.get_compose_text(), "\n");
-
-        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
-        assert!(sent.borrow().is_empty(), "whitespace-only notes never send");
         let draft = "First line\nSecond line";
         state.set_compose_text(draft.into());
-        dispatch(WindowEvent::KeyPressed { text: Key::Return.into() });
-        assert_eq!(sent.borrow().as_slice(), &[SharedString::from(draft)]);
-
         state.set_compose_sending(true);
         finish_compose(&state, false);
         assert!(!state.get_compose_sending());

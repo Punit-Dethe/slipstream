@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Slipstream Shelf — 1:1 Visual Lab</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="desktop-stage" id="desktopStage">
+    <div class="wallpaper-layer" id="wallpaperLayer"></div>
+    <div class="wallpaper-dim" id="wallpaperDim"></div>
+
+    <div class="work-area" id="workArea">
+      <!-- Status Notch (Received / Sent / Queued / Error) -->
+      <div class="status-notch-host edge-top" id="statusNotchHost" style="display:none;"></div>
+
+      <!-- Main Shelf + Attached Preview Panel -->
+      <div class="shelf-anchor edge-top" id="shelfAnchor">
+        <div class="notch-shell" id="notchShell">
+          <div class="notch-flare start" id="flareStart"></div>
+          <div class="notch-flare end" id="flareEnd"></div>
+          <div class="notch-body" id="notchBody">
+            <!-- Rendered by app.js -->
+          </div>
+          <div class="notch-border-ring"></div>
+        </div>
+
+        <!-- Attached Preview Panel (rendered when a card preview or clip editor is open) -->
+        <div class="preview-panel" id="previewPanel" style="display:none;"></div>
+      </div>
+    </div>
+
+    <!-- Optional Bottom Taskbar -->
+    <div class="taskbar" id="taskbar">
+      <div class="taskbar-left">
+        <span style="opacity:0.75;font-size:11px;">Slipstream Visual Sandbox</span>
+      </div>
+      <div class="taskbar-center">
+        <button class="taskbar-app" title="Start" aria-label="Start">
+          <span class="taskbar-win-icon"><span></span><span></span><span></span><span></span></span>
+        </button>
+        <button class="taskbar-app active" id="taskbarShelfBtn" title="Toggle Slipstream Shelf (Alt+Space)" aria-label="Slipstream Shelf">
+          <img src="./slipstream-icon.png" alt="Slipstream" />
+        </button>
+      </div>
+      <div class="taskbar-right">
+        <div class="taskbar-clock" id="taskbarClock">
+          <div>7:55 PM</div>
+          <div style="opacity:0.72;font-size:10.5px;">12/9/2026</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Context Menu Layer (Card menu & Category pill menu) -->
+    <div class="ctx-menu-backdrop" id="ctxBackdrop" style="display:none;"></div>
+    <div class="ctx-menu" id="ctxMenu" style="display:none;"></div>
+
+    <!-- Floating Corner Controls -->
+    <button class="lab-toggle-shelf-fab" id="toggleShelfFab" title="Animate shelf open / close">Hide Shelf</button>
+    <button class="lab-fab" id="labFab" title="Open Visual Lab Settings">
+      <span id="labFabIcon"></span>
+      <span>Shelf Lab</span>
+      <span class="lab-badge" id="labDiffBadge">0</span>
+    </button>
+
+    <!-- Visual Lab Inspector Drawer -->
+    <aside class="lab-drawer" id="labDrawer" aria-label="Shelf Visual Lab">
+      <div class="lab-header">
+        <div class="lab-header-title">
+          <span>Slipstream Visual Lab</span>
+          <span class="tag">1:1 Slint</span>
+        </div>
+        <div class="lab-header-actions">
+          <button class="lab-mini-btn" id="labSwapCornerBtn" title="Move Lab button to opposite corner">⇄ Corner</button>
+          <button class="lab-mini-btn" id="labCloseBtn">✕</button>
+        </div>
+      </div>
+
+      <div class="lab-tabs" id="labTabs">
+        <button class="lab-tab active" data-tab="layout">Layout</button>
+        <button class="lab-tab" data-tab="surface">Surface</button>
+        <button class="lab-tab" data-tab="cards">Cards</button>
+        <button class="lab-tab" data-tab="type">Text &amp; Font</button>
+        <button class="lab-tab" data-tab="chrome">Icons &amp; Pills</button>
+        <button class="lab-tab" data-tab="media">Media &amp; Kinds</button>
+        <button class="lab-tab" data-tab="preview">Preview</button>
+      </div>
+
+      <div class="lab-body" id="labBody"></div>
+
+      <div class="lab-footer">
+        <button class="lab-mini-btn" id="labResetBtn">Reset 1:1 Defaults</button>
+        <button class="lab-mini-btn accent" id="labExportBtn">Export Slint Diff</button>
+      </div>
+    </aside>
+
+    <!-- Export Modal -->
+    <div class="export-modal-backdrop" id="exportBackdrop" style="display:none;">
+      <div class="export-modal">
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:13px;">Changed Tokens vs. Slint 1:1 Defaults</strong>
+          <div style="display:flex;gap:6px;">
+            <button class="lab-mini-btn accent" id="exportCopyBtn">Copy to Clipboard</button>
+            <button class="lab-mini-btn" id="exportCloseBtn">Close</button>
+          </div>
+        </div>
+        <pre id="exportCode"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="./icons.js"></script>
+  <script src="./data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

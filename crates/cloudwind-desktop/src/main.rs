@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     cloudwind_platform::linux::init_x11_scale_env();
 
     let mut api_base = DEFAULT_API.to_string();
-    let mut page = String::from("library");
+    let mut page = String::from("settings");
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -138,8 +138,8 @@ fn main() -> anyhow::Result<()> {
                         width: (mon_px.width as f32 / scale).floor() as u32,
                         height: ((mon_px.height as f32 / scale).floor() as u32).saturating_sub(48),
                     };
-                    let preferred = cloudwind_platform::Size { width: 1100, height: 720 };
-                    let min_size = cloudwind_platform::Size { width: 720, height: 440 };
+                    let preferred = cloudwind_platform::Size { width: 820, height: 620 };
+                    let min_size = cloudwind_platform::Size { width: 720, height: 500 };
                     let clamped =
                         cloudwind_platform::clamp_window_size_logical(preferred, min_size, work_logical);
                     if clamped != preferred {
@@ -165,7 +165,11 @@ fn main() -> anyhow::Result<()> {
             if w.get_agent_offline() { return; }
             w.global::<SettingsState>().set_recording(false);
             match next.as_str() {
-                "send" => send::refresh(&w),
+                "send" => {
+                    send::refresh(&w);
+                    settings::refresh(&w);
+                    devices::refresh(&w);
+                }
                 "settings" => {
                     settings::refresh(&w);
                     devices::refresh(&w);
@@ -374,11 +378,14 @@ fn start_agent() -> anyhow::Result<()> {
 }
 
 /// Switch to `page`; `shortcuts` is Settings opened on its Shortcuts category.
+/// Library is hidden in the desktop app, so legacy `"library"` routes to Settings.
 fn show_page(window: &MainWindow, page: &str) {
     if page == "shortcuts" {
         window.global::<SettingsState>().set_category("Shortcuts".into());
         window.set_page("settings".into());
+    } else if page == "devices" || page == "send" {
+        window.set_page("send".into());
     } else {
-        window.set_page(page.into());
+        window.set_page("settings".into());
     }
 }

@@ -137,11 +137,16 @@ pub(crate) struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            grace: Duration::from_secs(3),
-            idle_skip_grace_after: Some(Duration::from_secs(30)),
-            connect_timeout: Duration::from_secs(45),
-            min_interval: Duration::from_secs(30),
-            max_backoff: Duration::from_secs(30 * 60),
+            // Short grace when the phone just contacted us (open app turning around between
+            // long-polls). A parked `/outbox?wait=` or `/events?wait=` skips wake immediately;
+            // a silent phone skips even this 250 ms grace.
+            grace: Duration::from_millis(250),
+            idle_skip_grace_after: Some(Duration::from_secs(5)),
+            connect_timeout: Duration::from_secs(20),
+            min_interval: Duration::from_secs(10),
+            // Cap backoff at `max_hold` (60 s) so a new user send is never silently dropped
+            // for 30 minutes after an earlier missed wake (there is no idle periodic poller).
+            max_backoff: Duration::from_secs(60),
             max_attempts: 2,
             max_hold: Duration::from_secs(60),
         }
@@ -411,22 +416,50 @@ impl PushWake {
     }
 }
 
-/// Production sender: `POST <relay>/v1/wake {"token","ticket","pc"}` with a client built per wake.
+/// Production sender: `POST <relay>/v1/wake {"token","ticket","pc"}`.
+/// Reuses a warm TLS connection across rapid sends within 60 s, then drops it so steady-state
+/// idle RAM stays zero.
 pub(crate) fn http_sender() -> WakeSender {
-    Arc::new(|relay: &str, reg: &PushRegistration, pc: &str| {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
-            .user_agent("slipstream-pc")
-            .build();
+    const AGENT_IDLE_TTL: Duration = Duration::from_secs(60);
+    let cached: Arc<Mutex<Option<(ureq::Agent, Instant)>>> = Arc::new(Mutex::new(None));
+    Arc::new(move |relay: &str, reg: &PushRegistration, pc: &str| {
+        let agent = {
+            let mut slot = cached.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((existing, last_used)) = slot.as_ref() {
+                if last_used.elapsed() < AGENT_IDLE_TTL {
+                    existing.clone()
+                } else {
+                    *slot = None;
+                    ureq::AgentBuilder::new()
+                        .timeout_connect(Duration::from_secs(5))
+                        .timeout(Duration::from_secs(15))
+                        .user_agent("slipstream-pc")
+                        .build()
+                }
+            } else {
+                ureq::AgentBuilder::new()
+                    .timeout_connect(Duration::from_secs(5))
+                    .timeout(Duration::from_secs(15))
+                    .user_agent("slipstream-pc")
+                    .build()
+            }
+        };
         let body = serde_json::json!({ "token": reg.fcm_token, "ticket": reg.ticket, "pc": pc });
-        match agent.post(&format!("{relay}/v1/wake")).send_json(body) {
+        let outcome = match agent.post(&format!("{relay}/v1/wake")).send_json(body) {
             Ok(_) => WakeOutcome::Sent,
             Err(ureq::Error::Status(410, _)) => WakeOutcome::Gone,
             Err(ureq::Error::Status(429, _)) => WakeOutcome::RateLimited,
             Err(ureq::Error::Status(code, _)) => WakeOutcome::Failed(code),
             Err(_) => WakeOutcome::Failed(0),
+        };
+        let mut slot = cached.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(outcome, WakeOutcome::Sent) {
+            *slot = Some((agent, Instant::now()));
+        } else {
+            // Drop potentially stale/broken pooled socket on error.
+            *slot = None;
         }
+        outcome
     })
 }
 

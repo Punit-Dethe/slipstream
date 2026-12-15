@@ -1,0 +1,83 @@
+// Independent Light & Dark design tokens for the Slipstream desktop Settings app.
+// Completely separate from the Shelf's theme so the user can toggle desktop appearance freely.
+
+export global DesktopTheme {
+    // Independent desktop theme mode (false = Crisp Light, true = macOS Dark).
+    in-out property <bool> dark: false;
+
+    // Core surfaces
+    out property <color> sidebar-bg: dark ? #1a1b1f : #ffffff;
+    out property <color> canvas-bg: dark ? #121316 : #f5f6f8;
+    out property <color> card-bg: dark ? #1d1e23 : #ffffff;
+    out property <color> card-border: dark ? #ffffff14 : #e6e8ee;
+    out property <color> card-shadow: dark ? #00000028 : #0000000a;
+    out property <color> hairline: dark ? #ffffff0e : #eef0f4;
+    out property <color> divider: dark ? #ffffff14 : #e6e8ee;
+
+    // Controls & recessed tracks
+    out property <color> recessed-bg: dark ? #131418 : #edeff3;
+    out property <color> recessed-border: dark ? #ffffff14 : #e0e3ea;
+    out property <color> seg-thumb: dark ? #31333c : #ffffff;
+    out property <color> seg-thumb-border: dark ? #ffffff1a : #00000012;
+    out property <color> seg-thumb-shadow: dark ? #00000038 : #00000014;
+
+    // Typography
+    out property <color> ink: dark ? #f5f5f7 : #111318;
+    out property <color> ink-2: dark ? #969aa5 : #646b78;
+    out property <color> ink-3: dark ? #6b6f7b : #9ca3af;
+
+    // Single restrained Apple system accent
+    out property <color> accent: dark ? #0a84ff : #007aff;
+    out property <color> accent-hover: dark ? #2a94ff : #0066d6;
+    out property <color> accent-pressed: dark ? #006be0 : #0058ba;
+
+    // Sidebar navigation states
+    out property <color> nav-active-bg: dark ? #0a84ff26 : #e9f2ff;
+    out property <color> nav-active-fg: dark ? #5aa9ff : #0066d6;
+    out property <color> nav-hover-bg: dark ? #ffffff0b : #f3f4f7;
+    out property <color> nav-ink: dark ? #a4a8b3 : #4b5260;
+    out property <color> nav-icon: dark ? #868b98 : #6b7280;
+
+    // Buttons & Keycaps
+    out property <color> btn-bg: dark ? #262830 : #ffffff;
+    out property <color> btn-hover: dark ? #2f323c : #f3f4f6;
+    out property <color> btn-pressed: dark ? #383b47 : #e8eaef;
+    out property <color> btn-border: dark ? #ffffff16 : #d8dce4;
+
+    out property <color> keycap-bg: dark ? #282a33 : #f0f2f6;
+    out property <color> keycap-hover: dark ? #323540 : #e5e8ef;
+    out property <color> keycap-border: dark ? #ffffff18 : #dde1e8;
+    out property <color> keycap-ink: dark ? #eef0f5 : #1f242d;
+
+    // Toggle & Slider
+    out property <color> toggle-off: dark ? #383a44 : #d2d6df;
+    out property <color> slider-track: dark ? #ffffff20 : #dcdfe6;
+    out property <color> slider-tick: dark ? #ffffff38 : #b8beca;
+    out property <color> slider-tick-center: dark ? #ffffff75 : #7b8394;
+
+    // Semantic (used sparingly for online dot & destructive actions)
+    out property <color> green: dark ? #30d158 : #16a34a;
+    out property <color> green-tint: dark ? #30d15824 : #dcfce7;
+    out property <color> danger-bg: dark ? #2c1b1e : #fef2f2;
+    out property <color> danger-hover: dark ? #3a2024 : #fee2e2;
+    out property <color> danger-border: dark ? #ff453a3c : #fecaca;
+    out property <color> danger-fg: dark ? #ff6961 : #dc2626;
+
+    // Soft squircle icon-badge tints (subtle Apple/CrossPaste row accents)
+    out property <color> tile-blue-bg: dark ? #0a84ff24 : #e8f2ff;
+    out property <color> tile-blue-fg: dark ? #5aa9ff : #0066d6;
+    out property <color> tile-green-bg: dark ? #30d15822 : #e6f9ed;
+    out property <color> tile-green-fg: dark ? #4cd964 : #15803d;
+    out property <color> tile-purple-bg: dark ? #8b5cf624 : #f1ecfe;
+    out property <color> tile-purple-fg: dark ? #a78bfa : #6d28d9;
+    out property <color> tile-amber-bg: dark ? #f59e0b22 : #fef3e2;
+    out property <color> tile-amber-fg: dark ? #fbbf24 : #b45309;
+    out property <color> tile-slate-bg: dark ? #ffffff12 : #eef0f4;
+    out property <color> tile-slate-fg: dark ? #c4c8d4 : #4b5563;
+
+    // Window caption buttons
+    out property <color> caption-glyph: dark ? #ffffffcc : #374151;
+    out property <color> caption-glyph-inactive: dark ? #ffffff55 : #9ca3af;
+    out property <color> caption-hover: dark ? #ffffff14 : #0000000c;
+    out property <color> caption-down: dark ? #ffffff22 : #00000018;
+}

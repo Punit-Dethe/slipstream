@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -52,6 +54,8 @@ import dev.cloudwind.app.PendingShelfOp
 import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
 import dev.cloudwind.app.clipType
+import dev.cloudwind.app.formatBytes
+import dev.cloudwind.app.isRichTextClip
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 
@@ -95,15 +99,20 @@ fun ClipsGridScreen(
         is ClipsFilter.Type -> kindLabel(filter.kind)
     }
 
-    val filtered = remember(ui.shelfItems, filter, chipKind, chipCategory, searchQuery, searchMatchIds) {
+    val excludedCatIds = remember(ui.shelfCategories) {
+        ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
+    }
+
+    val filtered = remember(ui.shelfItems, excludedCatIds, filter, chipKind, chipCategory, searchQuery, searchMatchIds) {
         val q = searchQuery.trim()
         ui.shelfItems.filter { item ->
+            val inExcluded = item.category in excludedCatIds
             val baseMatch = when (filter) {
-                ClipsFilter.All -> true
+                ClipsFilter.All -> q.isNotEmpty() || !inExcluded
                 ClipsFilter.Favorites -> item.favorite
                 ClipsFilter.FromPc -> false
                 is ClipsFilter.Collection -> item.category == filter.categoryId
-                is ClipsFilter.Type -> item.clipType == filter.kind
+                is ClipsFilter.Type -> item.clipType == filter.kind && (q.isNotEmpty() || chipCategory != null || !inExcluded)
             }
             if (!baseMatch) return@filter false
             if (chipKind != null && item.clipType != chipKind) return@filter false
@@ -384,16 +393,31 @@ fun ClipGridCard(
     val shape = RoundedCornerShape(16.dp)
     val isPending = PendingShelfOp.isPendingId(item.id)
 
+    val kind = item.clipType
+    val isCode = kind == ShelfSync.KIND_CODE
+    val isFile = kind == ShelfSync.KIND_FILE
+    val isRich = item.isRichTextClip
+    val cardBgModifier = when {
+        isCode && col.isDark -> Modifier.background(
+            Brush.verticalGradient(listOf(Color(0xFF14161A), Color(0xFF111317))),
+        )
+        (isFile || isRich) && col.isDark -> Modifier.background(
+            Brush.verticalGradient(listOf(Color(0xFF191A1D), Color(0xFF16171A), Color(0xFF141518))),
+        )
+        else -> Modifier.background(col.bgCard)
+    }
+    val cardBorderColor = if ((isCode || isFile || isRich) && col.isDark) Color(0x12FFFFFF) else col.cardBorder
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(166.dp)
             .clip(shape)
-            .background(col.bgCard)
-            .border(0.5.dp, col.cardBorder, shape)
+            .then(cardBgModifier)
+            .border(0.5.dp, cardBorderColor, shape)
             .springClickable(pressedScale = 0.97f, onClick = onClick),
     ) {
-        when (val kind = item.clipType) {
+        when (kind) {
             ShelfSync.KIND_COLOR -> {
                 val hex = (item.color ?: item.text ?: "#0A84FF").trim()
                 val swatch = parseHexColor(hex, col.blue)
@@ -533,48 +557,232 @@ fun ClipGridCard(
             }
 
             ShelfSync.KIND_FILE -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                val family = remember(item.name, item.mime) { classifyFileFamily(item.name, item.mime) }
+                val extBadge = remember(item.name, item.mime) { fileExtensionBadge(item.name, item.mime) }
+                val displayName = item.custom_title?.takeIf { it.isNotBlank() }
+                    ?: item.name?.takeIf { it.isNotBlank() }
+                    ?: "File"
+                val footerMeta = listOfNotNull(
+                    extBadge,
+                    item.size.takeIf { it > 0L }?.let(::formatBytes),
+                ).joinToString(" · ")
+
+                Box(Modifier.fillMaxSize()) {
+                    // Subtle bottom scrim matching desktop Metadata Defined fade.
+                    if (col.isDark) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(62.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color(0x55000000), Color(0x88000000)),
+                                    ),
+                                ),
+                        )
+                    }
+                    // Optically centered brushed-metallic glyph in the upper visual band.
                     Box(
                         modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(col.bgElevated),
+                            .fillMaxWidth()
+                            .height(94.dp)
+                            .align(Alignment.TopCenter),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FileDocTileIcon(col.ink1, Modifier.size(18.dp))
+                        FileCardGlyph(
+                            family = family,
+                            modifier = Modifier.size(40.dp),
+                        )
                     }
+                    // Bottom-aligned filename + metadata footer.
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 13.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = displayName,
+                            fontSize = 13.5.sp,
+                            lineHeight = 17.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = col.ink1,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = footerMeta,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            letterSpacing = 0.2.sp,
+                            color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            ShelfSync.KIND_CODE -> {
+                val rawCode = (item.text ?: item.title ?: item.name ?: "").trim()
+                val lang = remember(rawCode) { detectCodeLanguage(rawCode) }
+                val highlighted = remember(rawCode, col.isDark) {
+                    highlightCode(rawCode, isDark = col.isDark, maxLines = 6, maxLineChars = 96)
+                }
+                val customTitle = item.custom_title?.takeIf { it.isNotBlank() }
+
+                Box(Modifier.fillMaxSize()) {
                     Text(
-                        text = item.name?.takeIf { it.isNotBlank() } ?: "File",
-                        fontSize = 14.sp,
-                        lineHeight = 18.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = col.ink1,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 36.dp),
+                        text = if (highlighted.isNotEmpty()) highlighted else androidx.compose.ui.text.AnnotatedString("(empty)"),
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = if (customTitle != null) 5 else 6,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
                     )
+                    // Smooth bottom fade so code lines dissolve cleanly into the language footer.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(54.dp)
+                            .align(Alignment.BottomCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    if (col.isDark) {
+                                        listOf(Color.Transparent, Color(0xCC111317), Color(0xF5111317))
+                                    } else {
+                                        listOf(Color.Transparent, Color(0xDDF8F9FB), Color(0xFFF8F9FB))
+                                    },
+                                ),
+                            ),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (customTitle != null) {
+                            Text(
+                                text = customTitle,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = col.ink1,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            CodeTypeIcon(
+                                tint = if (col.isDark) Color(0xFFC5A4ED) else Color(0xFF8250DF),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = lang,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.2.sp,
+                                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                 }
             }
 
             else -> {
-                val isCode = item.kind == ShelfSync.KIND_CODE
                 val body = (item.text ?: item.title ?: item.name ?: "").trim()
-                Text(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(13.dp),
-                    text = body.ifEmpty { "(empty)" },
-                    fontSize = if (isCode) 12.5.sp else 13.5.sp,
-                    lineHeight = if (isCode) 17.5.sp else 18.5.sp,
-                    fontFamily = if (isCode) FontFamily.Monospace else FontFamily.Default,
-                    color = col.ink1,
-                    maxLines = 5,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val customTitle = item.custom_title?.takeIf { it.isNotBlank() }
+                if (isRich && customTitle == null) {
+                    val richStyled = remember(item.rich_html, col.isDark) {
+                        parseRichHtmlToAnnotatedString(item.rich_html, col.isDark, col.ink1, maxBlocks = 5)
+                    }
+                    Box(Modifier.fillMaxSize()) {
+                        if (richStyled != null) {
+                            Text(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 13.dp, end = 13.dp, top = 13.dp, bottom = 34.dp),
+                                text = richStyled,
+                                lineHeight = 19.sp,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            Text(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(start = 13.dp, end = 13.dp, top = 13.dp, bottom = 34.dp),
+                                text = body.ifEmpty { "(empty)" },
+                                fontSize = 13.5.sp,
+                                lineHeight = 19.sp,
+                                color = col.ink1,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .align(Alignment.BottomCenter)
+                                .background(
+                                    Brush.verticalGradient(
+                                        if (col.isDark) {
+                                            listOf(Color.Transparent, Color(0xBA1C1D20), Color(0xEE1C1D20))
+                                        } else {
+                                            listOf(Color.Transparent, Color(0xCCF9FAFC), Color(0xFFF9FAFC))
+                                        },
+                                    ),
+                                ),
+                        )
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Text(
+                                text = "Aa",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Serif,
+                                color = if (col.isDark) Color(0xFF6CB4FF) else Color(0xFF0969DA),
+                            )
+                            Text(
+                                text = "Rich Text",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                letterSpacing = 0.2.sp,
+                                color = if (col.isDark) Color(0xFFB9BEC8) else col.ink2,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(13.dp),
+                        text = customTitle ?: body.ifEmpty { "(empty)" },
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.5.sp,
+                        fontWeight = if (customTitle != null) FontWeight.SemiBold else FontWeight.Normal,
+                        color = col.ink1,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 

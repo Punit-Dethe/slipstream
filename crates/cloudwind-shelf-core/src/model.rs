@@ -506,26 +506,24 @@ pub struct CategoryColorPreset {
     pub hex: &'static str,
 }
 
-/// Row 1 of the category palette: muted dark tints with readable light text on a black shelf
-/// (navy blue, wine red, forest green, dark amber, plum purple, deep teal).
-pub const CATEGORY_COLORS_MUTED: [CategoryColorPreset; 6] = [
+/// Row 1 of the category palette: 5 cool & classic low-saturation Liquid Glass shades
+/// (navy, wine, pine, teal, slate).
+pub const CATEGORY_COLORS_MUTED: [CategoryColorPreset; 5] = [
     CategoryColorPreset { name: "Navy", hex: "#1A2B45" },
     CategoryColorPreset { name: "Wine", hex: "#3E1D24" },
-    CategoryColorPreset { name: "Forest", hex: "#1B3526" },
-    CategoryColorPreset { name: "Bronze", hex: "#3C2A16" },
-    CategoryColorPreset { name: "Plum", hex: "#2E2042" },
-    CategoryColorPreset { name: "Deep Teal", hex: "#163538" },
+    CategoryColorPreset { name: "Pine", hex: "#1B3328" },
+    CategoryColorPreset { name: "Teal", hex: "#18353B" },
+    CategoryColorPreset { name: "Slate", hex: "#262F3D" },
 ];
 
-/// Row 2 of the category palette: brighter Material You–style dark-mode tonal containers for the
-/// same 6 hues (blue, red, green, amber, purple, teal).
-pub const CATEGORY_COLORS_TONAL: [CategoryColorPreset; 6] = [
-    CategoryColorPreset { name: "Blue", hex: "#1E56A0" },
-    CategoryColorPreset { name: "Red", hex: "#8F2838" },
-    CategoryColorPreset { name: "Green", hex: "#1E6B42" },
-    CategoryColorPreset { name: "Amber", hex: "#8F5414" },
-    CategoryColorPreset { name: "Purple", hex: "#6038A0" },
-    CategoryColorPreset { name: "Teal", hex: "#146A73" },
+/// Row 2 of the category palette: 5 warm, earth & dusk low-saturation Liquid Glass shades
+/// (indigo, rose, terracotta, ochre, olive) — all calm smoked glass, zero neon saturation.
+pub const CATEGORY_COLORS_TONAL: [CategoryColorPreset; 5] = [
+    CategoryColorPreset { name: "Indigo", hex: "#282442" },
+    CategoryColorPreset { name: "Rose", hex: "#3D2433" },
+    CategoryColorPreset { name: "Terracotta", hex: "#40271E" },
+    CategoryColorPreset { name: "Ochre", hex: "#3A2E1B" },
+    CategoryColorPreset { name: "Olive", hex: "#2B3321" },
 ];
 
 /// A user-created category (e.g. Prompts, Colors). Items in a category are permanent.

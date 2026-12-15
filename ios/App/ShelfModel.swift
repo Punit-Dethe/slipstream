@@ -208,11 +208,17 @@ final class ShelfModel: ObservableObject {
                         try disk.save(inbox, "inbox.json")
                         approved.removeAll()
                     }
-                    try await pullShelf(disk, lan: lan)
-                    try await pullInbox(disk, lan: lan)
+                    let kind = event?.kind
+                    if event == nil || kind == nil || kind == "shelf" || kind == "both" {
+                        try await pullShelf(disk, lan: lan)
+                    }
+                    if event == nil || kind == nil || kind == "outbox" || kind == "both" {
+                        try await pullInbox(disk, lan: lan)
+                    }
                     lastSync = Date()
                     if eventsAvailable {
-                        var query = ["wait": event == nil ? "0" : "15"]
+                        let waitSecs = event == nil ? "0" : "45"
+                        var query = ["wait": waitSecs]
                         if let generation = event?.outbox_generation {
                             query["after_outbox"] = generation
                         } else if let generation = event?.generation {
@@ -220,8 +226,11 @@ final class ShelfModel: ObservableObject {
                         }
                         if let cursor = shelf.cursor { query["since_shelf"] = cursor }
                         do {
+                            let started = Date()
                             event = try JSONDecoder().decode(Event.self, from: await lan.data("events", query: query))
-                            if event?.kind == "none", query["wait"] != "0" { try await Task.sleep(for: .seconds(1)) }
+                            if event?.kind == "none", waitSecs != "0", Date().timeIntervalSince(started) < 2 {
+                                try await Task.sleep(for: .seconds(1))
+                            }
                         } catch let error as LANError where [404, 409].contains(error.status) {
                             eventsAvailable = error.status != 404
                             try await Task.sleep(for: .seconds(5))
