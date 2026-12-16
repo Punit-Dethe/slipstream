@@ -337,6 +337,7 @@ impl Host {
                 card_tone,
                 shelf_bg_tone,
                 show_previews,
+                link_previews,
             ) = self.runtime.with_shelf_settings(|s| {
                 (
                     s.card_size,
@@ -348,6 +349,7 @@ impl Host {
                     s.effective_card_tone(),
                     s.effective_shelf_bg_tone(),
                     s.show_previews,
+                    s.link_preview_opt_in,
                 )
             });
             window.apply_shelf_appearance(
@@ -361,6 +363,7 @@ impl Host {
                 shelf_bg_tone,
             );
             window.controller.set_previews_enabled(show_previews);
+            window.controller.set_link_previews_enabled(link_previews);
         }
         if let Some(ui) = self.runtime.shelf_ui.get() {
             self.inputs.borrow_mut().refresh(
@@ -1118,9 +1121,12 @@ impl DesktopWindow {
                 with_window(DesktopWindow::fit_canvas);
             });
         });
-        if let Some(show) = with_host(|host| host.runtime.with_shelf_settings(|s| s.show_previews))
-        {
+        if let Some((show, link_previews)) = with_host(|host| {
+            host.runtime
+                .with_shelf_settings(|s| (s.show_previews, s.link_preview_opt_in))
+        }) {
             window.controller.set_previews_enabled(show);
+            window.controller.set_link_previews_enabled(link_previews);
         }
 
         let ui = window.ui();

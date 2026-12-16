@@ -757,6 +757,29 @@ pub fn item_to_card_data(
     card_bg_rgb: (u8, u8, u8),
     thumbs: &mut ThumbnailCache,
 ) -> CardData {
+    item_to_card_data_with_link_previews(
+        item,
+        model_index,
+        now,
+        selected,
+        focused,
+        card_bg_rgb,
+        thumbs,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn item_to_card_data_with_link_previews(
+    item: &Item,
+    model_index: usize,
+    now: u64,
+    selected: bool,
+    focused: bool,
+    card_bg_rgb: (u8, u8, u8),
+    thumbs: &mut ThumbnailCache,
+    link_previews_enabled: bool,
+) -> CardData {
     let kind = match item.kind {
         Kind::Image => CardKind::Image,
         Kind::Video => CardKind::Video,
@@ -773,7 +796,11 @@ pub fn item_to_card_data(
         && item.kind == Kind::Text
         && matches!(&item.payload, Payload::Text(t) if cloudwind_shelf_core::looks_like_code(t));
     let link = item.link_meta.as_ref().filter(|_| kind == CardKind::Link);
-    let (thumbnail, svg_dark_canvas) = thumbs.get_or_load_with_canvas(item);
+    let (thumbnail, svg_dark_canvas) = if kind == CardKind::Link && !link_previews_enabled {
+        (None, false)
+    } else {
+        thumbs.get_or_load_with_canvas(item)
+    };
     let has_svg_artwork = is_svg && thumbnail.is_some();
     let link_artwork = match (link, &thumbnail) {
         (Some(meta), Some(_)) if meta.image_kind == LinkImageKind::Preview => LinkArtwork::Preview,
@@ -1308,6 +1335,21 @@ mod link_card_tests {
             if artwork == LinkArtwork::Globe {
                 assert_eq!(card.thumbnail.size().width, 0);
             }
+            let hidden = item_to_card_data_with_link_previews(
+                &item,
+                0,
+                1,
+                false,
+                false,
+                (0, 0, 0),
+                &mut thumbs,
+                false,
+            );
+            assert_eq!(hidden.link_artwork, LinkArtwork::Globe);
+            assert_eq!(hidden.link_description.as_str(), "Page summary");
+            assert_eq!(hidden.title.as_str(), "example.org");
+            assert_eq!(hidden.subtitle.as_str(), "Page title");
+            assert_eq!(hidden.thumbnail.size().width, 0);
         }
     }
 }

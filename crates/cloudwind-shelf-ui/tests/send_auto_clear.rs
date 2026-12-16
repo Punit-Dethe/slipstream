@@ -73,7 +73,7 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     }
     assert_eq!(
         ctrl.window().get_send_status().state_label.as_str(),
-        "Added to queue · 3 waiting"
+        "3  Added to queue"
     );
     run_for(500);
     assert_eq!(

@@ -85,22 +85,27 @@ component ShelfAction inherits Rectangle {
     callback activate();
     callback clear();
 
-    private property <bool> primary: !root.stack || root.selected > 0;
+    private property <bool> primary: root.stack && root.selected > 0;
+    private property <bool> copy-pill: !root.stack;
     private property <color> ink: root.primary ? Theme.stack-arm-ink : Theme.ink;
     private property <bool> compact-copy: root.compact && !root.stack;
-    private property <length> clear-size: root.compact-copy ? 21px : 26px;
+    private property <length> clear-size: root.compact-copy ? 20px : 24px;
     private property <string> label: !root.stack ? root.selected + " Copy" :
         root.selected > 0 ? (root.selected == 1 ? "Add to stack" : "Add " + root.selected + " to stack") :
         root.queued > 0 ? "Stack " + root.queued : "Stack";
 
-    width: min(root.compact-copy ? 86px : root.compact ? 82px : 172px,
-        ceil(label-text.preferred-width / 1px) * 1px + (root.compact-copy ? 47px : root.compact ? 59px : 70px));
-    height: 26px;
-    border-radius: 13px;
+    width: min(root.compact-copy ? 84px : root.compact ? 80px : 170px,
+        ceil(label-text.preferred-width / 1px) * 1px + (root.compact-copy ? 44px : root.compact ? 56px : 66px));
+    height: 22px;
+    border-radius: 11px;
     clip: true;
-    background: root.primary ? (Theme.is-light ? #202126 : #f4f5f7) : Theme.toast-bg;
+    background: root.primary ? (Theme.is-light ? #202126 : #f4f5f7) :
+        root.copy-pill ? (Theme.is-light ? #e6eaf2 : #2b2e35) :
+        Theme.toast-bg;
     border-width: root.primary ? 0px : 1px;
-    border-color: Theme.toast-border;
+    border-color: root.copy-pill
+        ? (Theme.is-light ? #00000024 : #ffffff28)
+        : Theme.toast-border;
 
     Rectangle {
         x: 0px;
@@ -118,28 +123,28 @@ component ShelfAction inherits Rectangle {
             clicked => { root.activate(); }
         }
         if root.stack : StackIcon {
-            x: root.compact ? 7px : 10px;
-            y: 6px;
-            width: 14px;
-            height: 14px;
+            x: root.compact ? 7px : 9px;
+            y: (parent.height - self.height) / 2;
+            width: 13px;
+            height: 13px;
             icon-color: root.ink;
         }
         if !root.stack : CopyIcon {
-            x: root.compact ? 5px : 9px;
+            x: root.compact ? 5px : 8px;
             y: (parent.height - self.height) / 2;
-            width: root.compact ? 14px : 16px;
+            width: root.compact ? 13px : 14px;
             height: self.width;
             icon-color: root.ink;
         }
         label-text := Text {
-            x: root.compact-copy ? 20px : root.compact ? 24px : 29px;
-            width: parent.width - self.x - (root.compact-copy ? 4px : root.compact ? 6px : 10px);
+            x: root.compact-copy ? 19px : root.compact ? 23px : 26px;
+            width: parent.width - self.x - (root.compact-copy ? 4px : root.compact ? 5px : 9px);
             height: parent.height;
             text: !root.compact || !root.stack ? root.label :
                 root.selected > 0 ? "+" + root.selected : "" + root.queued;
             color: root.ink;
             font-family: Theme.font-sans;
-            font-size: root.compact-copy ? (root.selected >= 100 ? 9.5px : 10.5px) : 11.5px;
+            font-size: root.compact-copy ? (root.selected >= 100 ? 9.5px : 10.5px) : 11px;
             font-weight: 600;
             vertical-alignment: center;
             horizontal-alignment: center;
@@ -149,15 +154,15 @@ component ShelfAction inherits Rectangle {
 
     Rectangle {
         x: parent.width - root.clear-size - 1px;
-        y: 6px;
+        y: 5px;
         width: 1px;
-        height: 14px;
+        height: 12px;
         background: root.ink.with-alpha(0.17);
     }
     Rectangle {
         x: parent.width - root.clear-size;
         width: root.clear-size;
-        height: 26px;
+        height: 22px;
         background: root.ink.with-alpha(clear-ta.pressed ? 0.2 : clear-ta.has-hover ? 0.11 : 0);
         animate background { duration: Theme.anim-fast; }
         accessible-role: button;
@@ -169,9 +174,9 @@ component ShelfAction inherits Rectangle {
         }
         CloseIcon {
             x: (parent.width - self.width) / 2 - 1px;
-            y: 8px;
-            width: 10px;
-            height: 10px;
+            y: (parent.height - self.height) / 2;
+            width: 9px;
+            height: 9px;
             icon-color: root.ink.with-alpha(clear-ta.has-hover ? 1 : 0.72);
         }
     }
@@ -2412,7 +2417,7 @@ export component ShelfWindow inherits Window {
 
                     if !root.vertical && !root.is-stack && root.toast-live : ShelfToast {
                         horizontal-stretch: 0;
-                        y: 1px + (1 - root.toast-opacity) * 3px;
+                        y: 3px + (1 - root.toast-opacity) * 3px;
                         opacity: root.toast-opacity;
                         limit-width: min(320px, root.feedback-budget - (root.send-live ? root.send-limit : 0px));
                         text: root.toast-text;
@@ -2424,7 +2429,7 @@ export component ShelfWindow inherits Window {
 
                     if !root.vertical && root.send-live : SendStatusPill {
                         horizontal-stretch: 0;
-                        y: 1px + (1 - root.send-opacity) * 3px;
+                        y: 3px + (1 - root.send-opacity) * 3px;
                         opacity: root.send-opacity;
                         limit-width: root.send-limit;
                         status: root.send-status.active ? root.send-status : root.last-send;
@@ -2440,7 +2445,7 @@ export component ShelfWindow inherits Window {
 
                     if root.header-action : ShelfAction {
                         horizontal-stretch: 0;
-                        y: 1px;
+                        y: 3px;
                         compact: root.compact-header;
                         stack: root.stack-action;
                         selected: root.selected-count;
@@ -2458,10 +2463,10 @@ export component ShelfWindow inherits Window {
 
                     // Subtle New clip button (Ctrl+N)
                     if root.mode == UiShelfMode.normal : Rectangle {
-                        y: (CardMetrics.search-row-height - 26px) / 2;
-                        width: 26px;
-                        height: 26px;
-                        border-radius: 13px;
+                        y: (CardMetrics.search-row-height - 22px) / 2;
+                        width: 22px;
+                        height: 22px;
+                        border-radius: 11px;
                         background: new-clip-ta.has-hover ? Theme.chip-hover : transparent;
                         accessible-role: button;
                         accessible-label: "New clip";
@@ -2472,10 +2477,10 @@ export component ShelfWindow inherits Window {
                         }
 
                         PlusIcon {
-                            x: 6.5px;
-                            y: 6.5px;
-                            width: 13px;
-                            height: 13px;
+                            x: 5px;
+                            y: 5px;
+                            width: 12px;
+                            height: 12px;
                             icon-color: new-clip-ta.has-hover ? Theme.ink : Theme.search-icon;
                             animate icon-color { duration: Theme.anim-fast; }
                         }
@@ -2486,10 +2491,10 @@ export component ShelfWindow inherits Window {
                 // Side mounts have a card's width. Keep feedback below the input so
                 // the compact controls and a live query remain usable together.
                 if root.vertical && root.toast-live : Rectangle {
-                    height: 32px;
+                    height: 28px;
                     ShelfToast {
                         x: parent.width - self.width;
-                        y: 5px + (1 - root.toast-opacity) * 3px;
+                        y: 4px + (1 - root.toast-opacity) * 3px;
                         opacity: root.toast-opacity;
                         limit-width: parent.width;
                         text: root.toast-text;

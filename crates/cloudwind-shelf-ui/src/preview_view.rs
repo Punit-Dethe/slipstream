@@ -25,7 +25,8 @@ use crate::{
     format::{file_extension_badge, file_family, format_size},
     preview::{
         classify, description_lines, estimate_lines, format_duration, image_dimensions,
-        link_compact_h, link_facts, link_media_box, link_text_h, looks_like_code_or_markup,
+        link_compact_h, link_facts_with_previews, link_media_box, link_text_h,
+        looks_like_code_or_markup,
         media_box, panel_size, prepare_preview_text, run_job, truncate_chars, BodySpec,
         ColorFormats, LoadJob, MediaFacts, PanelSize, PreviewKind, PreviewMotion, ShelfLayout,
         Step, COLOR_BODY_H, FILE_BODY_H, LINK_THUMB_H, MAX_EDIT_CHARS, MAX_PREVIEW_CHARS,
@@ -159,6 +160,7 @@ struct Target {
 struct Inner {
     shelf_hiding: bool,
     enabled: bool,
+    link_previews_enabled: bool,
     is_light: bool,
     reduced_motion: bool,
     /// Load inline instead of on a worker (tests and screenshots).
@@ -226,6 +228,7 @@ impl PreviewView {
             inner: RefCell::new(Inner {
                 shelf_hiding: false,
                 enabled: true,
+                link_previews_enabled: true,
                 is_light: false,
                 reduced_motion: false,
                 sync_loading,
@@ -346,6 +349,10 @@ impl PreviewView {
 
     pub(crate) fn set_light_theme(&self, is_light: bool) {
         self.inner.borrow_mut().is_light = is_light;
+    }
+
+    pub(crate) fn set_link_previews_enabled(&self, enabled: bool) {
+        self.inner.borrow_mut().link_previews_enabled = enabled;
     }
 
     pub(crate) fn set_double_click_interval(&self, interval: Duration) {
@@ -1003,7 +1010,8 @@ impl PreviewView {
                 }
             }
             PreviewKind::Link => {
-                if let Some(facts) = link_facts(item) {
+                let link_previews_enabled = self.inner.borrow().link_previews_enabled;
+                if let Some(facts) = link_facts_with_previews(item, link_previews_enabled) {
                     data.title = item
                         .custom_title
                         .clone()
@@ -1228,6 +1236,7 @@ impl PreviewView {
                 &layout,
                 scale,
                 inner.is_light,
+                inner.link_previews_enabled,
                 revealed,
             )
         };
@@ -2030,6 +2039,7 @@ fn build_request(
     layout: &ShelfLayout,
     scale: f32,
     is_light: bool,
+    link_previews_enabled: bool,
     revealed_secret: Option<(&str, Duration)>,
 ) -> (PreviewData, BodySpec, bool, Option<LoadJob>) {
     let mut data = PreviewData {
@@ -2212,7 +2222,7 @@ fn build_request(
             (data, BodySpec::Color, has_title, None)
         }
         PreviewKind::Link => {
-            let Some(facts) = link_facts(item) else {
+            let Some(facts) = link_facts_with_previews(item, link_previews_enabled) else {
                 return (data, BodySpec::LinkCompact(0), false, None);
             };
             data.can_open = true;

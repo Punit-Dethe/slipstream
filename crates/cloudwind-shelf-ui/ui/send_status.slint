@@ -165,13 +165,13 @@ export component SendStatusPill inherits Rectangle {
 
     // Errors and in-progress sends get a close control (dismiss / cancel); successes don't.
     private property <bool> closable: status.is-error || !status.finished;
-    // Left pad (6) + glyph (16) + gap (6) + right side (closable: gap 6 + close 18 + pad 4; else pad 10).
-    private property <length> chrome-width: root.closable ? 56px : 38px;
+    // Left pad (5) + glyph (14) + gap (5) + right side (closable: gap 5 + close 16 + pad 3; else pad 8).
+    private property <length> chrome-width: root.closable ? 48px : 32px;
     private property <length> natural-width: root.chrome-width + ceil(label.preferred-width / 1px) * 1px + 1px;
 
     width: min(root.natural-width, root.limit-width);
-    height: 26px;
-    border-radius: 13px;
+    height: 22px;
+    border-radius: 11px;
     background: Theme.toast-bg;
     border-width: 1px;
     border-color:
@@ -190,30 +190,30 @@ export component SendStatusPill inherits Rectangle {
     hover-ta := TouchArea {}
 
     SendStatusGlyph {
-        x: 6px;
+        x: 5px;
         y: (parent.height - self.height) / 2;
-        size: 16px;
+        size: 14px;
         status: root.status;
     }
 
     label := Text {
-        x: 28px;
+        x: 24px;
         y: 0px;
         width: max(0px, parent.width - root.chrome-width);
         height: parent.height;
         text: root.status.state-label;
         color: root.status.is-error ? Theme.toast-error : Theme.toast-ink;
         font-family: Theme.font-sans;
-        font-size: 11.5px;
+        font-size: 11px;
         font-weight: 500;
         vertical-alignment: center;
         overflow: elide;
     }
 
     if root.closable : StatusCloseButton {
-        x: parent.width - self.width - 4px;
+        x: parent.width - self.width - 3px;
         y: (parent.height - self.height) / 2;
-        size: 18px;
+        size: 16px;
         interactive: root.interactive;
         accessible-role: button;
         accessible-label: root.status.is-error ? "Dismiss send error" : "Cancel send";

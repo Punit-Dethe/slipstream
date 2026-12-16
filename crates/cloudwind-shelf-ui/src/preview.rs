@@ -146,6 +146,12 @@ impl LinkFacts {
 
 /// The link facts for a link item.
 pub fn link_facts(item: &Item) -> Option<LinkFacts> {
+    link_facts_with_previews(item, true)
+}
+
+/// The link facts for a link item, optionally hiding the stored preview image when the user
+/// has turned Link Previews off (while keeping the page title and description).
+pub fn link_facts_with_previews(item: &Item, link_previews_enabled: bool) -> Option<LinkFacts> {
     let Payload::Url(url) = &item.payload else {
         return None;
     };
@@ -167,7 +173,9 @@ pub fn link_facts(item: &Item) -> Option<LinkFacts> {
                 d
             }
         }),
-        image: meta.and_then(|m| m.image.clone()),
+        image: link_previews_enabled
+            .then(|| meta.and_then(|m| m.image.clone()))
+            .flatten(),
         image_kind,
     })
 }
@@ -1384,6 +1392,14 @@ mod tests {
         assert!(desc.starts_with("A long description word"));
         assert!(desc.ends_with('…'));
         assert!(desc.chars().count() <= MAX_LINK_DESCRIPTION_CHARS + 1);
+
+        // With link previews disabled, the stored preview image is hidden while title/description stay.
+        let hidden = link_facts_with_previews(&link, false).unwrap();
+        assert_eq!(hidden.host, "dribbble.com");
+        assert_eq!(hidden.title.as_deref(), Some("Mountain poster"));
+        assert!(hidden.description.is_some());
+        assert_eq!(hidden.image, None);
+        assert!(!hidden.has_thumbnail());
     }
 
     #[test]

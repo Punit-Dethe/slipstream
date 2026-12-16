@@ -204,6 +204,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
             Payload::File { name, mime, .. } => (name.clone(), Some(mime.clone())),
         }
     };
+    let link_previews = api.settings().link_preview_opt_in;
     let link = item.link_meta.as_ref().filter(|_| !item.secret_concealed);
     let source_icon = item.origin.app.as_ref()
         .filter(|_| item.origin.device == cloudwind_shelf_core::Origin::THIS_PC)
@@ -222,11 +223,11 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         size: if item.secret_concealed { 0 } else { item.payload.size() },
         link_title: link.and_then(|m| m.title.clone()),
         link_description: link.and_then(|m| m.description.clone()),
-        link_image_kind: link.map(|m| m.image_kind),
+        link_image_kind: link.filter(|_| link_previews).map(|m| m.image_kind),
         exported: api.can_save(item) && api.was_exported(&item.id),
         has_thumb: !item.secret_concealed
             && (item.thumb.is_some()
-                || link.is_some_and(|m| m.image.is_some())
+                || (link_previews && link.is_some_and(|m| m.image.is_some()))
                 || item.kind == Kind::Image),
         mime,
         source_app: item.origin.app.as_ref().map(|a| a.name.clone()),
@@ -635,11 +636,17 @@ fn item_route(
             }
         }
         ("GET", ["thumb"]) => {
+            let link_previews = api.settings().link_preview_opt_in;
             let thumb = item
                 .thumb
                 .clone()
                 .filter(|p| p.is_file())
-                .or_else(|| item.link_meta.as_ref().and_then(|m| m.image.clone()).filter(|p| p.is_file()))
+                .or_else(|| {
+                    link_previews
+                        .then(|| item.link_meta.as_ref().and_then(|m| m.image.clone()))
+                        .flatten()
+                        .filter(|p| p.is_file())
+                })
                 .or_else(|| (item.kind == Kind::Image).then(|| api.item_file_path(&id)).flatten());
             match thumb {
                 Some(p) => send_file(stream, &p),
@@ -647,9 +654,12 @@ fn item_route(
             }
         }
         ("GET", ["preview"]) => {
+            let link_previews = api.settings().link_preview_opt_in;
             let source = match item.kind {
                 Kind::Image => api.item_file_path(&id),
-                Kind::Link => item.link_meta.as_ref().and_then(|m| m.image.clone()),
+                Kind::Link => link_previews
+                    .then(|| item.link_meta.as_ref().and_then(|m| m.image.clone()))
+                    .flatten(),
                 _ => item.thumb.clone(),
             };
             match source {

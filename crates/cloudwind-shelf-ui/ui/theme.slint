@@ -57,7 +57,7 @@ export global CardMetrics {
     out property <length> body-line: round((self.body-size / 1px) * 1.42) * 1px;
     // Small labels (link host, RGB) & footer metadata (rendered with Segoe UI Variable Small).
     out property <length> label-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
-    out property <length> meta-size: max(9px, (size == 0 ? 10px : size == 2 ? 11px : 10.5px) + self.text-size-delta);
+    out property <length> meta-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
     out property <length> footer-h: round(max(size == 0 ? 14px : 15px, self.meta-size + 4px) / 1px) * 1px;
     out property <length> footer-bottom: self.pad;
     out property <length> icon: size == 0 ? 14px : size == 2 ? 16px : 15px;
@@ -229,8 +229,7 @@ export global Theme {
     out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1b1e24 : card-tone == 2 ? #1e2026 : #202228);
     out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff0f : card-tone == 2 ? #ffffff10 : #ffffff11);
     out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff16 : card-tone == 2 ? #ffffff1a : #ffffff1f);
-    out property <color> shelf-card-rim: is-light ? #10182619 : #ffffff17;
-    out property <color> card-hover-border: is-light ? #10182630 : #ffffff30;
+    out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff22 : card-tone == 2 ? #ffffff25 : #ffffff28);
     out property <color> card-color-border: #00000018;
     // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
     // on blue artwork, dark cards, and white cards alike.
@@ -240,11 +239,11 @@ export global Theme {
     // Card typography and meta (Figma Apple Interaction palette)
     out property <color> card-ink: is-light ? #181a1f : #f5f5f7;
     out property <color> card-ink-2: is-light ? #4d5563 : #ebebf5a6;
-    out property <color> card-meta: is-light ? #606674 : #a6abb5;
-    out property <color> card-type-ink: is-light ? #414754 : #c8cdd6;
+    out property <color> card-meta: is-light ? #5d6675 : #b9bec8;
+    out property <color> card-type-ink: is-light ? #2d333d : #dce0e7;
     out property <color> card-domain-ink: is-light ? #5b6472 : #b8c1cf;
     out property <color> card-domain-on-media: #d5dce7;
-    out property <color> card-meta-on-media: #f4f6fa;
+    out property <color> card-meta-on-media: #dce2eb;
     // Soft, low-saturation blue for the domain meta line in non-card surfaces.
     out property <color> link-ink: is-light ? #386291 : #83a5cc;
     // Inline hyperlink accent inside Rich Text cards (Figma 04c Rich text / Inline link + emphasis).
@@ -331,9 +330,9 @@ export global Theme {
     out property <color> on-media-muted: #ffffffd9;
     out property <color> on-media-soft: #ffffffb0;
     out property <color> on-swatch-dark: #ffffff;
-    out property <color> on-swatch-dark-meta: #fffffff5;
+    out property <color> on-swatch-dark-meta: #ffffffd0;
     out property <color> on-swatch-light: #111113;
-    out property <color> on-swatch-light-meta: #000000dc;
+    out property <color> on-swatch-light-meta: #000000a6;
     out property <color> on-swatch-light-border: #0000001a;
     out property <color> hint-bg-on-dark-media: #0000006b;
     out property <color> hint-bg-on-light-swatch: #0000001f;

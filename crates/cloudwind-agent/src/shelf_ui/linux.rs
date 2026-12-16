@@ -358,6 +358,7 @@ impl Host {
                 controller.set_theme(self.resolve_linux_theme(settings.appearance, false));
                 controller.set_card_size(settings.card_size);
                 controller.set_previews_enabled(settings.show_previews);
+                controller.set_link_previews_enabled(settings.link_preview_opt_in);
                 if self.visibility.is_open() {
                     self.report(self.fit_canvas());
                     controller.window().window().request_redraw();
@@ -936,6 +937,7 @@ impl Host {
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
+                controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.set_stack_status(status.can_advance, &status.note);
         controller.set_mode(ShelfMode::Stack);
         controller.resume();
@@ -1073,6 +1075,7 @@ impl Host {
         controller.set_theme(self.resolve_linux_theme(settings.appearance, true));
         controller.set_card_size(settings.card_size);
         controller.set_previews_enabled(settings.show_previews);
+                controller.set_link_previews_enabled(settings.link_preview_opt_in);
         controller.resume();
         if let ShowReason::Collection(id) = &reason {
             match id {

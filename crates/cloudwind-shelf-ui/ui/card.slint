@@ -302,7 +302,8 @@ export component ShelfCard inherits Rectangle {
             color: Theme.card-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.text-weight-strong;
+            font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: no-wrap;
             overflow: elide;
             vertical-alignment: center;
@@ -336,18 +337,156 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    // Keep the picture clear above the caption. Fade early enough to retain white
-    // lettering on snow, screenshots or transparent images.
-    if root.is-media : Rectangle {
-        y: (root.caption-text == "" ? root.footer-y : root.content-bottom - root.line) - 38px;
+    // ── Resting 1px card border (placed UNDER the bottom darkening gradient so the rim
+    //    disappears seamlessly across the lower half exactly as in Figma 01a / 05).
+    //    Photo/video cards clip the resting border cleanly ABOVE the bottom corner curve. ──
+    if !root.focus-visible && !root.selected && root.is-media : Rectangle {
+        x: 0px;
+        y: 0px;
         width: 100%;
-        height: root.height - self.y;
-        background: @linear-gradient(180deg,
-            #06080d00 0%, #06080d18 14%, #06080d60 30%, #06080da8 46%,
-            #06080dca 76%, #06080de0 100%);
+        height: max(0px, root.height - root.border-radius - 4px);
+        clip: true;
+
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.width;
+            height: root.height;
+            border-radius: root.border-radius;
+            border-width: 1px;
+            border-color: Theme.is-light ? #00000014 : #ffffff14;
+        }
     }
 
-    // SVG filename label.
+    if !root.focus-visible && !root.selected && !root.is-media : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.border-radius;
+        border-width: 1px;
+        border-color:
+            root.is-color ? #00000018 :
+            root.is-svg-light ? (Theme.is-light ? #00000014 : #ffffff66) :
+            Theme.is-light ? #00000014 :
+            root.is-code
+                ? @linear-gradient(180deg, Theme.card-code-border 0%, #ffffff0b 48%, #ffffff05 72%, #00000000 100%) :
+            @linear-gradient(180deg, Theme.card-border 0%, #ffffff0b 48%, #ffffff05 72%, #00000000 100%);
+    }
+
+    // ── Bottom darkening gradients (exact Figma Apple Interaction `161:*` / `256:*` specs) ──
+    if root.is-media : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: data.custom-title != ""
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 46%,
+                #0000000a 53%,
+                #00000023 59%,
+                #00000047 66%,
+                #00000070 73%,
+                #00000099 80%,
+                #000000bd 86%,
+                #000000d7 93%,
+                #000000e0 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 63%,
+                #0000000a 67%,
+                #00000023 72%,
+                #00000047 77%,
+                #00000070 81%,
+                #00000099 86%,
+                #000000bd 91%,
+                #000000d7 95%,
+                #000000e0 100%
+            );
+    }
+
+    // Smooth bottom fade matching exact Figma `161:3028` SVG light canvas
+    if root.is-svg-light : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(
+            180deg,
+            #f5f5f300 0%,
+            #f5f5f300 36%,
+            #f5f5f309 46%,
+            #f5f5f321 56%,
+            #f5f5f359 66%,
+            #f5f5f3a6 76%,
+            #f5f5f3e0 86%,
+            #f5f5f3f7 100%
+        );
+    }
+
+    if root.is-svg-light : Rectangle {
+        x: 0px;
+        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.368);
+        width: 100%;
+        height: Theme.is-light ? root.height * 0.278 : root.height * 0.368;
+        background: Theme.is-light
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 10%,
+                #00000004 24%,
+                #0000000e 40%,
+                #00000018 57%,
+                #0000001d 75%,
+                #0000001f 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000001 13%,
+                #00000004 27%,
+                #0000000c 40%,
+                #00000017 54%,
+                #00000021 68%,
+                #00000028 82%,
+                #0000002c 100%
+            );
+    }
+
+    // Exact Figma `256:10928` SVG dark canvas (`SVG bottom · smooth black fade` + `Metadata · Defined fade`)
+    if root.is-svg-dark : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000000 36%,
+            #00000006 46%,
+            #00000016 56%,
+            #0000003a 66%,
+            #0000006c 76%,
+            #00000092 86%,
+            #000000a1 100%
+        );
+    }
+
+    if root.is-svg-dark : Rectangle {
+        x: 0px;
+        y: parent.height - root.height * 0.368;
+        width: 100%;
+        height: root.height * 0.368;
+        background: @linear-gradient(
+            180deg,
+            #00000000 0%,
+            #00000001 13%,
+            #00000004 27%,
+            #0000000c 40%,
+            #00000017 54%,
+            #00000021 68%,
+            #00000028 82%,
+            #0000002c 100%
+        );
+    }
+
+    // SVG card filename label (drawn above the SVG bottom fade).
     if root.is-svg : VerticalLayout {
         x: root.pad;
         y: root.content-top;
@@ -361,11 +500,73 @@ export component ShelfCard inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: no-wrap;
             overflow: elide;
             height: root.line;
             vertical-alignment: center;
         }
+    }
+
+    // Exact Figma `Metadata · Defined fade` (dark: 48/144 = 33.3%, peak 45.0%)
+    // and `Metadata · Quiet fade` (light: 40/144 = 27.8%, peak 12.0%).
+    if !root.is-media && !root.is-svg && !root.is-color : Rectangle {
+        x: 0px;
+        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.333);
+        width: 100%;
+        height: Theme.is-light ? root.height * 0.278 : root.height * 0.333;
+        background: Theme.is-light
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 10%,
+                #00000004 24%,
+                #0000000e 40%,
+                #00000018 57%,
+                #0000001d 75%,
+                #0000001f 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000003 13%,
+                #0000000b 27%,
+                #00000020 40%,
+                #0000003d 54%,
+                #00000057 68%,
+                #0000006a 82%,
+                #00000073 100%
+            );
+    }
+
+    // Exact Figma `161:2554` / `161:3344` Color card fade (dark: 50/144 = 34.7%, peak 22.5%; light: 40/144 = 27.8%, peak 18.0%).
+    if root.is-color : Rectangle {
+        x: 0px;
+        y: parent.height - (Theme.is-light ? root.height * 0.278 : root.height * 0.347);
+        width: 100%;
+        height: Theme.is-light ? root.height * 0.278 : root.height * 0.347;
+        background: Theme.is-light
+            ? @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000000 10%,
+                #00000006 24%,
+                #00000015 40%,
+                #00000024 57%,
+                #0000002b 75%,
+                #0000002e 100%
+            )
+            : @linear-gradient(
+                180deg,
+                #00000000 0%,
+                #00000001 13%,
+                #00000006 27%,
+                #00000010 40%,
+                #0000001e 54%,
+                #0000002c 68%,
+                #00000035 82%,
+                #00000039 100%
+            );
     }
 
     // ── Video: translucent frosted Play indicator centered above the footer ──────────────
@@ -400,6 +601,7 @@ export component ShelfCard inherits Rectangle {
         font-family: Theme.font-sans;
         font-size: CardMetrics.body-size;
         font-weight: CardMetrics.text-weight-med;
+        letter-spacing: 0.15px;
         wrap: no-wrap;
         overflow: elide;
         vertical-alignment: center;
@@ -437,7 +639,8 @@ export component ShelfCard inherits Rectangle {
             color: Theme.card-ink;
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
-            font-weight: CardMetrics.text-weight-med;
+            font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: word-wrap;
             overflow: elide;
             vertical-alignment: top;
@@ -471,7 +674,8 @@ export component ShelfCard inherits Rectangle {
                 color: Theme.card-ink;
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.body-size;
-                font-weight: CardMetrics.text-weight-med;
+                font-weight: data.custom-title != "" ? CardMetrics.text-weight-med : CardMetrics.text-weight;
+                letter-spacing: 0.15px;
                 wrap: word-wrap;
                 overflow: elide;
                 height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
@@ -533,7 +737,8 @@ export component ShelfCard inherits Rectangle {
         color: Theme.card-ink;
         font-family: Theme.font-sans;
         font-size: CardMetrics.body-size;
-        font-weight: CardMetrics.text-weight-strong;
+        font-weight: CardMetrics.text-weight-med;
+        letter-spacing: 0.15px;
         wrap: no-wrap;
         overflow: elide;
         vertical-alignment: center;
@@ -610,6 +815,7 @@ export component ShelfCard inherits Rectangle {
             font-family: Theme.font-sans;
             font-size: CardMetrics.body-size;
             font-weight: CardMetrics.text-weight;
+            letter-spacing: 0.15px;
             wrap: word-wrap;
             overflow: elide;
             height: min(self.preferred-height, root.line-budget(root.excerpt-h, 4));
@@ -644,6 +850,7 @@ export component ShelfCard inherits Rectangle {
                 font-family: Theme.font-sans;
                 font-size: CardMetrics.body-size;
                 font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.15px;
                 wrap: word-wrap;
                 overflow: elide;
                 height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
@@ -652,12 +859,12 @@ export component ShelfCard inherits Rectangle {
             }
 
             if data.custom-title == "" : Text {
-                text: "••••••••";
+                text: "••••••••••••";
                 color: Theme.card-ink;
                 font-family: Theme.font-mono;
-                font-size: CardMetrics.body-size + 4px;
+                font-size: CardMetrics.body-size + 5px;
                 font-weight: CardMetrics.text-weight;
-                letter-spacing: 1px;
+                letter-spacing: 0.5px;
                 wrap: no-wrap;
                 overflow: elide;
                 height: root.line + 4px;
@@ -693,6 +900,7 @@ export component ShelfCard inherits Rectangle {
             font-family: data.custom-title != "" ? Theme.font-sans : Theme.font-mono;
             font-size: data.custom-title != "" ? CardMetrics.body-size + 1px : CardMetrics.body-size + 2px;
             font-weight: data.custom-title != "" ? CardMetrics.text-weight-strong : CardMetrics.text-weight-med;
+            letter-spacing: 0.15px;
             wrap: word-wrap;
             overflow: elide;
             height: min(self.preferred-height, root.line-budget(root.line * 2, 2));
@@ -765,6 +973,7 @@ export component ShelfCard inherits Rectangle {
                 font-family: Theme.font-sans-small;
                 font-size: CardMetrics.meta-size;
                 font-weight: CardMetrics.text-weight-med;
+                letter-spacing: 0.2px;
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
@@ -781,6 +990,7 @@ export component ShelfCard inherits Rectangle {
                 font-family: Theme.font-sans-small;
                 font-size: CardMetrics.meta-size;
                 font-weight: CardMetrics.text-weight;
+                letter-spacing: 0.2px;
                 vertical-alignment: center;
                 wrap: no-wrap;
                 overflow: elide;
@@ -862,18 +1072,15 @@ export component ShelfCard inherits Rectangle {
         background: @radial-gradient(circle, Theme.corner-shade 0%, Theme.corner-shade-mid 45%, Theme.corner-shade-clear 70%);
     }
 
-    // One continuous keyline across all surfaces, including full-bleed imagery.
-    Rectangle {
-        private property <bool> emphasized: root.focus-visible || root.stack-grabbed;
+    // Solid accent ring when keyboard-focused, selected, or grabbed in Paste Stack
+    // (resting border is drawn under the bottom darkening gradient above so it melts
+    // away seamlessly at the bottom of the card).
+    if root.focus-visible || root.selected || root.stack-grabbed : Rectangle {
         width: 100%;
         height: 100%;
         border-radius: root.border-radius;
-        border-width: self.emphasized ? 2px : 1px;
-        border-color: self.emphasized ? Theme.card-focus-border :
-            root.selected ? (Theme.is-light ? #4885d8 : #72adf5) :
-            root.is-color ? (root.light-swatch ? #00000018 : #ffffff21) :
-            root.is-svg-light ? #00000014 :
-            root.show-actions ? Theme.card-hover-border : Theme.shelf-card-rim;
+        border-width: 2px;
+        border-color: Theme.card-focus-border;
     }
 
     // Multi-select paste order (1, 2, 3…, on-screen order) in the top-left corner.
@@ -903,7 +1110,7 @@ export component ShelfCard inherits Rectangle {
         }
     }
 
-    if root.focus-visible || root.stack-grabbed : Rectangle {
+    if root.focus-visible || root.selected || root.stack-grabbed : Rectangle {
         x: 2px;
         y: 2px;
         width: root.width - 4px;

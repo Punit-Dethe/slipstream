@@ -53,7 +53,8 @@ use adapter::{
     build_category_options, build_device_chips, build_filter_chips, build_search_suggestion_rows,
     build_search_token_chips, build_send_status, build_tab_chips_for_theme,
     category_color_swatch_info, category_swatch_rows, empty_send_status,
-    empty_state_copy_with_tokens, item_to_card_data, virtualized_window, ActiveTab, SelectionState,
+    empty_state_copy_with_tokens, item_to_card_data_with_link_previews, virtualized_window,
+    ActiveTab, SelectionState,
     SEND_SUCCESS_LINGER,
 };
 use format::{drag_payload_for_items, make_category_id};
@@ -494,6 +495,8 @@ struct ControllerState {
     card_send_motion: Rc<notch_motion::CardSendMotion>,
     pulse_timer: Timer,
     theme: ThemeMode,
+    /// Whether stored link previews (OG artwork, favicons, fetched titles) are displayed.
+    link_previews_enabled: bool,
     // The preview panel (src/preview_view.rs). It never borrows this state.
     preview: Rc<preview_view::PreviewView>,
     // Shared Paste Stack state machine (also read/mutated by the native host when armed).
@@ -1620,6 +1623,7 @@ impl ControllerState {
                             bg_rgb,
                             order,
                             stack_order,
+                            self.link_previews_enabled,
                         );
                         self.visible_model.set_row_data(slot, card);
                     }
@@ -1702,10 +1706,20 @@ impl ControllerState {
         bg_rgb: (u8, u8, u8),
         order: i32,
         stack_order: i32,
+        link_previews_enabled: bool,
     ) -> CardData {
         let selected = selection.selected.contains(&item.id);
         let focused = model_index == selection.focused_index && total_items > 0;
-        let mut card = item_to_card_data(item, model_index, now, selected, focused, bg_rgb, thumbs);
+        let mut card = item_to_card_data_with_link_previews(
+            item,
+            model_index,
+            now,
+            selected,
+            focused,
+            bg_rgb,
+            thumbs,
+            link_previews_enabled,
+        );
         if item.has_rich && !item.secret_concealed && !card.is_code && !card.is_svg {
             if let Some(lines) = rich_cache.get_or_parse(&item.id, || {
                 api.store().get_rich_formats(&item.id).ok()
@@ -2013,6 +2027,7 @@ impl ControllerState {
                     bg_rgb,
                     order,
                     stack_order,
+                    self.link_previews_enabled,
                 );
                 self.visible_model.set_row_data(slot, card);
             }
@@ -2158,6 +2173,7 @@ impl ControllerState {
                         bg_rgb,
                         orders[i],
                         stack_orders[i],
+                        self.link_previews_enabled,
                     );
                     self.visible_model.insert(0, card);
                 }
@@ -2176,6 +2192,7 @@ impl ControllerState {
                         bg_rgb,
                         orders[i],
                         stack_orders[i],
+                        self.link_previews_enabled,
                     );
                     self.visible_model.push(card);
                 }
@@ -2200,6 +2217,7 @@ impl ControllerState {
                         bg_rgb,
                         order,
                         stack_order,
+                        self.link_previews_enabled,
                     ));
                 }
                 self.visible_model.set_vec(cards);
@@ -2225,6 +2243,7 @@ impl ControllerState {
                     bg_rgb,
                     order,
                     stack_order,
+                    self.link_previews_enabled,
                 ));
             }
             self.visible_model.set_vec(cards);
@@ -3412,8 +3431,8 @@ fn reorder_target(pills: &[Option<(f32, f32)>], count: usize, source: usize, cen
 
 fn update_queue_label(status: &mut SendStatusData, completed: usize, pending: usize) {
     let label = if status.queued {
-        status.detail = format!("{pending} waiting").into();
-        format!("Added to queue · {pending} waiting")
+        status.detail = "".into();
+        format!("{pending}  Added to queue")
     } else if completed + pending > 1 && !status.finished {
         let sending = format!("Dropping {} of {}", completed + 1, completed + pending);
         status.verb = sending.clone().into();
@@ -3562,6 +3581,7 @@ impl ShelfController {
             card_send_motion,
             pulse_timer: Timer::default(),
             theme: ThemeMode::Dark,
+            link_previews_enabled: true,
             // Tests and screenshots load previews inline; the agent decodes on a worker.
             preview: preview_view::PreviewView::new(&window, !subscribe_live),
             paste_stack: Arc::new(std::sync::Mutex::new(cloudwind_shelf_core::PasteStack::new())),
@@ -6677,6 +6697,36 @@ impl ShelfController {
         self.preview().enabled()
     }
 
+    /// Show or hide stored link previews (OG artwork, favicons, fetched titles) on shelf cards
+    /// and in Quick Look, matching the `link_preview_opt_in` setting even for links fetched
+    /// before the toggle was turned off.
+    pub fn set_link_previews_enabled(&self, enabled: bool) {
+        let refresh_link_preview = {
+            let mut st = self.state.borrow_mut();
+            if st.link_previews_enabled == enabled {
+                return;
+            }
+            st.link_previews_enabled = enabled;
+            st.preview.set_link_previews_enabled(enabled);
+            st.visible_dirty = true;
+            st.sync_visible_cards(&self.window);
+            if st.preview.is_open() && !st.preview.is_editing() {
+                st.preview.target_id().and_then(|id| {
+                    st.api
+                        .store()
+                        .get(&id)
+                        .filter(|it| it.kind == Kind::Link)
+                        .map(|it| (Rc::clone(&st.preview), it))
+                })
+            } else {
+                None
+            }
+        };
+        if let Some((preview, item)) = refresh_link_preview {
+            preview.show_with_rich(&item, (false, false));
+        }
+    }
+
     /// Run `hook` when the canvas size changes because the preview opened, closed or resized.
     /// The host then resizes (and re-places) its window to `shelf-canvas-width/height`.
     pub fn on_preview_canvas_changed(&self, hook: impl Fn() + 'static) {
@@ -7181,7 +7231,7 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             format!("Sent {count} items"),
         ),
         StatusNotice::Queued(count) => {
-            return (format!("Added to queue · {count} waiting"), String::new())
+            return (format!("{count}  Added to queue"), String::new())
         }
         StatusNotice::Failed => ("Couldn't send to".into(), "Couldn't send".into()),
         StatusNotice::BatchProgress {
@@ -7604,7 +7654,7 @@ mod tests {
     fn queue_notch_copy_matches_each_state() {
         assert_eq!(
             status_notch_text(StatusNotice::Queued(2), "Pixel 8"),
-            ("Added to queue · 2 waiting".into(), String::new())
+            ("2  Added to queue".into(), String::new())
         );
         assert_eq!(
             status_notch_text(StatusNotice::SentItems(3), "Pixel 8"),
