@@ -267,9 +267,9 @@ fn category_pill_row_pinned_plus_context_menu_and_colors() {
         let ctrl = new_window(api.clone());
         let w = ctrl.window();
 
-        // Palette exposes 6 muted + 6 tonal swatches matching shelf-core constants.
-        assert_eq!(w.get_color_swatches_muted().row_count(), 6);
-        assert_eq!(w.get_color_swatches_tonal().row_count(), 6);
+        // Palette exposes 5 muted + 5 tonal swatches matching shelf-core constants.
+        assert_eq!(w.get_color_swatches_muted().row_count(), CATEGORY_COLORS_MUTED.len());
+        assert_eq!(w.get_color_swatches_tonal().row_count(), CATEGORY_COLORS_TONAL.len());
         for (i, preset) in CATEGORY_COLORS_MUTED.iter().enumerate() {
             assert_eq!(
                 w.get_color_swatches_muted().row_data(i).unwrap().hex.as_str(),
