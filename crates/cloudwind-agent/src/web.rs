@@ -772,10 +772,7 @@ mod tests {
         assert_eq!(updated["shelf"]["appearance"], "system");
         assert_eq!(updated["shelf"]["shelf_size"], "extra_large");
         assert_eq!(updated["shelf"]["hover_open_enabled"], false);
-        assert_eq!(
-            updated["shelf"]["hover_open_delay_ms"],
-            cloudwind_shelf_core::MIN_HOVER_OPEN_DELAY_MS
-        );
+        assert_eq!(updated["shelf"]["hover_open_delay_ms"], 50);
         assert_eq!(updated["shelf"]["retention"]["clipboard_max_items"], 42);
         assert_eq!(updated["shelf"]["retention"]["quick_send_ttl_secs"], 3600);
         assert_eq!(
@@ -789,10 +786,7 @@ mod tests {
         assert_eq!(reloaded.style, cloudwind_shelf_core::ShelfStyle::Floating);
         assert_eq!(reloaded.appearance, cloudwind_shelf_core::ShelfAppearance::System);
         assert_eq!(reloaded.shelf_size, cloudwind_shelf_core::ShelfSize::ExtraLarge);
-        assert_eq!(
-            reloaded.hover_open_delay_ms,
-            cloudwind_shelf_core::MIN_HOVER_OPEN_DELAY_MS
-        );
+        assert_eq!(reloaded.hover_open_delay_ms, 50);
         assert_eq!(reloaded.position, cloudwind_shelf_core::ShelfEdge::Top);
         let moved = patch()
             .send_json(json!({"shelf": {"position": "right"}}))

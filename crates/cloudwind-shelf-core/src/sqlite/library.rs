@@ -1397,7 +1397,8 @@ mod tests {
         assert_eq!(p.total, 4);
         assert_eq!(p.items[0].id, ids[3], "newest first");
         assert_eq!(page(LibraryTab::All, None, "world").total, 3);
-        assert_eq!(page(LibraryTab::History, None, "world").total, 2);
+        // Searching while on All (History) spans every lane including Quick Send.
+        assert_eq!(page(LibraryTab::History, None, "world").total, 3);
         assert_eq!(page(LibraryTab::All, Some(TypeFilter::Link), "").total, 1);
         assert_eq!(page(LibraryTab::All, Some(TypeFilter::Color), "").total, 1);
         assert_eq!(page(LibraryTab::All, Some(TypeFilter::Code), "").items[0].id, ids[1]);
