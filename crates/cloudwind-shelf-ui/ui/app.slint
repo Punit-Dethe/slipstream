@@ -75,10 +75,109 @@ export {
     PreviewVideo,
 }
 
-// Card-drop feedback layered under a pill's content. The hover wash is deliberately not
-// animated: while a card drag is in progress OLE owns the message loop, the shelf repaints
-// explicitly and animations do not tick. The post-drop pulse runs once the loop is back.
-// The ring is inset (drawn inside the pill) because the tab row clips to the pill height.
+// One action position in the header. The right segment always clears the
+// corresponding selection or stack, independently of the primary action.
+component ShelfAction inherits Rectangle {
+    in property <bool> stack;
+    in property <bool> compact;
+    in property <int> selected;
+    in property <int> queued;
+    callback activate();
+    callback clear();
+
+    private property <bool> primary: !root.stack || root.selected > 0;
+    private property <color> ink: root.primary ? Theme.stack-arm-ink : Theme.ink;
+    private property <bool> compact-copy: root.compact && !root.stack;
+    private property <length> clear-size: root.compact-copy ? 21px : 26px;
+    private property <string> label: !root.stack ? root.selected + " Copy" :
+        root.selected > 0 ? (root.selected == 1 ? "Add to stack" : "Add " + root.selected + " to stack") :
+        root.queued > 0 ? "Stack " + root.queued : "Stack";
+
+    width: min(root.compact-copy ? 86px : root.compact ? 82px : 172px,
+        ceil(label-text.preferred-width / 1px) * 1px + (root.compact-copy ? 47px : root.compact ? 59px : 70px));
+    height: 26px;
+    border-radius: 13px;
+    clip: true;
+    background: root.primary ? (Theme.is-light ? #202126 : #f4f5f7) : Theme.toast-bg;
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.toast-border;
+
+    Rectangle {
+        x: 0px;
+        width: parent.width - root.clear-size - 1px;
+        height: 100%;
+        background: root.ink.with-alpha(main.pressed ? 0.18 : main.has-hover ? 0.09 : 0);
+        animate background { duration: Theme.anim-fast; }
+        accessible-role: button;
+        accessible-label: !root.stack ? "Copy " + root.selected + " items" :
+            root.selected > 0 ? root.label + " (Alt+S)" :
+            "Return to paste stack, " + root.queued + " items (Alt+S)";
+        accessible-action-default => { root.activate(); }
+        main := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.activate(); }
+        }
+        if root.stack : StackIcon {
+            x: root.compact ? 7px : 10px;
+            y: 6px;
+            width: 14px;
+            height: 14px;
+            icon-color: root.ink;
+        }
+        if !root.stack : CopyIcon {
+            x: root.compact ? 5px : 9px;
+            y: (parent.height - self.height) / 2;
+            width: root.compact ? 14px : 16px;
+            height: self.width;
+            icon-color: root.ink;
+        }
+        label-text := Text {
+            x: root.compact-copy ? 20px : root.compact ? 24px : 29px;
+            width: parent.width - self.x - (root.compact-copy ? 4px : root.compact ? 6px : 10px);
+            height: parent.height;
+            text: !root.compact || !root.stack ? root.label :
+                root.selected > 0 ? "+" + root.selected : "" + root.queued;
+            color: root.ink;
+            font-family: Theme.font-sans;
+            font-size: root.compact-copy ? (root.selected >= 100 ? 9.5px : 10.5px) : 11.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    Rectangle {
+        x: parent.width - root.clear-size - 1px;
+        y: 6px;
+        width: 1px;
+        height: 14px;
+        background: root.ink.with-alpha(0.17);
+    }
+    Rectangle {
+        x: parent.width - root.clear-size;
+        width: root.clear-size;
+        height: 26px;
+        background: root.ink.with-alpha(clear-ta.pressed ? 0.2 : clear-ta.has-hover ? 0.11 : 0);
+        animate background { duration: Theme.anim-fast; }
+        accessible-role: button;
+        accessible-label: root.stack ? "Clear paste stack" : "Clear selection";
+        accessible-action-default => { root.clear(); }
+        clear-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clear(); }
+        }
+        CloseIcon {
+            x: (parent.width - self.width) / 2 - 1px;
+            y: 8px;
+            width: 10px;
+            height: 10px;
+            icon-color: root.ink.with-alpha(clear-ta.has-hover ? 1 : 0.72);
+        }
+    }
+}
+
+// Card-drop feedback layered under a pill's content.
 component PillDropRing inherits Rectangle {
     in property <bool> drop-hover: false;
     in property <float> pulse-opacity: 0;
@@ -576,7 +675,9 @@ export component ShelfWindow inherits Window {
                         + (root.total-card-count - 1) * root.card-gap
                 )
             );
-    out property <length> side-length: root.is-stack ? root.side-stack-length : root.side-normal-length;
+    out property <length> side-length: root.is-stack
+        ? min(root.side-normal-length, root.side-stack-length + (root.vertical && root.toast-live ? 32px : 0px))
+        : root.side-normal-length;
     out property <length> side-width: clamp(min(root.work-depth - 40px - root.near-offset, root.max-side-width), 160px, root.side-target-width);
 
     // Normal/Drag: responsive dock chrome (102 / 107.5 / 113px -> total 226 / 241.5 / 257px)
@@ -935,9 +1036,27 @@ export component ShelfWindow inherits Window {
     in-out property <string> toast-action: "";
     in-out property <bool> toast-shown: false;
     private property <float> toast-opacity: root.toast-shown ? 1 : 0;
-    animate toast-opacity { duration: Theme.anim-med; easing: ease-out; }
-    private property <length> toast-y: root.effective-top-inset + (root.toast-shown ? 12px : 6px);
-    animate toast-y { duration: Theme.anim-med; easing: ease-out; }
+    animate toast-opacity { duration: Theme.anim-fast; easing: ease-out; }
+    private property <bool> toast-live: root.toast-shown || root.toast-opacity > 0;
+    // Rust clears the click action on timeout, before the outgoing label has faded.
+    private property <string> toast-label: !root.toast-shown && root.toast-kind == "deleted" ? "Undo" : root.toast-action;
+    private property <SendStatusData> last-send;
+    changed send-status => {
+        if root.send-status.active { root.last-send = root.send-status; }
+    }
+    private property <float> send-opacity: root.send-status.active ? 1 : 0;
+    animate send-opacity { duration: Theme.anim-fast; easing: ease-out; }
+    private property <bool> send-live: root.mode == UiShelfMode.normal && (root.send-status.active || root.send-opacity > 0);
+    private property <bool> stack-action: root.stack-count > 0 || root.stack-armed;
+    private property <bool> header-action: root.mode == UiShelfMode.normal && (root.stack-action || root.selected-count > 1);
+    private property <bool> compact-header: root.vertical || root.shelf-width < 490px;
+    // Reserve search, action and plus space before sharing the remainder between
+    // messages. A narrow row can still present both Undo and Cancel.
+    private property <length> feedback-budget: max(112px, root.shelf-width - 24px - 26px
+        - (root.compact-header ? 16px + 60px : 32px + 108px)
+        - (root.header-action ? (root.compact-header ? 82px : 172px) : 0px));
+    private property <length> send-limit: min(210px, root.toast-live
+        ? max(54px, root.feedback-budget * 0.49) : root.feedback-budget);
     callback toast-action-clicked();
 
     // Card footprint for virtualization: strictly CardMetrics on every edge (Shelf breadth never
@@ -1815,7 +1934,7 @@ export component ShelfWindow inherits Window {
                     height: 24px;
                     spacing: 6px;
 
-                    HorizontalLayout {
+                    if root.vertical || !root.toast-live : HorizontalLayout {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         spacing: 0px;
@@ -1843,12 +1962,12 @@ export component ShelfWindow inherits Window {
                             vertical-alignment: center;
                         }
 
-                        Rectangle {
+                        if !root.vertical : Rectangle {
                             horizontal-stretch: 0;
                             width: 10px;
                         }
 
-                        Text {
+                        if !root.vertical : Text {
                             horizontal-stretch: 0;
                             text: "Paste Stack";
                             color: Theme.ink;
@@ -1878,6 +1997,22 @@ export component ShelfWindow inherits Window {
                         if root.stack-status-note == "" : Rectangle {
                             horizontal-stretch: 1;
                             min-width: 0px;
+                        }
+                    }
+
+                    if !root.vertical && root.toast-live : Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        ShelfToast {
+                            x: parent.width - self.width;
+                            y: -1px + (1 - root.toast-opacity) * 3px;
+                            opacity: root.toast-opacity;
+                            limit-width: min(300px, parent.width);
+                            text: root.toast-text;
+                            kind: root.toast-kind;
+                            action: root.toast-label;
+                            interactive: root.toast-shown;
+                            action-clicked => { root.toast-action-clicked(); }
                         }
                     }
 
@@ -1914,7 +2049,7 @@ export component ShelfWindow inherits Window {
                                     icon-color: Theme.ink;
                                 }
 
-                                if !root.vertical : Text {
+                                if !root.compact-header : Text {
                                     text: "Add";
                                     color: Theme.ink;
                                     font-family: Theme.font-sans;
@@ -1953,7 +2088,7 @@ export component ShelfWindow inherits Window {
                                     icon-color: Theme.ink;
                                 }
 
-                                if !root.vertical : Text {
+                                if !root.compact-header : Text {
                                     text: "Reverse";
                                     color: Theme.ink;
                                     font-family: Theme.font-sans;
@@ -1988,7 +2123,7 @@ export component ShelfWindow inherits Window {
                                 spacing: 4px;
 
                                 Text {
-                                    text: root.vertical ? "Txt" : "Plain text";
+                                    text: root.compact-header ? "Txt" : "Plain text";
                                     color: root.stack-plain-text ? Theme.tab-active-fg : Theme.ink;
                                     font-family: Theme.font-sans;
                                     font-size: 10.5px;
@@ -2027,7 +2162,7 @@ export component ShelfWindow inherits Window {
 
                 if root.is-stack : Rectangle { height: 8px; }
 
-                // ROW 1: Search field + active-send pill + About icon (hidden in Stack mode).
+                // ROW 1: flexible search, feedback, selection or stack action, new clip.
                 Rectangle {
                     z: 1;
                     visible: !root.is-stack;
@@ -2037,21 +2172,34 @@ export component ShelfWindow inherits Window {
                 HorizontalLayout {
                     width: 100%;
                     height: CardMetrics.search-row-height;
-                    spacing: 8px;
+                    spacing: root.compact-header ? 4px : 8px;
 
                     // Search field with a native text caret.
-                    Rectangle {
+                    search-field := Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         max-width: root.safe-search-width;
+                        clip: true;
                         height: CardMetrics.search-row-height;
+                        // Keep the caret usable on narrow edges. The clear button and
+                        // keyboard removal still work when filters no longer fit.
+                        private property <length> budget: min(root.safe-search-width,
+                            (root.vertical ? root.side-width : root.shelf-width) - 24px
+                            - (root.mode == UiShelfMode.normal ? 26px : 0px)
+                            - (root.header-action ? (root.compact-header ? 82px : 172px) : 0px)
+                            - (root.compact-header ? 16px : 32px)
+                            - (!root.vertical && root.send-live ? root.send-limit : 0px)
+                            - (!root.vertical && root.toast-live
+                                ? min(320px, root.feedback-budget - (root.send-live ? root.send-limit : 0px)) : 0px));
+                        private property <bool> show-tokens: self.budget >= 100px + root.search-tokens.length * 152px;
+                        private property <bool> compact-count: !self.show-tokens && root.search-tokens.length > 0;
 
                         HorizontalLayout {
-                            padding-left: 4px;
+                            padding-left: search-field.budget < 90px ? 0px : 4px;
                             padding-right: 2px;
-                            spacing: 8px;
+                            spacing: search-field.budget < 90px ? 3px : 8px;
 
-                            SearchIcon {
+                            if search-field.budget >= 90px || (root.search-query == "" && root.search-tokens.length == 0 && !search-input.has-focus) : SearchIcon {
                                 y: (CardMetrics.search-row-height - 14px) / 2;
                                 width: 14px;
                                 height: 14px;
@@ -2060,6 +2208,7 @@ export component ShelfWindow inherits Window {
 
                             // Active inline Power Search filter chips (sleek monochrome glass, zero blue).
                             for tok[i] in root.search-tokens : Rectangle {
+                                visible: search-field.show-tokens;
                                 horizontal-stretch: 0;
                                 y: (CardMetrics.search-row-height - 20px) / 2;
                                 width: tok-row.preferred-width;
@@ -2116,7 +2265,7 @@ export component ShelfWindow inherits Window {
 
                             search-input-wrap := Rectangle {
                                 horizontal-stretch: 1;
-                                min-width: 48px;
+                                min-width: root.compact-header ? 0px : 48px;
                                 height: 100%;
 
                                 if root.search-query == "" : Text {
@@ -2161,7 +2310,8 @@ export component ShelfWindow inherits Window {
                             }
 
                             // Search-to-jump: Tab enters the collection the query names (when dropdown is closed).
-                            if root.search-jump-id != "" && root.search-query != "" && !root.search-suggestions-open : Rectangle {
+                            if root.search-jump-id != "" && root.search-query != "" && !root.search-suggestions-open
+                                && search-field.budget >= 300px + root.search-tokens.length * 152px : Rectangle {
                                 y: 3px;
                                 width: jump-row.preferred-width;
                                 height: 20px;
@@ -2213,10 +2363,26 @@ export component ShelfWindow inherits Window {
 
                             if root.search-query != "" || root.search-tokens.length > 0 : Rectangle {
                                 y: 4px;
-                                width: 18px;
+                                width: search-field.compact-count ? 31px : 18px;
                                 height: 18px;
                                 border-radius: 9px;
                                 background: clear-search-ta.has-hover ? Theme.chip-hover : Theme.chip-bg;
+                                accessible-role: button;
+                                accessible-label: search-field.compact-count ? "Clear search and " + root.search-tokens.length + " filters" : "Clear search";
+                                accessible-action-default => { root.clear-search-all(); }
+
+                                if search-field.compact-count : Text {
+                                    x: 3px;
+                                    width: 13px;
+                                    height: 100%;
+                                    text: root.search-tokens.length;
+                                    font-family: Theme.font-sans;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    color: Theme.ink;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
 
                                 clear-search-ta := TouchArea {
                                     mouse-cursor: pointer;
@@ -2226,7 +2392,7 @@ export component ShelfWindow inherits Window {
                                 }
 
                                 CloseIcon {
-                                    x: 4px;
+                                    x: parent.width - 14px;
                                     y: 4px;
                                     width: 10px;
                                     height: 10px;
@@ -2244,86 +2410,25 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // The pill copies or clears a multi-selection (2+ cards).
-                    // Hidden while a paste stack is active so selecting items only offers "Add N to stack".
-                    if root.selected-count > 1 && root.mode == UiShelfMode.normal && !root.stack-armed && root.stack-count == 0 : Rectangle {
+                    if !root.vertical && !root.is-stack && root.toast-live : ShelfToast {
                         horizontal-stretch: 0;
-                        y: 2px;
-                        width: copy-n-row.preferred-width;
-                        height: 22px;
-                        border-radius: 11px;
-                        background: copy-n-ta.has-hover ? Theme.accent-hover-tint : Theme.accent-tint;
-                        border-width: 1px;
-                        border-color: Theme.accent-border;
-                        animate background { duration: Theme.anim-fast; }
-
-                        copy-n-row := HorizontalLayout {
-                            padding-left: 9px;
-                            padding-right: 3px;
-                            spacing: 5px;
-
-                            Rectangle {
-                                width: copy-n-label.preferred-width + 14px;
-                                accessible-role: button;
-                                accessible-label: root.selected-count == 1 ? "Copy 1 item"
-                                    : "Copy " + root.selected-count + " items";
-
-                                copy-n-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.key-enter(); }
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 5px;
-                                    CopyIcon {
-                                        y: 5px;
-                                        width: 11px;
-                                        height: 11px;
-                                        icon-color: Theme.ink;
-                                    }
-                                    copy-n-label := Text {
-                                        text: "Copy " + root.selected-count;
-                                        color: Theme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
-                                    }
-                                }
-                            }
-
-                            Rectangle {
-                                y: 2px;
-                                width: 16px;
-                                height: 16px;
-                                border-radius: 8px;
-                                background: clear-sel-ta.has-hover ? Theme.chip-hover : transparent;
-                                accessible-role: button;
-                                accessible-label: "Clear selection";
-
-                                clear-sel-ta := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.clear-selection-clicked(); }
-                                }
-
-                                CloseIcon {
-                                    x: 4px;
-                                    y: 4px;
-                                    width: 8px;
-                                    height: 8px;
-                                    icon-color: Theme.ink-2;
-                                }
-                            }
-                        }
+                        y: 1px + (1 - root.toast-opacity) * 3px;
+                        opacity: root.toast-opacity;
+                        limit-width: min(320px, root.feedback-budget - (root.send-live ? root.send-limit : 0px));
+                        text: root.toast-text;
+                        kind: root.toast-kind;
+                        action: root.toast-label;
+                        interactive: root.toast-shown;
+                        action-clicked => { root.toast-action-clicked(); }
                     }
 
-                    // Compact send status pill in normal mode: sizes to content up to 210px and
-                    // grows leftward while keeping the close X pinned at the right edge. A column
-                    // shelf gives it its own right-aligned row below the search field.
-                    if root.send-status.active && root.mode == UiShelfMode.normal && !root.vertical : SendStatusPill {
+                    if !root.vertical && root.send-live : SendStatusPill {
                         horizontal-stretch: 0;
-                        limit-width: min(210px, max(120px, root.shelf-width - 140px));
-                        status: root.send-status;
+                        y: 1px + (1 - root.send-opacity) * 3px;
+                        opacity: root.send-opacity;
+                        limit-width: root.send-limit;
+                        status: root.send-status.active ? root.send-status : root.last-send;
+                        interactive: root.send-status.active;
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -2333,93 +2438,21 @@ export component ShelfWindow inherits Window {
                         }
                     }
 
-                    // Paste Stack return/add pill shown in Normal mode while a stack is live (even when empty).
-                    // With items selected, clicking queues all selected cards and returns to Stack (like Alt+S).
-                    if (root.stack-count > 0 || root.stack-armed) && root.mode == UiShelfMode.normal : HorizontalLayout {
+                    if root.header-action : ShelfAction {
                         horizontal-stretch: 0;
-                        spacing: 4px;
-
-                        Rectangle {
-                            y: 1px;
-                            width: arm-row.preferred-width;
-                            height: 24px;
-                            border-radius: 12px;
-                            background: root.selected-count > 0
-                                ? (arm-ta.has-hover ? Theme.tab-active-hover : Theme.tab-active-bg)
-                                : (arm-ta.has-hover ? Theme.chip-hover : Theme.chip-bg);
-                            border-width: root.selected-count > 0 ? 0px : 1px;
-                            border-color: Theme.chip-active-border;
-                            accessible-role: button;
-                            accessible-label: root.selected-count > 0
-                                ? "Add " + root.selected-count + " selected items to paste stack (Alt+S)"
-                                : "Return to live paste stack, " + root.stack-count + " items (Alt+S)";
-                            animate background { duration: Theme.anim-fast; }
-
-                            arm-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => {
-                                    if root.selected-count > 0 {
-                                        root.stack-add-selection();
-                                    } else {
-                                        root.stack-arm();
-                                    }
-                                }
-                            }
-
-                            arm-row := HorizontalLayout {
-                                padding-left: 9px;
-                                padding-right: 11px;
-                                spacing: 5px;
-
-                                StackIcon {
-                                    y: 5px;
-                                    width: 14px;
-                                    height: 14px;
-                                    icon-color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
-                                }
-                                if root.selected-count == 0 && root.stack-count > 0 : Text {
-                                    text: root.stack-count;
-                                    color: Theme.ink;
-                                    font-family: Theme.font-sans;
-                                    font-size: 12px;
-                                    font-weight: 700;
-                                    vertical-alignment: center;
-                                }
-                                Text {
-                                    text: root.selected-count > 0
-                                        ? (root.selected-count == 1 ? "Add to stack" : "Add " + root.selected-count + " to stack")
-                                        : "Stack";
-                                    color: root.selected-count > 0 ? Theme.tab-active-fg : Theme.ink;
-                                    font-family: Theme.font-sans;
-                                    font-size: 11.5px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
+                        y: 1px;
+                        compact: root.compact-header;
+                        stack: root.stack-action;
+                        selected: root.selected-count;
+                        queued: root.stack-count;
+                        activate => {
+                            if !root.stack-action { root.key-enter(); }
+                            else if root.selected-count > 0 { root.stack-add-selection(); }
+                            else { root.stack-arm(); }
                         }
-
-                        Rectangle {
-                            y: 2px;
-                            width: 22px;
-                            height: 22px;
-                            border-radius: 11px;
-                            background: clear-stack-ta.has-hover ? Theme.chip-hover : transparent;
-                            accessible-role: button;
-                            accessible-label: "Clear paste stack";
-                            animate background { duration: Theme.anim-fast; }
-
-                            clear-stack-ta := TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.stack-clear(); }
-                            }
-
-                            CloseIcon {
-                                x: 6px;
-                                y: 6px;
-                                width: 10px;
-                                height: 10px;
-                                icon-color: clear-stack-ta.has-hover ? Theme.ink : Theme.ink-2;
-                            }
+                        clear => {
+                            if root.stack-action { root.stack-clear(); }
+                            else { root.clear-selection-clicked(); }
                         }
                     }
 
@@ -2450,14 +2483,34 @@ export component ShelfWindow inherits Window {
                 }
                 }
 
-                if root.send-status.active && root.mode == UiShelfMode.normal && root.vertical : HorizontalLayout {
+                // Side mounts have a card's width. Keep feedback below the input so
+                // the compact controls and a live query remain usable together.
+                if root.vertical && root.toast-live : Rectangle {
+                    height: 32px;
+                    ShelfToast {
+                        x: parent.width - self.width;
+                        y: 5px + (1 - root.toast-opacity) * 3px;
+                        opacity: root.toast-opacity;
+                        limit-width: parent.width;
+                        text: root.toast-text;
+                        kind: root.toast-kind;
+                        action: root.toast-label;
+                        interactive: root.toast-shown;
+                        action-clicked => { root.toast-action-clicked(); }
+                    }
+                }
+
+                if root.send-live && root.vertical : HorizontalLayout {
                     z: 1;
                     padding-top: 8px;
                     alignment: end;
                     SendStatusPill {
+                        y: 5px + (1 - root.send-opacity) * 3px;
+                        opacity: root.send-opacity;
                         limit-width: min(210px, max(120px, root.side-width - 24px));
                         tooltip-limit-width: max(120px, root.side-width - 24px);
-                        status: root.send-status;
+                        status: root.send-status.active ? root.send-status : root.last-send;
+                        interactive: root.send-status.active;
                         dismiss => { root.dismiss-send-status(); }
                         geometry-changed(px, py, pw, ph) => {
                             root.send-pill-x = px;
@@ -3778,20 +3831,6 @@ export component ShelfWindow inherits Window {
                 }
             }
 
-            // Toast: drops in at the top of the notch, over the search row, so it never covers
-            // or pushes the cards. Created on demand and kept alive while fading out.
-            if root.toast-shown || root.toast-opacity > 0 : ShelfToast {
-                // Lives in the notch's content box (`side-width` in a column, `shelf-width` in a row).
-                private property <length> body-w: root.vertical ? root.side-width : root.shelf-width;
-                x: (self.body-w - self.width) / 2;
-                y: root.toast-y;
-                opacity: root.toast-opacity;
-                limit-width: root.vertical ? max(120px, root.side-width - 24px) : min(360px, root.shelf-width - 96px);
-                text: root.toast-text;
-                kind: root.toast-kind;
-                action: root.toast-action;
-                action-clicked => { root.toast-action-clicked(); }
-            }
         }
 
         // Preview panel: under a top shelf, over a bottom one, beside a side column toward the

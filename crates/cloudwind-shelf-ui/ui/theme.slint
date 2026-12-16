@@ -25,9 +25,9 @@ export global CardMetrics {
 
     out property <length> width: size == 0 ? 156px : size == 2 ? 188px : 172px;
     out property <length> height: size == 0 ? 124px : size == 2 ? 144px : 134px;
-    out property <length> gap: size == 0 ? 10px : size == 2 ? 12px : 11px;
-    out property <length> radius: size == 0 ? 12px : size == 2 ? 14px : 13px;
-    out property <length> pad: size == 0 ? 10px : size == 2 ? 12px : 11px;
+    out property <length> gap: size == 0 ? 10px : 12px;
+    out property <length> radius: size == 0 ? 14px : size == 2 ? 16px : 15px;
+    out property <length> pad: size == 0 ? 11px : size == 2 ? 13px : 12px;
 
     // Balanced Navigation scaling (gaps unchanged; Default/Medium & Large pills slightly trimmer)
     out property <length> pill-height: size == 0 ? 26px : size == 2 ? 27.5px : 26.5px;
@@ -45,8 +45,8 @@ export global CardMetrics {
     out property <length> search-y: size == 0 ? 4px : size == 2 ? 6px : 5px;
     out property <length> search-row-height: 28px;
     out property <length> search-to-nav-gap: size == 0 ? 8px : size == 2 ? 10px : 9px;
-    out property <length> nav-to-card-gap: size == 0 ? 18px : size == 2 ? 20px : 19px;
-    out property <length> dock-bottom-pad: size == 0 ? 16px : size == 2 ? 18px : 17px;
+    out property <length> nav-to-card-gap: size == 0 ? 17px : size == 2 ? 19px : 18px;
+    out property <length> dock-bottom-pad: self.nav-to-card-gap;
     out property <length> dock-chrome-height:
         self.search-y + self.search-row-height + self.search-to-nav-gap
         + self.nav-row-height + self.nav-to-card-gap + self.dock-bottom-pad;
@@ -57,9 +57,9 @@ export global CardMetrics {
     out property <length> body-line: round((self.body-size / 1px) * 1.42) * 1px;
     // Small labels (link host, RGB) & footer metadata (rendered with Segoe UI Variable Small).
     out property <length> label-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
-    out property <length> meta-size: max(8px, (size == 0 ? 10px : size == 2 ? 11px : 10px) + self.text-size-delta);
+    out property <length> meta-size: max(9px, (size == 0 ? 10px : size == 2 ? 11px : 10.5px) + self.text-size-delta);
     out property <length> footer-h: round(max(size == 0 ? 14px : 15px, self.meta-size + 4px) / 1px) * 1px;
-    out property <length> footer-bottom: size == 0 ? 11px : size == 2 ? 13px : 12px;
+    out property <length> footer-bottom: self.pad;
     out property <length> icon: size == 0 ? 14px : size == 2 ? 16px : 15px;
     out property <length> hint-size: round(max(8px, (size == 0 ? 9px : 10px) + self.text-size-delta * 0.5) / 1px) * 1px;
     // Centered metallic card icons (exact Figma 36px on Large) and compact hover glass buttons.
@@ -138,9 +138,9 @@ export global Theme {
         : #000000.with-alpha(0.22 * glass-intensity);
     out property <length> glass-selected-shadow-blur: 3px * (0.6 + 0.4 * glass-intensity);
 
-    // Radii. Slint only has circular corners; radius-card tracks CardMetrics (12 / 13 / 14px).
+    // Radii. Slint only has circular corners; the drop target stays 2px tighter than Shelf cards.
     out property <length> radius-panel: 16px;
-    out property <length> radius-card: CardMetrics.radius;
+    out property <length> radius-card: CardMetrics.radius - 2px;
     out property <length> radius-chip: CardMetrics.pill-radius;
     out property <length> radius-input: 9px;
     out property <length> radius-menu: 12px;
@@ -229,7 +229,8 @@ export global Theme {
     out property <color> card-code-hover-bg: is-light ? #ffffff : (card-tone == 0 ? #191c22 : card-tone == 1 ? #1b1e24 : card-tone == 2 ? #1e2026 : #202228);
     out property <color> card-code-border: is-light ? #00000012 : (card-tone == 0 ? #ffffff0e : card-tone == 1 ? #ffffff0f : card-tone == 2 ? #ffffff10 : #ffffff11);
     out property <color> card-border: is-light ? #00000014 : (card-tone == 0 ? #ffffff12 : card-tone == 1 ? #ffffff16 : card-tone == 2 ? #ffffff1a : #ffffff1f);
-    out property <color> card-hover-border: is-light ? #00000020 : (card-tone == 0 ? #ffffff1e : card-tone == 1 ? #ffffff22 : card-tone == 2 ? #ffffff25 : #ffffff28);
+    out property <color> shelf-card-rim: is-light ? #10182619 : #ffffff17;
+    out property <color> card-hover-border: is-light ? #10182630 : #ffffff30;
     out property <color> card-color-border: #00000018;
     // Keyboard focus: a solid accent ring with a contrasting inner keyline so it stays visible
     // on blue artwork, dark cards, and white cards alike.
@@ -239,11 +240,11 @@ export global Theme {
     // Card typography and meta (Figma Apple Interaction palette)
     out property <color> card-ink: is-light ? #181a1f : #f5f5f7;
     out property <color> card-ink-2: is-light ? #4d5563 : #ebebf5a6;
-    out property <color> card-meta: is-light ? #5d6675 : #b9bec8;
-    out property <color> card-type-ink: is-light ? #2d333d : #dce0e7;
+    out property <color> card-meta: is-light ? #606674 : #a6abb5;
+    out property <color> card-type-ink: is-light ? #414754 : #c8cdd6;
     out property <color> card-domain-ink: is-light ? #5b6472 : #b8c1cf;
     out property <color> card-domain-on-media: #d5dce7;
-    out property <color> card-meta-on-media: #dce2eb;
+    out property <color> card-meta-on-media: #f4f6fa;
     // Soft, low-saturation blue for the domain meta line in non-card surfaces.
     out property <color> link-ink: is-light ? #386291 : #83a5cc;
     // Inline hyperlink accent inside Rich Text cards (Figma 04c Rich text / Inline link + emphasis).
@@ -330,9 +331,9 @@ export global Theme {
     out property <color> on-media-muted: #ffffffd9;
     out property <color> on-media-soft: #ffffffb0;
     out property <color> on-swatch-dark: #ffffff;
-    out property <color> on-swatch-dark-meta: #ffffffd0;
+    out property <color> on-swatch-dark-meta: #fffffff5;
     out property <color> on-swatch-light: #111113;
-    out property <color> on-swatch-light-meta: #000000a6;
+    out property <color> on-swatch-light-meta: #000000dc;
     out property <color> on-swatch-light-border: #0000001a;
     out property <color> hint-bg-on-dark-media: #0000006b;
     out property <color> hint-bg-on-light-swatch: #0000001f;

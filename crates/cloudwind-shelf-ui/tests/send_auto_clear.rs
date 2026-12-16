@@ -78,7 +78,7 @@ fn success_clears_itself_and_errors_stay_until_dismissed() {
     run_for(500);
     assert_eq!(
         ctrl.window().get_send_status().state_label.as_str(),
-        "Sending 1 of 3"
+        "Dropping 1 of 3"
     );
     let status = ctrl.window().get_send_status();
     assert!(status.active && !status.finished, "starts in progress");

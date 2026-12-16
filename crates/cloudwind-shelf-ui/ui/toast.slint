@@ -1,10 +1,5 @@
-// Shelf toast: a small lifted pill that drops in at the top of the notch, over the search row,
-// so it never covers or shifts the cards. Only events with no visible result elsewhere get one
-// (a delete with Undo, a move into another collection, a drop, an error); a star filling or the
-// shelf closing after a copy is feedback enough.
-//
-// Created on demand while `toast-shown || toast-opacity > 0` in `app.slint` so it costs zero
-// memory (no BoxShadow/TouchArea/layout) while hidden and still animates smoothly in and out.
+// Inline status alongside search. Keep Undo's width through the fade while
+// disabling the hit target immediately when the operation expires.
 
 import { Theme } from "theme.slint";
 import { AlertIcon, CheckIcon, TrashIcon } from "icons.slint";
@@ -15,53 +10,50 @@ export component ShelfToast inherits Rectangle {
     in property <string> kind: "info";
     // Action button label ("Undo"); empty hides it.
     in property <string> action;
+    in property <bool> interactive: true;
     in property <length> limit-width: 360px;
     callback action-clicked();
 
-    private property <bool> has-icon: root.kind != "info";
+    private property <bool> action-only: root.has-action && root.limit-width < 106px;
+    private property <bool> compact-action: root.has-action && root.limit-width <= 170px;
+    private property <bool> has-icon: !root.compact-action && root.kind != "info" && root.limit-width >= 84px;
     private property <bool> has-action: root.action != "";
 
-    width: min(row.preferred-width, root.limit-width);
+    width: min(row.preferred-width, max(0px, root.limit-width));
     height: 26px;
     border-radius: 13px;
     background: Theme.toast-bg;
     border-width: 1px;
     border-color: root.kind == "error" ? Theme.toast-error.with-alpha(0.35) : Theme.toast-border;
-    drop-shadow-blur: 14px;
-    drop-shadow-offset-y: 4px;
-    drop-shadow-color: Theme.toast-shadow;
     accessible-role: AccessibleRole.text;
     accessible-label: root.text;
 
-    // Swallow clicks so a toast over the search row doesn't focus the field underneath.
-    TouchArea { }
-
     row := HorizontalLayout {
-        padding-left: root.has-icon ? 9px : 12px;
+        padding-left: root.action-only ? 3px : root.compact-action ? 10px : root.has-icon ? 9px : 12px;
         padding-right: root.has-action ? 3px : 12px;
-        spacing: 7px;
+        spacing: root.compact-action ? 4px : 7px;
         alignment: center;
 
-        if root.kind == "success" : CheckIcon {
+        if root.has-icon && root.kind == "success" : CheckIcon {
             y: (26px - self.height) / 2;
             width: 12px;
             height: 12px;
             icon-color: Theme.toast-icon;
         }
-        if root.kind == "deleted" : TrashIcon {
+        if root.has-icon && root.kind == "deleted" : TrashIcon {
             y: (26px - self.height) / 2;
             width: 12px;
             height: 12px;
             icon-color: Theme.toast-icon;
         }
-        if root.kind == "error" : AlertIcon {
+        if root.has-icon && root.kind == "error" : AlertIcon {
             y: (26px - self.height) / 2;
             width: 12px;
             height: 12px;
             icon-color: Theme.toast-error;
         }
 
-        Text {
+        if !root.action-only : Text {
             horizontal-stretch: 1;
             min-width: 0px;
             text: root.text;
@@ -73,7 +65,7 @@ export component ShelfToast inherits Rectangle {
             overflow: elide;
         }
 
-        if root.has-action : Rectangle {
+        if root.has-action && !root.action-only : Rectangle {
             width: 1px;
             height: 12px;
             y: 7px;
@@ -89,7 +81,9 @@ export component ShelfToast inherits Rectangle {
             accessible-role: button;
             accessible-label: root.action;
 
+            accessible-action-default => { if root.interactive { root.action-clicked(); } }
             action-ta := TouchArea {
+                enabled: root.interactive;
                 mouse-cursor: pointer;
                 clicked => { root.action-clicked(); }
             }

@@ -5,7 +5,7 @@
 
 import { SendStatusData } from "types.slint";
 import { Theme } from "theme.slint";
-import { SendIcon, CheckIcon, CloseIcon } from "icons.slint";
+import { CheckIcon, CloseIcon } from "icons.slint";
 
 // Determinate progress ring. While waiting (or before any bytes move) it draws only the empty
 // track; the colored arc appears only with real transfer progress.
@@ -28,7 +28,7 @@ export component SendRing inherits Rectangle {
         viewbox-width: 24;
         viewbox-height: 24;
         fill: transparent;
-        stroke: Theme.chip-hover;
+        stroke: root.ring-color.with-alpha(0.24);
         stroke-width: root.stroke;
         commands: "M 12 2 A 10 10 0 1 1 12 22 A 10 10 0 1 1 12 2";
     }
@@ -57,7 +57,7 @@ export component SendRing inherits Rectangle {
     }
 }
 
-// Round status glyph: progress ring around the send arrow, a check for success, "!" for errors.
+// Round status glyph: a progress ring, a check for success, "!" for errors.
 export component SendStatusGlyph inherits Rectangle {
     in property <SendStatusData> status;
     in property <length> size: 16px;
@@ -75,14 +75,7 @@ export component SendStatusGlyph inherits Rectangle {
         height: 100%;
         progress: status.progress;
         waiting: status.queued;
-        stroke: root.size >= 24px ? 1.6px : 2.4px;
-    }
-    if !status.is-done && !status.is-error : SendIcon {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: root.size * 0.5;
-        height: root.size * 0.5;
-        icon-color: status.queued ? Theme.ink-2 : Theme.accent;
+        stroke: root.size >= 24px ? 1.4px : 1.7px;
     }
     if status.is-done : CheckIcon {
         x: (parent.width - self.width) / 2;
@@ -107,6 +100,7 @@ export component SendStatusGlyph inherits Rectangle {
 // Small round icon button (dismiss / cancel).
 export component StatusCloseButton inherits Rectangle {
     in property <length> size: 18px;
+    in property <bool> interactive: true;
     callback clicked();
 
     width: size;
@@ -116,6 +110,7 @@ export component StatusCloseButton inherits Rectangle {
     animate background { duration: Theme.anim-fast; }
 
     ta := TouchArea {
+        enabled: root.interactive;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
@@ -163,6 +158,7 @@ export component StatusTooltip inherits Rectangle {
 export component SendStatusPill inherits Rectangle {
     in property <SendStatusData> status;
     in property <length> limit-width: 210px;
+    in property <bool> interactive: true;
     in property <length> tooltip-limit-width: 300px;
     callback dismiss();
     callback geometry-changed(x: length, y: length, width: length, height: length);
@@ -176,12 +172,12 @@ export component SendStatusPill inherits Rectangle {
     width: min(root.natural-width, root.limit-width);
     height: 26px;
     border-radius: 13px;
-    background: Theme.card-bg;
+    background: Theme.toast-bg;
     border-width: 1px;
     border-color:
         status.is-error ? Theme.red-border-mid :
         status.is-done ? Theme.green-border :
-        Theme.card-border;
+        Theme.toast-border;
     animate border-color { duration: Theme.anim-fast; }
 
     private property <length> abs-x: self.absolute-position.x;
@@ -206,10 +202,10 @@ export component SendStatusPill inherits Rectangle {
         width: max(0px, parent.width - root.chrome-width);
         height: parent.height;
         text: root.status.state-label;
-        color: root.status.is-error ? Theme.red : Theme.ink;
+        color: root.status.is-error ? Theme.toast-error : Theme.toast-ink;
         font-family: Theme.font-sans;
-        font-size: 11px;
-        font-weight: 600;
+        font-size: 11.5px;
+        font-weight: 500;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -218,11 +214,15 @@ export component SendStatusPill inherits Rectangle {
         x: parent.width - self.width - 4px;
         y: (parent.height - self.height) / 2;
         size: 18px;
+        interactive: root.interactive;
+        accessible-role: button;
+        accessible-label: root.status.is-error ? "Dismiss send error" : "Cancel send";
+        accessible-action-default => { if root.interactive { root.dismiss(); } }
         clicked => { root.dismiss(); }
     }
 
     // Full error text on hover, dropping down over the cards (the pill sits in the top row).
-    if root.status.is-error && hover-ta.has-hover : StatusTooltip {
+    if root.interactive && root.status.is-error && hover-ta.has-hover : StatusTooltip {
         x: parent.width - self.width;
         y: parent.height + 6px;
         limit-width: root.tooltip-limit-width;

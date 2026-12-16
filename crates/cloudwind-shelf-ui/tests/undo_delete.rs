@@ -11,7 +11,7 @@ use cloudwind_shelf_ui::{
         platform::{software_renderer::MinimalSoftwareWindow, Platform, WindowAdapter},
         Model,
     },
-    ShelfController, ShelfWindow,
+    ShelfController, ShelfWindow, ToastKind,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -67,9 +67,24 @@ fn delete_undo_and_card_size() {
     assert_eq!(w.get_total_card_count(), total);
     assert_eq!(first_card_id(&ctrl), id);
 
+    // Routine feedback keeps Ctrl+Z available. Only the newest notice follows Undo.
+    w.invoke_card_delete(id.clone().into());
+    ctrl.show_toast("First notice");
+    ctrl.show_toast_kind(ToastKind::Success, "Saved");
+    assert_eq!(w.get_toast_action().as_str(), "Undo");
+    assert_eq!(w.get_toast_kind().as_str(), "deleted");
+    w.invoke_toast_action_clicked();
+    assert!(w.get_toast_shown());
+    assert_eq!(w.get_toast_text().as_str(), "Saved");
+    assert_eq!(w.get_toast_kind().as_str(), "success");
+    assert!(w.get_toast_action().is_empty());
+
     // Delete again and let the window end: now it's gone from the store.
     w.invoke_card_delete(id.clone().into());
+    ctrl.show_toast("Queued until expiry");
     ctrl.commit_pending_delete();
+    assert_eq!(w.get_toast_text().as_str(), "Queued until expiry");
+    assert!(w.get_toast_action().is_empty());
     assert!(!ctrl.undo_pending());
     assert!(api.store().get(&ItemId(id.clone())).is_none());
     assert_eq!(w.get_total_card_count(), total - 1);
@@ -83,11 +98,11 @@ fn delete_undo_and_card_size() {
     assert!(w.get_toast_shown());
     let b = first_card_id(&ctrl);
     w.invoke_card_delete(b.clone().into());
-    assert_eq!(w.get_toast_text().as_str(), "Deleted 2 items");
+    assert_eq!(w.get_toast_text().as_str(), "2 deleted");
     assert!(w.get_toast_shown());
     let c = first_card_id(&ctrl);
     w.invoke_card_delete(c.clone().into());
-    assert_eq!(w.get_toast_text().as_str(), "Deleted 3 items");
+    assert_eq!(w.get_toast_text().as_str(), "3 deleted");
     assert!(w.get_toast_shown());
     assert_eq!(w.get_toast_action().as_str(), "Undo");
     assert_eq!(w.get_total_card_count(), count_before - 3);
@@ -99,7 +114,7 @@ fn delete_undo_and_card_size() {
     w.invoke_toast_action_clicked();
     assert!(ctrl.undo_pending());
     assert!(w.get_toast_shown());
-    assert_eq!(w.get_toast_text().as_str(), "Deleted 2 items");
+    assert_eq!(w.get_toast_text().as_str(), "2 deleted");
     assert_eq!(w.get_toast_action().as_str(), "Undo");
     assert_eq!(w.get_total_card_count(), count_before - 2);
 
@@ -121,6 +136,7 @@ fn delete_undo_and_card_size() {
     // Hiding the shelf commits all stacked pending deletes at once.
     w.invoke_card_delete(a.clone().into());
     w.invoke_card_delete(b.clone().into());
+    ctrl.show_toast("Discard on hide");
     ctrl.suspend();
     assert!(api.store().get(&ItemId(a)).is_none(), "hiding commits stacked delete a");
     assert!(api.store().get(&ItemId(b)).is_none(), "hiding commits stacked delete b");
@@ -215,7 +231,11 @@ fn delete_undo_and_card_size() {
     w.invoke_card_delete(cat_item.clone().into());
     assert!(ctrl.undo_pending());
     assert_eq!(w.get_toast_text().as_str(), "Deleted");
+    ctrl.show_toast("Stale success");
+    ctrl.show_toast_kind(ToastKind::Error, "Failed");
+    assert_eq!(w.get_toast_kind().as_str(), "error");
     ctrl.commit_pending_delete();
+    assert_eq!(w.get_toast_text().as_str(), "Failed");
     assert!(api.store().get(&ItemId(cat_item)).is_none(), "deleted from category");
     ctrl.select_tab("history");
 

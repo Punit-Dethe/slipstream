@@ -4,7 +4,7 @@
 //! `cloudwind-platform`.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet, VecDeque},
     rc::{Rc, Weak},
     sync::{
@@ -479,6 +479,7 @@ struct ControllerState {
     /// A category or Quick Send drop of locked concealed secret(s) awaiting drop-time OS auth.
     pending_secret_drop: Option<PendingSecretDrop>,
     toast_timer: Timer,
+    deferred_toast: Cell<Option<(ToastKind, String)>>,
     // Deleted item batches waiting out the Undo window (LIFO stack): hidden from the shelf,
     // removed from the store (or hidden from All) when the window ends or the shelf hides.
     pending_delete: Vec<Vec<PendingDelete>>,
@@ -2267,6 +2268,17 @@ impl ControllerState {
 
     fn toast(&self, window: &ShelfWindow, kind: ToastKind, message: impl Into<String>) {
         let msg = message.into();
+        // Keep the visible Undo action (and Ctrl+Z) until its original deadline.
+        if matches!(kind, ToastKind::Info | ToastKind::Success)
+            && !self.pending_delete.is_empty()
+            && !window.get_toast_action().is_empty()
+        {
+            self.deferred_toast.set(Some((kind, msg)));
+            return;
+        }
+        if kind == ToastKind::Error {
+            self.deferred_toast.set(None);
+        }
         if window.get_toast_text().as_str() != msg.as_str() {
             window.set_toast_text(msg.into());
         }
@@ -2281,6 +2293,11 @@ impl ControllerState {
         if !window.get_toast_shown() {
             window.set_toast_shown(true);
         }
+        if kind == ToastKind::Deleted && !self.pending_delete.is_empty() {
+            // The deletion timer owns the deadline, including the queued notice.
+            self.toast_timer.stop();
+            return;
+        }
         let weak = window.as_weak();
         self.toast_timer
             .start(TimerMode::SingleShot, kind.duration(), move || {
@@ -2290,6 +2307,14 @@ impl ControllerState {
                     w.set_toast_action("".into());
                 }
             });
+    }
+
+    fn finish_undo_toast(&self, window: &ShelfWindow) {
+        if let Some((kind, message)) = self.deferred_toast.take() {
+            self.toast(window, kind, message);
+        } else if window.get_toast_kind().as_str() == ToastKind::Deleted.id() {
+            self.hide_toast(window);
+        }
     }
 
     fn hide_toast(&self, window: &ShelfWindow) {
@@ -2342,9 +2367,9 @@ impl ControllerState {
         } else {
             match (total, skipped_starred) {
                 (1, false) => "Deleted".to_owned(),
-                (n, false) => format!("Deleted {n} items"),
+                (n, false) => format!("{n} deleted"),
                 (1, true) => "Deleted · starred kept".to_owned(),
-                (n, true) => format!("Deleted {n} items · starred kept"),
+                (n, true) => format!("{n} deleted · starred kept"),
             }
         }
     }
@@ -2403,7 +2428,7 @@ impl ControllerState {
                     let msg = if pending_total == 1 {
                         "Deleted · unstar to delete".to_owned()
                     } else {
-                        format!("Deleted {pending_total} items · unstar to delete")
+                        format!("{pending_total} deleted · unstar to delete")
                     };
                     st.toast(window, ToastKind::Deleted, msg);
                     Self::arm_undo_timer(&mut st, state_rc, window);
@@ -2466,6 +2491,8 @@ impl ControllerState {
         self.reload_all(window);
         if let Some(err) = failed {
             self.show_error(window, format!("Could not remove item: {err}"));
+        } else {
+            self.finish_undo_toast(window);
         }
     }
 
@@ -2480,7 +2507,7 @@ impl ControllerState {
         let remaining = st.pending_delete_count();
         if remaining == 0 {
             st.undo_timer.stop();
-            st.hide_toast(window);
+            st.finish_undo_toast(window);
         } else {
             let message = Self::deleted_toast_message(
                 remaining,
@@ -3388,7 +3415,7 @@ fn update_queue_label(status: &mut SendStatusData, completed: usize, pending: us
         status.detail = format!("{pending} waiting").into();
         format!("Added to queue · {pending} waiting")
     } else if completed + pending > 1 && !status.finished {
-        let sending = format!("Sending {} of {}", completed + 1, completed + pending);
+        let sending = format!("Dropping {} of {}", completed + 1, completed + pending);
         status.verb = sending.clone().into();
         sending
     } else {
@@ -3525,6 +3552,7 @@ impl ShelfController {
             pending_secret_edit: None,
             pending_secret_drop: None,
             toast_timer: Timer::default(),
+            deferred_toast: Cell::default(),
             pending_delete: Vec::new(),
             undo_timer: Timer::default(),
             suspended: false,
@@ -3664,6 +3692,7 @@ impl ShelfController {
         self.window.set_slint_pick_modifier_held(false);
         self.window.set_os_pick_modifier_held(false);
         // A hidden shelf can't offer Undo any more.
+        state.deferred_toast.set(None);
         state.commit_pending_delete(&self.window);
         state.hide_toast(&self.window);
         state.pill_timer.stop();

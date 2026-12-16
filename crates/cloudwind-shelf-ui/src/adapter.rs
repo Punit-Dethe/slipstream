@@ -17,7 +17,7 @@ use crate::{
         elide_one_line, extract_domain, file_extension_badge, file_family, format_compact_time,
         format_compact_ttl, format_relative_time, format_size, format_ttl_countdown,
         item_primary_text, link_path_display, parse_hex_rgba, rgb_label, source_badge_info,
-        source_glyph, use_dark_text_on_color,
+        source_glyph, use_dark_text_on_card, use_dark_text_on_color,
     },
     placeholder::{is_svg_item, ThumbnailCache},
     CardData, CardKind, CategoryColorSwatch, CategoryOption, CodeLine, CodeSpan, DeviceChipData,
@@ -573,7 +573,7 @@ fn with_alias(prefix: &str, alias: &str, bare: &str) -> String {
 fn send_verb(state: &SendState) -> &'static str {
     match state {
         SendState::Queued => "Queued",
-        SendState::Sending => "Sending…",
+        SendState::Sending => "Dropping…",
         SendState::Done => "Sent",
         SendState::Cancelled => "Cancelled",
         SendState::Expired | SendState::Failed(_) => "Couldn't send",
@@ -581,7 +581,7 @@ fn send_verb(state: &SendState) -> &'static str {
 }
 
 /// Convert a [`SendProgress`] snapshot into a compact Slint [`SendStatusData`]: a one-line
-/// headline ("Sending to Pixel 8…", "Sent to Pixel 8", "Couldn't send to Pixel 8"), a short
+/// headline ("Dropping to Pixel 8…", "Sent to Pixel 8", "Couldn't send to Pixel 8"), a short
 /// reason for errors, and the unabridged text for the tooltip. What was sent is never listed.
 pub fn build_send_status(target_alias: &str, progress: &SendProgress) -> SendStatusData {
     let full_alias = target_alias.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -590,7 +590,7 @@ pub fn build_send_status(target_alias: &str, progress: &SendProgress) -> SendSta
     let (state_label, reason, is_error, is_done) = match &progress.state {
         SendState::Queued => ("Waiting for phone…".to_owned(), "", false, false),
         SendState::Sending => (
-            headline("Sending to", &alias, "Sending") + "…",
+            headline("Dropping to", &alias, "Dropping") + "…",
             "",
             false,
             false,
@@ -901,7 +901,7 @@ pub fn item_to_card_data(
     let (swatch_color, swatch_dark_text) = match &item.payload {
         Payload::Hex(hex) => {
             let rgba = parse_hex_rgba(hex).unwrap_or((0, 128, 255, 255));
-            let dark_text = use_dark_text_on_color(rgba, card_bg_rgb);
+            let dark_text = use_dark_text_on_card(rgba, card_bg_rgb);
             (
                 Color::from_argb_u8(rgba.3, rgba.0, rgba.1, rgba.2),
                 dark_text,
@@ -1391,7 +1391,7 @@ mod send_status_tests {
     #[test]
     fn in_progress_is_compact() {
         let s = build_send_status("Pixel 8", &progress(SendState::Sending));
-        assert_eq!(s.state_label.as_str(), "Sending to Pixel 8…");
+        assert_eq!(s.state_label.as_str(), "Dropping to Pixel 8…");
         assert_eq!(s.detail.as_str(), "");
         assert!((s.progress - 0.25).abs() < 1e-6);
     }

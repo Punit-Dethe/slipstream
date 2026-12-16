@@ -150,13 +150,17 @@ pub fn parse_hex_rgba(hex: &str) -> Option<(u8, u8, u8, u8)> {
     }
 }
 
-/// Composite an RGBA foreground over an opaque RGB background and decide whether dark text
-/// (`#111113`) gives better readability than white text (`#FFFFFF`).
-///
-/// Uses WCAG relative luminance with a threshold of `0.36` so saturated brand mid-tones like
-/// `#0080FF` and `#FF6B35` retain crisp white labels while light swatches like `#F5F5F4`
-/// automatically switch to dark ink.
+/// Category pills retain white labels on saturated brand mid-tones.
 pub fn use_dark_text_on_color(rgba: (u8, u8, u8, u8), bg: (u8, u8, u8)) -> bool {
+    composited_luminance(rgba, bg) > 0.36
+}
+
+/// At relative luminance 0.19, #111113 and white have nearly equal contrast.
+pub(crate) fn use_dark_text_on_card(rgba: (u8, u8, u8, u8), bg: (u8, u8, u8)) -> bool {
+    composited_luminance(rgba, bg) > 0.19
+}
+
+fn composited_luminance(rgba: (u8, u8, u8, u8), bg: (u8, u8, u8)) -> f64 {
     let alpha = rgba.3 as f64 / 255.0;
     let blend = |fg: u8, bg_c: u8| -> f64 {
         let c = (fg as f64 * alpha + bg_c as f64 * (1.0 - alpha)) / 255.0;
@@ -166,10 +170,9 @@ pub fn use_dark_text_on_color(rgba: (u8, u8, u8, u8), bg: (u8, u8, u8)) -> bool 
             ((c + 0.055) / 1.055).powf(2.4)
         }
     };
-    let lum = 0.2126 * blend(rgba.0, bg.0)
+    0.2126 * blend(rgba.0, bg.0)
         + 0.7152 * blend(rgba.1, bg.1)
-        + 0.0722 * blend(rgba.2, bg.2);
-    lum > 0.36
+        + 0.0722 * blend(rgba.2, bg.2)
 }
 
 /// Extract a clean display host from an HTTP(S) URL (strips scheme, `www.`, path, query, port).
@@ -529,6 +532,17 @@ pub fn link_path_display(url: &str) -> String {
 #[cfg(test)]
 mod card_format_tests {
     use super::*;
+
+    #[test]
+    fn card_contrast_accounts_for_midtones_and_transparency() {
+        let coral = parse_hex_rgba("#E06D53").unwrap();
+        let dark = (0, 0, 0);
+        assert!(use_dark_text_on_card(coral, dark));
+        assert!(!use_dark_text_on_color(coral, dark));
+        let translucent = parse_hex_rgba("#E06D5380").unwrap();
+        assert!(!use_dark_text_on_card(translucent, dark));
+        assert!(use_dark_text_on_card(translucent, (255, 255, 255)));
+    }
 
     #[test]
     fn popular_formats_map_to_families_and_niche_ones_fall_back() {
