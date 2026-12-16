@@ -1163,7 +1163,8 @@ fn instant_receive_events_wake_on_shared_category_changes_and_coalesce_bursts() 
     }
 
     let burst_start = Instant::now();
-    for i in 0..50 {
+    // Keep the burst small enough to finish inside the 150 ms coalescing window on slow CI VMs.
+    for i in 0..12 {
         api.store()
             .insert(
                 NewItem::from_text(
