@@ -21,7 +21,7 @@ use cloudwind_shelf_core::{Item, ItemId, Payload, RichFormats};
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode, VecModel};
 
 use crate::{
-    code_card::{detect_code_language, tokenize_code_with_line_cap},
+    code_card::{detect_code_language, tokenize_code_wrapped},
     format::{file_extension_badge, file_family, format_size},
     preview::{
         classify, description_lines, estimate_lines, format_duration, image_dimensions,
@@ -42,8 +42,6 @@ use crate::{
 const COPIED_FEEDBACK_DURATION: Duration = Duration::from_millis(1400);
 /// Maximum syntax-highlighted lines rendered in the Quick Look code/SVG viewer.
 const MAX_HIGHLIGHT_CODE_LINES: usize = 250;
-/// Maximum characters per syntax-highlighted line in Quick Look code/SVG previews.
-const MAX_HIGHLIGHT_LINE_CHARS: usize = 320;
 /// Maximum formatted lines rendered in the Quick Look rich-text viewer.
 const MAX_PREVIEW_RICH_LINES: usize = 48;
 
@@ -75,7 +73,9 @@ impl Drop for ZeroizedText {
 
 struct RevealedSecretEntry {
     text: ZeroizedText,
-    expires_at: Instant,
+    /// Optional synthetic expiry used ONLY by deterministic unit tests (`reveal_secret_for_test`).
+    /// In live operation, expiry and remaining duration come exclusively from the backend.
+    test_expires_at: Option<Instant>,
 }
 
 fn format_hide_countdown(remaining: Duration) -> String {
@@ -213,6 +213,10 @@ pub(crate) struct PreviewView {
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
     /// Decides whether the header offers "Show in folder" (see `ShelfApi::can_reveal`).
     reveal_filter: RefCell<Option<Rc<dyn Fn(&Item) -> bool>>>,
+    /// Authoritative backend protection state (`Locked` vs `Unlocked { remaining }`).
+    secret_state_loader: RefCell<Option<Rc<dyn Fn(&Item) -> cloudwind_shelf_core::ProtectionState>>>,
+    /// Unseals an already-unlocked secret from the backend without prompting or resetting its timer.
+    secret_unseal_loader: RefCell<Option<Rc<dyn Fn(&ItemId) -> Option<String>>>>,
     /// Lazily loads stored HTML/RTF rich formats only when previewing a rich-text item.
     rich_loader: RefCell<Option<Rc<dyn Fn(&ItemId) -> Option<RichFormats>>>>,
     /// Inline playback for video previews (src/video_view.rs).
@@ -266,6 +270,8 @@ impl PreviewView {
             compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
             reveal_filter: RefCell::new(None),
+            secret_state_loader: RefCell::new(None),
+            secret_unseal_loader: RefCell::new(None),
             rich_loader: RefCell::new(None),
             this: this.clone(),
         })
@@ -490,20 +496,44 @@ impl PreviewView {
         }
     }
 
-    /// Store an authenticated secret in the 60-second in-memory reveal window and display it
-    /// immediately if the preview is open on `item`.
+    /// Store an authenticated secret's transient plaintext for display and sync its countdown
+    /// directly from the backend's authoritative unlock state.
     pub(crate) fn store_revealed_secret(&self, item: &Item, plaintext: String, now: Instant) {
+        self.store_revealed_secret_inner(item, plaintext, None, now);
+    }
+
+    /// Deterministic test hook: store a revealed secret with an explicit synthetic expiry instant.
+    pub(crate) fn store_revealed_secret_for_test(
+        &self,
+        item: &Item,
+        plaintext: String,
+        now: Instant,
+    ) {
+        self.store_revealed_secret_inner(
+            item,
+            plaintext,
+            Some(now + SECRET_REVEAL_WINDOW),
+            now,
+        );
+    }
+
+    fn store_revealed_secret_inner(
+        &self,
+        item: &Item,
+        plaintext: String,
+        test_expires_at: Option<Instant>,
+        now: Instant,
+    ) {
         if !self.inner.borrow().enabled {
             return;
         }
         let open_on_item = {
             let mut inner = self.inner.borrow_mut();
-            inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
             inner.reveal_cache.insert(
                 item.id.clone(),
                 RevealedSecretEntry {
                     text: ZeroizedText(plaintext),
-                    expires_at: now + SECRET_REVEAL_WINDOW,
+                    test_expires_at,
                 },
             );
             inner.motion.is_open()
@@ -512,6 +542,38 @@ impl PreviewView {
         self.arm_reveal_expiry_timer(now);
         if open_on_item {
             self.show_inner_at(item, (false, false), None, true, now);
+        }
+    }
+
+    /// Wire the backend's authoritative protection state query and non-prompting unseal hook.
+    pub(crate) fn set_secret_state_hooks(
+        &self,
+        state_loader: Rc<dyn Fn(&Item) -> cloudwind_shelf_core::ProtectionState>,
+        unseal_loader: Rc<dyn Fn(&ItemId) -> Option<String>>,
+    ) {
+        *self.secret_state_loader.borrow_mut() = Some(state_loader);
+        *self.secret_unseal_loader.borrow_mut() = Some(unseal_loader);
+    }
+
+    /// Query remaining unlock time for `item` from the backend (or synthetic test expiry).
+    /// Returns `Some(remaining)` while unlocked, or `None` when locked/expired.
+    fn backend_remaining_for(&self, item: &Item, now: Instant) -> Option<Option<Duration>> {
+        if let Some(test_exp) = self
+            .inner
+            .borrow()
+            .reveal_cache
+            .get(&item.id)
+            .and_then(|e| e.test_expires_at)
+        {
+            return test_exp
+                .checked_duration_since(now)
+                .filter(|d| !d.is_zero())
+                .map(Some);
+        }
+        let loader = self.secret_state_loader.borrow().clone()?;
+        match loader(item) {
+            cloudwind_shelf_core::ProtectionState::Unlocked { remaining } => Some(remaining),
+            _ => None,
         }
     }
 
@@ -561,13 +623,49 @@ impl PreviewView {
         self.sync_reveal_tick_timer();
     }
 
-    /// Whether `id` currently has an active (unexpired) 60-second reveal window.
+    /// Whether `id` currently has an active (unexpired) reveal entry at `now`.
     pub(crate) fn is_secret_revealed_at(&self, id: &ItemId, now: Instant) -> bool {
-        self.inner
-            .borrow()
-            .reveal_cache
-            .get(id)
-            .is_some_and(|entry| entry.expires_at > now)
+        let test_exp = {
+            let inner = self.inner.borrow();
+            let Some(entry) = inner.reveal_cache.get(id) else {
+                return false;
+            };
+            entry.test_expires_at
+        };
+        if let Some(exp) = test_exp {
+            return exp > now;
+        }
+        let target_item = self.inner.borrow().target_secret_item.clone();
+        if let Some(item) = target_item.filter(|it| it.id == *id) {
+            return self.backend_remaining_for(&item, now).is_some();
+        }
+        // Fallback: synthesize a minimal concealed check item if not currently targeted.
+        let loader = self.secret_state_loader.borrow().clone();
+        if let Some(loader) = loader {
+            let mut probe = Item {
+                id: id.clone(),
+                lane: cloudwind_shelf_core::Lane::Clipboard,
+                kind: cloudwind_shelf_core::Kind::Text,
+                payload: Payload::Text(String::new()),
+                created_at: 0,
+                last_used_at: None,
+                expires_at: None,
+                favorite: false,
+                category: None,
+                categories: Vec::new(),
+                origin: cloudwind_shelf_core::Origin::pc(None),
+                thumb: None,
+                link_meta: None,
+                has_rich: false,
+                custom_title: None,
+                secret_kind: None,
+                secret_concealed: true,
+                hidden_from_history: false,
+            };
+            probe.secret_concealed = true;
+            return loader(&probe).is_unlocked();
+        }
+        true
     }
 
     /// Advance secret reveal expiry and countdown text to `now` (called by timers and tests).
@@ -577,6 +675,10 @@ impl PreviewView {
             self.reveal_tick_timer.stop();
             return;
         };
+        let target_secret = self.inner.borrow().target_secret_item.clone();
+        let target_state = target_secret
+            .as_ref()
+            .and_then(|item| self.backend_remaining_for(item, now));
         let expired_open_item = {
             let mut inner = self.inner.borrow_mut();
             let had_target_revealed = inner.target.as_ref().is_some_and(|t| {
@@ -584,25 +686,32 @@ impl PreviewView {
                     && inner.shown.secret_revealed
                     && inner.shown.id.as_str() == t.id.as_str()
             });
-            inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
+            inner
+                .reveal_cache
+                .retain(|_, entry| entry.test_expires_at.is_none_or(|exp| exp > now));
+            if let Some(item) = &target_secret {
+                if target_state.is_none() {
+                    inner.reveal_cache.remove(&item.id);
+                }
+            }
             if had_target_revealed {
-                if let Some(target_id) = inner.target.as_ref().map(|t| t.id.clone()) {
-                    if let Some(entry) = inner.reveal_cache.get(&target_id) {
-                        let remaining = entry.expires_at.saturating_duration_since(now);
+                if let Some(rem_opt) = target_state {
+                    if let Some(remaining) = rem_opt {
                         inner.shown.secret_countdown = format_hide_countdown(remaining).into();
                         inner.shown.secret_remaining_frac = secret_remaining_fraction(remaining);
-                        window.set_preview(inner.shown.clone());
-                        None
                     } else {
-                        inner.shown.body_text = Default::default();
-                        inner.shown.secret_revealed = false;
                         inner.shown.secret_countdown = Default::default();
-                        inner.shown.secret_remaining_frac = 0.0;
-                        window.set_preview(inner.shown.clone());
-                        inner.target_secret_item.clone()
+                        inner.shown.secret_remaining_frac = 1.0;
                     }
-                } else {
+                    window.set_preview(inner.shown.clone());
                     None
+                } else {
+                    inner.shown.body_text = Default::default();
+                    inner.shown.secret_revealed = false;
+                    inner.shown.secret_countdown = Default::default();
+                    inner.shown.secret_remaining_frac = 0.0;
+                    window.set_preview(inner.shown.clone());
+                    inner.target_secret_item.clone()
                 }
             } else {
                 None
@@ -640,18 +749,29 @@ impl PreviewView {
         }
     }
 
-    /// Arm the single-shot expiry timer for the earliest remaining secret reveal deadline.
+    /// Arm the single-shot expiry timer for the active secret's backend unlock deadline.
     fn arm_reveal_expiry_timer(&self, now: Instant) {
-        let next_deadline = self
+        let target_wait = self
+            .inner
+            .borrow()
+            .target_secret_item
+            .clone()
+            .and_then(|item| self.backend_remaining_for(&item, now))
+            .flatten();
+        let test_wait = self
             .inner
             .borrow()
             .reveal_cache
             .values()
-            .map(|entry| entry.expires_at)
-            .min();
-        match next_deadline {
-            Some(deadline) => {
-                let wait = deadline.saturating_duration_since(now);
+            .filter_map(|entry| entry.test_expires_at)
+            .min()
+            .map(|deadline| deadline.saturating_duration_since(now));
+        let wait = match (target_wait, test_wait) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        match wait {
+            Some(wait) => {
                 let this = self.this.clone();
                 self.reveal_expiry_timer
                     .start(TimerMode::SingleShot, wait, move || {
@@ -1208,21 +1328,56 @@ impl PreviewView {
         } else {
             None
         };
+        let backend_secret_remaining = if kind == PreviewKind::Secret {
+            self.backend_remaining_for(item, now)
+        } else {
+            None
+        };
+        // If the backend already has this non-file secret in the Unlocked state (e.g. unlocked
+        // via Copy, Unlock menu, or before reopening the preview/shelf), load its plaintext
+        // without prompting or resetting the backend timer.
+        if kind == PreviewKind::Secret
+            && item.secret_kind != Some(cloudwind_shelf_core::secrets::SecretKind::ProtectedFile)
+        {
+            if backend_secret_remaining.is_some() {
+                let needs_load = !self.inner.borrow().reveal_cache.contains_key(&item.id);
+                if needs_load {
+                    let unseal = self.secret_unseal_loader.borrow().clone();
+                    if let Some(text) = unseal.and_then(|f| f(&item.id)) {
+                        self.inner.borrow_mut().reveal_cache.insert(
+                            item.id.clone(),
+                            RevealedSecretEntry {
+                                text: ZeroizedText(text),
+                                test_expires_at: None,
+                            },
+                        );
+                    }
+                }
+            } else {
+                // Backend says Locked: ensure no stale plaintext remains cached for this item.
+                self.inner.borrow_mut().reveal_cache.remove(&item.id);
+            }
+        }
         let (mut info, spec, footer, job) = {
             let mut inner = self.inner.borrow_mut();
             if (!inner.enabled && !inner.editing) || inner.shelf_hiding {
                 return;
             }
             if kind == PreviewKind::Secret {
-                inner.reveal_cache.retain(|_, entry| entry.expires_at > now);
+                inner
+                    .reveal_cache
+                    .retain(|_, entry| entry.test_expires_at.is_none_or(|exp| exp > now));
             }
             let _ = inner.fixed_now;
             let revealed = if kind == PreviewKind::Secret {
-                inner.reveal_cache.get(&item.id).map(|entry| {
-                    (
-                        entry.text.as_str(),
-                        entry.expires_at.saturating_duration_since(now),
-                    )
+                backend_secret_remaining.and_then(|rem_opt| {
+                    inner.reveal_cache.get(&item.id).map(|entry| {
+                        (
+                            entry.text.as_str(),
+                            rem_opt.unwrap_or(SECRET_REVEAL_WINDOW),
+                            rem_opt.is_some(),
+                        )
+                    })
                 })
             } else {
                 None
@@ -1304,6 +1459,7 @@ impl PreviewView {
             _ => self.video.stop(),
         }
         self.after_change(&window);
+        self.arm_reveal_expiry_timer(now);
         self.sync_reveal_tick_timer();
     }
 
@@ -1724,7 +1880,13 @@ impl PreviewView {
             let prep = prepare_preview_text(&markup);
             pending.body_text = prep.shown.as_str().into();
             pending.text_chunks = chunks_model(&prep.chunks);
-            pending.code_lines = build_code_lines_model(&prep.shown);
+            let panel_w = if inner.panel.width > 0.0 {
+                inner.panel.width
+            } else {
+                layout.resolved_width(BodySpec::Svg.preferred_width())
+            };
+            let (code_model, _) = build_code_lines_model(&prep.shown, code_wrap_cols(panel_w));
+            pending.code_lines = code_model;
         }
         if let Some(media) = loaded.media {
             if media.width > 0 && media.height > 0 {
@@ -1859,21 +2021,25 @@ fn chunks_model(chunks: &[String]) -> ModelRc<slint::SharedString> {
     ModelRc::new(VecModel::from(items))
 }
 
-fn build_code_lines_model(text: &str) -> ModelRc<CodeLine> {
+/// Monospace column budget for `PreviewCodeScroller` (13.5px mono, ~8.4px/char) inside a panel of
+/// logical width `panel_w`, leaving room for panel padding, code container padding, and scrollbar.
+fn code_wrap_cols(panel_w: f32) -> usize {
+    let usable_w = (panel_w - 2.0 * PANEL_PAD - 44.0).max(160.0);
+    ((usable_w / 8.4).floor() as usize).clamp(32, 110)
+}
+
+fn build_code_lines_model(text: &str, wrap_cols: usize) -> (ModelRc<CodeLine>, u32) {
     let total_lines = text.lines().count();
     // Bounded syntax highlighting for snappy, low-RAM previews; very large clips fall back to
     // chunked monospace `PreviewTextScroller`.
     if total_lines == 0 || total_lines > MAX_HIGHLIGHT_CODE_LINES {
-        return ModelRc::default();
+        return (ModelRc::default(), 0);
     }
-    let tokenized = tokenize_code_with_line_cap(
-        text,
-        MAX_HIGHLIGHT_CODE_LINES,
-        MAX_HIGHLIGHT_LINE_CHARS,
-    );
+    let tokenized = tokenize_code_wrapped(text, MAX_HIGHLIGHT_CODE_LINES, wrap_cols);
     if tokenized.is_empty() {
-        return ModelRc::default();
+        return (ModelRc::default(), 0);
     }
+    let visual_count = tokenized.len() as u32;
     let lines: Vec<CodeLine> = tokenized
         .into_iter()
         .map(|runs| {
@@ -1889,7 +2055,7 @@ fn build_code_lines_model(text: &str) -> ModelRc<CodeLine> {
             }
         })
         .collect();
-    ModelRc::new(VecModel::from(lines))
+    (ModelRc::new(VecModel::from(lines)), visual_count)
 }
 
 fn build_rich_lines_model(formats: &RichFormats, content_w: f32) -> (ModelRc<RichLine>, u32) {
@@ -2040,15 +2206,16 @@ fn build_request(
     scale: f32,
     is_light: bool,
     link_previews_enabled: bool,
-    revealed_secret: Option<(&str, Duration)>,
+    revealed_secret: Option<(&str, Duration, bool)>,
 ) -> (PreviewData, BodySpec, bool, Option<LoadJob>) {
+    let has_rich = item.has_rich && item.kind != cloudwind_shelf_core::Kind::Link;
     let mut data = PreviewData {
         active: true,
         id: item.id.as_str().into(),
         kind: kind.as_str().into(),
         type_label: kind.label().into(),
-        has_rich: item.has_rich,
-        rich_label: format_rich_label(item.has_rich, rich_kinds).into(),
+        has_rich,
+        rich_label: format_rich_label(has_rich, rich_kinds).into(),
         copied_color_row: -1,
         can_copy: true,
         // Concealed secrets can still open the editor, title only (see `open_edit`).
@@ -2117,7 +2284,9 @@ fn build_request(
                 let prep = prepare_preview_text(text);
                 data.body_text = prep.shown.as_str().into();
                 data.text_chunks = chunks_model(&prep.chunks);
-                data.code_lines = build_code_lines_model(&prep.shown);
+                let (code_model, _) =
+                    build_code_lines_model(&prep.shown, code_wrap_cols(size.width));
+                data.code_lines = code_model;
                 data.size_text = format_size(text.len() as u64).into();
                 job.svg_text = Some(text.clone());
                 job.path = None;
@@ -2172,8 +2341,20 @@ fn build_request(
                     data.dims_text = lang.into();
                 }
                 data.size_text = lines_chip.into();
-                data.code_lines = build_code_lines_model(&prep.shown);
-                let spec = text_view_spec(&prep, true, false, None, layout);
+                let mut spec = text_view_spec(&prep, true, false, None, layout);
+                let target_w = layout.resolved_width(spec.preferred_width());
+                let (code_model, visual_lines) =
+                    build_code_lines_model(&prep.shown, code_wrap_cols(target_w));
+                data.code_lines = code_model;
+                if visual_lines > 0 {
+                    if let BodySpec::Code {
+                        ref mut lines,
+                        ..
+                    } = spec
+                    {
+                        *lines = visual_lines + u32::from(prep.truncated());
+                    }
+                }
                 (data, spec, has_title, None)
             } else if item.has_rich {
                 data.type_label = "Text".into();
@@ -2299,12 +2480,17 @@ fn build_request(
             } else {
                 data.title = label.into();
             }
-            if let Some((plaintext, remaining)) = revealed_secret {
+            if let Some((plaintext, remaining, timed)) = revealed_secret {
                 let (shown, _) = truncate_chars(plaintext, MAX_PREVIEW_CHARS);
                 data.secret_revealed = true;
                 data.body_text = shown.into();
-                data.secret_countdown = format_hide_countdown(remaining).into();
-                data.secret_remaining_frac = secret_remaining_fraction(remaining);
+                if timed {
+                    data.secret_countdown = format_hide_countdown(remaining).into();
+                    data.secret_remaining_frac = secret_remaining_fraction(remaining);
+                } else {
+                    data.secret_countdown = Default::default();
+                    data.secret_remaining_frac = 1.0;
+                }
                 let content_w = (layout.resolved_width(QL_WIDTH_COMPACT) - 2.0 * PANEL_PAD - 32.0).max(40.0);
                 let lines = estimate_lines(shown, content_w);
                 (data, BodySpec::SecretRevealed(lines), false, None)

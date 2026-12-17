@@ -22,7 +22,8 @@ use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, WPARAM},
     UI::{
         Input::KeyboardAndMouse::{
-            VK_BACK, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT,
+            VK_BACK, VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RIGHT,
+            VK_SHIFT,
         },
         WindowsAndMessaging::{
             GetWindowLongPtrW, IsWindowVisible, SendMessageW, GWL_EXSTYLE, WM_CHAR, WM_IME_CHAR, WM_KEYDOWN,
@@ -173,6 +174,60 @@ fn native_win32_platform_renders_and_handles_input() {
     unsafe { SendMessageW(hwnd, WM_KEYUP, VK_CONTROL as WPARAM, 0) };
     key(VK_BACK);
     assert_eq!(ctrl.window().get_search_query().as_str(), "", "Ctrl+A selects all");
+    for unit in "Café🚀".encode_utf16() {
+        unsafe { SendMessageW(hwnd, WM_CHAR, unit as WPARAM, 0) };
+    }
+
+    // 3b. Word-wise navigation (Ctrl+Left / Ctrl+Right) and click-without-MK_SHIFT clearing stale Shift.
+    unsafe { SendMessageW(hwnd, WM_KEYDOWN, VK_CONTROL as WPARAM, 0) };
+    key(b'A' as u16);
+    unsafe { SendMessageW(hwnd, WM_KEYUP, VK_CONTROL as WPARAM, 0) };
+    key(VK_BACK);
+    for unit in "alpha beta gamma".encode_utf16() {
+        unsafe { SendMessageW(hwnd, WM_CHAR, unit as WPARAM, 0) };
+    }
+    assert_eq!(ctrl.window().get_search_query().as_str(), "alpha beta gamma");
+    // Ctrl+Left jumps back over "gamma" to the start of "gamma".
+    unsafe { SendMessageW(hwnd, WM_KEYDOWN, VK_CONTROL as WPARAM, 0) };
+    key(VK_LEFT);
+    unsafe { SendMessageW(hwnd, WM_KEYUP, VK_CONTROL as WPARAM, 0) };
+    unsafe { SendMessageW(hwnd, WM_CHAR, '|' as WPARAM, 0) };
+    assert_eq!(
+        ctrl.window().get_search_query().as_str(),
+        "alpha beta |gamma",
+        "Ctrl+Left must jump by word"
+    );
+    // Ctrl+Right jumps forward over "gamma" to the end.
+    unsafe { SendMessageW(hwnd, WM_KEYDOWN, VK_CONTROL as WPARAM, 0) };
+    key(VK_RIGHT);
+    unsafe { SendMessageW(hwnd, WM_KEYUP, VK_CONTROL as WPARAM, 0) };
+    unsafe { SendMessageW(hwnd, WM_CHAR, '!' as WPARAM, 0) };
+    assert_eq!(
+        ctrl.window().get_search_query().as_str(),
+        "alpha beta |gamma!",
+        "Ctrl+Right must jump forward by word"
+    );
+    // Simulate a missed Shift keyup: send VK_SHIFT down, then click inside the field with
+    // wparam = 0 (no MK_SHIFT). The click must clear stale Shift and place the caret instead of
+    // selecting the whole text, so typing 'Z' inserts rather than replacing the sentence.
+    key(VK_HOME);
+    unsafe {
+        SendMessageW(hwnd, WM_KEYDOWN, VK_SHIFT as WPARAM, 0);
+        let click_forward = pack_coords(px(120.0), py(25.0));
+        SendMessageW(hwnd, WM_LBUTTONDOWN, 0, click_forward);
+        SendMessageW(hwnd, WM_LBUTTONUP, 0, click_forward);
+        SendMessageW(hwnd, WM_CHAR, 'Z' as WPARAM, 0);
+    }
+    let after_click = ctrl.window().get_search_query().to_string();
+    assert!(
+        after_click.contains("alpha") && after_click.contains('Z'),
+        "plain click after stale Shift must not select and overwrite text, got: {after_click:?}"
+    );
+    // Restore search query for the remaining checks.
+    unsafe { SendMessageW(hwnd, WM_KEYDOWN, VK_CONTROL as WPARAM, 0) };
+    key(b'A' as u16);
+    unsafe { SendMessageW(hwnd, WM_KEYUP, VK_CONTROL as WPARAM, 0) };
+    key(VK_BACK);
     for unit in "Café🚀".encode_utf16() {
         unsafe { SendMessageW(hwnd, WM_CHAR, unit as WPARAM, 0) };
     }

@@ -59,7 +59,7 @@ struct CollectionPayload {
     name: String,
 }
 
-/// One collection's global shortcuts (absent = not set).
+/// One collection's global shortcuts and capture visibility (absent = not set).
 #[derive(Deserialize, Serialize, Default, Clone, Debug, PartialEq)]
 struct CollectionKeys {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +68,8 @@ struct CollectionKeys {
     capture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     screenshot: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    keep_out_of_all: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -125,6 +127,14 @@ struct ShelfPayload {
     screenshot_hotkey: String,
     #[serde(default)]
     paste_stack_hotkey: String,
+    #[serde(default)]
+    paste_plain_hotkey: String,
+    #[serde(default)]
+    paste_primary_hotkey: String,
+    #[serde(default)]
+    paste_latest_local_hotkey: String,
+    #[serde(default)]
+    paste_latest_remote_hotkey: String,
     #[serde(default)]
     collection_shortcuts: BTreeMap<String, CollectionKeys>,
     #[serde(default)]
@@ -612,6 +622,24 @@ pub fn attach(window: &MainWindow, api: Api) {
     }
     {
         let (weak, api) = (weak.clone(), api.clone());
+        s.on_set_collection_keep_out_of_all(move |id, keep_out| {
+            let body = SHORTCUTS.with_borrow(|cache| {
+                collection_keep_out_patch(&cache.keys, id.as_str(), keep_out)
+            });
+            patch(
+                weak.clone(),
+                api.clone(),
+                body,
+                if keep_out {
+                    "Collection captures kept out of All"
+                } else {
+                    "Collection captures shown in All"
+                },
+            );
+        });
+    }
+    {
+        let (weak, api) = (weak.clone(), api.clone());
         s.on_set_portal_slot(move |slot, choice| {
             let Some(slots) = SHORTCUTS.with_borrow(|cache| {
                 let slot = usize::try_from(slot).ok().filter(|slot| *slot < PORTAL_SLOTS)?;
@@ -1074,6 +1102,10 @@ struct ShortcutCache {
     capture: String,
     screenshot: String,
     paste_stack: String,
+    paste_plain: String,
+    paste_primary: String,
+    paste_latest_local: String,
+    paste_latest_remote: String,
     keys: BTreeMap<String, CollectionKeys>,
     collections: Vec<CollectionPayload>,
     slots: Vec<String>,
@@ -1123,6 +1155,10 @@ fn find_shortcut_conflict(cache: &ShortcutCache, target: &str, spec: &str) -> Op
         ("capture", cache.capture.as_str(), "Capture to All"),
         ("screenshot", cache.screenshot.as_str(), "Screenshot to All"),
         ("paste_stack", cache.paste_stack.as_str(), "Paste stack"),
+        ("paste_plain", cache.paste_plain.as_str(), "Paste as plain text"),
+        ("paste_primary", cache.paste_primary.as_str(), "Paste primary type only"),
+        ("paste_latest_local", cache.paste_latest_local.as_str(), "Paste latest local item"),
+        ("paste_latest_remote", cache.paste_latest_remote.as_str(), "Paste latest remote item"),
     ];
     for (id, existing, label) in globals {
         if id != target && canonical_chord(existing).as_deref() == Some(needle.as_str()) {
@@ -1173,6 +1209,10 @@ fn shortcut_patch(
         "capture" => "capture_hotkey",
         "screenshot" => "screenshot_hotkey",
         "paste_stack" => "paste_stack_hotkey",
+        "paste_plain" => "paste_plain_hotkey",
+        "paste_primary" => "paste_primary_hotkey",
+        "paste_latest_local" => "paste_latest_local_hotkey",
+        "paste_latest_remote" => "paste_latest_remote_hotkey",
         _ => {
             let (kind, id) = target.split_once(':')?;
             let mut keys = keys.clone();
@@ -1184,11 +1224,32 @@ fn shortcut_patch(
                 _ => return None,
             };
             *slot = (!spec.is_empty()).then(|| spec.to_owned());
-            keys.retain(|_, k| k.open.is_some() || k.capture.is_some() || k.screenshot.is_some());
+            keys.retain(|_, k| {
+                k.open.is_some()
+                    || k.capture.is_some()
+                    || k.screenshot.is_some()
+                    || k.keep_out_of_all
+            });
             return Some(serde_json::json!({ "shelf": { "collection_shortcuts": keys } }));
         }
     };
     Some(serde_json::json!({ "shelf": { field: spec } }))
+}
+
+fn collection_keep_out_patch(
+    keys: &BTreeMap<String, CollectionKeys>,
+    id: &str,
+    keep_out: bool,
+) -> serde_json::Value {
+    let mut keys = keys.clone();
+    keys.entry(id.to_owned()).or_default().keep_out_of_all = keep_out;
+    keys.retain(|_, k| {
+        k.open.is_some()
+            || k.capture.is_some()
+            || k.screenshot.is_some()
+            || k.keep_out_of_all
+    });
+    serde_json::json!({ "shelf": { "collection_shortcuts": keys } })
 }
 
 /// Collection rows for Settings → Shortcuts, with `focus` (the Shelf's "Shortcut…" request) first.
@@ -1205,6 +1266,7 @@ fn shortcut_rows(cache: &ShortcutCache, focus: &str) -> Vec<ShortcutRowView> {
                 open: label(keys.open),
                 capture: label(keys.capture),
                 screenshot: label(keys.screenshot),
+                keep_out_of_all: keys.keep_out_of_all,
             }
         })
         .collect();
@@ -1221,6 +1283,10 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
     s.set_capture_label(shortcut_label(&shelf.capture_hotkey).into());
     s.set_screenshot_label(shortcut_label(&shelf.screenshot_hotkey).into());
     s.set_paste_stack_label(shortcut_label(&shelf.paste_stack_hotkey).into());
+    s.set_paste_plain_label(shortcut_label(&shelf.paste_plain_hotkey).into());
+    s.set_paste_primary_label(shortcut_label(&shelf.paste_primary_hotkey).into());
+    s.set_paste_latest_local_label(shortcut_label(&shelf.paste_latest_local_hotkey).into());
+    s.set_paste_latest_remote_label(shortcut_label(&shelf.paste_latest_remote_hotkey).into());
     if let Some(focus) = focus {
         s.set_focus_collection(focus.into());
         s.set_category("Shortcuts".into());
@@ -1245,6 +1311,10 @@ fn apply_shortcuts(s: &SettingsState, shelf: &ShelfPayload, collections: Vec<Col
         cache.capture = shelf.capture_hotkey.clone();
         cache.screenshot = shelf.screenshot_hotkey.clone();
         cache.paste_stack = shelf.paste_stack_hotkey.clone();
+        cache.paste_plain = shelf.paste_plain_hotkey.clone();
+        cache.paste_primary = shelf.paste_primary_hotkey.clone();
+        cache.paste_latest_local = shelf.paste_latest_local_hotkey.clone();
+        cache.paste_latest_remote = shelf.paste_latest_remote_hotkey.clone();
         cache.keys = shelf.collection_shortcuts.clone();
         cache.collections = collections;
         cache.slots = shelf.portal_capture_slots.clone();
@@ -1513,6 +1583,22 @@ mod shortcut_tests {
             shortcut_patch(&keys, "paste_stack", " Alt+Shift+P "),
             Some(serde_json::json!({ "shelf": { "paste_stack_hotkey": "Alt+Shift+P" } }))
         );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_plain", " Ctrl+Shift+Alt+V "),
+            Some(serde_json::json!({ "shelf": { "paste_plain_hotkey": "Ctrl+Shift+Alt+V" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_primary", " Alt+Shift+1 "),
+            Some(serde_json::json!({ "shelf": { "paste_primary_hotkey": "Alt+Shift+1" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_latest_local", " Alt+Shift+L "),
+            Some(serde_json::json!({ "shelf": { "paste_latest_local_hotkey": "Alt+Shift+L" } }))
+        );
+        assert_eq!(
+            shortcut_patch(&keys, "paste_latest_remote", " Alt+Shift+R "),
+            Some(serde_json::json!({ "shelf": { "paste_latest_remote_hotkey": "Alt+Shift+R" } }))
+        );
         // The open-shelf shortcut cannot be turned off.
         assert_eq!(shortcut_patch(&keys, "open", ""), None);
         assert_eq!(
@@ -1528,6 +1614,31 @@ mod shortcut_tests {
             Some(serde_json::json!({ "shelf": { "collection_shortcuts": {} } }))
         );
         assert_eq!(shortcut_patch(&keys, "paste:insp", "Ctrl+1"), None);
+
+        // Enabling Keep out of All stores the flag even without any key binding, and clearing
+        // a shortcut preserves the flag until toggled off.
+        assert_eq!(
+            collection_keep_out_patch(&keys, "grain", true),
+            Some(serde_json::json!({ "shelf": { "collection_shortcuts": {
+                "insp": { "open": "Ctrl+Alt+I" },
+                "grain": { "keep_out_of_all": true },
+            } } }))
+            .unwrap()
+        );
+        let mut kept = keys.clone();
+        kept.get_mut("insp").unwrap().keep_out_of_all = true;
+        assert_eq!(
+            shortcut_patch(&kept, "open:insp", ""),
+            Some(serde_json::json!({ "shelf": { "collection_shortcuts": {
+                "insp": { "keep_out_of_all": true },
+            } } }))
+        );
+        assert_eq!(
+            collection_keep_out_patch(&kept, "insp", false),
+            serde_json::json!({ "shelf": { "collection_shortcuts": {
+                "insp": { "open": "Ctrl+Alt+I" },
+            } } })
+        );
     }
 
     #[test]

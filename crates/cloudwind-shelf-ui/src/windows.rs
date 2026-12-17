@@ -68,13 +68,13 @@ use windows_sys::Win32::{
             NI_COMPOSITIONSTR,
         },
         Input::KeyboardAndMouse::{
-            GetCapture, MapVirtualKeyW, ReleaseCapture, SetCapture, TrackMouseEvent,
+            GetCapture, GetKeyState, MapVirtualKeyW, ReleaseCapture, SetCapture, TrackMouseEvent,
             MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK_EX, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK, VK_CONTROL,
             VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F13, VK_F14,
             VK_F15, VK_F16, VK_F17, VK_F18, VK_F19, VK_F2, VK_F20, VK_F21, VK_F22, VK_F23, VK_F24,
-            VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN,
-            VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB,
-            VK_UP,
+            VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LCONTROL,
+            VK_LEFT, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RCONTROL,
+            VK_RETURN, VK_RIGHT, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_TAB, VK_UP,
         },
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
@@ -115,6 +115,11 @@ const MOD_ALT_L: u8 = 1 << 4;
 const MOD_ALT_GR: u8 = 1 << 5;
 const MOD_META_L: u8 = 1 << 6;
 const MOD_META_R: u8 = 1 << 7;
+const MK_SHIFT_FLAG: usize = 0x0004;
+const MK_CONTROL_FLAG: usize = 0x0008;
+const BTN_LEFT: u8 = 1 << 0;
+const BTN_RIGHT: u8 = 1 << 1;
+const BTN_MIDDLE: u8 = 1 << 2;
 
 static REGISTER_CLASSES: Once = Once::new();
 
@@ -652,6 +657,7 @@ struct Win32WindowAdapter {
     ime_caret: Cell<Option<(LogicalPosition, LogicalSize)>>,
     ime_composing: Cell<bool>,
     tracking_mouse: Cell<bool>,
+    mouse_buttons_down: Cell<u8>,
     high_surrogate: Cell<u16>,
     pressed_modifiers: Cell<u8>,
     surface: RefCell<Option<LayeredSurface>>,
@@ -709,6 +715,7 @@ impl Win32WindowAdapter {
             ime_caret: Cell::new(None),
             ime_composing: Cell::new(false),
             tracking_mouse: Cell::new(false),
+            mouse_buttons_down: Cell::new(0),
             high_surrogate: Cell::new(0),
             pressed_modifiers: Cell::new(0),
             surface: RefCell::new(None),
@@ -1104,19 +1111,67 @@ impl Win32WindowAdapter {
         }
     }
 
+    /// Reconcile tracked modifier state (and Slint's internal modifier flags) against the OS
+    /// keyboard state so missed keyups, global hotkeys, or Alt/Shift side mismatches never leave
+    /// Shift stuck (which turns plain clicks into range selections) or Alt/Ctrl desynced (which
+    /// breaks Ctrl+Arrow / Ctrl+Backspace / Ctrl+A/C/V/X/Z/Y).
+    fn sync_modifiers_from_os(&self) {
+        for (vk, bit, key) in [
+            (VK_LSHIFT, MOD_SHIFT_L, Key::Shift),
+            (VK_RSHIFT, MOD_SHIFT_R, Key::ShiftR),
+            (VK_LCONTROL, MOD_CTRL_L, Key::Control),
+            (VK_RCONTROL, MOD_CTRL_R, Key::ControlR),
+            (VK_LMENU, MOD_ALT_L, Key::Alt),
+            (VK_RMENU, MOD_ALT_GR, Key::AltGr),
+            (VK_LWIN, MOD_META_L, Key::Meta),
+            (VK_RWIN, MOD_META_R, Key::MetaR),
+        ] {
+            let down = (unsafe { GetKeyState(i32::from(vk)) } as u16 & 0x8000) != 0;
+            self.set_modifier(bit, key, down);
+        }
+    }
+
+    /// Reconcile Shift and Ctrl against the mouse message's own `wparam` (`MK_SHIFT`/`MK_CONTROL`)
+    /// so a plain mouse click inside a `TextInput` can never inherit a stale Shift modifier and
+    /// accidentally select from the previous caret position.
+    fn sync_mouse_modifiers(&self, wparam: WPARAM) {
+        let shift_down = (wparam & MK_SHIFT_FLAG) != 0;
+        let ctrl_down = (wparam & MK_CONTROL_FLAG) != 0;
+        if !shift_down {
+            self.set_modifier(MOD_SHIFT_L, Key::Shift, false);
+            self.set_modifier(MOD_SHIFT_R, Key::ShiftR, false);
+        } else if (self.pressed_modifiers.get() & (MOD_SHIFT_L | MOD_SHIFT_R)) == 0 {
+            self.set_modifier(MOD_SHIFT_L, Key::Shift, true);
+        }
+        if !ctrl_down {
+            self.set_modifier(MOD_CTRL_L, Key::Control, false);
+            self.set_modifier(MOD_CTRL_R, Key::ControlR, false);
+        } else if (self.pressed_modifiers.get() & (MOD_CTRL_L | MOD_CTRL_R)) == 0 {
+            self.set_modifier(MOD_CTRL_L, Key::Control, true);
+        }
+    }
+
     fn handle_key(&self, wparam: WPARAM, lparam: LPARAM, down: bool) {
         let vk = wparam as u16;
+        let scancode = ((lparam >> 16) & 0xFF) as u32;
         let extended = (lparam & (1 << 24)) != 0;
         let repeated = down && (lparam & (1 << 30)) != 0;
 
         match vk {
             VK_SHIFT => {
-                let scancode = ((lparam >> 16) & 0xFF) as u32;
                 let exact = unsafe { MapVirtualKeyW(scancode, MAPVK_VSC_TO_VK_EX) } as u16;
                 if exact == VK_RSHIFT {
                     self.set_modifier(MOD_SHIFT_R, Key::ShiftR, down);
                 } else {
                     self.set_modifier(MOD_SHIFT_L, Key::Shift, down);
+                }
+                if !down && scancode != 0 {
+                    if (unsafe { GetKeyState(i32::from(VK_LSHIFT)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_SHIFT_L, Key::Shift, false);
+                    }
+                    if (unsafe { GetKeyState(i32::from(VK_RSHIFT)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_SHIFT_R, Key::ShiftR, false);
+                    }
                 }
                 return;
             }
@@ -1126,6 +1181,14 @@ impl Win32WindowAdapter {
                 } else {
                     self.set_modifier(MOD_CTRL_L, Key::Control, down);
                 }
+                if !down && scancode != 0 {
+                    if (unsafe { GetKeyState(i32::from(VK_LCONTROL)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_CTRL_L, Key::Control, false);
+                    }
+                    if (unsafe { GetKeyState(i32::from(VK_RCONTROL)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_CTRL_R, Key::ControlR, false);
+                    }
+                }
                 return;
             }
             VK_MENU => {
@@ -1133,6 +1196,14 @@ impl Win32WindowAdapter {
                     self.set_modifier(MOD_ALT_GR, Key::AltGr, down);
                 } else {
                     self.set_modifier(MOD_ALT_L, Key::Alt, down);
+                }
+                if !down && scancode != 0 {
+                    if (unsafe { GetKeyState(i32::from(VK_LMENU)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_ALT_L, Key::Alt, false);
+                    }
+                    if (unsafe { GetKeyState(i32::from(VK_RMENU)) } as u16 & 0x8000) == 0 {
+                        self.set_modifier(MOD_ALT_GR, Key::AltGr, false);
+                    }
                 }
                 return;
             }
@@ -1145,6 +1216,13 @@ impl Win32WindowAdapter {
                 return;
             }
             _ => {}
+        }
+
+        // For real hardware key events (non-zero scancode), reconcile modifiers with Windows before
+        // dispatching so Ctrl+Arrow, Ctrl+Backspace, Shift+Arrow, and Ctrl+A/C/V/X/Z/Y always see
+        // the true live modifier state even after global hotkeys or focus transitions.
+        if down && scancode != 0 {
+            self.sync_modifiers_from_os();
         }
 
         if let Some(key) = map_special_vk(vk) {
@@ -1617,12 +1695,15 @@ unsafe extern "system" fn shelf_wnd_proc(
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
             unsafe { SetCapture(hwnd) };
+            win.sync_mouse_modifiers(wparam);
             let (x, y) = lparam_point(lparam);
-            let button = match msg {
-                WM_LBUTTONDOWN => PointerEventButton::Left,
-                WM_RBUTTONDOWN => PointerEventButton::Right,
-                _ => PointerEventButton::Middle,
+            let (button, btn_bit) = match msg {
+                WM_LBUTTONDOWN => (PointerEventButton::Left, BTN_LEFT),
+                WM_RBUTTONDOWN => (PointerEventButton::Right, BTN_RIGHT),
+                _ => (PointerEventButton::Middle, BTN_MIDDLE),
             };
+            win.mouse_buttons_down
+                .set(win.mouse_buttons_down.get() | btn_bit);
             win.window.dispatch_event(WindowEvent::PointerPressed {
                 position: win.logical_pos(x, y),
                 button,
@@ -1630,15 +1711,17 @@ unsafe extern "system" fn shelf_wnd_proc(
             return 0;
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            if unsafe { GetCapture() } == hwnd {
+            let (x, y) = lparam_point(lparam);
+            let (button, btn_bit) = match msg {
+                WM_LBUTTONUP => (PointerEventButton::Left, BTN_LEFT),
+                WM_RBUTTONUP => (PointerEventButton::Right, BTN_RIGHT),
+                _ => (PointerEventButton::Middle, BTN_MIDDLE),
+            };
+            let remaining = win.mouse_buttons_down.get() & !btn_bit;
+            win.mouse_buttons_down.set(remaining);
+            if remaining == 0 && unsafe { GetCapture() } == hwnd {
                 unsafe { ReleaseCapture() };
             }
-            let (x, y) = lparam_point(lparam);
-            let button = match msg {
-                WM_LBUTTONUP => PointerEventButton::Left,
-                WM_RBUTTONUP => PointerEventButton::Right,
-                _ => PointerEventButton::Middle,
-            };
             win.window.dispatch_event(WindowEvent::PointerReleased {
                 position: win.logical_pos(x, y),
                 button,
@@ -1647,7 +1730,12 @@ unsafe extern "system" fn shelf_wnd_proc(
         }
         WM_CAPTURECHANGED => {
             // OLE DoDragDrop takes capture during drag-out; ShelfController explicitly releases
-            // Slint's pointer state after DoDragDrop finishes.
+            // Slint's pointer state after DoDragDrop finishes. Outside of OLE drag, losing capture
+            // while a button was down (e.g. IME popup or focus steal) would otherwise leave
+            // TextInput's drag-selection flag stuck.
+            if MODAL_FRAMES_DEPTH.get() == 0 && win.mouse_buttons_down.replace(0) != 0 {
+                win.window.dispatch_event(WindowEvent::PointerExited);
+            }
             return 0;
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -1710,6 +1798,7 @@ unsafe extern "system" fn shelf_wnd_proc(
             return 0;
         }
         WM_SETFOCUS => {
+            win.sync_modifiers_from_os();
             win.window
                 .dispatch_event(WindowEvent::WindowActiveChanged(true));
             return 0;

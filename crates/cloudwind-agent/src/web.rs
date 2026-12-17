@@ -888,7 +888,7 @@ mod tests {
         assert_eq!(status["quick_send_count"], 1);
         assert_eq!(status["recent"][0]["message"], "Quick Send / IMG_0001.jpg");
 
-        // Drops API: list -> save -> exports a copy and keeps the temporary receive.
+        // Drops API: list -> save -> keeps the drop in place in the unified folder (no Temp subdir, no duplicate).
         let listed: serde_json::Value = ureq::get(&format!("{base}/api/drops")).call().unwrap().into_json().unwrap();
         assert_eq!(listed["quick"].as_array().unwrap().len(), 1);
         assert_eq!(listed["saved"].as_array().unwrap().len(), 0);
@@ -898,10 +898,10 @@ mod tests {
             .unwrap()
             .into_json()
             .unwrap();
-        assert_eq!(after_save["quick"].as_array().unwrap().len(), 1);
-        assert_eq!(after_save["saved"].as_array().unwrap().len(), 0);
+        assert_eq!(after_save["quick"].as_array().unwrap().len(), 0);
+        assert_eq!(after_save["saved"].as_array().unwrap().len(), 1);
         assert!(recv.join("invoice.pdf").exists());
-        assert!(recv.join("Temp").join("invoice.pdf").exists());
+        assert!(!recv.join("Temp").exists());
 
         let settings: serde_json::Value = ureq::get(&format!("{base}/api/settings")).call().unwrap().into_json().unwrap();
         assert_eq!(settings["quick_send_ttl_secs"], 86_400);

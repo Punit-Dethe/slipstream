@@ -155,6 +155,26 @@ pub(crate) fn run(
             crate::capture_flow::screenshot(runtime, ui, target.clone())
         }
         Binding::Action(ShortcutAction::PasteStack) => ui.toggle_paste_stack(),
+        Binding::Action(ShortcutAction::PastePlainText) => crate::capture_flow::paste_action(
+            runtime,
+            crate::capture_flow::PasteActionKind::PlainText,
+            spec.modifiers,
+        ),
+        Binding::Action(ShortcutAction::PastePrimaryType) => crate::capture_flow::paste_action(
+            runtime,
+            crate::capture_flow::PasteActionKind::PrimaryType,
+            spec.modifiers,
+        ),
+        Binding::Action(ShortcutAction::PasteLatestLocal) => crate::capture_flow::paste_action(
+            runtime,
+            crate::capture_flow::PasteActionKind::LatestLocal,
+            spec.modifiers,
+        ),
+        Binding::Action(ShortcutAction::PasteLatestRemote) => crate::capture_flow::paste_action(
+            runtime,
+            crate::capture_flow::PasteActionKind::LatestRemote,
+            spec.modifiers,
+        ),
     }
 }
 

@@ -32,6 +32,65 @@ use crate::{model::Kind, ItemId, Result, ShelfError};
 /// How long one successful OS authentication unlocks an item for every action.
 pub const SECRET_SESSION_WINDOW: Duration = Duration::from_secs(60);
 
+/// Authoritative lock state of an item, owned by the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProtectionState {
+    /// Item is not protected; every action is unrestricted.
+    Unprotected,
+    /// Item is protected and currently locked; restricted actions require unlocking first.
+    Locked,
+    /// Item is protected and currently unlocked; all actions are enabled until `remaining` ends.
+    /// `remaining` is `None` when OS authentication is turned off in settings.
+    Unlocked { remaining: Option<Duration> },
+}
+
+/// Every distinct action a user or UI can attempt on a shelf item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemAction {
+    /// Allowed even while Locked (metadata/organization only; never exposes or destroys content).
+    Star,
+    Categorize,
+    RenameTitle,
+    /// Restricted while Locked; enabled for the full backend unlock window once Unlocked.
+    Preview,
+    Copy,
+    Open,
+    DragExternal,
+    Send,
+    EditValue,
+    Delete,
+    Unprotect,
+}
+
+impl ItemAction {
+    /// Whether this action is restricted in the [`ProtectionState::Locked`] state.
+    pub const fn requires_unlock(self) -> bool {
+        !matches!(self, Self::Star | Self::Categorize | Self::RenameTitle)
+    }
+}
+
+impl ProtectionState {
+    pub const fn is_unlocked(self) -> bool {
+        matches!(self, Self::Unprotected | Self::Unlocked { .. })
+    }
+
+    pub const fn is_locked(self) -> bool {
+        matches!(self, Self::Locked)
+    }
+
+    pub const fn remaining(self) -> Option<Duration> {
+        match self {
+            Self::Unlocked { remaining } => remaining,
+            _ => None,
+        }
+    }
+
+    /// Whether `action` is permitted in this protection state.
+    pub const fn allows(self, action: ItemAction) -> bool {
+        !action.requires_unlock() || self.is_unlocked()
+    }
+}
+
 const MAGIC: &[u8; 5] = b"\0CWP1";
 const ABSENT: u32 = u32::MAX;
 
@@ -260,17 +319,39 @@ impl SecretSessions {
 
     /// Whether `id` has an unexpired session at `now`.
     pub fn is_unlocked(&self, id: &ItemId, now: Instant) -> bool {
-        self.map().get(id).is_some_and(|&until| until > now)
+        self.remaining(id, now).is_some()
     }
 
-    /// Start (or restart) a session for every id in `ids`, from `now`.
+    /// Remaining unlock duration for `id` at `now` (`None` if locked or expired).
+    pub fn remaining(&self, id: &ItemId, now: Instant) -> Option<Duration> {
+        self.map()
+            .get(id)
+            .and_then(|&until| until.checked_duration_since(now))
+            .filter(|d| !d.is_zero())
+    }
+
+    /// Whether any item currently holds an unexpired unlock window at `now`.
+    pub fn has_active(&self, now: Instant) -> bool {
+        let mut map = self.map();
+        map.retain(|_, t| *t > now);
+        !map.is_empty()
+    }
+
+    /// Start a session for every locked/expired id in `ids`, from `now`.
+    /// Preserves any existing unexpired timer so an already-unlocked item is never silently
+    /// reset back to 60 s by an unrelated action.
     pub fn grant(&self, ids: &[ItemId], now: Instant) {
         let until = now + SECRET_SESSION_WINDOW;
         let mut map = self.map();
         map.retain(|_, t| *t > now);
         for id in ids {
-            map.insert(id.clone(), until);
+            map.entry(id.clone()).or_insert(until);
         }
+    }
+
+    /// Immediately re-lock one item, ending its unlock window.
+    pub fn lock(&self, id: &ItemId) {
+        self.map().remove(id);
     }
 
     /// Drop the session of one item (deleted, unprotected).
@@ -278,7 +359,7 @@ impl SecretSessions {
         self.map().remove(id);
     }
 
-    /// End every session (the shelf closed).
+    /// End every session.
     pub fn end_all(&self) {
         self.map().clear();
     }

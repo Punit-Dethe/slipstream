@@ -31,6 +31,7 @@ export struct ShortcutRowView {
     open: string,
     capture: string,
     screenshot: string,
+    keep-out-of-all: bool,
 }
 
 export global SettingsState {
@@ -47,6 +48,10 @@ export global SettingsState {
     in-out property <string> capture-label: "";
     in-out property <string> screenshot-label: "";
     in-out property <string> paste-stack-label: "";
+    in-out property <string> paste-plain-label: "";
+    in-out property <string> paste-primary-label: "";
+    in-out property <string> paste-latest-local-label: "";
+    in-out property <string> paste-latest-remote-label: "";
     in-out property <[ShortcutRowView]> collection-shortcuts: [];
     in-out property <string> focus-collection: "";
     in-out property <[string]> collection-names: [];
@@ -140,6 +145,7 @@ export global SettingsState {
     callback set-show-previews(bool);
     callback set-clipboard-capture(bool);
     callback set-keep-grain-out-of-all(bool);
+    callback set-collection-keep-out-of-all(string, bool);
     callback save-clipboard-retention(string, string);
     callback set-detect-secrets(bool);
     callback set-require-auth-for-secrets(bool);
@@ -1568,6 +1574,55 @@ export component SettingsPage inherits Rectangle {
                         }
                     }
 
+                    // Paste actions: instant global paste shortcuts
+                    VerticalLayout {
+                        spacing: 8px;
+                        SectionHeader { title: "Paste actions"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                SettingRow {
+                                    title: "Paste as plain text";
+                                    subtitle: "Strip rich formatting and paste raw text";
+                                    ShortcutKey {
+                                        y: (parent.height - self.height) / 2;
+                                        label: SettingsState.paste-plain-label;
+                                        target: "paste_plain";
+                                    }
+                                }
+                                Hairline { }
+                                SettingRow {
+                                    title: "Paste primary type only";
+                                    subtitle: "Paste only the primary clipboard format (files, image, or text)";
+                                    ShortcutKey {
+                                        y: (parent.height - self.height) / 2;
+                                        label: SettingsState.paste-primary-label;
+                                        target: "paste_primary";
+                                    }
+                                }
+                                Hairline { }
+                                SettingRow {
+                                    title: "Paste latest local item";
+                                    subtitle: "Paste the most recent item copied on this PC";
+                                    ShortcutKey {
+                                        y: (parent.height - self.height) / 2;
+                                        label: SettingsState.paste-latest-local-label;
+                                        target: "paste_latest_local";
+                                    }
+                                }
+                                Hairline { }
+                                SettingRow {
+                                    title: "Paste latest remote item";
+                                    subtitle: "Paste the most recent item received from a paired device";
+                                    ShortcutKey {
+                                        y: (parent.height - self.height) / 2;
+                                        label: SettingsState.paste-latest-remote-label;
+                                        target: "paste_latest_remote";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Collections: All first, then user collections
                     VerticalLayout {
                         spacing: 8px;
@@ -1589,7 +1644,7 @@ export component SettingsPage inherits Rectangle {
                                         font-weight: 600;
                                     }
                                     Text {
-                                        width: 128px;
+                                        width: 112px;
                                         text: "Open";
                                         color: DesktopTheme.ink-3;
                                         font-family: Theme.font-sans;
@@ -1598,7 +1653,7 @@ export component SettingsPage inherits Rectangle {
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        width: 128px;
+                                        width: 112px;
                                         text: "Capture";
                                         color: DesktopTheme.ink-3;
                                         font-family: Theme.font-sans;
@@ -1607,8 +1662,17 @@ export component SettingsPage inherits Rectangle {
                                         horizontal-alignment: right;
                                     }
                                     Text {
-                                        width: 128px;
+                                        width: 112px;
                                         text: "Screenshot";
+                                        color: DesktopTheme.ink-3;
+                                        font-family: Theme.font-sans;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                    }
+                                    Text {
+                                        width: 82px;
+                                        text: "Keep out of All";
                                         color: DesktopTheme.ink-3;
                                         font-family: Theme.font-sans;
                                         font-size: 11px;
@@ -1636,7 +1700,7 @@ export component SettingsPage inherits Rectangle {
                                         vertical-alignment: center;
                                     }
                                     Rectangle {
-                                        width: 128px;
+                                        width: 112px;
                                         height: 26px;
                                         ShortcutKey {
                                             width: 100%;
@@ -1646,7 +1710,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                     Rectangle {
-                                        width: 128px;
+                                        width: 112px;
                                         height: 26px;
                                         ShortcutKey {
                                             width: 100%;
@@ -1656,7 +1720,7 @@ export component SettingsPage inherits Rectangle {
                                         }
                                     }
                                     Rectangle {
-                                        width: 128px;
+                                        width: 112px;
                                         height: 26px;
                                         ShortcutKey {
                                             width: 100%;
@@ -1664,6 +1728,10 @@ export component SettingsPage inherits Rectangle {
                                             label: SettingsState.screenshot-label;
                                             target: "screenshot";
                                         }
+                                    }
+                                    Rectangle {
+                                        width: 82px;
+                                        height: 26px;
                                     }
                                 }
 
@@ -1689,7 +1757,7 @@ export component SettingsPage inherits Rectangle {
                                                 overflow: elide;
                                             }
                                             Rectangle {
-                                                width: 128px;
+                                                width: 112px;
                                                 height: 26px;
                                                 ShortcutKey {
                                                     width: 100%;
@@ -1699,7 +1767,7 @@ export component SettingsPage inherits Rectangle {
                                                 }
                                             }
                                             Rectangle {
-                                                width: 128px;
+                                                width: 112px;
                                                 height: 26px;
                                                 ShortcutKey {
                                                     width: 100%;
@@ -1709,13 +1777,22 @@ export component SettingsPage inherits Rectangle {
                                                 }
                                             }
                                             Rectangle {
-                                                width: 128px;
+                                                width: 112px;
                                                 height: 26px;
                                                 ShortcutKey {
                                                     width: 100%;
                                                     compact: true;
                                                     label: row.screenshot;
                                                     target: "screenshot:" + row.id;
+                                                }
+                                            }
+                                            HorizontalLayout {
+                                                width: 82px;
+                                                alignment: end;
+                                                ToggleSwitch {
+                                                    y: (parent.height - self.height) / 2;
+                                                    checked: row.keep-out-of-all;
+                                                    toggled(v) => { SettingsState.set-collection-keep-out-of-all(row.id, v); }
                                                 }
                                             }
                                         }

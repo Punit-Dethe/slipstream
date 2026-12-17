@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use cloudwind_shelf_core::{
     detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, EventWake, Item,
-    ItemId, ItemStore, Kind, Lane, Payload, ProtectedType, Result, SecretSessions, SendHandle,
-    SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
+    ItemAction, ItemId, ItemStore, Kind, Lane, Payload, ProtectedType, Result, SecretSessions,
+    SendHandle, SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -131,6 +131,21 @@ impl AgentShelfApi {
         };
         self.secret_sessions
             .authorize(&ids, require, self.io.clock, || (self.authenticator)(&reason))
+    }
+
+    /// Enforce the backend lock state for an action without prompting.
+    fn require_unlocked(&self, item: &Item, action: ItemAction) -> Result<()> {
+        if self.protection_state(item).allows(action) {
+            return Ok(());
+        }
+        let msg = match action {
+            ItemAction::Delete => "Unlock this secret before deleting it",
+            ItemAction::Send => "Unlock this secret before sending it",
+            ItemAction::DragExternal => "Unlock the protected file before dragging it",
+            ItemAction::EditValue => "Unlock this secret before editing it",
+            _ => "Unlock this secret first",
+        };
+        Err(ShelfError::InvalidInput(msg.into()))
     }
 
     fn live_item(&self, id: &ItemId) -> Result<Item> {
@@ -432,7 +447,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {
-        // Deleting reveals nothing, so it never prompts (the shelf offers Undo instead).
+        if let Some(item) = self.store().get(id) {
+            self.require_unlocked(&item, ItemAction::Delete)?;
+        }
         let _settings = self.runtime.lock_settings();
         self.secret_sessions.forget(id);
         if let Some(drop_id) = self.bridge.drop_id_for(id) {
@@ -461,6 +478,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn save_to_device(&self, id: &ItemId) -> Result<()> {
+        if self.was_exported(id) {
+            return Ok(());
+        }
         let item = self.bridge.store().try_get_item(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
         if !self.can_save(&item) || item.expires_at.is_some_and(|at| at <= cloudwind_shelf_core::now_secs()) {
@@ -669,13 +689,8 @@ impl ShelfApi for AgentShelfApi {
             return self.send_to_device(dev, items);
         }
         // Reject if ANY concealed item lacks an active unlock grant before unsealing anything.
-        if live_items
-            .iter()
-            .any(|item| item.secret_concealed && !self.secret_unlocked(&item.id))
-        {
-            return Err(ShelfError::InvalidInput(
-                "Unlock this secret before sending it".into(),
-            ));
+        for item in &live_items {
+            self.require_unlocked(item, ItemAction::Send)?;
         }
         let mut outgoing = Vec::with_capacity(live_items.len());
         let mut remaining = outbox::MAX_PRIVATE_SEND_BYTES;
@@ -816,7 +831,7 @@ impl ShelfApi for AgentShelfApi {
                     .ok_or_else(|| ShelfError::Other(anyhow::anyhow!("File is unavailable")))?;
                 cloudwind_platform::set_clipboard_files(&[path])
             }
-            Payload::Text(text) | Payload::Url(text) => {
+            Payload::Text(text) => {
                 if item.has_rich {
                     let rich = self.store().get_rich_formats(id)?;
                     if !rich.is_empty() {
@@ -832,6 +847,7 @@ impl ShelfApi for AgentShelfApi {
                     cloudwind_platform::set_clipboard_text(&text)
                 }
             }
+            Payload::Url(url) => cloudwind_platform::set_clipboard_text(&url),
             Payload::Hex(text) => cloudwind_platform::set_clipboard_text(&text),
         };
         result.map_err(clipboard_error)?;
@@ -926,9 +942,10 @@ impl ShelfApi for AgentShelfApi {
 
     fn protected_drag_path(&self, id: &ItemId) -> Result<PathBuf> {
         let item = self.live_item(id)?;
-        if item.secret_kind != Some(SecretKind::ProtectedFile) || !self.secret_unlocked(id) {
+        if item.secret_kind != Some(SecretKind::ProtectedFile) {
             return Err(ShelfError::InvalidInput("Unlock the protected file before dragging it".into()));
         }
+        self.require_unlocked(&item, ItemAction::DragExternal)?;
         self.unsealed_copy(id)
     }
 
@@ -956,8 +973,8 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn update_secret(&self, id: &ItemId, value: String) -> Result<Item> {
-        // The editor only received the value after `reveal_secret` authorized this item, and
-        // writing a new value reveals nothing, so saving does not prompt again.
+        let item = self.live_item(id)?;
+        self.require_unlocked(&item, ItemAction::EditValue)?;
         let _settings = self.runtime.lock_settings();
         self.bridge.store().update_secret_value(id, value)
     }
@@ -967,8 +984,37 @@ impl ShelfApi for AgentShelfApi {
             || self.secret_sessions.is_unlocked(id, (self.io.clock)())
     }
 
+    fn secret_unlock_remaining(&self, id: &ItemId) -> Option<Duration> {
+        if !self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets) {
+            return None;
+        }
+        self.secret_sessions.remaining(id, (self.io.clock)())
+    }
+
+    fn has_unlocked_secrets(&self) -> bool {
+        self.runtime.with_shelf_settings(|s| s.require_auth_for_secrets)
+            && self.secret_sessions.has_active((self.io.clock)())
+    }
+
+    fn unlock_secrets(&self, ids: &[ItemId]) -> Result<()> {
+        let items = ids
+            .iter()
+            .map(|id| self.live_item(id))
+            .collect::<Result<Vec<_>>>()?;
+        let refs: Vec<&Item> = items.iter().collect();
+        self.authorize_secrets(&refs)
+    }
+
+    fn lock_secret(&self, id: &ItemId) {
+        self.secret_sessions.lock(id);
+    }
+
     fn end_secret_sessions(&self) {
         self.secret_sessions.end_all();
+    }
+
+    fn reconcile_drops(&self) {
+        let _ = self.drops.prune_missing();
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {
@@ -1227,23 +1273,21 @@ mod tests {
             .unwrap();
         let id = bridge.item_for_drop(&starred.id).unwrap().id;
         assert!(api.set_favorite(&id, true).is_err());
-        std::fs::write(recv.join("save.txt"), b"existing").unwrap();
         api.save_to_device(&saved_item.id).unwrap();
         assert!(api.was_exported(&saved_item.id));
         api.save_to_device(&saved_item.id).unwrap();
-        assert_eq!(api.store().get(&saved_item.id).unwrap().expires_at, saved_item.expires_at);
+        // Unified folder: saving/keeping clears expiry in place without creating a duplicate file.
+        assert_eq!(api.store().get(&saved_item.id).unwrap().expires_at, None);
         assert!(!api.has_library_copy(saved_item));
-        assert_eq!(std::fs::read(recv.join("save.txt")).unwrap(), b"existing");
-        assert_eq!(std::fs::read(recv.join("save (1).txt")).unwrap(), b"save.txt");
-        assert!(!recv.join("save (2).txt").exists());
+        assert_eq!(std::fs::read(&saved.path).unwrap(), b"save.txt");
+        assert!(!recv.join("save (1).txt").exists());
         assert!(DropStore::load(dir.path()).unwrap().was_exported(&saved.id));
-        assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 2);
-        assert!(!saved.path.exists());
+        // Only the un-kept `star.txt` expires; `save.txt` remains untouched in the same folder.
+        assert_eq!(drops.sweep_expired(3600, now_secs() + 3600), 1);
+        assert!(saved.path.exists());
         assert!(api.store().get(&id).is_none());
         let favorite = api.store().list(&cloudwind_shelf_core::Query::Favorites, 10, 0);
         assert!(favorite.is_empty());
-        assert!(recv.join("save.txt").exists());
-        assert!(recv.join("save (1).txt").exists());
 
         let now = now_secs();
         let missing = api
@@ -1899,6 +1943,123 @@ mod tests {
             for path in &revealed {
                 assert!(crate::runtime::reveal_call(path).is_some());
             }
+        }
+
+        #[test]
+        fn locked_state_blocks_delete_allows_star_and_category_and_shares_one_backend_timer() {
+            let dir = tempfile::tempdir().unwrap();
+            let recv = dir.path().join("Slipstream");
+            let runtime = Arc::new(Runtime::new(
+                None, recv.clone(), 3600, 0, 0, String::new(), None, String::new(),
+            ));
+            let store = Arc::new(
+                SqliteStore::open_in_state_dir(dir.path())
+                    .unwrap()
+                    .with_sealer(cloudwind_platform::secret_sealer()),
+            );
+            store
+                .upsert_category(cloudwind_shelf_core::Category {
+                    id: CategoryId("vault".into()),
+                    name: "Vault".into(),
+                    position: 0,
+                    color: None,
+                })
+                .unwrap();
+            let drops = Arc::new(DropStore::load(dir.path()).unwrap());
+            let bridge = Arc::new(ShelfBridge::new(store.clone(), 3600));
+            drops.set_observer(bridge.clone());
+
+            let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let prompts_auth = Arc::clone(&prompts);
+            let t0 = Instant::now();
+            static CLOCK_OFFSET_SECS: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(0);
+            CLOCK_OFFSET_SECS.store(0, Ordering::SeqCst);
+            static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let _ = BASE.set(t0);
+            let fake_io = SecretIo {
+                clock: || {
+                    *BASE.get().unwrap()
+                        + Duration::from_secs(CLOCK_OFFSET_SECS.load(Ordering::SeqCst))
+                },
+                secret_text: |_| Ok(()),
+                files: |_| Ok(()),
+                mixed: |_, _| Ok(()),
+                open: |_| {},
+                reveal: |_| {},
+            };
+            let api = AgentShelfApi::new(runtime, drops.clone(), bridge.clone()).with_fakes(
+                Box::new(move |_| {
+                    prompts_auth.fetch_add(1, Ordering::SeqCst);
+                    Ok(true)
+                }),
+                fake_io,
+            );
+
+            let mut secret = NewItem::from_text(
+                Lane::Clipboard,
+                "sk-test-XXXX-locked-state-check",
+                Origin::pc(None),
+                now_secs(),
+            );
+            secret.secret_kind = Some(SecretKind::ApiKey);
+            secret.secret_concealed = true;
+            let key = store.insert(secret).unwrap().id;
+
+            // Locked state: starring and categorizing work with 0 prompts, while delete & edit fail.
+            assert!(!api.secret_unlocked(&key));
+            assert!(api.secret_unlock_remaining(&key).is_none());
+            api.set_favorite(&key, true).unwrap();
+            api.add_category(&key, &CategoryId("vault".into())).unwrap();
+            assert_eq!(prompts.load(Ordering::SeqCst), 0);
+            assert!(api.delete(&key).is_err(), "locked secret must refuse delete");
+            assert!(api.update_secret(&key, "sk-test-new".into()).is_err(), "locked secret must refuse edit");
+            assert!(store.get(&key).is_some());
+
+            // Unlock once -> backend timer starts; reveal, copy, edit, and delete all succeed with 0 extra prompts.
+            api.unlock_secrets(std::slice::from_ref(&key)).unwrap();
+            assert_eq!(prompts.load(Ordering::SeqCst), 1);
+            assert!(api.secret_unlocked(&key));
+            assert!(api.has_unlocked_secrets());
+            let rem0 = api.secret_unlock_remaining(&key).unwrap();
+            assert!(rem0 <= Duration::from_secs(60) && rem0 >= Duration::from_secs(59));
+
+            CLOCK_OFFSET_SECS.store(25, Ordering::SeqCst);
+            assert_eq!(api.reveal_secret(&key).unwrap(), "sk-test-XXXX-locked-state-check");
+            api.copy_to_clipboard(&key).unwrap();
+            assert_eq!(prompts.load(Ordering::SeqCst), 1, "already unlocked: 0 extra prompts");
+            let rem25 = api.secret_unlock_remaining(&key).unwrap();
+            assert!(
+                rem25 <= Duration::from_secs(36),
+                "re-accessing must never reset backend 60s timer (got {rem25:?})"
+            );
+
+            // Explicit lock immediately returns item to Locked state and blocks delete again.
+            api.lock_secret(&key);
+            assert!(!api.secret_unlocked(&key));
+            assert!(api.delete(&key).is_err());
+
+            // Unlock again -> unstar & delete succeeds.
+            api.unlock_secrets(std::slice::from_ref(&key)).unwrap();
+            assert_eq!(prompts.load(Ordering::SeqCst), 2);
+            api.set_favorite(&key, false).unwrap();
+            api.delete(&key).unwrap();
+            assert!(store.get(&key).is_none());
+
+            // External drop deletion reconciliation removes BOTH temporary and kept drops from shelf.db.
+            let q_src = dir.path().join("q.png");
+            let s_src = dir.path().join("s.png");
+            std::fs::write(&q_src, b"temp-img").unwrap();
+            std::fs::write(&s_src, b"kept-img").unwrap();
+            let q_drop = drops.place(&recv, &q_src, "q.png", DropMode::Quick, "direct", None, "q1").unwrap();
+            let s_drop = drops.place(&recv, &s_src, "s.png", DropMode::Save, "direct", None, "s1").unwrap();
+            let q_id = bridge.item_for_drop(&q_drop.id).unwrap().id;
+            let s_id = bridge.item_for_drop(&s_drop.id).unwrap().id;
+            std::fs::remove_file(&q_drop.path).unwrap();
+            std::fs::remove_file(&s_drop.path).unwrap();
+            api.reconcile_drops();
+            assert!(store.get(&q_id).is_none(), "deleted temporary drop must vanish from shelf");
+            assert!(store.get(&s_id).is_none(), "deleted kept drop must vanish from shelf");
         }
     }
 }

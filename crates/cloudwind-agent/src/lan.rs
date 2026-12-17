@@ -2256,7 +2256,7 @@ mod tests {
             ).unwrap();
             let Received::Stored { path: Some(path) } = result else { panic!("{result:?}") };
             assert_eq!(fs::read(&path).unwrap(), data);
-            assert!(path.starts_with(if delivery == "save" { recv.clone() } else { recv.join("Temp") }));
+            assert_eq!(path.parent(), Some(recv.as_path()));
         }
         assert_eq!(drops.quick_count(86_400), 1);
 
@@ -2272,7 +2272,7 @@ mod tests {
         let p1 = lan
             .receive_with_delivery(&bs, 4000, 1500, "big.bin", Some("quick"), None, &mut Cursor::new(&big[1500..]))
             .unwrap();
-        assert_eq!(p1, Received::Stored { path: Some(recv.join("Temp").join("big.bin")) });
+        assert_eq!(p1, Received::Stored { path: Some(recv.join("big.bin")) });
     }
 
     #[test]

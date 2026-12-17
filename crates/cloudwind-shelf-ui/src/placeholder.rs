@@ -18,8 +18,8 @@ use cloudwind_shelf_core::{
 };
 use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 
-const THUMB_W: u32 = 288;
-const THUMB_H: u32 = 224;
+const THUMB_W: u32 = 256;
+const THUMB_H: u32 = 192;
 const SVG_THUMB_DIM: u32 = 112;
 const DEFAULT_FAVICON_PX: u32 = 36;
 const DEFAULT_SOURCE_ICON_PX: u32 = 16;
@@ -62,6 +62,7 @@ pub(crate) enum DecodeKey {
     LinkFavicon {
         id: ItemId,
         path: PathBuf,
+        fallback: Option<PathBuf>,
         target_px: u32,
         is_light: bool,
         explicit_theme_variant: bool,
@@ -82,9 +83,39 @@ pub(crate) enum DecodeKey {
     },
 }
 
+/// Choose the preferred (and optional fallback) favicon paths for `meta` in the active theme
+/// without touching the filesystem on every scroll frame.
+pub(crate) fn pick_link_favicon_paths(
+    meta: &LinkMeta,
+    is_light: bool,
+) -> Option<(&Path, Option<&Path>, bool)> {
+    match meta.image_kind {
+        LinkImageKind::Favicon => {
+            let light = meta.image.as_deref();
+            let dark = meta.favicon.as_deref();
+            if is_light {
+                match (light, dark) {
+                    (Some(l), Some(d)) => Some((l, Some(d), true)),
+                    (Some(l), None) => Some((l, None, false)),
+                    (None, Some(d)) => Some((d, None, false)),
+                    (None, None) => None,
+                }
+            } else {
+                match (dark, light) {
+                    (Some(d), Some(l)) => Some((d, Some(l), true)),
+                    (Some(d), None) => Some((d, None, true)),
+                    (None, Some(l)) => Some((l, None, false)),
+                    (None, None) => None,
+                }
+            }
+        }
+        LinkImageKind::Preview => meta.favicon.as_deref().map(|p| (p, None, false)),
+    }
+}
+
 /// Choose the best on-disk favicon path for `meta` in the active theme, along with whether it
 /// comes from an explicit dual-theme dark/light pair (so contrast auto-inversion should leave it
-/// untouched).
+/// untouched). Used by on-demand Quick Look preview loading.
 pub(crate) fn pick_link_favicon_path(meta: &LinkMeta, is_light: bool) -> Option<(&Path, bool)> {
     match meta.image_kind {
         LinkImageKind::Favicon => {
@@ -126,10 +157,12 @@ impl DecodeKey {
                 match meta.image_kind {
                     LinkImageKind::Preview if meta.image.is_some() => Some(Self::thumb(item)),
                     LinkImageKind::Favicon => {
-                        let (path, explicit_theme_variant) = pick_link_favicon_path(meta, is_light)?;
+                        let (path, fallback, explicit_theme_variant) =
+                            pick_link_favicon_paths(meta, is_light)?;
                         Some(Self::LinkFavicon {
                             id: item.id.clone(),
                             path: path.to_path_buf(),
+                            fallback: fallback.map(Path::to_path_buf),
                             target_px: favicon_px.clamp(16, 128),
                             is_light,
                             explicit_theme_variant,
@@ -189,8 +222,8 @@ impl DecodeKey {
                     && item
                         .link_meta
                         .as_ref()
-                        .and_then(|m| pick_link_favicon_path(m, *is_light))
-                        .is_some_and(|(p, _)| p == path.as_path())
+                        .and_then(|m| pick_link_favicon_paths(m, *is_light))
+                        .is_some_and(|(p, _, _)| p == path.as_path())
             }
             Self::SvgFile { id, path } => {
                 *id == item.id
@@ -223,12 +256,18 @@ impl DecodeKey {
             ),
             Self::LinkFavicon {
                 path,
+                fallback,
                 target_px,
                 is_light,
                 explicit_theme_variant,
                 ..
             } => (
-                decode_favicon_buffer(path, *target_px, *is_light, *explicit_theme_variant),
+                decode_favicon_buffer(path, *target_px, *is_light, *explicit_theme_variant)
+                    .or_else(|| {
+                        fallback
+                            .as_deref()
+                            .and_then(|fb| decode_favicon_buffer(fb, *target_px, *is_light, false))
+                    }),
                 false,
             ),
             Self::SvgFile { path, .. } => decode_svg_file_buffer(path),
@@ -532,10 +571,16 @@ impl ThumbnailCache {
                 .collect();
             self.thumbs.retain(|key, _| keys.contains(key));
             self.thumb_bytes = self.thumbs.values().map(|entry| entry.bytes).sum();
+            if self.thumbs.capacity() > 64 && self.thumbs.len() <= 16 {
+                self.thumbs.shrink_to_fit();
+            }
         }
         if !self.icons.is_empty() {
             let icons: HashSet<&Arc<[u8]>> = items.iter().filter_map(source_icon).collect();
             self.icons.retain(|bytes, _| icons.contains(bytes));
+            if self.icons.capacity() > 64 && self.icons.len() <= 16 {
+                self.icons.shrink_to_fit();
+            }
         }
     }
 

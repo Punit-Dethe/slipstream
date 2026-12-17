@@ -898,12 +898,12 @@ fn finalize_blocks(
             body_units
         };
         let wrapped = wrap_spans_into_lines(block_spans, budget);
-        for (line_idx, spans) in wrapped.into_iter().enumerate() {
+        for spans in wrapped {
             if lines.len() >= max_lines {
                 overflowed = true;
                 break;
             }
-            let is_heading = block.is_heading && line_idx == 0;
+            let is_heading = block.is_heading;
             let is_serif = !spans.is_empty() && spans.iter().all(|s| s.serif);
             lines.push(RichLineData {
                 is_heading,
@@ -1147,6 +1147,16 @@ mod tests {
         assert_eq!(lines[0].spans[0].text, "Project brief");
         assert!(!lines[1].is_heading);
         assert_eq!(lines[1].spans[0].text, "A faster way to work.");
+    }
+
+    #[test]
+    fn wrapped_heading_preserves_heading_style_on_all_lines() {
+        let doc = "<h1>A long heading title that wraps onto two lines</h1><p>Body paragraph</p>";
+        let lines = parse_rich_preview(&html(doc)).unwrap();
+        assert!(lines.len() >= 3, "expected heading to wrap across 2+ lines plus body, got {lines:?}");
+        assert!(lines[0].is_heading);
+        assert!(lines[1].is_heading, "wrapped continuation line of a heading must stay a heading");
+        assert!(!lines.last().unwrap().is_heading);
     }
 
     #[test]

@@ -296,7 +296,7 @@ impl SqliteStore {
         let (filter_sql, args) = self.build_filter_sql_excluding(filter, exclude_ids)?;
         let order = tab_order_sql(&filter.tab);
         let mut stmt = conn
-            .prepare_cached(&format!(
+            .prepare(&format!(
                 "SELECT seq, id, text FROM items {filter_sql} {order}"
             ))
             .db()?;
@@ -333,7 +333,7 @@ impl SqliteStore {
         let mut scored: Vec<(i64, ItemId, f32)> = Vec::new();
         {
             let mut stmt = conn
-                .prepare_cached(&format!(
+                .prepare(&format!(
                     "SELECT seq, id, custom_title, link_title, app_name, file_name,
                             CASE WHEN ptype = 'url' THEN text ELSE NULL END,
                             CASE WHEN ptype = 'text' THEN substr(CAST(text AS BLOB), 1, 256) ELSE text END,
@@ -382,7 +382,7 @@ impl SqliteStore {
                 self.build_facet_sql_excluding(filter, exclude_ids, false)?;
             let facet_sql = Self::join_where(&facet_clauses);
             let mut stmt = conn
-                .prepare_cached(&format!(
+                .prepare(&format!(
                     "SELECT seq, id, custom_title, link_title, app_name, file_name,
                             CASE WHEN ptype = 'url' THEN text ELSE NULL END,
                             CASE WHEN ptype = 'text' THEN substr(CAST(text AS BLOB), 1, 256) ELSE text END,
@@ -453,10 +453,10 @@ impl SqliteStore {
         let res = (|| -> Result<crate::SearchFacets> {
             let conn = self.lock();
             let mut stmt = conn
-                .prepare_cached(&format!(
+                .prepare(&format!(
                     "SELECT kind, COALESCE(is_code, 0), created_at, secret_concealed,
                             app_name, origin_device,
-                            CASE WHEN kind = 'link' AND secret_concealed = 0 THEN text ELSE NULL END
+                            CASE WHEN kind = 'link' AND secret_concealed = 0 THEN substr(text, 1, 256) ELSE NULL END
                      FROM items {where_sql}"
                 ))
                 .db()?;
@@ -541,12 +541,14 @@ impl SqliteStore {
 
             let mut apps: Vec<(String, usize, u64)> = app_counts.into_values().collect();
             apps.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+            apps.truncate(64);
 
             let mut domains: Vec<(String, usize, u64)> = domain_counts
                 .into_iter()
                 .map(|(h, (c, ts))| (h, c, ts))
                 .collect();
             domains.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.2.cmp(&a.2)).then_with(|| a.0.cmp(&b.0)));
+            domains.truncate(64);
 
             let has_peer_device = device_counts
                 .values()

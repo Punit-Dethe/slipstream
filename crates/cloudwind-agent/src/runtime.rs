@@ -162,6 +162,10 @@ impl SettingsPatch {
                 || patch.capture_hotkey.is_some()
                 || patch.screenshot_hotkey.is_some()
                 || patch.paste_stack_hotkey.is_some()
+                || patch.paste_plain_hotkey.is_some()
+                || patch.paste_primary_hotkey.is_some()
+                || patch.paste_latest_local_hotkey.is_some()
+                || patch.paste_latest_remote_hotkey.is_some()
                 || patch.collection_shortcuts.is_some()
                 || patch.portal_capture_slots.is_some()
         })
@@ -199,6 +203,10 @@ pub struct ShelfSettingsPatch {
     capture_hotkey: Option<String>,
     screenshot_hotkey: Option<String>,
     paste_stack_hotkey: Option<String>,
+    paste_plain_hotkey: Option<String>,
+    paste_primary_hotkey: Option<String>,
+    paste_latest_local_hotkey: Option<String>,
+    paste_latest_remote_hotkey: Option<String>,
     /// Replaces the per-collection shortcut map.
     collection_shortcuts: Option<std::collections::BTreeMap<String, cloudwind_shelf_core::CollectionShortcuts>>,
     /// Wayland portal capture slots (collection IDs; empty = All).
@@ -237,6 +245,10 @@ impl ShelfSettingsPatch {
             (self.capture_hotkey, &mut s.capture_hotkey),
             (self.screenshot_hotkey, &mut s.screenshot_hotkey),
             (self.paste_stack_hotkey, &mut s.paste_stack_hotkey),
+            (self.paste_plain_hotkey, &mut s.paste_plain_hotkey),
+            (self.paste_primary_hotkey, &mut s.paste_primary_hotkey),
+            (self.paste_latest_local_hotkey, &mut s.paste_latest_local_hotkey),
+            (self.paste_latest_remote_hotkey, &mut s.paste_latest_remote_hotkey),
         ] {
             if let Some(spec) = field {
                 *slot = checked_shortcut(&spec)?;

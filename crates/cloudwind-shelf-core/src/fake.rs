@@ -754,7 +754,7 @@ pub struct FakeShelfApi {
     exporter: Option<FakeExporter>,
     drag_authorizer: Option<FakeDragAuthorizer>,
     exported: Mutex<std::collections::HashSet<ItemId>>,
-    unlocked: Mutex<std::collections::HashSet<ItemId>>,
+    unlocked: crate::SecretSessions,
 }
 
 impl Default for FakeShelfApi {
@@ -791,7 +791,7 @@ impl FakeShelfApi {
             exporter: None,
             drag_authorizer: None,
             exported: Mutex::default(),
-            unlocked: Mutex::default(),
+            unlocked: crate::SecretSessions::default(),
         }
     }
 
@@ -808,12 +808,13 @@ impl FakeShelfApi {
 
     /// Mark a concealed secret as unlocked in this fake API (for drag/Quick Send UI tests).
     pub fn unlock_secret_for_test(&self, id: &ItemId) {
-        lock(&self.unlocked).insert(id.clone());
+        self.unlocked
+            .grant(std::slice::from_ref(id), std::time::Instant::now());
     }
 
     /// Revoke a concealed secret's unlock grant in this fake API (simulating expiry or lock).
     pub fn lock_secret_for_test(&self, id: &ItemId) {
-        lock(&self.unlocked).remove(id);
+        self.unlocked.lock(id);
     }
 
     pub fn with_exporter(mut self, exporter: impl Fn(&ItemId) -> Result<()> + Send + Sync + 'static) -> Self {
@@ -999,6 +1000,14 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn delete(&self, id: &ItemId) -> Result<()> {
+        if let Some(item) = self.store.get(id) {
+            if !self.protection_state(&item).allows(crate::ItemAction::Delete) {
+                return Err(ShelfError::InvalidInput(
+                    "Unlock this secret before deleting it".into(),
+                ));
+            }
+        }
+        self.unlocked.forget(id);
         self.store.delete(id)
     }
 
@@ -1064,6 +1073,10 @@ impl ShelfApi for FakeShelfApi {
 
     fn reveal_secret(&self, id: &ItemId) -> Result<String> {
         self.record(FakeCall::RevealSecret(id.clone()));
+        if self.store.get(id).is_some_and(|it| it.secret_concealed) {
+            self.unlocked
+                .grant(std::slice::from_ref(id), std::time::Instant::now());
+        }
         self.store
             .unseal_secret(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))
@@ -1088,7 +1101,20 @@ impl ShelfApi for FakeShelfApi {
     }
 
     fn secret_unlocked(&self, id: &ItemId) -> bool {
-        lock(&self.unlocked).contains(id)
+        !self.settings().require_auth_for_secrets
+            || self.unlocked.is_unlocked(id, std::time::Instant::now())
+    }
+
+    fn secret_unlock_remaining(&self, id: &ItemId) -> Option<std::time::Duration> {
+        if !self.settings().require_auth_for_secrets {
+            return None;
+        }
+        self.unlocked.remaining(id, std::time::Instant::now())
+    }
+
+    fn has_unlocked_secrets(&self) -> bool {
+        self.settings().require_auth_for_secrets
+            && self.unlocked.has_active(std::time::Instant::now())
     }
 
     fn authorize_protected_drag(&self, ids: &[ItemId]) -> Result<()> {
@@ -1096,15 +1122,16 @@ impl ShelfApi for FakeShelfApi {
         if let Some(auth) = &self.drag_authorizer {
             auth(ids)?;
         }
-        let mut unlocked = lock(&self.unlocked);
-        for id in ids {
-            unlocked.insert(id.clone());
-        }
+        self.unlocked.grant(ids, std::time::Instant::now());
         Ok(())
     }
 
+    fn lock_secret(&self, id: &ItemId) {
+        self.unlocked.lock(id);
+    }
+
     fn end_secret_sessions(&self) {
-        lock(&self.unlocked).clear();
+        self.unlocked.end_all();
     }
 
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {

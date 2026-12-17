@@ -1207,6 +1207,7 @@ component PreviewBodyEditor inherits Rectangle {
     in property <bool> auto-focus: false;
     in property <int> focus-seq: 0;
     callback edited();
+    callback focus-title();
     callback save-requested();
     callback cancel-requested();
 
@@ -1235,6 +1236,12 @@ component PreviewBodyEditor inherits Rectangle {
     border-color: body-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-well-border-edit;
     clip: true;
 
+    // Clicking anywhere in the padded well focuses the editor and shows the text I-beam.
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { body-input.focus(); }
+    }
+
     if root.text == "" : Text {
         x: 12px;
         y: 12px;
@@ -1248,7 +1255,7 @@ component PreviewBodyEditor inherits Rectangle {
     body-flick := Flickable {
         x: 12px;
         y: 12px;
-        width: max(0px, parent.width - 24px);
+        width: max(0px, parent.width - 28px);
         height: max(0px, parent.height - 24px);
         mouse-drag-pan-enabled: false;
         content-width: self.width;
@@ -1277,11 +1284,12 @@ component PreviewBodyEditor inherits Rectangle {
             edited => { root.edited(); }
 
             cursor-position-changed(pos) => {
-                let line-h = 22px;
-                if pos.y + body-flick.content-y < 0px {
-                    body-flick.content-y = -pos.y;
-                } else if pos.y + line-h + body-flick.content-y > body-flick.height {
-                    body-flick.content-y = max(-root.max-scroll, body-flick.height - pos.y - line-h);
+                let line-h = max(24px, root.font-size * 1.65);
+                let margin = 4px;
+                if pos.y + body-flick.content-y < margin {
+                    body-flick.content-y = min(0px, -pos.y + margin);
+                } else if pos.y + line-h + body-flick.content-y > body-flick.height - margin {
+                    body-flick.content-y = max(-root.max-scroll, body-flick.height - pos.y - line-h - margin);
                 }
             }
 
@@ -1293,6 +1301,10 @@ component PreviewBodyEditor inherits Rectangle {
                 if (ev.modifiers.control || ev.modifiers.meta)
                         && (ev.text == "s" || ev.text == "S" || ev.text == Key.Return) {
                     root.save-requested();
+                    return accept;
+                }
+                if ev.text == Key.Backtab || (ev.text == Key.Tab && ev.modifiers.shift) {
+                    root.focus-title();
                     return accept;
                 }
                 reject
@@ -1380,6 +1392,11 @@ component InlineTitleField inherits VerticalLayout {
         border-color: title-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-input-border;
         clip: true;
 
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => { title-input.focus(); }
+        }
+
         if root.text == "" : Text {
             x: 12px;
             width: max(0px, parent.width - 24px);
@@ -1442,6 +1459,76 @@ component InlineTitleField inherits VerticalLayout {
     }
 }
 
+// Editable URL field (44px, r=8px, blue ink) with focus-seq and padding click-to-focus.
+component InlineUrlField inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> auto-focus: false;
+    in property <int> focus-seq: 0;
+    callback edited();
+    callback focus-title();
+    callback save-requested();
+    callback cancel-requested();
+
+    changed focus-seq => {
+        if root.focus-seq > 0 {
+            url-input.focus();
+        }
+    }
+
+    height: 44px;
+    border-radius: 8px;
+    background: Theme.ql-well-bg;
+    border-width: 1px;
+    border-color: url-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-well-border-edit;
+    clip: true;
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { url-input.focus(); }
+    }
+
+    url-input := TextInput {
+        x: 12px;
+        width: max(0px, parent.width - 24px);
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.ql-url-ink;
+        selection-foreground-color: Theme.ql-url-ink;
+        selection-background-color: Theme.editor-selection-bg;
+        font-family: Theme.font-sans;
+        font-size: 14px;
+        single-line: true;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: "Link URL";
+
+        init => {
+            if root.auto-focus {
+                self.focus();
+            }
+        }
+
+        edited => { root.edited(); }
+
+        key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                root.cancel-requested();
+                return accept;
+            }
+            if ev.text == Key.Return
+                    || ((ev.modifiers.control || ev.modifiers.meta) && (ev.text == "s" || ev.text == "S")) {
+                root.save-requested();
+                return accept;
+            }
+            if ev.text == Key.Backtab || (ev.text == Key.Tab && ev.modifiers.shift) {
+                root.focus-title();
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
 // Inline edit body: preserves full item context below the inline Title field (exact Figma Mode=Edit).
 component PreviewEditorBody inherits VerticalLayout {
     in property <PreviewData> data;
@@ -1455,6 +1542,7 @@ component PreviewEditorBody inherits VerticalLayout {
     callback cancel-requested();
     callback copy-color(int, string);
 
+    private property <int> internal-title-focus-seq: 0;
     private property <int> internal-body-focus-seq: 0;
 
     spacing: root.data.edit-is-new ? 12px : 10px;
@@ -1464,7 +1552,7 @@ component PreviewEditorBody inherits VerticalLayout {
         is-new: root.data.edit-is-new;
         auto-focus: root.focus-title;
         body-editable: root.data.edit-body-editable;
-        focus-seq: root.title-focus-seq;
+        focus-seq: root.title-focus-seq + root.internal-title-focus-seq;
         edited => { root.edited(); }
         focus-body => { root.internal-body-focus-seq += 1; }
         save-requested => { root.save-requested(); }
@@ -1494,6 +1582,7 @@ component PreviewEditorBody inherits VerticalLayout {
             auto-focus: !root.focus-title;
             focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
             edited => { root.edited(); }
+            focus-title => { root.internal-title-focus-seq += 1; }
             save-requested => { root.save-requested(); }
             cancel-requested => { root.cancel-requested(); }
         }
@@ -1540,43 +1629,14 @@ component PreviewEditorBody inherits VerticalLayout {
         }
         Rectangle { height: 12px; }
 
-        // Editable URL field (44px, r=8px, blue ink).
-        Rectangle {
-            height: 44px;
-            border-radius: 8px;
-            background: Theme.ql-well-bg;
-            border-width: 1px;
-            border-color: url-input.has-focus ? Theme.ql-well-border-focus : Theme.ql-well-border-edit;
-            clip: true;
-
-            url-input := TextInput {
-                x: 12px;
-                width: max(0px, parent.width - 24px);
-                height: parent.height;
-                text <=> root.edit-body;
-                color: Theme.ql-url-ink;
-                selection-foreground-color: Theme.ql-url-ink;
-                selection-background-color: Theme.editor-selection-bg;
-                font-family: Theme.font-sans;
-                font-size: 14px;
-                single-line: true;
-                vertical-alignment: center;
-                accessible-role: text-input;
-                accessible-label: "Link URL";
-                edited => { root.edited(); }
-                key-pressed(ev) => {
-                    if ev.text == Key.Escape {
-                        root.cancel-requested();
-                        return accept;
-                    }
-                    if ev.text == Key.Return
-                            || ((ev.modifiers.control || ev.modifiers.meta) && (ev.text == "s" || ev.text == "S")) {
-                        root.save-requested();
-                        return accept;
-                    }
-                    reject
-                }
-            }
+        InlineUrlField {
+            text <=> root.edit-body;
+            auto-focus: !root.focus-title;
+            focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
+            edited => { root.edited(); }
+            focus-title => { root.internal-title-focus-seq += 1; }
+            save-requested => { root.save-requested(); }
+            cancel-requested => { root.cancel-requested(); }
         }
     }
 
@@ -1591,6 +1651,7 @@ component PreviewEditorBody inherits VerticalLayout {
         auto-focus: !root.focus-title;
         focus-seq: root.body-focus-seq + root.internal-body-focus-seq;
         edited => { root.edited(); }
+        focus-title => { root.internal-title-focus-seq += 1; }
         save-requested => { root.save-requested(); }
         cancel-requested => { root.cancel-requested(); }
     }

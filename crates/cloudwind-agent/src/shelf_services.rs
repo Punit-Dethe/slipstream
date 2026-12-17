@@ -883,8 +883,13 @@ impl ShortcutCapture {
             detect_secrets: s.detect_secrets,
             ..CapturePolicy::default()
         });
+        let keep_out_of_all = category.as_ref().is_some_and(|cid| {
+            self.shared
+                .runtime
+                .with_shelf_settings(|s| s.collection_keeps_out_of_all(cid))
+        });
         let _work = self.shared.runtime.begin_background_work();
-        let outcome = execute_owned_capture_in_category(
+        let mut outcome = execute_owned_capture_in_category(
             &*self.shared.store,
             &*self.shared.store,
             input,
@@ -892,9 +897,16 @@ impl ShortcutCapture {
             now_secs(),
             category,
         )?;
-        if let CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } = &outcome {
-            for result in items.iter().filter(|result| !result.inserted) {
-                self.shared.request_link_preview(&result.item);
+        if let CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } = &mut outcome
+        {
+            for result in items.iter_mut() {
+                if keep_out_of_all {
+                    let _ = self.shared.store.set_hidden_from_history(&result.item.id, true);
+                    result.item.hidden_from_history = true;
+                }
+                if !result.inserted {
+                    self.shared.request_link_preview(&result.item);
+                }
             }
         }
         Ok(outcome)

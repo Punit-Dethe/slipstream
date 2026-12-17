@@ -474,7 +474,7 @@ fn category_add_is_not_quick_send_and_quick_send_still_is() {
     assert_eq!(quick[0].category, None);
     assert!(quick[0].expires_at.is_some());
     let Payload::File { path, .. } = &quick[0].payload else { panic!("file payload") };
-    assert!(path.starts_with(&temp_dir), "{path:?}");
+    assert_eq!(path.parent(), Some(e.dir().join("received").as_path()), "{path:?}");
 }
 
 #[test]

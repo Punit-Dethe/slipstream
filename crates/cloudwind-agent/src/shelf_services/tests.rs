@@ -863,3 +863,73 @@ fn stack_collect_mode_appends_copies_even_with_capture_off() {
     );
     assert_eq!(got.lock().unwrap().len(), 2);
 }
+
+#[test]
+fn collection_keep_out_of_all_hides_shortcut_captures_from_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = runtime(dir.path());
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let services =
+        ShelfServices::start_with(rt.clone(), store.clone(), options(Default::default()));
+    let hidden_cat = cloudwind_shelf_core::CategoryId("private-shots".into());
+    let normal_cat = cloudwind_shelf_core::CategoryId("shared-notes".into());
+    store
+        .upsert_category(cloudwind_shelf_core::Category {
+            id: hidden_cat.clone(),
+            name: "Screenshots".into(),
+            position: 0,
+            color: None,
+        })
+        .unwrap();
+    store
+        .upsert_category(cloudwind_shelf_core::Category {
+            id: normal_cat.clone(),
+            name: "Notes".into(),
+            position: 1,
+            color: None,
+        })
+        .unwrap();
+    rt.load_shelf_settings(settings(|s| {
+        s.collection_shortcuts.insert(
+            hidden_cat.0.clone(),
+            cloudwind_shelf_core::CollectionShortcuts {
+                keep_out_of_all: true,
+                ..Default::default()
+            },
+        );
+    }));
+
+    let shared = services.shared.clone();
+    assert!(!shared.gate.busy.swap(true, Ordering::AcqRel));
+    let shortcut = ShortcutCapture {
+        shared: shared.clone(),
+    };
+
+    // Capture into the keep_out_of_all collection -> present ONLY in that collection, NOT in All.
+    let Ok(CaptureOutcome::Stored(hidden_res)) =
+        shortcut.capture(text_input("secret screenshot note"), Some(hidden_cat.clone()))
+    else {
+        panic!("capture into hidden collection failed");
+    };
+    assert!(hidden_res[0].item.hidden_from_history);
+    let in_cat = store.list(&Query::Category(hidden_cat.clone()), 10, 0);
+    assert_eq!(in_cat.len(), 1);
+    assert_eq!(in_cat[0].id, hidden_res[0].item.id);
+    assert!(
+        store.list(&Query::Lane(Lane::Clipboard), 10, 0).is_empty(),
+        "keep_out_of_all capture must not appear in All (History)"
+    );
+
+    // Capture into a normal collection -> present in BOTH that collection and All.
+    let Ok(CaptureOutcome::Stored(normal_res)) =
+        shortcut.capture(text_input("normal note"), Some(normal_cat.clone()))
+    else {
+        panic!("capture into normal collection failed");
+    };
+    assert!(!normal_res[0].item.hidden_from_history);
+    assert_eq!(store.list(&Query::Category(normal_cat), 10, 0).len(), 1);
+    let in_all = store.list(&Query::Lane(Lane::Clipboard), 10, 0);
+    assert_eq!(in_all.len(), 1);
+    assert_eq!(in_all[0].id, normal_res[0].item.id);
+    drop(shortcut);
+}

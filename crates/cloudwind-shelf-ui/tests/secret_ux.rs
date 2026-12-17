@@ -191,8 +191,18 @@ impl ShelfApi for SessionFakeApi {
     }
 
     fn delete(&self, id: &ItemId) -> ShelfResult<()> {
+        if let Some(item) = self.inner.store().get(id) {
+            if !self
+                .protection_state(&item)
+                .allows(cloudwind_shelf_core::ItemAction::Delete)
+            {
+                return Err(ShelfError::InvalidInput(
+                    "Unlock this secret before deleting it".into(),
+                ));
+            }
+        }
         self.sessions.forget(id);
-        self.inner.delete(id)
+        self.inner.store().delete(id)
     }
 
     fn settings(&self) -> ShelfSettings {
@@ -235,6 +245,22 @@ impl ShelfApi for SessionFakeApi {
 
     fn secret_unlocked(&self, id: &ItemId) -> bool {
         self.sessions.is_unlocked(id, self.now())
+    }
+
+    fn secret_unlock_remaining(&self, id: &ItemId) -> Option<Duration> {
+        self.sessions.remaining(id, self.now())
+    }
+
+    fn has_unlocked_secrets(&self) -> bool {
+        self.sessions.has_active(self.now())
+    }
+
+    fn unlock_secrets(&self, ids: &[ItemId]) -> ShelfResult<()> {
+        self.authorize(ids)
+    }
+
+    fn lock_secret(&self, id: &ItemId) {
+        self.sessions.lock(id);
     }
 
     fn end_secret_sessions(&self) {
@@ -677,14 +703,54 @@ fn reveal_close_preview_double_click_prompts_once_and_preserves_scoping() {
     pump_until_auth_done(w);
     assert_eq!(api.prompt_count(), 4, "expired grant must prompt again");
 
-    // 7. Deliberate Shelf dismissal (`suspend()`) ends secret sessions and re-prompts after resume.
+    // 7. Shelf hide (`suspend()`) wipes frontend preview plaintext while keeping the backend's
+    //    60 s unlock timer active across hide/show — reopening preview shows the exact remaining
+    //    backend time (no re-prompt, no fresh 60 s reset!).
+    api.advance(Duration::from_secs(20));
     ctrl.suspend();
-    assert!(!api.secret_unlocked(&secret_a.id));
+    assert!(
+        api.secret_unlocked(&secret_a.id),
+        "backend 60 s unlock timer must survive shelf hide/show"
+    );
     ctrl.resume();
-    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
-    w.invoke_card_clicked(secret_a.id.0.as_str().into(), 0, false, false);
+    // Opening preview on already-unlocked secret A immediately displays plaintext + remaining
+    // backend countdown (~40s) with ZERO extra OS prompts.
+    w.invoke_card_preview_clicked(secret_a.id.0.as_str().into(), 0);
+    assert!(w.get_preview().secret_revealed);
+    assert_eq!(w.get_preview().body_text.as_str(), fake_a_val);
+    assert!(
+        w.get_preview().secret_remaining_frac < 0.75,
+        "preview must display backend remaining time, not a fresh 60 s timer (got {})",
+        w.get_preview().secret_remaining_frac
+    );
+    assert_eq!(api.prompt_count(), 4);
+
+    // 8. Deleting a locked secret (B) is blocked; deleting an unlocked secret (A) is allowed;
+    //    explicitly clicking Hide/Lock locks the backend state immediately.
+    w.invoke_card_delete(secret_b.id.0.as_str().into());
+    assert!(
+        !ctrl.undo_pending(),
+        "locked secret must not be deletable without unlocking"
+    );
+    assert!(store.get(&secret_b.id).is_some());
+
+    // Explicitly lock A from preview -> backend state returns to Locked immediately.
+    w.invoke_preview_hide_secret();
+    assert!(
+        !api.secret_unlocked(&secret_a.id),
+        "Hide/Lock must immediately lock the backend state"
+    );
+    assert!(!w.get_preview().secret_revealed);
+    // Now deleting A is blocked too until unlocked again.
+    w.invoke_card_delete(secret_a.id.0.as_str().into());
+    assert!(!ctrl.undo_pending());
+    // Explicit Unlock via card menu unlocks A -> now Delete is enabled!
+    w.invoke_card_unlock(secret_a.id.0.as_str().into());
     pump_until_auth_done(w);
-    assert_eq!(api.prompt_count(), 5, "deliberate shelf dismissal must end secret sessions");
+    assert_eq!(api.prompt_count(), 5);
+    assert!(api.secret_unlocked(&secret_a.id));
+    w.invoke_card_delete(secret_a.id.0.as_str().into());
+    assert!(ctrl.undo_pending(), "unlocked secret must be deletable");
     assert!(auth_finishes.get() >= 7);
 }
 

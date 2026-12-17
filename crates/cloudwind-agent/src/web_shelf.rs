@@ -160,6 +160,9 @@ struct ItemSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     secret_label: Option<&'static str>,
     secret_concealed: bool,
+    secret_unlocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    secret_remaining_secs: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -242,6 +245,14 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
         secret_kind: item.secret_kind.map(|k| k.as_str()),
         secret_label: item.secret_kind.map(|k| k.label()),
         secret_concealed: item.secret_concealed,
+        secret_unlocked: item.secret_concealed && api.secret_unlocked(&item.id),
+        secret_remaining_secs: item
+            .secret_concealed
+            .then(|| {
+                api.secret_unlock_remaining(&item.id)
+                    .map(|d| d.as_secs().max(1))
+            })
+            .flatten(),
     }
 }
 
@@ -547,10 +558,38 @@ pub(crate) fn handle(
             // OS auth prompts block until the user confirms; run off the single-threaded API loop.
             std::thread::spawn(move || {
                 match api.reveal_secret(&id) {
-                    Ok(text) => send_json(&mut stream, &json!({ "text": text })),
+                    Ok(text) => {
+                        let remaining_secs = api
+                            .secret_unlock_remaining(&id)
+                            .map(|d| d.as_secs().max(1));
+                        send_json(
+                            &mut stream,
+                            &json!({ "text": text, "remaining_secs": remaining_secs }),
+                        );
+                    }
                     Err(err) => send_shelf_error(&mut stream, err),
                 }
             });
+        }
+        ("POST", ["items", id, "unlock"]) => {
+            let id = ItemId((*id).to_owned());
+            std::thread::spawn(move || match api.unlock_secrets(std::slice::from_ref(&id)) {
+                Ok(()) => {
+                    let remaining_secs = api
+                        .secret_unlock_remaining(&id)
+                        .map(|d| d.as_secs().max(1));
+                    send_json(
+                        &mut stream,
+                        &json!({ "ok": true, "remaining_secs": remaining_secs }),
+                    );
+                }
+                Err(err) => send_shelf_error(&mut stream, err),
+            });
+        }
+        ("POST", ["items", id, "lock"]) => {
+            let id = ItemId((*id).to_owned());
+            api.lock_secret(&id);
+            ok(&mut stream);
         }
         ("POST", ["items", id, "protect"]) => {
             let id = ItemId((*id).to_owned());
@@ -768,6 +807,9 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
         );
         return;
     };
+    if let Some(api) = runtime.shelf_api() {
+        api.reconcile_drops();
+    }
     let rev = revision(store).get();
     let (available, counts, categories) =
         match (store.try_counts_snapshot(), store.try_sync_categories()) {
@@ -803,12 +845,15 @@ fn overview(stream: &mut TcpStream, runtime: &Runtime, store: Option<&Arc<Sqlite
 }
 
 fn list(stream: &mut TcpStream, api: &AgentShelfApi, store: &Arc<SqliteStore>, query: &str) {
-    let rev = revision(store).get();
     let tab = query_param(query, "tab").unwrap_or_default();
     let Some(tab) = LibraryTab::parse(&tab) else {
         send_error(stream, "400 Bad Request", "unknown_tab");
         return;
     };
+    if matches!(tab, LibraryTab::QuickSend | LibraryTab::All) {
+        api.reconcile_drops();
+    }
+    let rev = revision(store).get();
     let kind = match query_param(query, "type").filter(|t| !t.is_empty() && t != "all") {
         Some(t) => match TypeFilter::parse(&t) {
             Some(k) => Some(k),

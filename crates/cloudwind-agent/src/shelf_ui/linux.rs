@@ -1510,6 +1510,26 @@ fn portal_bindings(runtime: &Runtime, config: &InputConfig) -> Vec<PortalBinding
         description: "Start or stop the paste stack".into(),
         trigger: spec_of(&Binding::Action(ShortcutAction::PasteStack)),
     });
+    bindings.push(PortalBinding {
+        id: "paste-plain".into(),
+        description: "Paste as plain text".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PastePlainText)),
+    });
+    bindings.push(PortalBinding {
+        id: "paste-primary".into(),
+        description: "Paste primary type only".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PastePrimaryType)),
+    });
+    bindings.push(PortalBinding {
+        id: "paste-latest-local".into(),
+        description: "Paste latest local item".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PasteLatestLocal)),
+    });
+    bindings.push(PortalBinding {
+        id: "paste-latest-remote".into(),
+        description: "Paste latest remote item".into(),
+        trigger: spec_of(&Binding::Action(ShortcutAction::PasteLatestRemote)),
+    });
     for slot in 0..cloudwind_shelf_core::PORTAL_CAPTURE_SLOTS {
         let name = config
             .slots
@@ -1535,6 +1555,10 @@ fn portal_action(runtime: &Runtime, id: &str) -> Option<Binding> {
         "capture" => ShortcutAction::Capture(None),
         "screenshot" => ShortcutAction::Screenshot(None),
         "paste-stack" => ShortcutAction::PasteStack,
+        "paste-plain" => ShortcutAction::PastePlainText,
+        "paste-primary" => ShortcutAction::PastePrimaryType,
+        "paste-latest-local" => ShortcutAction::PasteLatestLocal,
+        "paste-latest-remote" => ShortcutAction::PasteLatestRemote,
         slot => {
             let index: usize = slot.strip_prefix("capture-")?.parse().ok()?;
             let target = runtime.with_shelf_settings(|s| {

@@ -835,6 +835,32 @@ export component ShelfCard inherits Rectangle {
             width: self.d;
             height: self.d;
             stroke-w: CardMetrics.size == 0 ? 1.85px : CardMetrics.size == 2 ? 2.15px : 2.0px;
+            opacity: data.secret-unlocked ? 0.55 : 1.0;
+        }
+
+        if data.secret-unlocked : Rectangle {
+            private property <length> badge-w: min(parent.width - root.pad * 2, unlocked-lbl.preferred-width + 12px);
+            x: (parent.width - self.badge-w) / 2;
+            y: root.center-icon-y + CardMetrics.center-icon + 4px;
+            width: self.badge-w;
+            height: 16px;
+            border-radius: 8px;
+            background: Theme.is-light ? #10b98120 : #34d39924;
+            border-width: 1px;
+            border-color: Theme.is-light ? #05966944 : #34d39955;
+
+            unlocked-lbl := Text {
+                width: 100%;
+                height: 100%;
+                text: data.secret-countdown != "" ? ("Unlocked · " + data.secret-countdown) : "Unlocked";
+                color: Theme.is-light ? #047857 : #6ee7b7;
+                font-family: Theme.font-sans-small;
+                font-size: 9.5px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
 
         VerticalLayout {
@@ -1192,7 +1218,7 @@ export component ShelfCard inherits Rectangle {
                 ? @linear-gradient(180deg, #080b124d 0%, #080b1200 100%)
                 : transparent;
 
-            // Top-left Trash (dimmed/disabled when favorited, hidden while Copied checkmark shows).
+            // Top-left Trash (dimmed/disabled when favorited or locked secret, hidden while Copied checkmark shows).
             if !root.copied : GlassButton {
                 x: root.delete-button-x;
                 y: 7px;
@@ -1200,8 +1226,11 @@ export component ShelfCard inherits Rectangle {
                 strong-plate: root.strong-plate;
                 on-light-surface: root.effective-light-surface;
                 on-light-swatch: root.light-swatch;
-                disabled: !root.in-stack && data.favorite;
-                label: root.in-stack ? "Remove from stack" : (data.favorite ? "Unstar to delete" : (data.secret-concealed ? "Delete secret" : "Delete"));
+                disabled: !root.in-stack && (data.favorite || (data.secret-concealed && !data.secret-unlocked));
+                label: root.in-stack ? "Remove from stack"
+                    : (data.favorite ? "Unstar to delete"
+                    : (data.secret-concealed && !data.secret-unlocked ? "Unlock to delete"
+                    : (data.secret-concealed ? "Delete secret" : "Delete")));
                 clicked => { root.delete-clicked(data.id); }
                 right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
                 if root.in-stack : CloseIcon {
@@ -1218,7 +1247,7 @@ export component ShelfCard inherits Rectangle {
                     height: CardMetrics.button-icon;
                     on-light: root.effective-light-surface;
                     on-light-swatch: root.light-swatch;
-                    dimmed: data.favorite;
+                    dimmed: data.favorite || (data.secret-concealed && !data.secret-unlocked);
                 }
             }
 

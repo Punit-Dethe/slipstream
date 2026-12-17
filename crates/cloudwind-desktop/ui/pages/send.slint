@@ -428,7 +428,7 @@ export component SendPage inherits Rectangle {
                                             font-weight: 500;
                                         }
                                         Text {
-                                            text: "Where files received from your phone are saved";
+                                            text: "All received drops sit here; temporary ones auto-delete unless kept";
                                             color: DesktopTheme.ink-2;
                                             font-family: Theme.font-sans;
                                             font-size: 11.5px;
@@ -455,7 +455,7 @@ export component SendPage inherits Rectangle {
                                     mono: true;
                                     path: true;
                                     text <=> SettingsState.receive-dir;
-                                    placeholder: "Default Downloads folder";
+                                    placeholder: "Default Downloads/Slipstream folder";
                                     accepted(v) => { SettingsState.save-receive-dir(v); }
                                 }
                                 PillButton {

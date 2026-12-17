@@ -33,10 +33,10 @@ pub(crate) fn default_config_path_in(home: &Path) -> PathBuf {
     native_config_path(home)
 }
 
-/// Default received-files folder on macOS: plain `~/Downloads` (matching Windows and Linux).
+/// Default received-files folder on macOS: `~/Downloads/Slipstream` (matching Windows and Linux).
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn default_receive_dir_in(home: &Path) -> PathBuf {
-    home.join("Downloads")
+    home.join("Downloads").join(crate::drops::DEFAULT_FOLDER_NAME)
 }
 
 /// Per-user directory for single-instance locks (`$TMPDIR/slipstream` on macOS, where Apple sets a
@@ -61,7 +61,7 @@ pub(crate) fn default_receive_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HOME") {
         return default_receive_dir_in(Path::new(&home));
     }
-    PathBuf::from("Cloudwind-Received")
+    PathBuf::from(crate::drops::DEFAULT_FOLDER_NAME)
 }
 
 #[cfg(target_os = "macos")]
@@ -123,9 +123,12 @@ mod tests {
     }
 
     #[test]
-    fn macos_receive_dir_defaults_to_plain_downloads_and_runtime_dir_prefers_tmpdir() {
+    fn macos_receive_dir_defaults_to_slipstream_in_downloads_and_runtime_dir_prefers_tmpdir() {
         let home = Path::new("/Users/tester");
-        assert_eq!(default_receive_dir_in(home), home.join("Downloads"));
+        assert_eq!(
+            default_receive_dir_in(home),
+            home.join("Downloads").join("Slipstream")
+        );
 
         assert_eq!(
             runtime_dir_from(Some("/var/folders/ab/cd/T/"), 501),

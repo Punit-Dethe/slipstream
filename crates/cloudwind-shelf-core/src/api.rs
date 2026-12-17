@@ -269,7 +269,7 @@ impl ShortcutKind {
     pub const ALL: [Self; 3] = [Self::Open, Self::Capture, Self::Screenshot];
 }
 
-/// Opt-in global shortcuts of one collection. None are bound by default.
+/// Opt-in global shortcuts and capture visibility of one collection. None are bound by default.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CollectionShortcuts {
@@ -279,6 +279,10 @@ pub struct CollectionShortcuts {
     pub capture: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub screenshot: Option<String>,
+    /// When true, items captured or screenshotted via this collection's shortcuts stay only in
+    /// this collection and are hidden from All (History).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_out_of_all: bool,
 }
 
 impl CollectionShortcuts {
@@ -303,7 +307,10 @@ impl CollectionShortcuts {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.open.is_none() && self.capture.is_none() && self.screenshot.is_none()
+        self.open.is_none()
+            && self.capture.is_none()
+            && self.screenshot.is_none()
+            && !self.keep_out_of_all
     }
 }
 
@@ -317,6 +324,14 @@ pub enum ShortcutAction {
     Screenshot(Option<CategoryId>),
     /// Start or stop Paste Stack collect mode (stacks the shelf selection when it is open).
     PasteStack,
+    /// Strip formatting from the current clipboard item and paste plain text.
+    PastePlainText,
+    /// Paste only the primary representation (files, image, or plain text) of the clipboard item.
+    PastePrimaryType,
+    /// Paste the most recent item copied locally on this device.
+    PasteLatestLocal,
+    /// Paste the most recent item synced from another paired device.
+    PasteLatestRemote,
     /// Open the shelf on All (`None`) or a collection (`Some`).
     Open(Option<CategoryId>),
     /// Open the shelf directly on Drop (Quick Send).
@@ -332,6 +347,10 @@ impl ShortcutAction {
             Self::Open(None) => "Open All".into(),
             Self::OpenDrop => "Open Drop".into(),
             Self::PasteStack => "Paste stack".into(),
+            Self::PastePlainText => "Paste as plain text".into(),
+            Self::PastePrimaryType => "Paste primary type only".into(),
+            Self::PasteLatestLocal => "Paste latest local item".into(),
+            Self::PasteLatestRemote => "Paste latest remote item".into(),
             Self::Capture(Some(id)) => format!("Capture to {}", name_of(id)),
             Self::Screenshot(Some(id)) => format!("Screenshot to {}", name_of(id)),
             Self::Open(Some(id)) => format!("Open {}", name_of(id)),
@@ -407,6 +426,14 @@ pub struct ShelfSettings {
     pub screenshot_hotkey: String,
     /// Global "start / stop Paste Stack collect mode" chord. Empty turns it off.
     pub paste_stack_hotkey: String,
+    /// Global "paste as plain text" chord. Empty turns it off (off by default).
+    pub paste_plain_hotkey: String,
+    /// Global "paste primary type only" chord. Empty turns it off (off by default).
+    pub paste_primary_hotkey: String,
+    /// Global "paste latest local item" chord. Empty turns it off (off by default).
+    pub paste_latest_local_hotkey: String,
+    /// Global "paste latest remote item" chord. Empty turns it off (off by default).
+    pub paste_latest_remote_hotkey: String,
     /// Opt-in per-collection shortcuts keyed by `CategoryId`. Per machine: never synced to
     /// phones (macOS and Windows modifiers differ).
     pub collection_shortcuts: BTreeMap<String, CollectionShortcuts>,
@@ -438,6 +465,10 @@ impl ShelfSettings {
         push(&self.capture_hotkey, ShortcutAction::Capture(None));
         push(&self.screenshot_hotkey, ShortcutAction::Screenshot(None));
         push(&self.paste_stack_hotkey, ShortcutAction::PasteStack);
+        push(&self.paste_plain_hotkey, ShortcutAction::PastePlainText);
+        push(&self.paste_primary_hotkey, ShortcutAction::PastePrimaryType);
+        push(&self.paste_latest_local_hotkey, ShortcutAction::PasteLatestLocal);
+        push(&self.paste_latest_remote_hotkey, ShortcutAction::PasteLatestRemote);
         for (id, keys) in &self.collection_shortcuts {
             let id = CategoryId(id.clone());
             for kind in ShortcutKind::ALL {
@@ -452,6 +483,13 @@ impl ShelfSettings {
             }
         }
         out
+    }
+
+    /// Whether items captured or screenshotted directly into `id` should be hidden from All.
+    pub fn collection_keeps_out_of_all(&self, id: &CategoryId) -> bool {
+        self.collection_shortcuts
+            .get(id.as_str())
+            .is_some_and(|keys| keys.keep_out_of_all)
     }
 
     /// Drop shortcuts and portal slots of collections that no longer exist. Returns whether
@@ -499,6 +537,10 @@ impl Default for ShelfSettings {
             capture_hotkey: DEFAULT_CAPTURE_HOTKEY.to_owned(),
             screenshot_hotkey: DEFAULT_SCREENSHOT_HOTKEY.to_owned(),
             paste_stack_hotkey: DEFAULT_PASTE_STACK_HOTKEY.to_owned(),
+            paste_plain_hotkey: String::new(),
+            paste_primary_hotkey: String::new(),
+            paste_latest_local_hotkey: String::new(),
+            paste_latest_remote_hotkey: String::new(),
             collection_shortcuts: BTreeMap::new(),
             portal_capture_slots: Vec::new(),
             detect_secrets: true,
@@ -731,8 +773,45 @@ pub trait ShelfApi: Send + Sync {
     fn secret_unlocked(&self, _id: &ItemId) -> bool {
         false
     }
-    /// End every 60 s secret window (the shelf closed).
+    /// Authoritative remaining unlock time for `id` from the backend timer (`None` when locked
+    /// or when OS auth is disabled). Never prompts.
+    fn secret_unlock_remaining(&self, _id: &ItemId) -> Option<std::time::Duration> {
+        None
+    }
+    /// Whether any concealed item currently holds an active timed unlock grant on the backend.
+    fn has_unlocked_secrets(&self) -> bool {
+        false
+    }
+    /// Authoritative protection state for `item` (backend-owned state + timer).
+    fn protection_state(&self, item: &crate::Item) -> crate::ProtectionState {
+        if !item.secret_concealed {
+            return crate::ProtectionState::Unprotected;
+        }
+        if !self.settings().require_auth_for_secrets {
+            return crate::ProtectionState::Unlocked { remaining: None };
+        }
+        if let Some(remaining) = self.secret_unlock_remaining(&item.id) {
+            crate::ProtectionState::Unlocked {
+                remaining: Some(remaining),
+            }
+        } else if self.secret_unlocked(&item.id) {
+            crate::ProtectionState::Unlocked { remaining: None }
+        } else {
+            crate::ProtectionState::Locked
+        }
+    }
+    /// Authenticate via the OS (if any concealed item in `ids` is locked) and transition them
+    /// into the backend `Unlocked` state for [`crate::SECRET_SESSION_WINDOW`].
+    fn unlock_secrets(&self, ids: &[ItemId]) -> Result<()> {
+        self.authorize_protected_drag(ids)
+    }
+    /// Immediately re-lock a single protected item on the backend.
+    fn lock_secret(&self, _id: &ItemId) {}
+    /// End every 60 s secret window.
     fn end_secret_sessions(&self) {}
+    /// Reconcile tracked drop files against disk (removing entries whose files were deleted
+    /// externally). Cheap and side-effect-free when all files still exist.
+    fn reconcile_drops(&self) {}
     /// Several items as one clipboard write, in the given order: text joined by line breaks,
     /// files as one file list, both formats for a mixed selection
     /// ([`crate::combine_for_clipboard`]). One id is the same as [`Self::copy_to_clipboard`].

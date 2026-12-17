@@ -84,7 +84,8 @@ pub use multi_copy::{
 };
 pub use paste_stack::{CollectPaste, PasteStack, ANY_APP_TARGET};
 pub use protected::{
-    ProtectedPayload, ProtectedType, SecretSessions, ZeroizingBytes, SECRET_SESSION_WINDOW,
+    ItemAction, ProtectedPayload, ProtectedType, ProtectionState, SecretSessions, ZeroizingBytes,
+    SECRET_SESSION_WINDOW,
 };
 pub use secrets::{detect_secret, SecretKind, SecretSealer, TestSealer};
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};

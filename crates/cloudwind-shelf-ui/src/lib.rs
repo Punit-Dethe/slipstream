@@ -216,25 +216,31 @@ fn drain_shelf_events(controller_id: u64, pending: Arc<AtomicBool>) {
     if !Arc::ptr_eq(&pending, &current) {
         return;
     }
-    let (Some(state), Some(window)) = (state.upgrade(), window.upgrade()) else {
+    let (Some(state_rc), Some(window)) = (state.upgrade(), window.upgrade()) else {
         return;
     };
-    let mut state = state.borrow_mut();
-    let Some(events) = &state.open_events else {
-        return;
+    let store_changed = {
+        let mut state = state_rc.borrow_mut();
+        let Some(events) = &state.open_events else {
+            return;
+        };
+        const MAX_BATCH: usize = 512;
+        let store: Vec<_> = events.store.try_iter().take(MAX_BATCH).collect();
+        let devices = events.devices.try_iter().take(MAX_BATCH).count();
+        if !store.is_empty() {
+            state.apply_store_events(&window, &store);
+        }
+        if devices != 0 {
+            state.sync_devices(&window);
+        }
+        state.drain_async_thumbs();
+        if store.len() == MAX_BATCH || devices == MAX_BATCH {
+            schedule_shelf_events(controller_id, &pending);
+        }
+        !store.is_empty()
     };
-    const MAX_BATCH: usize = 512;
-    let store: Vec<_> = events.store.try_iter().take(MAX_BATCH).collect();
-    let devices = events.devices.try_iter().take(MAX_BATCH).count();
-    if !store.is_empty() {
-        state.apply_store_events(&window, &store);
-    }
-    if devices != 0 {
-        state.sync_devices(&window);
-    }
-    state.drain_async_thumbs();
-    if store.len() == MAX_BATCH || devices == MAX_BATCH {
-        schedule_shelf_events(controller_id, &pending);
+    if store_changed {
+        ControllerState::sync_drop_reconcile_timer(&state_rc);
     }
 }
 
@@ -471,6 +477,10 @@ struct ControllerState {
     // Host hook receiving structured single and batch send notch events.
     on_send_batch: Option<SendBatchHook>,
     timestamp_timer: Timer,
+    /// 1 s ticker active ONLY while the shelf is open and at least one secret is unlocked.
+    secret_tick_timer: Timer,
+    /// 2 s drop-file existence check active ONLY while the shelf is open and Drop has items.
+    drop_reconcile_timer: Timer,
     open_events: Option<OpenShelfEvents>,
     saving: HashSet<ItemId>,
     secret_in_flight: bool,
@@ -634,9 +644,7 @@ impl ControllerState {
             self.dismiss_search_suggestions(window);
             return;
         }
-        let facets = if let Some(cached) = &self.search_facets_cache {
-            cached.clone()
-        } else {
+        if self.search_facets_cache.is_none() {
             let scoped = self
                 .active_tab
                 .to_filter_with_tokens(self.type_filter, &self.search_tokens, "", Some(self.now()))
@@ -650,9 +658,9 @@ impl ControllerState {
                 .store()
                 .try_search_facets(&scoped)
                 .unwrap_or_default();
-            self.search_facets_cache = Some(computed.clone());
-            computed
-        };
+            self.search_facets_cache = Some(computed);
+        }
+        let facets = self.search_facets_cache.as_ref().unwrap();
         let active_cat = match &self.active_tab {
             ActiveTab::Category(id) => Some(CategoryId(id.clone())),
             _ => None,
@@ -671,7 +679,7 @@ impl ControllerState {
         let suggestions = suggest_search_filters(
             draft,
             &effective_tokens,
-            &facets,
+            facets,
             &self.categories,
             active_cat.as_ref(),
             6,
@@ -874,7 +882,19 @@ impl ControllerState {
     /// format kinds `(has_html, has_rtf)` for the preview panel.
     fn full_item_for_preview(&self, id: &ItemId) -> Option<(Item, (bool, bool))> {
         let item = self.api.store().get(id)?;
-        let rich_kinds = if item.has_rich {
+        // If a Drop file was deleted externally from File Explorer, reconcile immediately so
+        // it disappears cleanly instead of opening a broken preview.
+        if item.lane == Lane::QuickSend {
+            if let Payload::File { path, .. } = &item.payload {
+                if matches!(path.try_exists(), Ok(false)) {
+                    self.api.reconcile_drops();
+                    if self.api.store().get(id).is_none() {
+                        return None;
+                    }
+                }
+            }
+        }
+        let rich_kinds = if item.has_rich && item.kind != Kind::Link {
             self.api.store().rich_format_kinds(&item.id)
         } else {
             (false, false)
@@ -1763,6 +1783,15 @@ impl ControllerState {
         card.has_library_copy = item.lane == Lane::QuickSend && item.expires_at.is_some()
             && api.has_library_copy(item);
         card.show_save_button = card.can_save;
+        if item.secret_concealed {
+            let state = api.protection_state(item);
+            card.secret_unlocked = state.is_unlocked();
+            card.secret_countdown = state
+                .remaining()
+                .map(|d| format!("{}s", d.as_secs().max(1)))
+                .unwrap_or_default()
+                .into();
+        }
         card.select_order = order;
         card.stack_order = stack_order;
         card
@@ -2414,6 +2443,7 @@ impl ControllerState {
         let active_tab = st.active_tab.clone();
         let in_history_tab = active_tab == ActiveTab::History;
         let mut starred_count = 0usize;
+        let mut locked_count = 0usize;
         let mut deletable = Vec::new();
         for id in &ids {
             if st.is_pending_hidden_in_tab(id, &active_tab) {
@@ -2422,6 +2452,12 @@ impl ControllerState {
             if let Some(item) = store.get(id) {
                 if item.favorite && item.lane != Lane::QuickSend {
                     starred_count += 1;
+                } else if !st
+                    .api
+                    .protection_state(&item)
+                    .allows(cloudwind_shelf_core::ItemAction::Delete)
+                {
+                    locked_count += 1;
                 } else {
                     let hide_from_history_only =
                         in_history_tab && item.lane == Lane::Clipboard && item.is_categorized();
@@ -2440,19 +2476,29 @@ impl ControllerState {
             }
         }
         if deletable.is_empty() {
-            if starred_count > 0 {
+            if starred_count > 0 || locked_count > 0 {
+                let reason = if locked_count > 0 && starred_count == 0 {
+                    "unlock to delete"
+                } else {
+                    "unstar to delete"
+                };
                 let pending_total = st.pending_delete_count();
                 if pending_total > 0 {
-                    // Keep the Undo toast alive while telling the user why the starred card stayed.
                     let msg = if pending_total == 1 {
-                        "Deleted · unstar to delete".to_owned()
+                        format!("Deleted · {reason}")
                     } else {
-                        format!("{pending_total} deleted · unstar to delete")
+                        format!("{pending_total} deleted · {reason}")
                     };
                     st.toast(window, ToastKind::Deleted, msg);
                     Self::arm_undo_timer(&mut st, state_rc, window);
                 } else {
-                    let msg = if starred_count == 1 {
+                    let msg = if locked_count > 0 && starred_count == 0 {
+                        if locked_count == 1 {
+                            "Unlock to delete"
+                        } else {
+                            "Unlock items to delete"
+                        }
+                    } else if starred_count == 1 {
                         "Unstar to delete"
                     } else {
                         "Unstar items to delete"
@@ -2469,7 +2515,7 @@ impl ControllerState {
         st.reload_all(window);
         let message = Self::deleted_toast_message(
             st.pending_delete_count(),
-            starred_count > 0,
+            starred_count > 0 || locked_count > 0,
             st.pending_all_hide_from_history(),
             st.pending_all_remove_from_category(),
         );
@@ -2687,6 +2733,157 @@ impl ControllerState {
                 }
             });
         });
+    }
+
+    /// Authenticate via the OS and transition `id` into the backend `Unlocked` state for 60 s
+    /// without closing the shelf.
+    fn spawn_secret_unlock(&mut self, window: &ShelfWindow, id: ItemId) {
+        if self.secret_in_flight {
+            return;
+        }
+        self.secret_in_flight = true;
+        window.set_secret_auth_in_flight(true);
+        window.invoke_secret_auth_started();
+        let api = Arc::clone(&self.api);
+        let weak = window.as_weak();
+        std::thread::spawn(move || {
+            let error = api
+                .unlock_secrets(std::slice::from_ref(&id))
+                .err()
+                .map(|err| err.to_string());
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.invoke_card_secret_unlock_finished(
+                        id.0.into(),
+                        error.unwrap_or_default().into(),
+                    );
+                }
+            });
+        });
+    }
+
+    /// Run a 1 s UI ticker ONLY while the shelf is open and at least one backend secret unlock
+    /// timer is active. Updates card unlocked badges / countdowns and clears expired ones.
+    fn sync_secret_tick_timer(state_rc: &Rc<RefCell<Self>>, window: &ShelfWindow) {
+        let should_tick = {
+            let s = state_rc.borrow();
+            !s.suspended && s.api.has_unlocked_secrets()
+        };
+        if !should_tick {
+            state_rc.borrow().secret_tick_timer.stop();
+            return;
+        }
+        if state_rc.borrow().secret_tick_timer.running() {
+            return;
+        }
+        let weak_state = Rc::downgrade(state_rc);
+        let weak_window = window.as_weak();
+        state_rc.borrow().secret_tick_timer.start(
+            TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || {
+                let (Some(st), Some(w)) = (weak_state.upgrade(), weak_window.upgrade()) else {
+                    return;
+                };
+                let (still_active, preview) = {
+                    let s = st.borrow();
+                    if s.suspended {
+                        s.secret_tick_timer.stop();
+                        return;
+                    }
+                    s.refresh_visible_secret_states(&w);
+                    (s.api.has_unlocked_secrets(), Rc::clone(&s.preview))
+                };
+                if preview.is_open() {
+                    preview.advance_secret_reveal_at(Instant::now());
+                }
+                if !still_active {
+                    st.borrow().secret_tick_timer.stop();
+                }
+            },
+        );
+    }
+
+    /// Run a lightweight 2 s existence check for tracked Drop files ONLY while the shelf is open
+    /// and Drop has at least one item. Stopped completely on suspend (0 idle RAM / 0 wakeups).
+    fn sync_drop_reconcile_timer(state_rc: &Rc<RefCell<Self>>) {
+        let should_run = {
+            let s = state_rc.borrow();
+            !s.suspended && s.cached_counts.as_ref().is_some_and(|c| c.quick_send > 0)
+        };
+        if !should_run {
+            state_rc.borrow().drop_reconcile_timer.stop();
+            return;
+        }
+        if state_rc.borrow().drop_reconcile_timer.running() {
+            return;
+        }
+        let weak_state = Rc::downgrade(state_rc);
+        state_rc.borrow().drop_reconcile_timer.start(
+            TimerMode::Repeated,
+            Duration::from_secs(2),
+            move || {
+                let Some(st) = weak_state.upgrade() else {
+                    return;
+                };
+                let (suspended, has_drops, api) = {
+                    let s = st.borrow();
+                    (
+                        s.suspended,
+                        s.cached_counts.as_ref().is_some_and(|c| c.quick_send > 0),
+                        Arc::clone(&s.api),
+                    )
+                };
+                if suspended || !has_drops {
+                    st.borrow().drop_reconcile_timer.stop();
+                    return;
+                }
+                api.reconcile_drops();
+            },
+        );
+    }
+
+    /// Update `secret_unlocked` and `secret_countdown` on visible concealed cards in place
+    /// (zero store queries, zero thumbnail churn).
+    fn refresh_visible_secret_states(&self, window: &ShelfWindow) {
+        let count = self.visible_model.row_count();
+        for i in 0..count {
+            let Some(mut card) = self.visible_model.row_data(i) else {
+                continue;
+            };
+            if !card.secret_concealed {
+                continue;
+            }
+            let id = ItemId(card.id.to_string());
+            let remaining = self.api.secret_unlock_remaining(&id);
+            let unlocked = self.api.secret_unlocked(&id);
+            let countdown: slint::SharedString = remaining
+                .map(|d| format!("{}s", d.as_secs().max(1)))
+                .unwrap_or_default()
+                .into();
+            if card.secret_unlocked != unlocked || card.secret_countdown != countdown {
+                card.secret_unlocked = unlocked;
+                card.secret_countdown = countdown;
+                self.visible_model.set_row_data(i, card);
+            }
+        }
+        if window.get_category_menu_open() {
+            let mut menu_card = window.get_menu_card();
+            if menu_card.secret_concealed {
+                let id = ItemId(menu_card.id.to_string());
+                let remaining = self.api.secret_unlock_remaining(&id);
+                let unlocked = self.api.secret_unlocked(&id);
+                let countdown: slint::SharedString = remaining
+                    .map(|d| format!("{}s", d.as_secs().max(1)))
+                    .unwrap_or_default()
+                    .into();
+                if menu_card.secret_unlocked != unlocked || menu_card.secret_countdown != countdown {
+                    menu_card.secret_unlocked = unlocked;
+                    menu_card.secret_countdown = countdown;
+                    window.set_menu_card(menu_card);
+                }
+            }
+        }
     }
 
     /// Authenticate (or use the 60 s window) and restore a concealed item as a plain item.
@@ -2927,32 +3124,42 @@ impl ControllerState {
         let any_locked_secret = items
             .iter()
             .any(|item| item.secret_concealed && !self.api.secret_unlocked(&item.id));
-        let all_concealed_are_unlocked_files = any_concealed
-            && !any_locked_secret
-            && items
-                .iter()
-                .filter(|item| item.secret_concealed)
-                .all(|item| item.secret_kind == Some(SecretKind::ProtectedFile));
 
-        if all_concealed_are_unlocked_files {
-            for item in items.iter_mut().filter(|item| {
-                item.secret_concealed && item.secret_kind == Some(SecretKind::ProtectedFile)
-            }) {
-                let path = match self.api.protected_drag_path(&item.id) {
-                    Ok(path) => path,
-                    Err(err) => {
-                        self.show_error(window, err.to_string());
-                        return None;
+        if any_concealed && !any_locked_secret {
+            for item in items.iter_mut().filter(|item| item.secret_concealed) {
+                if item.secret_kind == Some(SecretKind::ProtectedFile) {
+                    let path = match self.api.protected_drag_path(&item.id) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            self.show_error(window, err.to_string());
+                            return None;
+                        }
+                    };
+                    item.kind = Kind::File;
+                    item.payload = Payload::File {
+                        path,
+                        name: String::new(),
+                        size: 0,
+                        mime: String::new(),
+                        sha256: None,
+                    };
+                } else {
+                    match self.api.reveal_secret(&item.id) {
+                        Ok(text) => {
+                            if cloudwind_shelf_core::detect_kind(&text) == Kind::Link {
+                                item.kind = Kind::Link;
+                                item.payload = Payload::Url(text);
+                            } else {
+                                item.kind = Kind::Text;
+                                item.payload = Payload::Text(text);
+                            }
+                        }
+                        Err(err) => {
+                            self.show_error(window, err.to_string());
+                            return None;
+                        }
                     }
-                };
-                item.kind = Kind::File;
-                item.payload = Payload::File {
-                    path,
-                    name: String::new(),
-                    size: 0,
-                    mime: String::new(),
-                    sha256: None,
-                };
+                }
             }
             let refs: Vec<&Item> = items.iter().collect();
             drag_payload_for_items(&refs)
@@ -3565,6 +3772,8 @@ impl ShelfController {
             on_send_notice: None,
             on_send_batch: None,
             timestamp_timer: Timer::default(),
+            secret_tick_timer: Timer::default(),
+            drop_reconcile_timer: Timer::default(),
             open_events: None,
             saving: HashSet::new(),
             secret_in_flight: false,
@@ -3684,6 +3893,31 @@ impl ShelfController {
             });
         }
         state.reload_all(&self.window);
+        let has_drops = state
+            .cached_counts
+            .as_ref()
+            .is_some_and(|c| c.quick_send > 0);
+        drop(state);
+        ControllerState::sync_secret_tick_timer(&self.state, &self.window);
+        ControllerState::sync_drop_reconcile_timer(&self.state);
+        // Defer external drop-file existence checks slightly so opening the shelf never blocks
+        // its first frame on filesystem stat calls, and never run after the shelf hides or when
+        // Drop is empty.
+        if has_drops {
+            let weak = Rc::downgrade(&self.state);
+            Timer::single_shot(Duration::from_millis(120), move || {
+                if let Some(st) = weak.upgrade() {
+                    let api = {
+                        let s = st.borrow();
+                        if s.suspended {
+                            return;
+                        }
+                        Arc::clone(&s.api)
+                    };
+                    api.reconcile_drops();
+                }
+            });
+        }
     }
 
     /// Freeze the preview's canvas and stop loading while the shelf fades.
@@ -3742,10 +3976,12 @@ impl ShelfController {
         self.window.set_filter_pills(ModelRc::default());
         self.window.set_card_dragging(false);
         state.card_send_motion.snap_hidden();
-        // Free the preview's raster, text and canvas with the rest.
+        // Free the preview's raster, text and canvas with the rest (wipes frontend plaintext
+        // while keeping the backend's 60 s unlock timer authoritative across shelf hide/show).
         state.preview.finish_shelf_hide();
         state.pending_secret_drop = None;
-        state.api.end_secret_sessions();
+        state.secret_tick_timer.stop();
+        state.drop_reconcile_timer.stop();
         state.suspended = true;
         state.timestamp_timer.stop();
         state.open_events = None;
@@ -3761,7 +3997,11 @@ impl ShelfController {
         let is_light = state.theme == ThemeMode::Light;
         state.thumbs = ThumbnailCache::new();
         state.thumbs.set_light_theme(is_light);
-        state.rich_cache.clear();
+        state.rich_cache = rich_card::RichPreviewCache::new();
+        state.search_suggestions = Vec::new();
+        if state.search_tokens.is_empty() {
+            state.search_tokens = Vec::new();
+        }
         SHELF_EVENT_SINKS.with(|m| m.borrow_mut().remove(&self.id));
         self.window.set_visible_cards(ModelRc::default());
         state.tabs_model.set_vec(Vec::new());
@@ -4413,6 +4653,9 @@ impl ShelfController {
                     {
                         let mut s = st.borrow_mut();
                         let next = ActiveTab::from_tab_id(tab_id.as_str());
+                        if next == ActiveTab::QuickSend {
+                            s.api.reconcile_drops();
+                        }
                         if next != s.active_tab {
                             s.active_tab = next;
                             s.type_filter = None;
@@ -4589,7 +4832,7 @@ impl ShelfController {
                                 if next_shared {
                                     "Shared with your phone"
                                 } else {
-                                    "Private: stays on this PC"
+                                    "Don't sync: stays on this PC"
                                 },
                             );
                         }
@@ -4954,7 +5197,12 @@ impl ShelfController {
                 w.set_secret_auth_in_flight(false);
                 if error.is_empty() {
                     let keep_open = w.get_pick_keep_open();
-                    st.borrow().flash_copied_card(&w, &ItemId(id.to_string()));
+                    {
+                        let s = st.borrow();
+                        s.flash_copied_card(&w, &ItemId(id.to_string()));
+                        s.refresh_visible_secret_states(&w);
+                    }
+                    ControllerState::sync_secret_tick_timer(&st, &w);
                     w.invoke_secret_auth_finished(keep_open);
                     w.invoke_item_picked();
                 } else {
@@ -4998,9 +5246,64 @@ impl ShelfController {
                     }
                     Some((item, false)) => {
                         preview.store_revealed_secret(&item, text.to_string(), Instant::now());
+                        st.borrow().refresh_visible_secret_states(&w);
+                        ControllerState::sync_secret_tick_timer(&st, &w);
                     }
                     None => {}
                 }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_unlock(move |id| {
+                let Some(w) = weak.upgrade() else { return };
+                st.borrow_mut()
+                    .spawn_secret_unlock(&w, ItemId(id.to_string()));
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_secret_unlock_finished(move |id, error| {
+                let Some(w) = weak.upgrade() else { return };
+                let item_id = ItemId(id.to_string());
+                let (refresh_preview, preview) = {
+                    let mut s = st.borrow_mut();
+                    s.secret_in_flight = false;
+                    w.set_secret_auth_in_flight(false);
+                    w.invoke_secret_auth_finished(true);
+                    if !error.is_empty() {
+                        s.show_error(&w, error.to_string());
+                        return;
+                    }
+                    s.refresh_visible_secret_states(&w);
+                    let preview = Rc::clone(&s.preview);
+                    let refresh = (preview.target_id().as_ref() == Some(&item_id))
+                        .then(|| s.full_item_for_preview(&item_id))
+                        .flatten();
+                    (refresh, preview)
+                };
+                ControllerState::sync_secret_tick_timer(&st, &w);
+                if let Some((item, rich_kinds)) = refresh_preview {
+                    preview.show_with_rich(&item, rich_kinds);
+                }
+            });
+        }
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_lock(move |id| {
+                let Some(w) = weak.upgrade() else { return };
+                let item_id = ItemId(id.to_string());
+                let preview = {
+                    let s = st.borrow();
+                    s.api.lock_secret(&item_id);
+                    s.refresh_visible_secret_states(&w);
+                    Rc::clone(&s.preview)
+                };
+                preview.hide_revealed_secret(&item_id);
+                ControllerState::sync_secret_tick_timer(&st, &w);
             });
         }
         {
@@ -5116,7 +5419,21 @@ impl ShelfController {
             window.on_card_menu_opened(move |item_id| {
                 let Some(w) = weak.upgrade() else { return };
                 let s = st.borrow();
-                let item = s.api.store().get(&ItemId(item_id.to_string()));
+                let item_id = ItemId(item_id.to_string());
+                let item = s.api.store().get(&item_id);
+                if let Some(it) = &item {
+                    if it.secret_concealed {
+                        let mut menu_card = w.get_menu_card();
+                        let ps = s.api.protection_state(it);
+                        menu_card.secret_unlocked = ps.is_unlocked();
+                        menu_card.secret_countdown = ps
+                            .remaining()
+                            .map(|d| format!("{}s", d.as_secs().max(1)))
+                            .unwrap_or_default()
+                            .into();
+                        w.set_menu_card(menu_card);
+                    }
+                }
                 let model = w.get_categories();
                 let count = model.row_count();
                 for idx in 0..count {
@@ -5332,12 +5649,23 @@ impl ShelfController {
             });
             let api = Arc::clone(&state.borrow().api);
             let rich_api = Arc::clone(&api);
+            let state_api = Arc::clone(&api);
+            let unseal_api = Arc::clone(&api);
             {
                 let preview = &state.borrow().preview;
                 preview.set_reveal_filter(Rc::new(move |item| api.can_reveal(item)));
                 preview.set_rich_loader(Rc::new(move |id| {
                     rich_api.store().get_rich_formats(id).ok()
                 }));
+                preview.set_secret_state_hooks(
+                    Rc::new(move |item| state_api.protection_state(item)),
+                    Rc::new(move |id| {
+                        unseal_api
+                            .secret_unlocked(id)
+                            .then(|| unseal_api.reveal_secret(id).ok())
+                            .flatten()
+                    }),
+                );
             }
         }
 
@@ -5348,16 +5676,24 @@ impl ShelfController {
             window.on_card_send(move |id| {
                 if let Some(w) = weak.upgrade() {
                     let item_id = ItemId(id.to_string());
-                    let ids = {
+                    let (ids, allow_unlocked_secrets) = {
                         let mut s = st.borrow_mut();
-                        if s.selection.selected.contains(&item_id) && s.selection.selected.len() > 1
+                        let ids = if s.selection.selected.contains(&item_id)
+                            && s.selection.selected.len() > 1
                         {
                             s.ordered_selected_ids()
                         } else {
                             vec![item_id]
-                        }
+                        };
+                        let store = s.api.store();
+                        let allow = ids.iter().all(|id| {
+                            store
+                                .get(id)
+                                .is_none_or(|it| !it.secret_concealed || s.api.secret_unlocked(id))
+                        });
+                        (ids, allow)
                     };
-                    ControllerState::start_send(&st, &w, ids);
+                    ControllerState::start_send_inner(&st, &w, ids, allow_unlocked_secrets);
                 }
             });
         }
@@ -5396,8 +5732,10 @@ impl ShelfController {
                         s.show_error(&w, error.to_string());
                         return;
                     }
+                    s.refresh_visible_secret_states(&w);
                     s.pending_secret_drop.take()
                 };
+                ControllerState::sync_secret_tick_timer(&st, &w);
                 match pending {
                     Some(PendingSecretDrop::QuickSend {
                         device_id,
@@ -5741,13 +6079,24 @@ impl ShelfController {
         }
         {
             let st = Rc::clone(state);
+            let weak = window.as_weak();
             window.on_preview_hide_secret(move || {
                 let (target_id, preview) = {
                     let s = st.borrow();
-                    (s.preview.target_id(), Rc::clone(&s.preview))
+                    let target_id = s.preview.target_id();
+                    if let Some(id) = &target_id {
+                        s.api.lock_secret(id);
+                    }
+                    if let Some(w) = weak.upgrade() {
+                        s.refresh_visible_secret_states(&w);
+                    }
+                    (target_id, Rc::clone(&s.preview))
                 };
                 if let Some(id) = target_id {
                     preview.hide_revealed_secret(&id);
+                }
+                if let Some(w) = weak.upgrade() {
+                    ControllerState::sync_secret_tick_timer(&st, &w);
                 }
             });
         }
@@ -6831,7 +7180,8 @@ impl ShelfController {
             s.item_by_id(id).or_else(|| s.api.store().get(id))
         };
         if let Some(item) = item {
-            self.preview().store_revealed_secret(&item, plaintext, now);
+            self.preview()
+                .store_revealed_secret_for_test(&item, plaintext, now);
         }
     }
 
@@ -7076,7 +7426,7 @@ impl ShelfController {
     pub fn release_textures(&self) {
         let mut state = self.state.borrow_mut();
         state.thumbs.clear();
-        state.rich_cache.clear();
+        state.rich_cache = rich_card::RichPreviewCache::new();
     }
 }
 

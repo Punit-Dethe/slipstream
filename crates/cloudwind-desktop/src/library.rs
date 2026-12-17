@@ -1433,6 +1433,7 @@ impl Library {
     }
 
     fn hide_secret(&self, id: &str) {
+        self.post_item(id, "lock", json!({}), None, true);
         if let Some(ui) = self.ui() {
             let state = ui.global::<LibraryState>();
             let mut detail = state.get_detail();
@@ -1486,7 +1487,7 @@ impl Library {
             "save" => self.save_item(id),
             "promote" => self.post_item(id, "promote", json!({}), Some("Saved to All".into()), true),
             "favorite" | "unfavorite" => {
-                if is_concealed || self.summary(id).is_some_and(|item| item.lane == "quick_send") {
+                if self.summary(id).is_some_and(|item| item.lane == "quick_send") {
                     return;
                 }
                 let on = name == "favorite";
@@ -1494,6 +1495,10 @@ impl Library {
                 self.post_item(id, "favorite", json!({ "favorite": on }), None, true);
             }
             "delete" => {
+                if is_concealed && self.summary(id).is_some_and(|s| !s.secret_unlocked) {
+                    self.error_toast("Unlock this secret before deleting it");
+                    return;
+                }
                 let idx = self.index_of(id);
                 {
                     let mut st = self.st.borrow_mut();
@@ -1677,7 +1682,7 @@ impl Library {
             move |b| b.post(&format!("/api/shelf/categories/{}/shared", backend::encode(&id)), &body),
             move |l, res| match res {
                 Ok(_) => {
-                    l.toast(if private { "Private: stays on this PC" } else { "Shared with your phone" });
+                    l.toast(if private { "Don't sync: stays on this PC" } else { "Shared with your phone" });
                     l.load_overview();
                 }
                 Err(e) => l.error_toast(error_text(&e)),
@@ -1892,7 +1897,7 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
         source: source.into(),
         source_mono: mono.into(),
         source_color: rgb(badge_rgb),
-        favorite: !s.secret_concealed && s.lane != "quick_send" && s.favorite,
+        favorite: s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
         save_state: export_state(s.exported).into(),
         can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
@@ -1972,7 +1977,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         icon: icon.unwrap_or_default(),
         device: s.source_device.clone().into(),
         category_name: category_name.into(),
-        favorite: !s.secret_concealed && s.lane != "quick_send" && s.favorite,
+        favorite: s.lane != "quick_send" && s.favorite,
         is_quick_send: s.lane == "quick_send",
         save_state: if st.saving.contains(&s.id) { "saving" } else { export_state(s.exported) }.into(),
         ttl: match (s.secret_concealed, s.lane.as_str(), s.expires_at) {

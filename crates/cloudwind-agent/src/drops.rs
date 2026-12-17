@@ -1,9 +1,11 @@
-//! Send-to-PC ("Save to PC" + "Quick Send") storage, promotion, and auto-expiry.
+//! Send-to-PC ("Save to PC" + "Quick Send") storage, keep-in-place promotion, and auto-expiry.
 //!
-//! Files received from a paired phone use the configured Received folder.
-//!   - **Save to PC** (`DropMode::Save`) lands permanently in `<receive_dir>` (default `Downloads`).
-//!   - **Quick Send** (`DropMode::Quick`) lands in `<receive_dir>/Temp` so users can see and drag/drop
-//!     files directly in File Explorer, and auto-deletes after the configured TTL even after exporting a copy.
+//! All received files live in one unified Received folder (default `<Downloads>/Slipstream`, or
+//! any folder the user selects in Settings):
+//!   - **Quick Send** (`DropMode::Quick`) sits directly in `<receive_dir>` and auto-deletes after
+//!     the configured TTL unless kept.
+//!   - **Save / Keep** (`DropMode::Save`) sits in the exact same `<receive_dir>` without expiring.
+//!     Clicking Save/Keep simply removes the expiry timer in place — no duplicate copy or move.
 
 use std::{
     collections::HashSet,
@@ -24,7 +26,7 @@ use crate::{
 pub const DEFAULT_QUICK_TTL_SECS: u64 = 24 * 3600;
 pub const MIN_QUICK_TTL_SECS: u64 = 300;
 pub const MAX_QUICK_TTL_SECS: u64 = 30 * 86_400;
-pub const TEMP_SUBDIR: &str = "Temp";
+pub const DEFAULT_FOLDER_NAME: &str = "Slipstream";
 const MAX_SAVED_HISTORY: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +109,7 @@ pub struct DropsSnapshot {
     pub saved: Vec<DropView>,
 }
 
-/// Default received-files directory: the user's Downloads folder.
+/// Default received-files directory: `<Downloads>/Slipstream` across Windows, macOS, and Linux.
 pub fn default_receive_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
@@ -120,9 +122,9 @@ pub fn default_receive_dir() -> PathBuf {
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-            return PathBuf::from(home).join("Downloads");
+            return PathBuf::from(home).join("Downloads").join(DEFAULT_FOLDER_NAME);
         }
-        PathBuf::from("Cloudwind-Received")
+        PathBuf::from(DEFAULT_FOLDER_NAME)
     }
 }
 
@@ -145,8 +147,9 @@ fn remove_file_forcing_writable(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Unified drop directory: temporary and kept drops both live directly in `receive_dir`.
 pub fn temp_dir_for(receive_dir: &Path) -> PathBuf {
-    receive_dir.join(TEMP_SUBDIR)
+    receive_dir.to_path_buf()
 }
 
 fn now_secs() -> u64 {
@@ -156,10 +159,9 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn is_inside_temp_dir(path: &Path) -> bool {
-    path.parent()
-        .and_then(|p| p.file_name())
-        .is_some_and(|n| n == TEMP_SUBDIR)
+/// Only ever delete a tracked `DropMode::Quick` regular file (never symlinks, junctions, or dirs).
+fn is_removable_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file())
 }
 
 /// Notified after `DropStore` changes its index (SHELF_PLAN 4.3). The shelf bridge
@@ -187,11 +189,13 @@ enum DropEvent {
     Removed(String),
 }
 
+#[cfg(any(feature = "shelf", test))]
 struct ExportSource<'a> {
     file: &'a mut File,
     cancelled: &'a AtomicBool,
 }
 
+#[cfg(any(feature = "shelf", test))]
 impl Read for ExportSource<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.cancelled.load(Ordering::Acquire) {
@@ -432,10 +436,7 @@ impl DropStore {
     ) -> Result<DropItem> {
         let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
         self.require_no_pending()?;
-        let target_dir = match mode {
-            DropMode::Save => receive_dir.to_path_buf(),
-            DropMode::Quick => temp_dir_for(receive_dir),
-        };
+        let target_dir = receive_dir.to_path_buf();
         fs::create_dir_all(&target_dir)?;
 
         let clean = safe_name(name);
@@ -507,6 +508,7 @@ impl DropStore {
         export_file(dir, name, &self.export_journal, |dest| copy(source, dest))
     }
 
+    #[cfg(any(feature = "shelf", test))]
     pub fn copy_export_bytes(&self, source: &mut File, dest: &mut File) -> io::Result<()> {
         let mut source = ExportSource { file: source, cancelled: &self.export_cancelled };
         io::copy(&mut source, dest).map(|_| ())
@@ -527,11 +529,33 @@ impl DropStore {
         }
     }
 
-    /// Export a temporary receive without changing its expiry.
+    /// Keep a temporary drop permanently in the unified `receive_dir` (no duplicate copy).
+    /// Legacy pre-upgrade drops that still live in `<receive_dir>/Temp` are moved into
+    /// `receive_dir`; unified drops already in `receive_dir` are kept in place.
     pub fn export_quick(&self, id: &str, receive_dir: &Path, ttl_secs: u64) -> Result<PathBuf> {
-        self.export_quick_with(id, receive_dir, ttl_secs, |from, to| self.copy_export_bytes(from, to))
+        self.with_export(id, || {
+            {
+                let items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+                let item = items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .context("Temporary file is unavailable")?;
+                if item.mode == DropMode::Save {
+                    if !item.path.try_exists()? {
+                        bail!("received file no longer exists on disk");
+                    }
+                    return Ok(item.path.clone());
+                }
+                if now_secs() >= item.received_at.saturating_add(ttl_secs) {
+                    bail!("Temporary file is unavailable");
+                }
+            }
+            let promoted = self.promote(id, receive_dir)?;
+            Ok(promoted.path)
+        })
     }
 
+    #[cfg(test)]
     fn export_quick_with(
         &self, id: &str, receive_dir: &Path, ttl_secs: u64,
         copy: impl FnOnce(&mut File, &mut File) -> io::Result<()>,
@@ -636,23 +660,38 @@ impl DropStore {
             }
             return Ok(items[idx].clone());
         }
+        // Unified folder: if the file already sits in `receive_dir`, keep it in place (no copy/move).
+        let already_in_place = src.parent() == Some(receive_dir);
+        let mut promoted = items[idx].clone();
+        promoted.mode = DropMode::Save;
+        promoted.saved_at = Some(at);
+        promoted.kept = Some(!favorite);
+        promoted.favorite_keep = favorite;
+        promoted.favorite_only_save = favorite;
+        if already_in_place {
+            promoted.exported_to = Some(src.clone());
+            let mut next = items.clone();
+            let pruned = Self::apply_move(&mut next, promoted.clone());
+            Self::persist(&self.manifest_path, &next)?;
+            *items = next;
+            events.push(DropEvent::Promoted(promoted.clone()));
+            events.push(DropEvent::Exported(promoted.id.clone()));
+            events.extend(pruned.into_iter().map(DropEvent::Removed));
+            return Ok(promoted);
+        }
         fs::create_dir_all(receive_dir)?;
         let dest = unique_path(receive_dir, &safe_name(&items[idx].name));
         let final_name = dest
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| items[idx].name.clone());
-        let mut promoted = items[idx].clone();
-        promoted.mode = DropMode::Save;
-        promoted.path = dest;
+        promoted.path = dest.clone();
         promoted.name = final_name;
-        promoted.saved_at = Some(at);
-        promoted.kept = Some(!favorite);
-        promoted.favorite_keep = favorite;
-        promoted.favorite_only_save = favorite;
+        promoted.exported_to = Some(dest);
 
         let pruned = self.commit_move(&mut items, &src, &promoted, None)?;
         events.push(DropEvent::Promoted(promoted.clone()));
+        events.push(DropEvent::Exported(promoted.id.clone()));
         events.extend(pruned.into_iter().map(DropEvent::Removed));
         Ok(promoted)
     }
@@ -720,7 +759,7 @@ impl DropStore {
             bail!("only temporary Quick Send files can be deleted from Slipstream");
         }
         let path = items[idx].path.clone();
-        if items[idx].mode == DropMode::Quick && path.exists() && is_inside_temp_dir(&path) {
+        if items[idx].mode == DropMode::Quick && is_removable_regular_file(&path) {
             remove_file_forcing_writable(&path)?;
         }
         let mut next = items.clone();
@@ -759,7 +798,51 @@ impl DropStore {
         Ok(path)
     }
 
-    /// Delete expired Quick Send files still inside `Temp` and reconcile missing files from disk.
+    /// Reconcile tracked drop entries (both temporary and kept) against disk without touching
+    /// any file or running expiry. Zero allocations when all tracked files still exist.
+    /// Returns how many missing entries were removed.
+    #[cfg_attr(not(feature = "shelf"), allow(dead_code))]
+    pub fn prune_missing(&self) -> usize {
+        // Fast path: check under items lock without allocating or acquiring mutation lock.
+        {
+            let items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+            if !items
+                .iter()
+                .any(|it| matches!(it.path.try_exists(), Ok(false)))
+            {
+                return 0;
+            }
+        }
+        let _mutation = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+        let mut removed: Vec<String> = Vec::new();
+        {
+            let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+            if self.require_no_pending().is_err() {
+                return 0;
+            }
+            let mut next = Vec::with_capacity(items.len());
+            for it in items.iter() {
+                if matches!(it.path.try_exists(), Ok(false)) {
+                    removed.push(it.id.clone());
+                } else {
+                    next.push(it.clone());
+                }
+            }
+            if !removed.is_empty() {
+                if let Err(err) = Self::persist(&self.manifest_path, &next) {
+                    eprintln!("warning: could not commit missing-file reconciliation: {err:#}");
+                    return 0;
+                }
+                *items = next;
+            }
+        }
+        let count = removed.len();
+        self.notify(removed.into_iter().map(DropEvent::Removed).collect());
+        count
+    }
+
+    /// Delete expired Quick Send files and reconcile externally deleted files (both temporary
+    /// and kept) from disk. Never deletes `DropMode::Save` items or untracked user files.
     /// Returns the number of expired files deleted from disk.
     pub fn sweep_expired(&self, ttl_secs: u64, now: u64) -> usize {
         let _mutation = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
@@ -777,7 +860,7 @@ impl DropStore {
                     return false;
                 }
                 if it.mode == DropMode::Quick && now >= it.received_at.saturating_add(ttl_secs) {
-                    if is_inside_temp_dir(&it.path) {
+                    if is_removable_regular_file(&it.path) {
                         match remove_file_forcing_writable(&it.path) {
                             Ok(()) => {
                                 deleted += 1;
@@ -942,22 +1025,24 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let store = DropStore::load(scratch.path()).unwrap();
         let recv = scratch.path().join("received");
+        let export_dir = scratch.path().join("exported");
+        fs::create_dir_all(&export_dir).unwrap();
         let source = scratch.path().join("source");
         fs::write(&source, b"transfer").unwrap();
         let item = store.place(&recv, &source, "video.mp4", DropMode::Quick, "direct", None, "").unwrap();
-        fs::write(recv.join("video.mp4"), b"existing").unwrap();
+        fs::write(export_dir.join("video.mp4"), b"existing").unwrap();
 
-        let output = store.export_quick_with(&item.id, &recv, 3600, |source, dest| {
+        let output = store.export_quick_with(&item.id, &export_dir, 3600, |source, dest| {
             dest.write_all(b"prefix ")?;
-            assert!(!recv.join("video (1).mp4").exists());
+            assert!(!export_dir.join("video (1).mp4").exists());
             assert_eq!(store.sweep_expired(3600, item.received_at + 3600), 1);
             assert!(!item.path.exists());
             io::copy(source, dest)?;
             Ok(())
         }).unwrap();
-        assert_eq!(output, recv.join("video (1).mp4"));
+        assert_eq!(output, export_dir.join("video (1).mp4"));
         assert_eq!(fs::read(output).unwrap(), b"prefix transfer");
-        assert_eq!(fs::read(recv.join("video.mp4")).unwrap(), b"existing");
+        assert_eq!(fs::read(export_dir.join("video.mp4")).unwrap(), b"existing");
         assert_eq!(fs::read_dir(&store.export_journal).unwrap().count(), 0);
     }
 
@@ -1017,10 +1102,12 @@ mod tests {
     fn promotion_recovers_after_manifest_commit_failure() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
+        let legacy_temp = dir.path().join("recv").join("Temp");
         let recv = dir.path().join("recv");
         let store = DropStore::load(&state).unwrap();
         let tmp = write_tmp(dir.path(), "part", b"payload");
-        let item = store.place_at(&recv, &tmp, "keep.bin", DropMode::Quick, "direct",
+        // Place into a separate legacy Temp folder so promote exercises cross-dir `commit_move`.
+        let item = store.place_at(&legacy_temp, &tmp, "keep.bin", DropMode::Quick, "direct",
             None, "", 10).unwrap();
         let manifest = state.join("drops.json");
         let backup = state.join("backup.json");
@@ -1047,10 +1134,11 @@ mod tests {
     fn restart_removes_source_left_after_cross_volume_publish() {
         let dir = tempfile::tempdir().unwrap();
         let state = dir.path().join("state");
+        let legacy_temp = dir.path().join("recv").join("Temp");
         let recv = dir.path().join("recv");
         let store = DropStore::load(&state).unwrap();
         let incoming = write_tmp(dir.path(), "source", b"payload");
-        let mut saved = store.place_at(&recv, &incoming, "file.bin", DropMode::Quick,
+        let mut saved = store.place_at(&legacy_temp, &incoming, "file.bin", DropMode::Quick,
             "direct", None, "", 10).unwrap();
         let temp_path = saved.path.clone();
         // Crash after the destination was published but before the original was unlinked.
@@ -1113,9 +1201,9 @@ mod tests {
     }
 
     #[test]
-    fn places_save_in_root_and_quick_in_temp_subfolder() {
+    fn places_save_and_quick_in_same_unified_folder() {
         let d = tempfile::tempdir().unwrap();
-        let recv = d.path().join("Downloads");
+        let recv = d.path().join("Slipstream");
         let store = DropStore::load(&d.path().join("state")).unwrap();
 
         let t1 = write_tmp(d.path(), "t1", b"permanent doc");
@@ -1129,7 +1217,8 @@ mod tests {
         let quick = store
             .place_at(&recv, &t2, "receipt.jpg", DropMode::Quick, "cloud", None, "bb", 1010)
             .unwrap();
-        assert_eq!(quick.path, recv.join("Temp").join("receipt.jpg"));
+        assert_eq!(quick.path, recv.join("receipt.jpg"));
+        assert!(!recv.join("Temp").exists(), "unified folder must not create Temp subdir");
         assert_eq!(fs::read(&quick.path).unwrap(), b"quick pic");
 
         // Reloading persists both.
@@ -1142,12 +1231,12 @@ mod tests {
     }
 
     #[test]
-    fn promote_moves_quick_file_out_of_temp_to_permanent_folder_at_top() {
+    fn promote_keeps_unified_file_in_place_without_duplicating() {
         let d = tempfile::tempdir().unwrap();
-        let recv = d.path().join("Cloudwind");
+        let recv = d.path().join("Slipstream");
         let store = DropStore::load(&d.path().join("state")).unwrap();
 
-        // Pre-existing file with same name in permanent folder triggers collision-safe rename.
+        // Pre-existing file with same name in folder triggers collision-safe rename on place.
         fs::create_dir_all(&recv).unwrap();
         fs::write(recv.join("notes.txt"), b"older").unwrap();
 
@@ -1155,17 +1244,18 @@ mod tests {
         let quick = store
             .place_at(&recv, &tmp, "notes.txt", DropMode::Quick, "direct", None, "cc", 2000)
             .unwrap();
+        assert_eq!(quick.path, recv.join("notes (1).txt"));
         // A newer saved file arrives after the quick send.
         let tmp_newer = write_tmp(d.path(), "tnew", b"newer saved");
         store
             .place_at(&recv, &tmp_newer, "other.pdf", DropMode::Save, "direct", None, "c2", 2200)
             .unwrap();
-        assert!(recv.join("Temp").join("notes.txt").exists());
 
         let promoted = store.promote_at(&quick.id, &recv, 2500).unwrap();
         assert_eq!(promoted.mode, DropMode::Save);
-        assert_eq!(promoted.path, recv.join("notes (1).txt"));
-        assert!(!recv.join("Temp").join("notes.txt").exists());
+        // Kept in place: same path, no duplicate file created.
+        assert_eq!(promoted.path, quick.path);
+        assert!(!recv.join("notes (2).txt").exists());
         assert_eq!(fs::read(&promoted.path).unwrap(), b"new notes");
 
         // Newly promoted file appears first in Saved.
@@ -1178,9 +1268,9 @@ mod tests {
     }
 
     #[test]
-    fn sweep_deletes_only_expired_tracked_temp_files_and_respects_ttl_change() {
+    fn sweep_deletes_only_expired_tracked_quick_files_and_leaves_manual_and_saved_intact() {
         let d = tempfile::tempdir().unwrap();
-        let recv = d.path().join("Cloudwind");
+        let recv = d.path().join("Slipstream");
         let store = DropStore::load(&d.path().join("state")).unwrap();
 
         let t1 = write_tmp(d.path(), "t1", b"expires soon");
@@ -1193,8 +1283,8 @@ mod tests {
             .place_at(&recv, &t2, "b.png", DropMode::Quick, "direct", None, "d2", 5000)
             .unwrap();
 
-        // Manual file placed by the user directly in Temp must NEVER be auto-deleted.
-        let manual = recv.join("Temp").join("my-manual-file.txt");
+        // Manual file placed by the user directly in the unified folder must NEVER be auto-deleted.
+        let manual = recv.join("my-manual-file.txt");
         fs::write(&manual, b"keep me").unwrap();
 
         // At t=4000 with 12h TTL (43200s): nothing expires.
@@ -1205,7 +1295,42 @@ mod tests {
         assert_eq!(store.sweep_expired(3600, 5000), 1);
         assert!(!q1.path.exists());
         assert!(q2.path.exists());
-        assert!(manual.exists(), "untracked manual file in Temp must remain untouched");
+        assert!(manual.exists(), "untracked manual file in unified folder must remain untouched");
+    }
+
+    #[test]
+    fn prune_missing_removes_externally_deleted_quick_and_saved_drops_and_notifies_observer() {
+        let d = tempfile::tempdir().unwrap();
+        let recv = d.path().join("Slipstream");
+        let store = DropStore::load(&d.path().join("state")).unwrap();
+        let obs = Arc::new(Recorder::default());
+        store.set_observer(obs.clone());
+
+        let q = store
+            .place_at(&recv, &write_tmp(d.path(), "q", b"q"), "temp.png", DropMode::Quick, "direct", None, "1", 1000)
+            .unwrap();
+        let s = store
+            .place_at(&recv, &write_tmp(d.path(), "s", b"s"), "kept.png", DropMode::Save, "direct", None, "2", 1000)
+            .unwrap();
+        let stay = store
+            .place_at(&recv, &write_tmp(d.path(), "k", b"k"), "stay.png", DropMode::Save, "direct", None, "3", 1000)
+            .unwrap();
+        obs.take();
+
+        // Nothing deleted yet -> zero work, zero events.
+        assert_eq!(store.prune_missing(), 0);
+        assert!(obs.take().is_empty());
+
+        // User deletes BOTH a temporary image and a kept image directly from File Explorer.
+        fs::remove_file(&q.path).unwrap();
+        fs::remove_file(&s.path).unwrap();
+
+        assert_eq!(store.prune_missing(), 2);
+        let events = obs.take();
+        assert!(events.contains(&format!("removed {}", q.id)));
+        assert!(events.contains(&format!("removed {}", s.id)));
+        assert_eq!(store.items().len(), 1);
+        assert_eq!(store.items()[0].id, stay.id);
     }
 
     #[test]

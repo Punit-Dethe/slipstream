@@ -167,6 +167,10 @@ pub struct Summary {
     pub secret_label: Option<String>,
     #[serde(default)]
     pub secret_concealed: bool,
+    #[serde(default)]
+    pub secret_unlocked: bool,
+    #[serde(default)]
+    pub secret_remaining_secs: Option<u64>,
 }
 
 #[derive(Deserialize, Debug)]

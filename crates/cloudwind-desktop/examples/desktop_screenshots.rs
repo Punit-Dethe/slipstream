@@ -392,6 +392,7 @@ fn main() -> anyhow::Result<()> {
         open: open.into(),
         capture: capture.into(),
         screenshot: "".into(),
+        keep_out_of_all: false,
     };
     settings.set_collection_shortcuts(ModelRc::new(VecModel::from(vec![
         row("insp", "Inspiration", "", "Ctrl+Alt+I"),

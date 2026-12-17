@@ -924,6 +924,8 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             secret_kind: None,
             secret_label: None,
             secret_concealed: false,
+            secret_unlocked: false,
+            secret_remaining_secs: None,
         },
         fallback_path: Some(drop.path),
     }

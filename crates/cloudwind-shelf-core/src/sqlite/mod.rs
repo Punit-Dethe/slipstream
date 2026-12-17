@@ -2139,6 +2139,10 @@ fn try_open_file(
     let mut conn = Connection::open(db_path).db()?;
     conn.busy_timeout(busy_timeout).db()?;
     conn.pragma_update(None, "foreign_keys", true).db()?;
+    // Keep SQLite's private page cache modest (512 KiB instead of 2 MiB); the OS file cache
+    // still keeps hot B-tree pages fast without adding private bytes during scroll/search.
+    conn.pragma_update(None, "cache_size", -512i64).db()?;
+    conn.set_prepared_statement_cache_capacity(8);
     let version = schema::user_version(&conn).db()?;
     if version > SCHEMA_VERSION {
         return Err(ShelfError::storage(
@@ -2242,12 +2246,14 @@ impl ItemStore for SqliteStore {
     }
 
     fn release_memory(&self) {
-        // Frees the connection's clean page-cache pages (up to 2 MiB by default).
-        let _ = self
+        // Flush cached prepared statements first (compiled VDBE programs + pinned schema/pages),
+        // then release SQLite's clean page-cache pages back to the allocator.
+        let conn = self
             .conn
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .release_memory();
+            .unwrap_or_else(|e| e.into_inner());
+        conn.flush_prepared_statement_cache();
+        let _ = conn.release_memory();
     }
 
     fn unseal_protected(&self, id: &ItemId) -> Result<Option<crate::ProtectedPayload>> {

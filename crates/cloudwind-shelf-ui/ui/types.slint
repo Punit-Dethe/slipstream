@@ -109,6 +109,9 @@ export struct CardData {
     secret-concealed: bool,
     protected-file: bool,
     secret-label: string,
+    // Backend-authoritative unlock state and countdown (e.g. "42s") while unlocked.
+    secret-unlocked: bool,
+    secret-countdown: string,
 }
 
 export struct TabChipData {

@@ -575,7 +575,7 @@ fn plan_capture_with_image(
                     return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
                 }
             }
-            if item.kind != Kind::Color {
+            if item.kind != Kind::Color && item.kind != Kind::Link {
                 let rich = collect_rich_formats(
                     input.html.as_deref(),
                     input.rtf.as_deref(),
@@ -628,7 +628,7 @@ fn plan_capture_with_image(
                     return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
                 }
             }
-            if item.kind != Kind::Color {
+            if item.kind != Kind::Color && item.kind != Kind::Link {
                 let rich = collect_rich_formats(
                     Some(raw_html),
                     input.rtf.as_deref(),
@@ -1525,19 +1525,43 @@ mod tests {
             other => panic!("unexpected: {other:?}"),
         }
 
-        // HTML containing only a URL detects as Link.
+        // HTML containing only a URL detects as Link and strips HTML anchor markup so pasting
+        // inserts the raw URL rather than a titled hyperlink (`[Title](URL)`).
         let link_html = CaptureInput {
             html: Some(r#"<a href="https://rust-lang.org">https://rust-lang.org</a>"#.into()),
             ..Default::default()
         };
         match plan_capture(&link_html, &p, 21) {
             CaptureDecision::Capture(items) => {
-                let PlannedItem::DirectRich { item: n, rich } = &items[0] else {
-                    panic!("expected DirectRich");
+                let PlannedItem::Direct(n) = &items[0] else {
+                    panic!("expected plain Direct for Link (no rich HTML)");
                 };
                 assert_eq!(n.kind, Kind::Link);
                 assert_eq!(n.payload, Payload::Url("https://rust-lang.org".into()));
-                assert!(rich.html.is_some());
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+
+        // Browser-copied URL with CF_HTML anchor (`<a href="...">Spotify – Web Player</a>`)
+        // must discard the rich HTML so pasting always outputs the plain URL.
+        let browser_link = CaptureInput {
+            text: Some("https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU".into()),
+            html: Some(
+                r#"<a href="https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU">Spotify – Web Player</a>"#
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        match plan_capture(&browser_link, &p, 21) {
+            CaptureDecision::Capture(items) => {
+                let PlannedItem::Direct(n) = &items[0] else {
+                    panic!("expected plain Direct for browser-copied Link");
+                };
+                assert_eq!(n.kind, Kind::Link);
+                assert_eq!(
+                    n.payload,
+                    Payload::Url("https://open.spotify.com/artist/4gzpq5DPGxSnKTe4SA8HAU".into())
+                );
             }
             other => panic!("unexpected: {other:?}"),
         }

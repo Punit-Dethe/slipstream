@@ -814,7 +814,7 @@ pub fn item_to_card_data_with_link_previews(
     };
     let code_lines: ModelRc<CodeLine> = if is_code {
         if let Payload::Text(t) = &item.payload {
-            let lines: Vec<CodeLine> = tokenize_code_preview(t, 6)
+            let lines: Vec<CodeLine> = tokenize_code_preview(t, 5)
                 .into_iter()
                 .map(|runs| {
                     let spans: Vec<CodeSpan> = runs
@@ -1038,7 +1038,7 @@ pub fn item_to_card_data_with_link_previews(
         has_source_icon,
         source_icon: source_icon.unwrap_or_default(),
         favorite: item.lane != Lane::QuickSend && item.favorite,
-        has_rich: item.has_rich,
+        has_rich: item.has_rich && item.kind != Kind::Link,
         has_rich_preview: false,
         rich_lines: ModelRc::default(),
         category_id: item
@@ -1055,6 +1055,8 @@ pub fn item_to_card_data_with_link_previews(
         protected_file: item.secret_concealed
             && item.secret_kind == Some(cloudwind_shelf_core::SecretKind::ProtectedFile),
         secret_label: secret_label_str.into(),
+        secret_unlocked: false,
+        secret_countdown: Default::default(),
     }
 }
 

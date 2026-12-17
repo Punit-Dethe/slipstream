@@ -295,6 +295,145 @@ pub(crate) fn paste_back_then(
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasteActionKind {
+    PlainText,
+    PrimaryType,
+    LatestLocal,
+    LatestRemote,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PrimaryClipboard {
+    Files(Vec<std::path::PathBuf>),
+    KeepImage,
+    Text(String),
+}
+
+fn plain_text_from_snapshot(snapshot: &ClipboardSnapshot) -> Option<String> {
+    if snapshot.excluded {
+        return None;
+    }
+    if let Some(text) = snapshot.text.as_deref().filter(|t| !t.is_empty()) {
+        return Some(text.to_owned());
+    }
+    if let Some(html) = snapshot.html.as_deref() {
+        let plain = cloudwind_shelf_core::capture::html_to_plain_text(html);
+        if !plain.trim().is_empty() {
+            return Some(plain);
+        }
+    }
+    if !snapshot.files.is_empty() {
+        let joined = snapshot
+            .files
+            .iter()
+            .map(|p| p.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !joined.is_empty() {
+            return Some(joined);
+        }
+    }
+    None
+}
+
+fn primary_from_snapshot(snapshot: &ClipboardSnapshot) -> Option<PrimaryClipboard> {
+    if snapshot.excluded {
+        return None;
+    }
+    if !snapshot.files.is_empty() {
+        return Some(PrimaryClipboard::Files(snapshot.files.clone()));
+    }
+    if snapshot.image.is_some() {
+        return Some(PrimaryClipboard::KeepImage);
+    }
+    plain_text_from_snapshot(snapshot).map(PrimaryClipboard::Text)
+}
+
+fn pick_latest_by_origin<'a>(
+    items: &'a [cloudwind_shelf_core::Item],
+    local: bool,
+    now: u64,
+    is_unlocked: impl Fn(&cloudwind_shelf_core::ItemId) -> bool,
+) -> Option<&'a cloudwind_shelf_core::Item> {
+    items.iter().find(|item| {
+        let is_local = item.origin.device == cloudwind_shelf_core::Origin::THIS_PC;
+        is_local == local
+            && !item.effective_expires_at().is_some_and(|at| at <= now)
+            && (!item.secret_concealed || is_unlocked(&item.id))
+    })
+}
+
+/// Global paste actions (Paste as plain text, Paste primary type only, Paste latest local / remote).
+pub(crate) fn paste_action(
+    runtime: &Arc<Runtime>,
+    kind: PasteActionKind,
+    hotkey: Modifiers,
+) {
+    let runtime = runtime.clone();
+    spawn("shelf-paste-action", move || {
+        use cloudwind_platform::selection as sel;
+        use cloudwind_shelf_core::{Query, ShelfApi};
+
+        let ready = match kind {
+            PasteActionKind::PlainText => sel::read_clipboard_now()
+                .and_then(|snap| plain_text_from_snapshot(&snap))
+                .is_some_and(|text| cloudwind_platform::set_clipboard_text(&text).is_ok()),
+            PasteActionKind::PrimaryType => match sel::read_clipboard_now()
+                .and_then(|snap| primary_from_snapshot(&snap))
+            {
+                Some(PrimaryClipboard::Files(files)) => {
+                    cloudwind_platform::set_clipboard_files(&files).is_ok()
+                }
+                Some(PrimaryClipboard::KeepImage) => true,
+                Some(PrimaryClipboard::Text(text)) => {
+                    cloudwind_platform::set_clipboard_text(&text).is_ok()
+                }
+                None => false,
+            },
+            PasteActionKind::LatestLocal | PasteActionKind::LatestRemote => {
+                let Some(api) = runtime.shelf_api() else {
+                    return;
+                };
+                let local = kind == PasteActionKind::LatestLocal;
+                let now = cloudwind_shelf_core::now_secs();
+                let store = api.store();
+                let mut found = None;
+                let mut offset = 0usize;
+                const PAGE: usize = 64;
+                while offset < 512 {
+                    let page = store.list(&Query::All, PAGE, offset);
+                    if page.is_empty() {
+                        break;
+                    }
+                    if let Some(item) =
+                        pick_latest_by_origin(&page, local, now, |id| api.secret_unlocked(id))
+                    {
+                        found = Some(item.id.clone());
+                        break;
+                    }
+                    if page.len() < PAGE {
+                        break;
+                    }
+                    offset += page.len();
+                }
+                found.is_some_and(|id| api.copy_to_clipboard(&id).is_ok())
+            }
+        };
+        if !ready || !sel::can_inject_input() {
+            return;
+        }
+        sel::wait_modifiers_released(
+            hotkey,
+            MODIFIER_WAIT,
+            sel::held_modifiers,
+            thread::sleep,
+            sel::release_modifiers,
+        );
+        let _ = sel::send_paste();
+    });
+}
+
 /// Store a screenshot file (copied into the shelf) or image and report it.
 fn store_screenshot(
     runtime: &Runtime,
@@ -716,5 +855,102 @@ mod tests {
             result_of(Err(anyhow::anyhow!("disk full")), true),
             CaptureResult::Failed(_)
         ));
+    }
+
+    #[test]
+    fn paste_actions_extract_plain_text_primary_type_and_local_vs_remote_items() {
+        // 1. Plain text strips HTML and respects excluded flag.
+        let html_only = ClipboardSnapshot {
+            html: Some("<p>Hello <b>world</b></p>".into()),
+            ..Default::default()
+        };
+        assert_eq!(plain_text_from_snapshot(&html_only).as_deref(), Some("Hello world"));
+
+        let excluded = ClipboardSnapshot {
+            text: Some("secret-pw".into()),
+            excluded: true,
+            ..Default::default()
+        };
+        assert_eq!(plain_text_from_snapshot(&excluded), None);
+        assert_eq!(primary_from_snapshot(&excluded), None);
+
+        // 2. Primary type prefers Files > Image > Text.
+        let files_and_text = ClipboardSnapshot {
+            files: vec![std::path::PathBuf::from("photo.png")],
+            text: Some("photo.png".into()),
+            html: Some("<a href='file:///photo.png'>photo</a>".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            primary_from_snapshot(&files_and_text),
+            Some(PrimaryClipboard::Files(vec![std::path::PathBuf::from("photo.png")]))
+        );
+
+        let image_and_html = ClipboardSnapshot {
+            image: Some(cloudwind_platform::Image {
+                width: 1,
+                height: 1,
+                rgba: vec![0, 0, 0, 255],
+            }),
+            html: Some("<img src='x'>".into()),
+            ..Default::default()
+        };
+        assert_eq!(primary_from_snapshot(&image_and_html), Some(PrimaryClipboard::KeepImage));
+
+        let rich_text = ClipboardSnapshot {
+            text: Some("Hello".into()),
+            html: Some("<b>Hello</b>".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            primary_from_snapshot(&rich_text),
+            Some(PrimaryClipboard::Text("Hello".into()))
+        );
+
+        // 3. Latest local vs remote item skips expired items and locked secrets.
+        use cloudwind_shelf_core::{Item, ItemId, Kind, Lane, Origin, Payload};
+        let make = |id: &str, device: &str, expires_at: Option<u64>, secret: bool| Item {
+            id: ItemId(id.into()),
+            lane: Lane::Clipboard,
+            kind: Kind::Text,
+            payload: Payload::Text(id.into()),
+            created_at: 100,
+            last_used_at: None,
+            expires_at,
+            favorite: false,
+            category: None,
+            categories: Vec::new(),
+            origin: if device == Origin::THIS_PC {
+                Origin::pc(None)
+            } else {
+                Origin::device(device)
+            },
+            thumb: None,
+            link_meta: None,
+            has_rich: false,
+            custom_title: None,
+            secret_kind: None,
+            secret_concealed: secret,
+            hidden_from_history: false,
+        };
+        let items = vec![
+            make("locked-local", Origin::THIS_PC, None, true),
+            make("expired-remote", "Pixel 9", Some(50), false),
+            make("fresh-remote", "Pixel 9", Some(200), false),
+            make("plain-local", Origin::THIS_PC, None, false),
+        ];
+        assert_eq!(
+            pick_latest_by_origin(&items, true, 100, |_| false).map(|i| i.id.0.as_str()),
+            Some("plain-local")
+        );
+        assert_eq!(
+            pick_latest_by_origin(&items, true, 100, |id| id.0 == "locked-local")
+                .map(|i| i.id.0.as_str()),
+            Some("locked-local")
+        );
+        assert_eq!(
+            pick_latest_by_origin(&items, false, 100, |_| false).map(|i| i.id.0.as_str()),
+            Some("fresh-remote")
+        );
     }
 }

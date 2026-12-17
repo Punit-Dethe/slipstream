@@ -168,25 +168,27 @@ pub(crate) fn default_state_dir(config_path: &Path) -> anyhow::Result<PathBuf> {
     Ok(legacy)
 }
 
-/// Default received-files directory on Linux: `XDG_DOWNLOAD_DIR` (usually `~/Downloads`).
+/// Default received-files directory on Linux: `<XDG_DOWNLOAD_DIR>/Slipstream` (usually `~/Downloads/Slipstream`).
 #[cfg(target_os = "linux")]
 pub(crate) fn default_receive_dir() -> PathBuf {
     let home = env_str("HOME");
     if let Some(env_dl) = env_str("XDG_DOWNLOAD_DIR").filter(|s| is_unix_absolute(s)) {
-        return PathBuf::from(env_dl);
+        return PathBuf::from(env_dl).join(crate::drops::DEFAULT_FOLDER_NAME);
     }
     if let Some(cfg_home) = config_home() {
         let user_dirs = cfg_home.join("user-dirs.dirs");
         if let Ok(contents) = std::fs::read_to_string(&user_dirs) {
             if let Some(dl) = parse_user_dirs_download(&contents, home.as_deref()) {
-                return dl;
+                return dl.join(crate::drops::DEFAULT_FOLDER_NAME);
             }
         }
     }
     if let Some(home) = home {
-        return PathBuf::from(home).join("Downloads");
+        return PathBuf::from(home)
+            .join("Downloads")
+            .join(crate::drops::DEFAULT_FOLDER_NAME);
     }
-    PathBuf::from("Cloudwind-Received")
+    PathBuf::from(crate::drops::DEFAULT_FOLDER_NAME)
 }
 
 /// Per-user runtime directory for locks and local IPC sockets (`$XDG_RUNTIME_DIR/slipstream`,
