@@ -832,7 +832,7 @@ export component ShelfWindow inherits Window {
     callback preview-reveal-file();
     callback preview-open();
     callback preview-close();
-    callback preview-sharpen();
+    callback preview-sharpen(float);
     callback preview-reveal-secret();
     callback preview-hide-secret();
     callback key-preview-toggle();
@@ -3894,7 +3894,7 @@ export component ShelfWindow inherits Window {
                 reveal-clicked => { root.preview-reveal-file(); }
                 open-clicked => { root.preview-open(); }
                 close-clicked => { root.preview-close(); }
-                sharpen-image => { root.preview-sharpen(); }
+                sharpen-image(zoom) => { root.preview-sharpen(zoom); }
                 reveal-secret-clicked => { root.preview-reveal-secret(); }
                 hide-secret-clicked => { root.preview-hide-secret(); }
                 video: root.preview-video;

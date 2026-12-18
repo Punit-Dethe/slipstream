@@ -49,6 +49,16 @@ pub fn decode_preview_image(path: &Path, max: u32) -> io::Result<Thumbnail> {
     decode_image(path, max, max, DecodeMode::Preview)
 }
 
+/// Decode a common preview format in straight sRGB RGBA8 fitted directly within
+/// `max_width` × `max_height` physical pixels without upscaling.
+pub fn decode_preview_image_box(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> io::Result<Thumbnail> {
+    decode_image(path, max_width, max_height, DecodeMode::Preview)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DecodeMode {
     Thumbnail,
@@ -131,7 +141,8 @@ fn decode_image(
             .map_err(invalid_image)?;
         decoder.set_limits(limits).map_err(invalid_image)?;
         let image = DynamicImage::from_decoder(decoder).map_err(invalid_image)?;
-        let mut fitted = fit_image(image, max_width, max_height);
+        let (fit_w, fit_h) = pre_orientation_bounds(orientation, max_width, max_height);
+        let mut fitted = fit_preview_image(image, fit_w, fit_h);
         if let Some(icc) = icc {
             to_srgb(&mut fitted, &icc)?;
         }
@@ -160,18 +171,10 @@ fn decode_png_rows(
             "PNG dimensions exceed fallback limits",
         ));
     }
-    let needs_resize = width > max_width || height > max_height;
-    if mode != DecodeMode::Preview && (header.interlaced || !needs_resize) {
+    if mode != DecodeMode::Preview && (header.interlaced || (width <= max_width && height <= max_height)) {
         return Ok(None);
     }
 
-    let (out_width, out_height) = fitted_size(width, height, max_width, max_height);
-    if u64::from(out_width) * u64::from(out_height) * 4 > MAX_DECODE_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "PNG output exceeds fallback allocation limit",
-        ));
-    }
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(png_error)?;
     let info = reader.info();
@@ -190,17 +193,30 @@ fn decode_png_rows(
         }
         _ => None,
     };
-    if info.interlaced || info.animation_control.is_some() || !needs_resize {
-        return Ok(None);
-    }
     let orientation = info
         .exif_metadata
         .as_deref()
-        .and_then(Orientation::from_exif_chunk);
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    let (fit_w, fit_h) = if mode == DecodeMode::Preview {
+        pre_orientation_bounds(orientation, max_width, max_height)
+    } else {
+        (max_width, max_height)
+    };
+    let needs_resize = width > fit_w || height > fit_h;
+    if info.interlaced || info.animation_control.is_some() || !needs_resize {
+        return Ok(None);
+    }
+    let (out_width, out_height) = fitted_size(width, height, fit_w, fit_h);
+    if u64::from(out_width) * u64::from(out_height) * 4 > MAX_DECODE_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "PNG output exceeds fallback allocation limit",
+        ));
+    }
     let (color, _) = reader.output_color_type();
     let channels = color.samples();
     if mode == DecodeMode::Preview {
-        let orientation = orientation.unwrap_or(Orientation::NoTransforms);
         let transform = icc.as_deref().map(srgb_transform).transpose()?.flatten();
         let mut scaler =
             AreaScaler::new(width, height, out_width, out_height, orientation, transform);
@@ -239,29 +255,137 @@ fn decode_png_rows(
     Ok(Some(thumb))
 }
 
-/// Area-averaging (box filter) downscaler fed one source row at a time.
+#[inline]
+fn catmull_rom(x: f32) -> f32 {
+    let ax = x.abs();
+    if ax < 1.0 {
+        (1.5 * ax - 2.5) * ax * ax + 1.0
+    } else if ax < 2.0 {
+        ((-0.5 * ax + 2.5) * ax - 4.0) * ax + 2.0
+    } else {
+        0.0
+    }
+}
+
+struct AxisTap {
+    /// Inclusive start and exclusive end in source indices for the Catmull-Rom kernel.
+    start: usize,
+    end: usize,
+    /// Offset into the flat weights vector (`len = end - start`).
+    weight_offset: usize,
+    /// Exact fractional-area bounds `[a_left, a_right]` in source coordinates.
+    a_start: usize,
+    a_end: usize,
+    a_left: f32,
+    a_right: f32,
+}
+
+struct AxisPlan {
+    taps: Vec<AxisTap>,
+    weights: Vec<f32>,
+    ratio: f32,
+}
+
+impl AxisPlan {
+    fn new(src_len: u32, out_len: u32) -> Self {
+        let ratio = out_len as f32 / src_len as f32;
+        let inv_ratio = src_len as f32 / out_len as f32;
+        let support = 2.0 * inv_ratio;
+        let mut taps = Vec::with_capacity(out_len as usize);
+        let mut weights = Vec::with_capacity((out_len as usize) * ((4.0 * inv_ratio).ceil() as usize + 2));
+        let mut local = Vec::with_capacity((4.0 * inv_ratio).ceil() as usize + 4);
+
+        for i in 0..out_len {
+            let center = (i as f32 + 0.5) * inv_ratio;
+            let raw_start = ((center - support).floor() as i64).clamp(0, src_len as i64 - 1) as usize;
+            let raw_end = ((center + support).ceil() as i64).clamp(raw_start as i64 + 1, src_len as i64) as usize;
+
+            local.clear();
+            local.extend(
+                (raw_start..raw_end).map(|s| catmull_rom(((s as f32 + 0.5) - center) * ratio)),
+            );
+            let mut trim_l = 0usize;
+            while trim_l + 1 < local.len() && local[trim_l].abs() <= 1e-7 {
+                trim_l += 1;
+            }
+            let mut trim_r = local.len();
+            while trim_r > trim_l + 1 && local[trim_r - 1].abs() <= 1e-7 {
+                trim_r -= 1;
+            }
+            let slice = &mut local[trim_l..trim_r];
+            let sum: f32 = slice.iter().sum();
+            if sum.abs() > 1e-7 {
+                let inv_sum = 1.0 / sum;
+                for w in slice.iter_mut() {
+                    *w *= inv_sum;
+                }
+            } else {
+                let fallback = 1.0 / slice.len() as f32;
+                for w in slice.iter_mut() {
+                    *w = fallback;
+                }
+            }
+            let weight_offset = weights.len();
+            weights.extend_from_slice(slice);
+
+            let a_left = i as f32 * inv_ratio;
+            let a_right = (i as f32 + 1.0) * inv_ratio;
+            let a_start = (a_left.floor() as usize).min(src_len as usize - 1);
+            let a_end = (a_right.ceil() as usize).clamp(a_start + 1, src_len as usize);
+
+            taps.push(AxisTap {
+                start: raw_start + trim_l,
+                end: raw_start + trim_r,
+                weight_offset,
+                a_start,
+                a_end,
+                a_left,
+                a_right,
+            });
+        }
+        Self { taps, weights, ratio }
+    }
+}
+
+struct ActiveRow {
+    oy: u32,
+    end: usize,
+    /// True if any source row contributing to this output row had alpha < 255.
+    has_transparency: bool,
+    /// `[r, g, b, a_cr, a_area]` per output column.
+    acc: Vec<[f32; 5]>,
+}
+
+/// Streaming separable Catmull-Rom downscaler fed one source row at a time.
 ///
-/// Each output pixel is the mean of the source rectangle it covers, with colour weighted by
-/// alpha so transparent pixels don't bleed. It keeps one output row of sums besides the output.
+/// Resamples RGB with Catmull-Rom bicubic filtering (sharp UI text and photo detail with minimal
+/// ringing) weighted by alpha so transparent pixels never bleed, while resampling alpha with exact
+/// fractional-area coverage (monotonic, zero haloing). Keeps only the active vertical support rows
+/// (~5 output rows) in memory besides the final output image.
 /// Both output sides must be in `1..=` the source side.
 struct AreaScaler {
-    src_height: u32,
     /// Output size before orientation.
     out_width: u32,
     out_height: u32,
     /// Applied while writing each row, so a rotated image needs no second raster.
     orientation: Orientation,
     transform: Option<SrgbTransform>,
+    x_plan: AxisPlan,
+    y_plan: AxisPlan,
+    /// Single reusable horizontal output row `[r, g, b, a_cr, a_area]`.
+    h_row: Vec<[f32; 5]>,
+    /// Active output rows whose vertical support overlaps `src_y` (at most ~5 rows).
+    active: std::collections::VecDeque<ActiveRow>,
+    /// Recycled accumulator buffers so steady-state streaming does zero allocations.
+    free_bufs: Vec<Vec<[f32; 5]>>,
+    next_open_oy: u32,
     /// One output row of RGBA before and after colour conversion.
     row: Vec<u8>,
     converted: Vec<u8>,
     out: Thumbnail,
-    /// Exclusive source column end for each output column.
-    ends: Vec<usize>,
-    sums: Vec<[u64; 4]>,
-    /// Source rows pushed so far and the output row they contribute to.
+    /// Source rows pushed so far and output rows emitted so far.
     src_y: u32,
-    out_y: u32,
+    emitted_rows: u32,
 }
 
 impl AreaScaler {
@@ -275,9 +399,6 @@ impl AreaScaler {
     ) -> Self {
         debug_assert!((1..=src_width).contains(&out_width));
         debug_assert!((1..=src_height).contains(&out_height));
-        let ends = (1..=u64::from(out_width))
-            .map(|x| (x * u64::from(src_width) / u64::from(out_width)) as usize)
-            .collect();
         let transposed = matches!(
             orientation,
             Orientation::Rotate90
@@ -292,77 +413,235 @@ impl AreaScaler {
         };
         let row_bytes = out_width as usize * 4;
         Self {
-            src_height,
             out_width,
             out_height,
             orientation,
             converted: if transform.is_some() { vec![0; row_bytes] } else { Vec::new() },
             transform,
+            x_plan: AxisPlan::new(src_width, out_width),
+            y_plan: AxisPlan::new(src_height, out_height),
+            h_row: vec![[0.0; 5]; out_width as usize],
+            active: std::collections::VecDeque::with_capacity(6),
+            free_bufs: Vec::with_capacity(6),
+            next_open_oy: 0,
             row: vec![0; row_bytes],
             out: Thumbnail::new(width, height),
-            ends,
-            sums: vec![[0; 4]; out_width as usize],
             src_y: 0,
-            out_y: 0,
+            emitted_rows: 0,
         }
     }
 
     /// One source row of 1 (grey), 2 (grey, alpha), 3 (RGB) or 4 (RGBA) 8-bit channels.
     fn push_row(&mut self, row: &[u8], channels: usize) {
-        match channels {
-            1 => self.accumulate::<1>(row),
-            2 => self.accumulate::<2>(row),
-            3 => self.accumulate::<3>(row),
-            4 => self.accumulate::<4>(row),
-            _ => unreachable!("channel count"),
-        }
-        self.src_y += 1;
-        let (out_height, height) = (u64::from(self.out_height), u64::from(self.src_height));
-        let band_start = u64::from(self.out_y) * height / out_height;
-        let band_end = (u64::from(self.out_y) + 1) * height / out_height;
-        if u64::from(self.src_y) == band_end {
-            self.emit(band_end - band_start, channels % 2 == 0);
-        }
-    }
-
-    fn accumulate<const CHANNELS: usize>(&mut self, row: &[u8]) {
-        let mut start = 0;
-        for (&end, sum) in self.ends.iter().zip(&mut self.sums) {
-            for pixel in row[start * CHANNELS..end * CHANNELS].chunks_exact(CHANNELS) {
-                let [r, g, b, a] = png_rgba(pixel).map(u64::from);
-                if CHANNELS % 2 == 0 {
-                    sum[0] += r * a;
-                    sum[1] += g * a;
-                    sum[2] += b * a;
-                    sum[3] += a;
+        let row_has_transparency = match channels {
+            1 => {
+                self.resample_horizontal_opaque::<1>(row);
+                false
+            }
+            3 => {
+                self.resample_horizontal_opaque::<3>(row);
+                false
+            }
+            2 => {
+                if row.chunks_exact(2).all(|px| px[1] == 255) {
+                    self.resample_horizontal_opaque::<2>(row);
+                    false
                 } else {
-                    sum[0] += r;
-                    sum[1] += g;
-                    sum[2] += b;
+                    self.resample_horizontal_alpha::<2>(row);
+                    true
                 }
             }
-            start = end;
+            4 => {
+                // Most screenshots are 4-channel RGBA PNGs with every alpha == 255; skip the
+                // premultiply/area-alpha pass when the row is completely opaque.
+                if row.chunks_exact(4).all(|px| px[3] == 255) {
+                    self.resample_horizontal_opaque::<4>(row);
+                    false
+                } else {
+                    self.resample_horizontal_alpha::<4>(row);
+                    true
+                }
+            }
+            _ => unreachable!("channel count"),
+        };
+
+        let sy = self.src_y as usize;
+        while (self.next_open_oy as usize) < self.y_plan.taps.len()
+            && self.y_plan.taps[self.next_open_oy as usize].start <= sy
+        {
+            let oy = self.next_open_oy;
+            let tap = &self.y_plan.taps[oy as usize];
+            let mut acc = self
+                .free_bufs
+                .pop()
+                .unwrap_or_else(|| vec![[0.0; 5]; self.out_width as usize]);
+            acc.fill([0.0; 5]);
+            self.active.push_back(ActiveRow {
+                oy,
+                end: tap.end,
+                has_transparency: false,
+                acc,
+            });
+            self.next_open_oy += 1;
+        }
+
+        let sy_f = sy as f32;
+        let y_ratio = self.y_plan.ratio;
+        let src_has_alpha_channel = channels % 2 == 0;
+        for ar in &mut self.active {
+            let tap = &self.y_plan.taps[ar.oy as usize];
+            if sy >= tap.start && sy < tap.end {
+                let wy_cr = self.y_plan.weights[tap.weight_offset + (sy - tap.start)];
+                if src_has_alpha_channel {
+                    if row_has_transparency {
+                        ar.has_transparency = true;
+                    }
+                    let wy_area = if sy >= tap.a_start && sy < tap.a_end {
+                        ((sy_f + 1.0).min(tap.a_right) - sy_f.max(tap.a_left)) * y_ratio
+                    } else {
+                        0.0
+                    };
+                    if ar.has_transparency {
+                        for (dst, src) in ar.acc.iter_mut().zip(&self.h_row) {
+                            dst[0] += wy_cr * src[0];
+                            dst[1] += wy_cr * src[1];
+                            dst[2] += wy_cr * src[2];
+                            dst[3] += wy_cr * src[3];
+                            if wy_area > 0.0 {
+                                dst[4] += wy_area * src[4];
+                            }
+                        }
+                    } else {
+                        // Track alpha weights cheaply in case a later row in this tap has alpha < 255.
+                        for (dst, src) in ar.acc.iter_mut().zip(&self.h_row) {
+                            dst[0] += wy_cr * src[0];
+                            dst[1] += wy_cr * src[1];
+                            dst[2] += wy_cr * src[2];
+                            dst[3] += wy_cr;
+                            dst[4] += wy_area;
+                        }
+                    }
+                } else {
+                    for (dst, src) in ar.acc.iter_mut().zip(&self.h_row) {
+                        dst[0] += wy_cr * src[0];
+                        dst[1] += wy_cr * src[1];
+                        dst[2] += wy_cr * src[2];
+                    }
+                }
+            }
+        }
+
+        self.src_y += 1;
+        while self
+            .active
+            .front()
+            .is_some_and(|ar| ar.end <= self.src_y as usize)
+        {
+            if let Some(ar) = self.active.pop_front() {
+                self.emit_row(ar.oy, &ar.acc, ar.has_transparency);
+                self.free_bufs.push(ar.acc);
+            }
         }
     }
 
-    fn emit(&mut self, rows: u64, alpha: bool) {
-        let mut start = 0;
-        for ((&end, sum), pixel) in self
-            .ends
-            .iter()
-            .zip(&mut self.sums)
-            .zip(self.row.chunks_exact_mut(4))
-        {
-            let [r, g, b, a] = std::mem::take(sum);
-            let count = rows * (end - start) as u64;
-            let (weight, alpha) = if alpha {
-                (a.max(1), ((a + count / 2) / count) as u8)
+    fn resample_horizontal_opaque<const CHANNELS: usize>(&mut self, row: &[u8]) {
+        for (tap, out_px) in self.x_plan.taps.iter().zip(&mut self.h_row) {
+            let weights = &self.x_plan.weights[tap.weight_offset..tap.weight_offset + (tap.end - tap.start)];
+            let slice = &row[tap.start * CHANNELS..tap.end * CHANNELS];
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            if CHANNELS >= 3 {
+                for (px, &w) in slice.chunks_exact(CHANNELS).zip(weights) {
+                    r += f32::from(px[0]) * w;
+                    g += f32::from(px[1]) * w;
+                    b += f32::from(px[2]) * w;
+                }
             } else {
-                (count, 255)
-            };
-            let colour = |sum| ((sum + weight / 2) / weight) as u8;
-            pixel.copy_from_slice(&[colour(r), colour(g), colour(b), alpha]);
-            start = end;
+                for (px, &w) in slice.chunks_exact(CHANNELS).zip(weights) {
+                    r += f32::from(px[0]) * w;
+                }
+                g = r;
+                b = r;
+            }
+            *out_px = [r, g, b, 1.0, 1.0];
+        }
+    }
+
+    fn resample_horizontal_alpha<const CHANNELS: usize>(&mut self, row: &[u8]) {
+        let x_ratio = self.x_plan.ratio;
+        for (tap, out_px) in self.x_plan.taps.iter().zip(&mut self.h_row) {
+            let weights = &self.x_plan.weights[tap.weight_offset..tap.weight_offset + (tap.end - tap.start)];
+            let slice = &row[tap.start * CHANNELS..tap.end * CHANNELS];
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut a_cr = 0.0f32;
+            if CHANNELS == 4 {
+                for (px, &w) in slice.chunks_exact(4).zip(weights) {
+                    let af = f32::from(px[3]) * (1.0 / 255.0);
+                    let wa = w * af;
+                    r += f32::from(px[0]) * wa;
+                    g += f32::from(px[1]) * wa;
+                    b += f32::from(px[2]) * wa;
+                    a_cr += wa;
+                }
+                let mut a_area = 0.0f32;
+                for sx in tap.a_start..tap.a_end {
+                    let sx_f = sx as f32;
+                    let w_area = ((sx_f + 1.0).min(tap.a_right) - sx_f.max(tap.a_left)) * x_ratio;
+                    a_area += w_area * (f32::from(row[sx * 4 + 3]) * (1.0 / 255.0));
+                }
+                *out_px = [r, g, b, a_cr, a_area];
+            } else {
+                for (px, &w) in slice.chunks_exact(2).zip(weights) {
+                    let af = f32::from(px[1]) * (1.0 / 255.0);
+                    let wa = w * af;
+                    r += f32::from(px[0]) * wa;
+                    a_cr += wa;
+                }
+                let mut a_area = 0.0f32;
+                for sx in tap.a_start..tap.a_end {
+                    let sx_f = sx as f32;
+                    let w_area = ((sx_f + 1.0).min(tap.a_right) - sx_f.max(tap.a_left)) * x_ratio;
+                    a_area += w_area * (f32::from(row[sx * 2 + 1]) * (1.0 / 255.0));
+                }
+                *out_px = [r, r, r, a_cr, a_area];
+            }
+        }
+    }
+
+    fn emit_row(&mut self, y: u32, acc: &[[f32; 5]], has_alpha: bool) {
+        for (vals, pixel) in acc.iter().zip(self.row.chunks_exact_mut(4)) {
+            if has_alpha {
+                let alpha = (vals[4].clamp(0.0, 1.0) * 255.0).round() as u8;
+                if alpha == 0 {
+                    pixel.copy_from_slice(&[0, 0, 0, 0]);
+                } else if vals[3] > 1e-4 {
+                    let inv = 1.0 / vals[3];
+                    pixel.copy_from_slice(&[
+                        (vals[0] * inv).clamp(0.0, 255.0).round() as u8,
+                        (vals[1] * inv).clamp(0.0, 255.0).round() as u8,
+                        (vals[2] * inv).clamp(0.0, 255.0).round() as u8,
+                        alpha,
+                    ]);
+                } else {
+                    let inv = 1.0 / vals[4].max(1e-4);
+                    pixel.copy_from_slice(&[
+                        (vals[0] * inv).clamp(0.0, 255.0).round() as u8,
+                        (vals[1] * inv).clamp(0.0, 255.0).round() as u8,
+                        (vals[2] * inv).clamp(0.0, 255.0).round() as u8,
+                        alpha,
+                    ]);
+                }
+            } else {
+                pixel.copy_from_slice(&[
+                    vals[0].clamp(0.0, 255.0).round() as u8,
+                    vals[1].clamp(0.0, 255.0).round() as u8,
+                    vals[2].clamp(0.0, 255.0).round() as u8,
+                    255,
+                ]);
+            }
         }
         let row = match &self.transform {
             // moxcms only fails on mismatched lengths, which the row buffers rule out.
@@ -371,7 +650,7 @@ impl AreaScaler {
             }
             _ => &self.row,
         };
-        let (w, h, y) = (self.out_width, self.out_height, self.out_y);
+        let (w, h) = (self.out_width, self.out_height);
         for (x, pixel) in (0..w).zip(row.chunks_exact(4)) {
             let (dx, dy) = match self.orientation {
                 Orientation::NoTransforms => (x, y),
@@ -386,17 +665,28 @@ impl AreaScaler {
             self.out
                 .put_pixel(dx, dy, image::Rgba([pixel[0], pixel[1], pixel[2], pixel[3]]));
         }
-        self.out_y += 1;
+        self.emitted_rows += 1;
     }
 
     fn finish(self) -> io::Result<Thumbnail> {
-        if self.out_y != self.out_height {
+        if self.emitted_rows != self.out_height {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "image ended before its last row",
             ));
         }
         Ok(self.out)
+    }
+}
+
+/// Convert post-orientation `(max_width, max_height)` bounds into pre-orientation bounds.
+fn pre_orientation_bounds(orientation: Orientation, max_width: u32, max_height: u32) -> (u32, u32) {
+    match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (max_height, max_width),
+        _ => (max_width, max_height),
     }
 }
 
@@ -447,7 +737,12 @@ fn decode_jpeg_preview(
             "JPEG dimensions exceed fallback limits",
         ));
     }
-    let (out_width, out_height) = fitted_size(width, height, max_width, max_height);
+    let orientation = decoder
+        .exif_data()
+        .and_then(Orientation::from_exif_chunk)
+        .unwrap_or(Orientation::NoTransforms);
+    let (fit_w, fit_h) = pre_orientation_bounds(orientation, max_width, max_height);
+    let (out_width, out_height) = fitted_size(width, height, fit_w, fit_h);
     // Both fit in u16: they are at most the JPEG's own size.
     let (mut scaled_width, mut scaled_height) = decoder
         .scale(out_width as u16, out_height as u16)
@@ -463,10 +758,6 @@ fn decode_jpeg_preview(
         source.rewind()?;
         return decode_full_jpeg(source, width, height, out_width, out_height, limits);
     }
-    let orientation = decoder
-        .exif_data()
-        .and_then(Orientation::from_exif_chunk)
-        .unwrap_or(Orientation::NoTransforms);
     let transform = decoder
         .icc_profile()
         .as_deref()
@@ -623,6 +914,16 @@ pub fn fit_thumbnail(image: Thumbnail, max: u32) -> io::Result<Thumbnail> {
 fn fit_image(image: DynamicImage, max_width: u32, max_height: u32) -> Thumbnail {
     let fitted = if image.width() > max_width || image.height() > max_height {
         image.thumbnail(max_width, max_height)
+    } else {
+        image
+    };
+    fitted.into_rgba8()
+}
+
+fn fit_preview_image(image: DynamicImage, max_width: u32, max_height: u32) -> Thumbnail {
+    let fitted = if image.width() > max_width || image.height() > max_height {
+        let (out_w, out_h) = fitted_size(image.width(), image.height(), max_width, max_height);
+        image.resize_exact(out_w, out_h, image::imageops::FilterType::CatmullRom)
     } else {
         image
     };
@@ -1060,6 +1361,36 @@ mod tests {
     }
 
     #[test]
+    fn preview_box_decode_respects_rectangular_bounds_and_exif_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1920x1080 screenshot-like PNG fitted directly into a 818x460 box.
+        let shot = dir.path().join("screen.png");
+        let img = Thumbnail::from_fn(1920, 1080, |x, y| {
+            let line = x % 24 == 0 || y % 24 == 0;
+            let v = if line { 240 } else { 20 };
+            image::Rgba([v, v, v, 255])
+        });
+        img.save(&shot).unwrap();
+        let preview = decode_preview_image_box(&shot, 818, 460).unwrap();
+        assert_eq!(preview.dimensions(), (818, 460));
+
+        // EXIF Rotate90 (6) on a 400x200 landscape JPEG -> 200x400 portrait fitted into 300x160.
+        let rot = dir.path().join("rot90.jpg");
+        let rgb = image::RgbImage::from_pixel(400, 200, image::Rgb([180, 90, 40]));
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(File::create(&rot).unwrap());
+        encoder
+            .set_exif_metadata(vec![
+                b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0,
+                0, 0,
+            ])
+            .unwrap();
+        encoder.encode_image(&rgb).unwrap();
+        drop(encoder);
+        let preview = decode_preview_image_box(&rot, 300, 160).unwrap();
+        assert_eq!(preview.dimensions(), (80, 160));
+    }
+
+    #[test]
     fn writes_pngs_in_order_and_deduplicates_running_and_queued_jobs() {
         let dir = tempfile::tempdir().unwrap();
         let (started_tx, started_rx) = mpsc::channel();
@@ -1298,5 +1629,41 @@ mod tests {
         let decoded = decode_thumbnail(&ico_path, 256).unwrap();
         assert_eq!(decoded.dimensions(), (48, 48), "must pick 48x48 frame, not 16x16 entry[0]");
         assert_eq!(decoded.get_pixel(24, 24), &image::Rgba([20, 120, 240, 255]));
+    }
+
+    #[test]
+    fn preview_image_box_handles_opaque_rgba_and_mixed_alpha_pngs() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Opaque 4-channel RGBA PNG (same format as Windows clipboard screenshots).
+        let opaque_path = dir.path().join("opaque_rgba.png");
+        let opaque = image::RgbaImage::from_fn(400, 200, |x, _y| {
+            if x < 200 {
+                image::Rgba([32, 160, 240, 255])
+            } else {
+                image::Rgba([240, 96, 48, 255])
+            }
+        });
+        opaque.save(&opaque_path).unwrap();
+        let out = decode_preview_image_box(&opaque_path, 160, 160).unwrap();
+        assert_eq!(out.dimensions(), (160, 80));
+        assert_eq!(out.get_pixel(20, 40), &image::Rgba([32, 160, 240, 255]));
+        assert_eq!(out.get_pixel(140, 40), &image::Rgba([240, 96, 48, 255]));
+        assert!(out.pixels().all(|p| p[3] == 255));
+
+        // 2. Mixed-alpha RGBA PNG (opaque top rows + transparent bottom rows).
+        let mixed_path = dir.path().join("mixed_alpha.png");
+        let mixed = image::RgbaImage::from_fn(200, 200, |_x, y| {
+            if y < 100 {
+                image::Rgba([20, 200, 80, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        mixed.save(&mixed_path).unwrap();
+        let out_mixed = decode_preview_image_box(&mixed_path, 80, 80).unwrap();
+        assert_eq!(out_mixed.dimensions(), (80, 80));
+        assert_eq!(out_mixed.get_pixel(40, 10), &image::Rgba([20, 200, 80, 255]));
+        assert_eq!(out_mixed.get_pixel(40, 70)[3], 0);
     }
 }

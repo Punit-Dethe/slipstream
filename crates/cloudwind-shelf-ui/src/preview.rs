@@ -876,6 +876,15 @@ pub fn media_box(size: PanelSize, footer: bool, scale: f32) -> (u32, u32) {
     (w.round() as u32, h.round() as u32)
 }
 
+/// The decode box (physical px) for rename-only media inside existing-item Edit mode
+/// (where `InlineTitleField` + gap takes `EDIT_TITLE_FIELD_H` above `PreviewMedia`).
+pub fn edit_media_box(size: PanelSize, scale: f32) -> (u32, u32) {
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let w = (size.width - 2.0 * PANEL_PAD).max(1.0) * scale;
+    let h = (size.height - panel_chrome_height(size.width, false) - EDIT_TITLE_FIELD_H).max(1.0) * scale;
+    (w.round() as u32, h.round() as u32)
+}
+
 /// The decode box (physical px) for a link's preview image in a panel of `size`.
 pub fn link_media_box(size: PanelSize, desc_lines: u8, scale: f32) -> (u32, u32) {
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
@@ -1166,9 +1175,15 @@ pub fn image_dimensions(path: &Path) -> Option<(u32, u32)> {
 /// Other formats (HEIC, TIFF, camera RAW, …), CMYK JPEGs and unusual colour encodings use the
 /// Shell provider, which also handles video posters.
 pub fn decode_bounded(path: &Path, side: u32) -> io::Result<Thumbnail> {
-    let side = side.clamp(1, 4096);
-    cloudwind_shelf_core::thumbs::decode_preview_image(path, side)
-        .or_else(|_| decode_platform_thumbnail(path, side))
+    decode_bounded_box(path, side, side)
+}
+
+/// Decode `path` to fit directly within `box_w` × `box_h` physical pixels without upscaling.
+pub fn decode_bounded_box(path: &Path, box_w: u32, box_h: u32) -> io::Result<Thumbnail> {
+    let box_w = box_w.clamp(1, 4096);
+    let box_h = box_h.clamp(1, 4096);
+    cloudwind_shelf_core::thumbs::decode_preview_image_box(path, box_w, box_h)
+        .or_else(|_| decode_platform_thumbnail(path, box_w.max(box_h)))
 }
 
 fn decode_platform_thumbnail(path: &Path, side: u32) -> io::Result<Thumbnail> {
@@ -1235,8 +1250,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
         match job.kind {
             PreviewKind::Image => {
                 let path = job.path.as_deref().ok_or_else(missing)?;
-                let side = fit_side(job.src_dims.or_else(|| image_dimensions(path)), job.box_w, job.box_h);
-                result.pixels = Some(decode_bounded(path, side)?);
+                result.pixels = Some(decode_bounded_box(path, job.box_w, job.box_h)?);
             }
             PreviewKind::Link => {
                 if let Some((ref fav_path, target_px, is_light, explicit)) = job.favicon {
@@ -1247,8 +1261,7 @@ pub fn run_job(job: &LoadJob) -> LoadResult {
                     }
                 }
                 if let Some(path) = job.path.as_deref() {
-                    let side = fit_side(job.src_dims.or_else(|| image_dimensions(path)), job.box_w, job.box_h);
-                    result.pixels = Some(decode_bounded(path, side)?);
+                    result.pixels = Some(decode_bounded_box(path, job.box_w, job.box_h)?);
                 }
             }
             PreviewKind::Video => {

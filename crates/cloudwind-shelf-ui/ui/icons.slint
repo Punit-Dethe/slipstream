@@ -924,10 +924,10 @@ export component FileCardGlyph inherits Rectangle {
 
     private property <brush> metal-stroke: Theme.is-light
         ? @linear-gradient(145deg, #6b7688 0%, #444e5e 36%, #667183 70%, #37404f 100%)
-        : @linear-gradient(180deg, #d8dde4 0%, #a0a8b4 40%, #c7ced8 72%, #9099a7 100%);
+        : @linear-gradient(180deg, #bac1ca 0%, #8a929e 40%, #abb2bd 72%, #7a828f 100%);
     private property <brush> glass-fill: Theme.is-light
         ? @linear-gradient(135deg, #4755691a 0%, #64748b09 48%, #33415516 100%)
-        : @linear-gradient(135deg, #d5d5d522 0%, #aaaaaa0c 42%, #aaaaaa14 78%, #7777771c 100%);
+        : @linear-gradient(135deg, #bfc5ce1c 0%, #959ca60a 42%, #959ca611 78%, #69707a17 100%);
 
     private property <int> kind-idx:
         root.family == "pdf" || root.family == "doc" || root.family == "text" ? 1 :
@@ -1049,10 +1049,10 @@ export component WebsiteGlobeIcon inherits Rectangle {
     height: 36px;
 
     private property <brush> stroke-brush: root.on-media
-        ? @linear-gradient(145deg, #eef3fa 0%, #c6cfd9 30%, #98a5b5 58%, #dde4ee 100%)
+        ? @linear-gradient(145deg, #d3dae3 0%, #acb4c0 31%, #85909e 59%, #c1c8d3 100%)
         : Theme.is-light
             ? @linear-gradient(145deg, #6b7688 0%, #444e5e 38%, #667183 72%, #37404f 100%)
-            : @linear-gradient(145deg, #eef3fa 0%, #c6cfd9 26%, #94a0b0 52%, #cfd7e2 78%, #8d97a6 100%);
+            : @linear-gradient(145deg, #c8cfd8 0%, #a2aab6 27%, #7d8694 53%, #aeb6c1 78%, #757e8b 100%);
 
     Path {
         width: 100%;
@@ -1107,6 +1107,34 @@ export component SecretLockIcon inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: "M 11.5 16 V 10 A 6.5 6.5 0 0 1 24.5 10 V 16 M 9 16 H 27 A 3 3 0 0 1 30 19 V 29.5 A 3 3 0 0 1 27 32.5 H 9 A 3 3 0 0 1 6 29.5 V 19 A 3 3 0 0 1 9 16 Z";
+    }
+}
+
+// Centered 36x36 crisp emerald-green wireframe open padlock glyph for unlocked Secret cards.
+// Shares the exact silhouette and stroke weight of SecretLockIcon with an open shackle and
+// transparent interior (no fill or background glow).
+export component SecretUnlockedIcon inherits Rectangle {
+    in property <length> stroke-w: 2.15px;
+    width: 36px;
+    height: 36px;
+
+    private property <brush> emerald-stroke: Theme.is-light
+        ? @linear-gradient(145deg, #247d57 0%, #115236 38%, #1d6d4b 72%, #0b3824 100%)
+        : @linear-gradient(160deg, #74daa9 0%, #2b8f63 38%, #4abf8a 70%, #1b6344 100%);
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 36;
+        viewbox-height: 36;
+        fill: transparent;
+        stroke: root.emerald-stroke;
+        stroke-width: root.stroke-w;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 11.5 16 V 9.5 A 6.5 6.5 0 0 1 24.37 8.2 M 9 16 H 27 A 3 3 0 0 1 30 19 V 29.5 A 3 3 0 0 1 27 32.5 H 9 A 3 3 0 0 1 6 29.5 V 19 A 3 3 0 0 1 9 16 Z";
     }
 }
 

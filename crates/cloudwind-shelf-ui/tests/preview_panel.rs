@@ -194,6 +194,34 @@ fn preview_panel_state_machine() {
     assert!(sharpened.width <= 3840 && sharpened.height <= 2160);
     assert_eq!(ctrl.preview_held_bytes(), (sharpened.width * sharpened.height * 4) as usize);
 
+    // Zooming back out to 1x restores the crisp 1:1 panel-size raster (no nearest-neighbor blur).
+    w.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: image_point,
+        delta_x: 0.0,
+        delta_y: -120.0,
+    });
+    let restored = w.get_preview().image.size();
+    assert_eq!(restored, size, "zooming back to 1x must restore the exact 1:1 panel raster");
+    assert_eq!(ctrl.preview_held_bytes(), (restored.width * restored.height * 4) as usize);
+
+    // Entering Edit mode from a zoomed preview re-decodes down to the shorter Edit media box
+    // instead of keeping the oversized zoomed raster in memory.
+    w.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: image_point,
+        delta_x: 0.0,
+        delta_y: 120.0,
+    });
+    let zoomed_before_edit = w.get_preview().image.size();
+    assert!(zoomed_before_edit.width > size.width);
+    w.invoke_preview_edit(true);
+    let edit_img = w.get_preview().image.size();
+    assert!(
+        edit_img.width < zoomed_before_edit.width && edit_img.height <= size.height,
+        "edit mode must re-decode oversized zoomed raster to fit Edit box: {edit_img:?} vs {zoomed_before_edit:?}"
+    );
+    assert_eq!(ctrl.preview_held_bytes(), (edit_img.width * edit_img.height * 4) as usize);
+    w.invoke_preview_edit_cancel();
+
     // Another card switches: one raster, portrait clamped cleanly inside work area.
     ctrl.preview_card(1);
     assert_eq!(ctrl.preview_item().unwrap(), api.store().list(&cloudwind_shelf_core::Query::All, 2, 0)[1].id);

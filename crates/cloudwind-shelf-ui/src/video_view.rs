@@ -420,9 +420,16 @@ impl VideoView {
                 crate::perf::mark("video_ready");
             }
             let mut frame_installed = false;
-            // Frames: once started, or when there is no poster to show instead.
-            let poster = window.get_preview().has_image;
-            if inner.started || !poster || inner.has_frame {
+            // Frames: once started, or when there is no poster (or the Shell poster is lower-res
+            // than the pre-rolled hardware-decoded first frame, e.g. Explorer's 256 px thumbcache).
+            let preview = window.get_preview();
+            let poster_size = preview.image.size();
+            let upgrade_poster = !preview.has_image
+                || (status.frame_width > 0
+                    && status.frame_height > 0
+                    && (status.frame_width > poster_size.width
+                        || status.frame_height > poster_size.height));
+            if inner.started || upgrade_poster || inner.has_frame {
                 let slot = inner.next_buffer;
                 let mut installed = None;
                 let buffers = &mut inner.buffers;

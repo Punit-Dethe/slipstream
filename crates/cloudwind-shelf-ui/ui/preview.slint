@@ -672,14 +672,15 @@ component LinkDescription inherits Text {
     vertical-alignment: top;
 }
 
-// Decoded raster inside a rounded plate with snap-to-cover when nearly aspect-matched.
+// Decoded raster inside a rounded plate; defaults to exact `contain` (no nearest-neighbor
+// cover-stretch on images/videos), with opt-in `snap` for link hero banners.
 component MediaImage inherits Image {
-    in property <float> snap: 0.03;
+    in property <float> snap: 0.0;
     private property <float> image-ratio: self.source.width / max(1, self.source.height);
     private property <float> box-ratio: self.width / max(1px, self.height);
     width: 100%;
     height: 100%;
-    image-fit: abs(self.box-ratio / max(0.001, self.image-ratio) - 1) < root.snap ? cover : contain;
+    image-fit: root.snap > 0 && abs(self.box-ratio / max(0.001, self.image-ratio) - 1) < root.snap ? cover : contain;
 }
 
 // Round icon button on the video control bar.
@@ -987,7 +988,7 @@ component PreviewMedia inherits Rectangle {
     in property <PreviewData> data;
     in property <bool> show-frame: false;
     in property <image> frame;
-    callback sharpen-image();
+    callback sharpen-image(float);
     private property <int> zoom-revision: -1;
     private property <float> stored-zoom: 1;
     private property <length> stored-x;
@@ -996,17 +997,34 @@ component PreviewMedia inherits Rectangle {
     private property <float> zoom: root.zoom-current ? root.stored-zoom : 1;
     private property <length> offset-x: root.zoom-current ? root.stored-x : 0px;
     private property <length> offset-y: root.zoom-current ? root.stored-y : 0px;
-    private property <float> ratio: root.data.image.width / max(1, root.data.image.height);
-    private property <bool> cover: abs(root.width / max(1px, root.height) / max(0.001, root.ratio) - 1) < 0.03;
-    private property <length> image-width: !root.cover ? min(root.width, root.height * root.ratio)
-        : max(root.width, root.height * root.ratio);
-    private property <length> image-height: root.image-width / max(0.001, root.ratio);
+    private property <length> src-w: max(1phx, root.data.image.width * 1phx);
+    private property <length> src-h: max(1phx, root.data.image.height * 1phx);
+    private property <bool> poster-exact: root.data.image.width > 0 && root.data.image.height > 0
+        && self.src-w <= root.width && self.src-h <= root.height
+        && (root.width - self.src-w <= 3phx || root.height - self.src-h <= 3phx);
+    // Fit inside the panel without upscaling small screenshots/images past 1:1 physical pixels,
+    // and avoid a 1-3phx nearest-neighbor stretch on even-rounded video posters.
+    private property <float> base-scale: root.data.kind == "image"
+        ? min(1.0, min(root.width / self.src-w, root.height / self.src-h))
+        : (self.poster-exact ? 1.0 : min(root.width / self.src-w, root.height / self.src-h));
+    private property <length> image-width: self.src-w * self.base-scale;
+    private property <length> image-height: self.src-h * self.base-scale;
+    private property <length> frame-w: root.frame.width * 1phx;
+    private property <length> frame-h: root.frame.height * 1phx;
+    // Media Foundation rounds video frame sizes down to even pixels (`& !1`), which can leave a
+    // 1-2phx gap on odd-sized DPI viewports; snap to 1:1 physical pixels when already flush so
+    // the software renderer uses its exact 1:1 blit instead of nearest-neighbor stretching.
+    private property <bool> frame-exact: root.frame.width > 0 && root.frame.height > 0
+        && self.frame-w <= root.width && self.frame-h <= root.height
+        && (root.width - self.frame-w <= 3phx || root.height - self.frame-h <= 3phx);
     private property <bool> can-pan: root.data.kind == "image" && root.data.active
-        && root.data.has-image && root.zoom > 1 && !root.data.editing;
+        && root.data.has-image && !root.data.editing
+        && (root.image-width * root.zoom > root.width + 1px
+            || root.image-height * root.zoom > root.height + 1px);
 
-    function pan-offset(offset: length, viewport: length, image: length) -> length {
-        let center = viewport * (1 - root.zoom) / 2;
-        let travel = max(0px, (image * root.zoom - viewport) / 2);
+    function pan-offset(offset: length, viewport: length, image: length, z: float) -> length {
+        let center = viewport * (1 - z) / 2;
+        let travel = max(0px, (image * z - viewport) / 2);
         return clamp(offset, center - travel, center + travel);
     }
 
@@ -1015,14 +1033,18 @@ component PreviewMedia inherits Rectangle {
     background: Theme.ql-media-bg;
 
     if root.data.has-image && !root.show-frame : MediaImage {
-        x: root.offset-x;
-        y: root.offset-y;
-        width: root.width * root.zoom;
-        height: root.height * root.zoom;
+        width: root.image-width * root.zoom;
+        height: root.image-height * root.zoom;
+        x: round((root.offset-x + (root.width * root.zoom - self.width) / 2) / 1phx) * 1phx;
+        y: round((root.offset-y + (root.height * root.zoom - self.height) / 2) / 1phx) * 1phx;
         source: root.data.image;
     }
 
     if root.show-frame : MediaImage {
+        width: root.frame-exact ? root.frame-w : root.width;
+        height: root.frame-exact ? root.frame-h : root.height;
+        x: root.frame-exact ? round((root.width - self.width) / 2 / 1phx) * 1phx : 0px;
+        y: root.frame-exact ? round((root.height - self.height) / 2 / 1phx) * 1phx : 0px;
         source: root.frame;
     }
 
@@ -1040,9 +1062,9 @@ component PreviewMedia inherits Rectangle {
                 self.pan-revision = -1;
             } else if ev.kind == PointerEventKind.move && root.can-pan && self.pan-revision == root.data.revision {
                 root.stored-x = root.pan-offset(root.offset-x + self.mouse-x - self.last-x,
-                    root.width, min(root.width, root.image-width));
+                    root.width, min(root.width, root.image-width), root.zoom);
                 root.stored-y = root.pan-offset(root.offset-y + self.mouse-y - self.last-y,
-                    root.height, min(root.height, root.image-height));
+                    root.height, min(root.height, root.image-height), root.zoom);
                 self.last-x = self.mouse-x;
                 self.last-y = self.mouse-y;
             }
@@ -1055,12 +1077,22 @@ component PreviewMedia inherits Rectangle {
             }
             let next = clamp(root.zoom * (1 + clamp(ev.delta-y / 300px, -0.2, 0.25)), 1, 4);
             let factor = next / root.zoom;
-            root.stored-x = clamp(self.mouse-x + (root.offset-x - self.mouse-x) * factor, root.width * (1 - next), 0px);
-            root.stored-y = clamp(self.mouse-y + (root.offset-y - self.mouse-y) * factor, root.height * (1 - next), 0px);
+            root.stored-x = root.pan-offset(
+                self.mouse-x + (root.offset-x - self.mouse-x) * factor,
+                root.width,
+                min(root.width, root.image-width),
+                next,
+            );
+            root.stored-y = root.pan-offset(
+                self.mouse-y + (root.offset-y - self.mouse-y) * factor,
+                root.height,
+                min(root.height, root.image-height),
+                next,
+            );
             root.stored-zoom = next;
             root.zoom-revision = root.data.revision;
-            if next > 1 && factor > 1 {
-                root.sharpen-image();
+            if abs(factor - 1) > 0.0001 {
+                root.sharpen-image(next);
             }
             accept
         }
@@ -1772,7 +1804,7 @@ export component PreviewPanel inherits Rectangle {
     callback reveal-clicked();
     callback open-clicked();
     callback close-clicked();
-    callback sharpen-image();
+    callback sharpen-image(float);
     callback reveal-secret-clicked();
     callback hide-secret-clicked();
 
@@ -2099,7 +2131,7 @@ export component PreviewPanel inherits Rectangle {
                 data: root.data;
                 show-frame: root.data.kind == "video" && root.video.show-frame;
                 frame: root.video-frame;
-                sharpen-image => { root.sharpen-image(); }
+                sharpen-image(zoom) => { root.sharpen-image(zoom); }
 
                 if !root.data.has-image && !(root.data.kind == "video"
                         && (root.video.show-frame || root.video.state == "unsupported")) : Text {

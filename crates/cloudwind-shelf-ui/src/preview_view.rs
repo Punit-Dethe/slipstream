@@ -24,8 +24,8 @@ use crate::{
     code_card::{detect_code_language, tokenize_code_wrapped},
     format::{file_extension_badge, file_family, format_size},
     preview::{
-        classify, description_lines, estimate_lines, format_duration, image_dimensions,
-        link_compact_h, link_facts_with_previews, link_media_box, link_text_h,
+        classify, description_lines, edit_media_box, estimate_lines, format_duration,
+        image_dimensions, link_compact_h, link_facts_with_previews, link_media_box, link_text_h,
         looks_like_code_or_markup,
         media_box, panel_size, prepare_preview_text, run_job, truncate_chars, BodySpec,
         ColorFormats, LoadJob, MediaFacts, PanelSize, PreviewKind, PreviewMotion, ShelfLayout,
@@ -87,9 +87,13 @@ fn secret_remaining_fraction(remaining: Duration) -> f32 {
     (remaining.as_secs_f32() / SECRET_REVEAL_WINDOW.as_secs_f32()).clamp(0.0, 1.0)
 }
 
+/// Debounce window before re-decoding zoomed image rasters during live wheel-zooming.
+const ZOOM_DEBOUNCE: Duration = Duration::from_millis(60);
+
 /// A finished load, converted to Slint's pixel buffer on the worker (which is `Send`).
 struct Loaded {
     generation: u64,
+    zoom_seq: u64,
     buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
     favicon_buffer: Option<SharedPixelBuffer<Rgba8Pixel>>,
     svg_dark_canvas: bool,
@@ -115,7 +119,7 @@ fn raster_prefers_dark_canvas(px: &image::RgbaImage) -> bool {
     alpha_sum > 0.0 && (lum_sum / alpha_sum) > 0.72
 }
 
-fn finish_job(job: &LoadJob) -> Loaded {
+fn finish_job(job: &LoadJob, zoom_seq: u64) -> Loaded {
     let result = run_job(job);
     let svg_dark_canvas = (job.kind == PreviewKind::Svg)
         && result.pixels.as_ref().is_some_and(raster_prefers_dark_canvas);
@@ -133,6 +137,7 @@ fn finish_job(job: &LoadJob) -> Loaded {
     });
     Loaded {
         generation: result.generation,
+        zoom_seq,
         buffer,
         favicon_buffer,
         svg_dark_canvas,
@@ -146,7 +151,7 @@ fn finish_job(job: &LoadJob) -> Loaded {
 #[derive(Default)]
 struct Loader {
     in_flight: Option<Receiver<Loaded>>,
-    queued: Option<LoadJob>,
+    queued: Option<(LoadJob, u64)>,
 }
 
 /// What the panel is showing (or heading to).
@@ -175,6 +180,12 @@ struct Inner {
     shown: PreviewData,
     loader: Loader,
     zoom_load: Option<LoadJob>,
+    /// Monotonic token per in-place raster request (zoom/relayout/edit) so stale in-flight
+    /// results cannot overwrite a newer state without bumping `PreviewData.revision`.
+    zoom_seq: u64,
+    last_zoom: f32,
+    last_scale: f32,
+    pending_zoom: Option<f32>,
     last_tick: Option<Instant>,
     last_click: Option<(ItemId, Instant)>,
     double_click: Duration,
@@ -209,6 +220,8 @@ pub(crate) struct PreviewView {
     reveal_tick_timer: Timer,
     /// One-shot timer clearing the brief Copy / Color-row Copied checkmark feedback.
     copy_feedback_timer: Timer,
+    /// One-shot debounce timer for live scroll-zoom image re-decodes.
+    zoom_timer: Timer,
     compositor_backed: Cell<Option<bool>>,
     canvas_hook: RefCell<Option<Rc<dyn Fn()>>>,
     /// Decides whether the header offers "Show in folder" (see `ShelfApi::can_reveal`).
@@ -244,6 +257,10 @@ impl PreviewView {
                 shown: PreviewData::default(),
                 loader: Loader::default(),
                 zoom_load: None,
+                zoom_seq: 0,
+                last_zoom: 1.0,
+                last_scale: 1.0,
+                pending_zoom: None,
                 last_tick: None,
                 last_click: None,
                 double_click: cloudwind_platform::double_click_time(),
@@ -267,6 +284,7 @@ impl PreviewView {
             reveal_expiry_timer: Timer::default(),
             reveal_tick_timer: Timer::default(),
             copy_feedback_timer: Timer::default(),
+            zoom_timer: Timer::default(),
             compositor_backed: Cell::new(None),
             canvas_hook: RefCell::new(None),
             reveal_filter: RefCell::new(None),
@@ -894,12 +912,16 @@ impl PreviewView {
         window.set_preview_edit_initial_title(Default::default());
         window.set_preview_edit_initial_body(Default::default());
         window.set_preview_edit_confirm_discard(false);
+        self.zoom_timer.stop();
         {
             let mut inner = self.inner.borrow_mut();
             if inner.shelf_hiding {
                 return;
             }
             inner.generation += 1;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
+            inner.last_zoom = 1.0;
+            inner.pending_zoom = None;
             let generation = inner.generation;
             let data = PreviewData {
                 active: true,
@@ -1080,14 +1102,26 @@ impl PreviewView {
                 if kind == PreviewKind::Svg {
                     base_body_h = SVG_BODY_H;
                 }
-                if let Some(img) = existing_image {
+                let edit_spec = BodySpec::Editor {
+                    is_new: false,
+                    body_editable: edit_body_editable,
+                    preferred_w,
+                    media_dims,
+                    base_body_h,
+                };
+                let edit_size = panel_size(&layout, edit_spec, false);
+                let (box_w, box_h) = edit_media_box(edit_size, scale);
+                let reuse_image = existing_image.filter(|img| {
+                    if kind != PreviewKind::Image {
+                        return true;
+                    }
+                    let s = img.size();
+                    s.width <= box_w + 2 && s.height <= box_h + 2
+                });
+                if let Some(img) = reuse_image {
                     data.image = img;
                     data.has_image = true;
                 } else if path.is_some() && !edit_body_editable {
-                    let width = layout.resolved_width(preferred_w);
-                    let content_w = (width - 2.0 * PANEL_PAD).max(1.0);
-                    let box_w = (content_w * scale).round() as u32;
-                    let box_h = (460.0 * scale).round() as u32;
                     data.loading = true;
                     job = Some(LoadJob {
                         generation: 0,
@@ -1239,11 +1273,17 @@ impl PreviewView {
         window.set_preview_edit_initial_body(initial_body.as_str().into());
         window.set_preview_edit_confirm_discard(false);
 
+        self.zoom_timer.stop();
         {
             let mut inner = self.inner.borrow_mut();
             inner.edit_secret = edit_secret;
             inner.generation += 1;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
             let generation = inner.generation;
+            let zoom_seq = inner.zoom_seq;
+            inner.last_zoom = 1.0;
+            inner.last_scale = scale;
+            inner.pending_zoom = None;
             data.revision = generation as i32;
             inner.editing = true;
             inner.edit_is_new = false;
@@ -1276,12 +1316,12 @@ impl PreviewView {
             if let Some(mut job) = job {
                 job.generation = generation;
                 if inner.sync_loading {
-                    let loaded = finish_job(&job);
+                    let loaded = finish_job(&job, zoom_seq);
                     Self::accept_loaded(&mut inner, &window, &layout, loaded);
                 } else if inner.loader.in_flight.is_some() {
-                    inner.loader.queued = Some(job);
+                    inner.loader.queued = Some((job, zoom_seq));
                 } else {
-                    inner.loader.in_flight = Some(spawn_load(job));
+                    inner.loader.in_flight = Some(spawn_load(job, zoom_seq));
                 }
             }
             inner.animating = !inner.reduced_motion;
@@ -1401,6 +1441,7 @@ impl PreviewView {
                 info.can_reveal = filter(item);
             }
         }
+        self.zoom_timer.stop();
         {
             let mut inner = self.inner.borrow_mut();
             if (!inner.enabled && !inner.editing) || inner.shelf_hiding {
@@ -1417,7 +1458,12 @@ impl PreviewView {
                 clear_window_edit_fields(&window);
             }
             inner.generation += 1;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
             let generation = inner.generation;
+            let zoom_seq = inner.zoom_seq;
+            inner.last_zoom = 1.0;
+            inner.last_scale = scale;
+            inner.pending_zoom = None;
             info.revision = generation as i32;
             let size = panel_size(&layout, spec, footer);
             inner.panel = size;
@@ -1437,12 +1483,12 @@ impl PreviewView {
                 Some(mut job) => {
                     job.generation = generation;
                     if inner.sync_loading {
-                        let loaded = finish_job(&job);
+                        let loaded = finish_job(&job, zoom_seq);
                         Self::accept_loaded(&mut inner, &window, &layout, loaded);
                     } else if inner.loader.in_flight.is_some() {
-                        inner.loader.queued = Some(job);
+                        inner.loader.queued = Some((job, zoom_seq));
                     } else {
-                        inner.loader.in_flight = Some(spawn_load(job));
+                        inner.loader.in_flight = Some(spawn_load(job, zoom_seq));
                     }
                 }
                 None => {
@@ -1463,36 +1509,89 @@ impl PreviewView {
         self.sync_reveal_tick_timer();
     }
 
-    /// Upgrade the current image once on demand, using the ordinary preview worker.
-    pub(crate) fn sharpen(&self) {
-        // At most 25 MiB for the retained RGBA8 raster, and never upscale a source.
+    /// Re-decode the current image to match `zoom` (both zooming in for detail and zooming back
+    /// out to crisp 1:1 Catmull-Rom physical pixels), debounced during live scrolling and
+    /// coalesced through the single preview worker.
+    pub(crate) fn sharpen(&self, zoom: f32) {
+        let zoom = if zoom.is_finite() { zoom.clamp(1.0, 4.0) } else { 1.0 };
+        let sync = {
+            let mut inner = self.inner.borrow_mut();
+            if inner.pending.is_some()
+                || !inner.shown.active
+                || !inner.shown.has_image
+                || inner.zoom_load.is_none()
+            {
+                return;
+            }
+            // Invalidate any stale in-flight/queued zoom decode immediately so rapid zoom-in ->
+            // zoom-out can never install an outdated raster while the debounce timer is pending.
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
+            inner.loader.queued = None;
+            inner.last_zoom = zoom;
+            inner.pending_zoom = Some(zoom);
+            inner.sync_loading
+        };
+        if sync {
+            self.zoom_timer.stop();
+            self.flush_pending_zoom();
+            return;
+        }
+        let this = self.this.clone();
+        self.zoom_timer
+            .start(TimerMode::SingleShot, ZOOM_DEBOUNCE, move || {
+                if let Some(view) = this.upgrade() {
+                    view.flush_pending_zoom();
+                }
+            });
+    }
+
+    fn flush_pending_zoom(&self) {
+        let zoom = self.inner.borrow_mut().pending_zoom.take();
+        if let Some(zoom) = zoom {
+            self.apply_zoom_decode(zoom);
+        }
+    }
+
+    fn apply_zoom_decode(&self, zoom: f32) {
+        // At most 25 MiB for the retained RGBA8 raster, and never upscale past source pixels.
         const MAX_ZOOM_SIDE: u32 = 2560;
         let Some(window) = self.window.upgrade() else {
             return;
         };
+        let zoom = if zoom.is_finite() { zoom.clamp(1.0, 4.0) } else { 1.0 };
+        let scale = window.window().scale_factor();
         {
             let mut inner = self.inner.borrow_mut();
             if inner.pending.is_some() || !inner.shown.active || !inner.shown.has_image {
                 return;
             }
-            let Some(mut job) = inner.zoom_load.take() else {
+            let Some(mut job) = inner.zoom_load.clone() else {
                 return;
             };
-            let (w, h) = media_box(inner.panel, true, window.window().scale_factor());
+            let footer = inner.target.as_ref().is_none_or(|t| t.footer);
+            let (base_w, base_h) = media_box(inner.panel, footer, scale);
+            let req_w = ((base_w as f32 * zoom).round() as u32).clamp(1, MAX_ZOOM_SIDE);
+            let req_h = ((base_h as f32 * zoom).round() as u32).clamp(1, MAX_ZOOM_SIDE);
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
+            let zoom_seq = inner.zoom_seq;
+            inner.loader.queued = None;
             let raster = inner.shown.image.size();
-            if raster.width.max(raster.height) >= MAX_ZOOM_SIDE
-                || job.src_dims.is_some_and(|(w, h)| w <= raster.width && h <= raster.height)
-            {
-                return;
+            if let Some((sw, sh)) = job.src_dims.filter(|(w, h)| *w > 0 && *h > 0) {
+                let (exp_w, exp_h) = fit_box_dims(sw, sh, req_w, req_h);
+                if raster.width.abs_diff(exp_w) <= 1 && raster.height.abs_diff(exp_h) <= 1 {
+                    return;
+                }
             }
-            job.box_w = w.saturating_mul(4).min(MAX_ZOOM_SIDE);
-            job.box_h = h.saturating_mul(4).min(MAX_ZOOM_SIDE);
+            job.box_w = req_w;
+            job.box_h = req_h;
             job.generation = inner.generation;
             if inner.sync_loading {
-                let loaded = finish_job(&job);
+                let loaded = finish_job(&job, zoom_seq);
                 Self::accept_loaded(&mut inner, &window, &read_layout(&window), loaded);
+            } else if inner.loader.in_flight.is_some() {
+                inner.loader.queued = Some((job, zoom_seq));
             } else {
-                inner.loader.in_flight = Some(spawn_load(job));
+                inner.loader.in_flight = Some(spawn_load(job, zoom_seq));
             }
         }
         self.ensure_timer();
@@ -1512,9 +1611,13 @@ impl PreviewView {
             self.video.stop();
             self.reveal_tick_timer.stop();
             self.copy_feedback_timer.stop();
+            self.zoom_timer.stop();
             inner.motion.close();
             inner.animating = !inner.reduced_motion;
             inner.generation += 1;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
+            inner.last_zoom = 1.0;
+            inner.pending_zoom = None;
             inner.pending = None;
             inner.loader.queued = None;
             // Esc now goes to the shelf; the panel keeps its content while it slides away.
@@ -1537,11 +1640,15 @@ impl PreviewView {
     pub(crate) fn begin_shelf_hide(&self) -> bool {
         self.video.stop();
         self.copy_feedback_timer.stop();
+        self.zoom_timer.stop();
         self.clear_revealed_secrets();
         let mut inner = self.inner.borrow_mut();
         inner.shelf_hiding = true;
         inner.animating = false;
         inner.pending = None;
+        inner.pending_zoom = None;
+        inner.last_zoom = 1.0;
+        inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
         inner.loader = Loader::default();
         inner.last_tick = None;
         self.timer.stop();
@@ -1565,6 +1672,7 @@ impl PreviewView {
         };
         self.video.stop();
         self.copy_feedback_timer.stop();
+        self.zoom_timer.stop();
         let changed = {
             let mut inner = self.inner.borrow_mut();
             if inner.shelf_hiding {
@@ -1575,6 +1683,9 @@ impl PreviewView {
                 && inner.target.is_none()
                 && !inner.shown.active;
             inner.generation += 1;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
+            inner.last_zoom = 1.0;
+            inner.pending_zoom = None;
             inner.motion = PreviewMotion::default();
             inner.animating = false;
             Self::handle_step(
@@ -1594,12 +1705,13 @@ impl PreviewView {
         }
     }
 
-    /// The shelf's size changed (card size): fit the open panel to it.
+    /// The shelf's size or DPI changed (card size / monitor): fit the open panel to it and
+    /// re-decode an open image raster if its display box changed.
     pub(crate) fn relayout(&self) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        {
+        let refresh_zoom = {
             let mut inner = self.inner.borrow_mut();
             if inner.shelf_hiding {
                 return;
@@ -1608,11 +1720,33 @@ impl PreviewView {
                 return;
             };
             let layout = read_layout(&window);
+            let scale = window.window().scale_factor();
+            let prev_panel = inner.panel;
+            let prev_scale = inner.last_scale;
             let size = panel_size(&layout, target.spec, target.footer);
             inner.panel = size;
+            inner.last_scale = scale;
             inner.motion.resize(size.height);
             inner.animating = !inner.reduced_motion;
             inner.reserve = inner.reserve.max(layout.reserve_for(size));
+            let geometry_changed =
+                size != prev_panel || (scale - prev_scale).abs() > f32::EPSILON;
+            if geometry_changed
+                && !inner.editing
+                && inner.pending.is_none()
+                && inner.shown.active
+                && inner.shown.has_image
+                && inner.zoom_load.is_some()
+            {
+                inner.pending_zoom = None;
+                Some(inner.last_zoom)
+            } else {
+                None
+            }
+        };
+        if let Some(zoom) = refresh_zoom {
+            self.zoom_timer.stop();
+            self.apply_zoom_decode(zoom);
         }
         self.after_change(&window);
     }
@@ -1773,12 +1907,20 @@ impl PreviewView {
         let polled = inner.loader.in_flight.as_ref().map(|rx| rx.try_recv());
         match polled {
             Some(Ok(loaded)) => {
-                inner.loader.in_flight = inner.loader.queued.take().map(spawn_load);
+                inner.loader.in_flight = inner
+                    .loader
+                    .queued
+                    .take()
+                    .map(|(job, zseq)| spawn_load(job, zseq));
                 let layout = read_layout(window);
                 Self::accept_loaded(inner, window, &layout, loaded);
             }
             Some(Err(TryRecvError::Disconnected)) => {
-                inner.loader.in_flight = inner.loader.queued.take().map(spawn_load);
+                inner.loader.in_flight = inner
+                    .loader
+                    .queued
+                    .take()
+                    .map(|(job, zseq)| spawn_load(job, zseq));
             }
             Some(Err(TryRecvError::Empty)) | None => {}
         }
@@ -1805,6 +1947,9 @@ impl PreviewView {
             inner.target = None;
             inner.target_secret_item = None;
             inner.zoom_load = None;
+            inner.last_zoom = 1.0;
+            inner.pending_zoom = None;
+            inner.zoom_seq = inner.zoom_seq.wrapping_add(1);
             inner.pending = None;
             inner.pending_ready = false;
             inner.loader = Loader::default();
@@ -1830,11 +1975,14 @@ impl PreviewView {
             return;
         }
         let Some(pending) = inner.pending.as_mut() else {
+            if loaded.zoom_seq != inner.zoom_seq {
+                return;
+            }
             if let Some(buffer) = loaded.buffer {
                 let current = inner.shown.image.size();
                 if !inner.shown.has_image
-                    || buffer.width() > current.width
-                    || buffer.height() > current.height
+                    || buffer.width() != current.width
+                    || buffer.height() != current.height
                 {
                     inner.shown.image = Image::default();
                     window.set_preview(inner.shown.clone());
@@ -1951,13 +2099,13 @@ impl crate::notch_motion::FrameDriver for PreviewView {
     }
 }
 
-fn spawn_load(job: LoadJob) -> Receiver<Loaded> {
+fn spawn_load(job: LoadJob, zoom_seq: u64) -> Receiver<Loaded> {
     let (tx, rx) = mpsc::sync_channel(1);
     let spawned = std::thread::Builder::new()
         .name("shelf-preview".into())
         .stack_size(512 * 1024)
         .spawn(move || {
-            let _ = tx.send(finish_job(&job));
+            let _ = tx.send(finish_job(&job, zoom_seq));
         });
     if spawned.is_err() {
         // The receiver reports Disconnected and the panel shows "No preview".
@@ -1978,15 +2126,28 @@ pub(crate) fn read_layout(window: &ShelfWindow) -> ShelfLayout {
     }
 }
 
-/// The largest box (physical px) a video can fill in this shelf's panel: the panel's content
-/// width by its tallest media body. The player fits the video's own aspect inside it, so a
-/// landscape clip comes out at exactly the width it's shown at.
+/// The largest box (physical px) a video can fill in this shelf's panel: the resolved media
+/// preview width by its tallest media body. The player fits the video's own aspect inside it,
+/// so landscape clips come out at the exact 1:1 physical pixels drawn in `PreviewMedia`.
 fn video_box(layout: &ShelfLayout, scale: f32) -> (u32, u32) {
     let tallest = PanelSize {
-        width: layout.panel_width(),
+        width: layout.resolved_width(QL_WIDTH_MEDIA),
         height: layout.max_panel_height(),
     };
     media_box(tallest, true, scale)
+}
+
+fn fit_box_dims(width: u32, height: u32, max_width: u32, max_height: u32) -> (u32, u32) {
+    let (mw, mh) = (max_width.min(width), max_height.min(height));
+    let round_scale = |side: u32, bound: u32, divisor: u32| {
+        ((u64::from(side) * u64::from(bound) + u64::from(divisor / 2)) / u64::from(divisor))
+            .max(1) as u32
+    };
+    if u64::from(mw) * u64::from(height) <= u64::from(mh) * u64::from(width) {
+        (mw, round_scale(height, mw, width))
+    } else {
+        (round_scale(width, mh, height), mh)
+    }
 }
 
 fn file_path(item: &Item) -> Option<PathBuf> {

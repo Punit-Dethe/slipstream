@@ -132,7 +132,13 @@ pub(crate) fn decode_fit(bytes: &[u8], max_w: u32, max_h: u32, cover: bool) -> a
     let (fx, fy) = (max_w as f32 / w, max_h as f32 / h);
     let f = if cover { fx.max(fy) } else { fx.min(fy) }.min(1.0);
     let img = if f < 1.0 {
-        img.thumbnail(((w * f).ceil() as u32).max(1), ((h * f).ceil() as u32).max(1))
+        let tw = ((w * f).ceil() as u32).max(1);
+        let th = ((h * f).ceil() as u32).max(1);
+        if cover {
+            img.thumbnail(tw, th)
+        } else {
+            img.resize_exact(tw, th, image::imageops::FilterType::CatmullRom)
+        }
     } else {
         img
     };

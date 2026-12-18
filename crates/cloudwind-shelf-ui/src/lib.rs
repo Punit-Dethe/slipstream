@@ -6041,9 +6041,9 @@ impl ShelfController {
         {
             let st = Rc::clone(state);
             let zoom_state = Rc::clone(state);
-            window.on_preview_sharpen(move || {
+            window.on_preview_sharpen(move |zoom| {
                 let preview = Rc::clone(&zoom_state.borrow().preview);
-                preview.sharpen();
+                preview.sharpen(zoom);
             });
             window.on_preview_close(move || {
                 let preview = Rc::clone(&st.borrow().preview);
