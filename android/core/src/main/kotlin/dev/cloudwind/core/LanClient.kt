@@ -86,7 +86,6 @@ fun lanAuthToken(key: ByteArray): String {
     val kinds: List<String> = emptyList(),
     val outbox_generation: String? = null,
     val shelf_cursor: String? = null,
-    val library: String? = null,
 ) {
     /** True when the PC replied with the legacy outbox-only schema (no `outbox_generation` and no `kind`). */
     val isLegacy: Boolean get() = outbox_generation == null && kind == null && kinds.isEmpty()
@@ -173,11 +172,20 @@ class LanClient(
     private val json = Json { ignoreUnknownKeys = true }
     internal val http = LanHttp(host, port, sslFactory ?: pinnedSslSocketFactory(pinSha256Hex), connectTimeoutMs, readTimeoutMs, openSocket)
     internal val auth: List<Pair<String, String>> get() = buildList {
-        add("Authorization" to "Bearer ${session?.token() ?: token}")
+        add("Authorization" to "Bearer ${session?.token()?.also { used = it } ?: token}")
         deviceName?.let { ShelfSync.encodeDeviceName(it) }?.takeIf { it.isNotEmpty() }?.let {
             add(ShelfSync.HEADER_DEVICE_NAME to it)
         }
     }
+
+    /** The session token of the latest request, so a late refusal does not discard a newer one. */
+    @Volatile
+    private var used: String? = null
+
+    internal fun expireSession() { session?.expire(used) }
+
+    /** Digest of the device list that computer had when the session was opened. */
+    val remoteMembers: String? get() = session?.members
 
     /** Most recent PC display name observed from `hello`, `pair`, or `X-Cloudwind-Pc-Name`. */
     @Volatile
@@ -213,7 +221,7 @@ class LanClient(
     internal fun throwAuthError(code: Int, body: String): Nothing {
         val err = parseErrorCode(body)
         if (code == 401 && err in setOf("device_revoked", "removed")) throw LanRevoked()
-        if (code == 401 && err == "session_expired") session?.expire()
+        if (code == 401 && err == "session_expired") expireSession()
         if (code == 401 && err == "invalid_pair_token") throw LanInvalidPairToken()
         throw LanUnauthorized(err ?: "unauthorized")
     }
@@ -237,7 +245,7 @@ class LanClient(
             }
             401 -> {
                 if (isRevokedBody(r.code, text)) throw LanRevoked()
-                if (parseErrorCode(text) == "session_expired") session?.expire()
+                if (parseErrorCode(text) == "session_expired") expireSession()
                 null
             }
             else -> null
@@ -260,7 +268,7 @@ class LanClient(
         key: String? = null, members: List<DeviceMember>? = null,
     ): LanPairReply {
         val cleanName = name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
-        val payload = json.encodeToString(
+        val payload = groupJson.encodeToString(
             LanPairRequest.serializer(),
             LanPairRequest(pair_token = pairToken, device_name = cleanName, push = push,
                 key = key, kind = key?.let { "phone" }, os = key?.let { "android" }, members = members),
@@ -441,7 +449,6 @@ class LanClient(
         sinceShelf: String? = null,
         after: String? = null,
         waitSecs: Int = DEFAULT_EVENT_WAIT_SECS,
-        sinceLibrary: String? = null,
         onSocket: ((java.net.Socket) -> Unit)? = null,
     ): LanEvent {
         val w = waitSecs.coerceIn(0, MAX_EVENT_WAIT_SECS)
@@ -454,7 +461,6 @@ class LanClient(
             if (!sinceShelf.isNullOrBlank()) {
                 add("since_shelf=${ShelfSync.urlEncode(sinceShelf)}")
             }
-            if (!sinceLibrary.isNullOrBlank()) add("since_library=${ShelfSync.urlEncode(sinceLibrary)}")
             add("wait=$w")
         }
         val query = "?" + params.joinToString("&")

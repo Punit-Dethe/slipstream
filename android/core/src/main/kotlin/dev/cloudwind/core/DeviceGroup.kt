@@ -1,20 +1,33 @@
 package dev.cloudwind.core
 
 import java.io.ByteArrayInputStream
+import java.math.BigInteger
 import java.security.KeyFactory
-import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.interfaces.ECPublicKey
-import java.security.spec.ECGenParameterSpec
-import java.security.spec.ECParameterSpec
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.ECFieldFp
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
-@Serializable data class MemberAddition(val by: String, val t: String, val sig: String)
-@Serializable data class MemberRemoval(val by: String, val t: String)
+/** `addrs` and `port` are mandatory on the wire even when empty, so defaults are always written. */
+val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
+
+/** Who vouches for a statement, when, and the signature over it. */
+@Serializable data class MemberProof(val by: String, val t: String, val sig: String) {
+    override fun toString() = "MemberProof"
+}
+
+@Serializable data class MemberPush(val fcm_token: String, val ticket: String, val updated_at: Long) {
+    val valid: Boolean get() = fcm_token.length in 20..4096 && fcm_token.all { plain(it) || it == ':' || it == '.' } &&
+        ticket.length == 43 && ticket.all(::plain)
+    private fun plain(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_' || c == '-'
+    override fun toString() = "MemberPush"
+}
 
 @Serializable data class DeviceMember(
     val id: String,
@@ -24,124 +37,284 @@ import kotlinx.serialization.Serializable
     val name: Field<String>,
     val addrs: List<String> = emptyList(),
     val port: Int = 0,
-    val push: LanPushRegistration? = null,
-    val added: MemberAddition,
-    val removed: MemberRemoval? = null,
+    val push: MemberPush? = null,
+    val added: MemberProof,
+    val removed: MemberProof? = null,
+    val profile: MemberProof? = null,
+    val grants: List<MemberProof> = emptyList(),
 ) {
-    val active: Boolean get() = removed == null || added.t > removed.t
-    val newest: String get() = maxOf(name.t, added.t, removed?.t.orEmpty())
-    override fun toString() = "DeviceMember(kind=$kind, active=$active)"
+    val live: Boolean get() = removed == null || added.t > removed.t
+    val isComputer: Boolean get() = kind == COMPUTER
+    val newest: String get() = maxOf(maxOf(added.t, name.t), maxOf(removed?.t.orEmpty(), profile?.t.orEmpty()))
+    val admissions: List<MemberProof> get() = listOf(added) + grants.take(DeviceGroup.LIMIT)
+
+    fun activeAt(stamp: String) = live || removed != null && stamp < removed.t
+    override fun toString() = "DeviceMember(kind=$kind, live=$live)"
+
+    internal fun keepGrant(grant: MemberProof): DeviceMember {
+        if (admissions.any { it.by == grant.by && it.t >= grant.t }) return this
+        val (latest, other) = if (grant.t > added.t) grant to added else added to grant
+        val rest = grants.filter { it.by != latest.by && it.by != other.by }
+        return copy(added = latest, grants = if (other.by == latest.by) rest else (rest + other).sortedBy(MemberProof::by))
+    }
+
+    companion object {
+        const val COMPUTER = "computer"
+        const val PHONE = "phone"
+    }
 }
 
-@Serializable data class MemberList(val members: List<DeviceMember>)
+@Serializable data class MemberList(val members: List<DeviceMember>) {
+    override fun toString() = "MemberList(${members.size})"
+}
 
+/** Keys, fingerprints and the exact bytes that are signed (docs/DEVICE_GROUP.md). */
 object GroupIdentity {
-    fun id(bytes: ByteArray) = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+    private const val MAX_KEY = 8192
+    private const val MAX_SIGNATURE = 1500
+    private const val MAX_NAME = 64
+    private fun two(n: Int) = BigInteger.ONE.shiftLeft(n)
+    private val P256 = two(256) - two(224) + two(192) + two(96) - BigInteger.ONE
+    private val P384 = two(384) - two(128) - two(96) + two(32) - BigInteger.ONE
+
+    fun id(key: ByteArray) = sha256Hex(key)
     fun encode(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
     fun decode(value: String): ByteArray = Base64.getDecoder().decode(value)
-    fun memberMessage(member: DeviceMember) = "slipstream-member/1\n${member.id}\n${member.kind}\n${member.added.t}"
-    fun sessionMessage(server: String, client: String, nonce: String) = "slipstream-session/1\n$server\n$client\n$nonce"
 
-    private val p256: ECParameterSpec by lazy {
-        java.security.AlgorithmParameters.getInstance("EC").apply { init(ECGenParameterSpec("secp256r1")) }
-            .getParameterSpec(ECParameterSpec::class.java)
+    fun sessionInput(server: String, client: String, nonce: String) = "slipstream-session/1\n$server\n$client\n$nonce"
+    fun admissionInput(id: String, kind: String, stamp: String) = "slipstream-member/1\n$id\n$kind\n$stamp"
+    fun removalInput(id: String, stamp: String) = "slipstream-remove/1\n$id\n$stamp"
+
+    fun profileInput(member: DeviceMember, stamp: String): String = buildString {
+        append("slipstream-profile/1\n").append(member.id).append('\n').append(stamp).append("\n[")
+        quoted(member.os).append(',')
+        quoted(member.name.v).append(",[")
+        member.addrs.forEachIndexed { i, address ->
+            if (i > 0) append(',')
+            quoted(address)
+        }
+        append("],").append(member.port).append(',')
+        val push = member.push
+        if (push == null) append("null") else {
+            append('[')
+            quoted(push.fcm_token).append(',')
+            quoted(push.ticket).append(',').append(push.updated_at).append(']')
+        }
+        append(']')
     }
 
-    fun publicKey(member: DeviceMember): PublicKey? = runCatching {
+    private fun StringBuilder.quoted(value: String): StringBuilder {
+        append('"')
+        for (c in value) when (c) {
+            '"' -> append("\\\"")
+            '\\' -> append("\\\\")
+            '\b' -> append("\\b")
+            '\u000c' -> append("\\f")
+            '\n' -> append("\\n")
+            '\r' -> append("\\r")
+            '\t' -> append("\\t")
+            else -> if (c < ' ') append("\\u00").append(hexOf(byteArrayOf(c.code.toByte()))) else append(c)
+        }
+        return append('"')
+    }
+
+    fun cleanName(raw: String): String? {
+        val kept = StringBuilder()
+        var count = 0
+        var i = 0
+        while (i < raw.length && count < MAX_NAME) {
+            val c = raw.codePointAt(i)
+            i += Character.charCount(c)
+            if (!Character.isISOControl(c)) {
+                kept.appendCodePoint(c)
+                count++
+            }
+        }
+        return kept.trim().toString().ifEmpty { null }
+    }
+
+    /** Whether the key is well formed and belongs to the id. It may still use an algorithm this phone lacks. */
+    fun validKey(member: DeviceMember): Boolean = runCatching {
+        require(member.key.length <= MAX_KEY)
         val bytes = decode(member.key)
         require(id(bytes) == member.id)
-        val key = when (member.kind) {
-            "computer" -> CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(bytes)).publicKey
-            "phone" -> KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(bytes))
-            else -> error("Unknown device kind")
-        } as ECPublicKey
-        val params = key.params
-        require(params.curve == p256.curve && params.generator == p256.generator &&
-            params.order == p256.order && params.cofactor == p256.cofactor)
-        key
-    }.getOrNull()
+        if (member.isComputer) certificate(bytes) else spki(bytes)
+        true
+    }.getOrDefault(false)
 
-    fun verify(record: DeviceMember, adder: DeviceMember): Boolean {
-        if (adder.kind != "computer" || record.added.by != adder.id || publicKey(record) == null) return false
-        val key = publicKey(adder) ?: return false
-        return runCatching {
-            Signature.getInstance("SHA256withECDSA").apply {
-                initVerify(key)
-                update(memberMessage(record).toByteArray(Charsets.UTF_8))
-            }.verify(decode(record.added.sig))
-        }.getOrDefault(false)
+    private fun certificate(der: ByteArray) =
+        CertificateFactory.getInstance("X.509").generateCertificate(ByteArrayInputStream(der))
+
+    private fun spki(der: ByteArray) = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(der))
+
+    /**
+     * P-256, P-384 and RSA work on every supported Android version, Ed25519 only where the platform
+     * provides it (13 and later). Without it nothing signed by that computer is accepted; TLS cannot
+     * reach such a computer there either, so the rest of the devices are unaffected.
+     */
+    fun verify(signer: DeviceMember, input: String, signature: String): Boolean = runCatching {
+        require(signature.length <= MAX_SIGNATURE && signer.key.length <= MAX_KEY)
+        val der = decode(signer.key)
+        val key = if (signer.isComputer) certificate(der).publicKey else spki(der)
+        val algorithm = requireNotNull(algorithm(key))
+        require(signer.isComputer || algorithm == "SHA256withECDSA")
+        Signature.getInstance(algorithm).run {
+            initVerify(key)
+            update(input.toByteArray())
+            verify(decode(signature))
+        }
+    }.getOrDefault(false)
+
+    private fun algorithm(key: PublicKey): String? = when (key) {
+        is ECPublicKey -> when ((key.params.curve.field as? ECFieldFp)?.p) {
+            P256 -> "SHA256withECDSA"
+            P384 -> "SHA384withECDSA"
+            else -> null
+        }
+        is RSAPublicKey -> "SHA256withRSA".takeIf { key.modulus.bitLength() in 2048..8192 }
+        else -> "Ed25519".takeIf { key.algorithm == "Ed25519" || key.algorithm == "EdDSA" || key.algorithm == "1.3.101.112" }
     }
 }
 
-/** Callers serialize mutations and persist the returned records as one list. */
-class DeviceGroup(records: List<DeviceMember> = emptyList()) {
+/**
+ * The signed list of the user's devices. Entry is only possible through a computer that is already
+ * accepted, removal through any accepted device. Callers serialize changes and store the result.
+ */
+class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockState = ClockState()) {
     private val records = records.associateByTo(sortedMapOf(), DeviceMember::id)
-    operator fun get(id: String) = records[id]
-    fun snapshot() = records.values.toList()
-    fun digest(): String = GroupIdentity.id(snapshot().joinToString("\n") { "${it.id} ${it.newest}" }.toByteArray())
+    var clock = clock
+        private set
 
-    fun join(anchorId: String, ownId: String, incoming: List<DeviceMember>): Boolean {
-        val supplied = incoming.associateBy(DeviceMember::id)
-        if (supplied.size != incoming.size) return false
-        val anchor = supplied[anchorId]?.takeIf { it.active && it.kind == "computer" } ?: return false
-        if (GroupIdentity.publicKey(anchor) == null) return false
-        val own = supplied[ownId]?.takeIf { it.active && it.kind == "phone" } ?: return false
-        val ownAdder = supplied[own.added.by] ?: return false
-        if (!ownAdder.active || !GroupIdentity.verify(own, ownAdder)) return false
-        for (record in incoming) {
-            val adder = supplied[record.added.by] ?: continue
-            if (validStamps(record) && GroupIdentity.verify(record, adder)) apply(record, anchorId)
-        }
-        return records[ownId]?.active == true && records[anchorId]?.active == true
+    operator fun get(id: String) = records[id]
+    fun snapshot(): List<DeviceMember> = records.values.toList()
+    fun digest(): String = sha256Hex(records.values.joinToString("") { "${it.id} ${it.newest}\n" }.toByteArray())
+
+    /** [anchorId] is the fingerprint from the scanned code; everything else follows from signatures. */
+    fun join(anchorId: String, ownId: String, incoming: List<DeviceMember>, now: Long): Boolean {
+        val anchor = incoming.firstOrNull { it.id == anchorId }
+            ?.takeIf { it.isComputer && it.live && valid(it) } ?: return false
+        if (records[anchorId]?.live != true) records[anchorId] = anchor.withoutDetails()
+        mergeRecords(incoming, now)
+        return records[ownId]?.let { it.live && !it.isComputer } == true && records[anchorId]?.live == true
     }
 
-    fun merge(sender: String, incoming: List<DeviceMember>): Boolean {
-        if (records[sender]?.active != true) return false
-        val accepted = records.filterValues { it.active && it.kind == "computer" }
-        val verified = incoming.filter { record ->
-            if (!validStamps(record)) return@filter false
-            val adder = accepted[record.added.by]
-            // An old, already verified addition may carry a newer tombstone after its signer left.
-            if (adder == null) records[record.id]?.let { it.key == record.key && it.added == record.added } == true
-            else GroupIdentity.verify(record, adder)
-        }
+    /** True when the list changed. Nothing is taken from a sender that is no longer accepted. */
+    fun merge(sender: String, incoming: List<DeviceMember>, now: Long): Boolean =
+        records[sender]?.live == true && mergeRecords(incoming, now)
+
+    fun remove(id: String, by: String, now: Long, sign: (String) -> String): Boolean {
+        val target = records[id]?.takeIf(DeviceMember::live) ?: return false
+        if (records[by]?.live != true) return false
+        val stamp = nextStamp(by, target.newest, now)
+        records[id] = target.copy(removed = MemberProof(by, stamp, sign(GroupIdentity.removalInput(id, stamp))))
+        return true
+    }
+
+    /** This phone's own details. A change is signed by the phone itself, so any computer can pass it on. */
+    fun updateOwn(id: String, name: String, push: MemberPush?, now: Long, sign: (String) -> String): Boolean {
+        val own = records[id]?.takeIf(DeviceMember::live) ?: return false
+        val clean = GroupIdentity.cleanName(name) ?: own.name.v
+        if (own.name.v == clean && own.push?.fcm_token == push?.fcm_token && own.push?.ticket == push?.ticket) return false
+        val stamp = nextStamp(id, own.newest, now)
+        val next = own.copy(name = Field(clean, stamp), push = push, addrs = emptyList(), port = 0)
+        records[id] = next.copy(profile = MemberProof(id, stamp, sign(GroupIdentity.profileInput(next, stamp))))
+        return true
+    }
+
+    private fun nextStamp(by: String, newest: String, now: Long): String {
+        clock = Stamps.tick(Stamps.observe(clock, newest, now), now)
+        val floor = Stamps.clock(newest)?.next() ?: clock
+        return Stamps.format(maxOf(clock, floor), by)
+    }
+
+    private fun observe(stamp: String, now: Long) {
+        clock = Stamps.observe(clock, stamp, now)
+    }
+
+    private fun mergeRecords(incoming: List<DeviceMember>, now: Long): Boolean {
+        val batch = incoming.take(MAX_BATCH).filter(::valid)
         var changed = false
-        for (record in verified) changed = apply(record, sender) || changed
+        // Each pass can establish another accepted computer; the order on the wire is irrelevant.
+        do {
+            var advanced = false
+            for (offered in batch) {
+                val known = records[offered.id]
+                if (known == null && records.size >= LIMIT) continue
+                val usable = offered.admissions.filter { grant ->
+                    known?.admissions.orEmpty().none { it.by == grant.by && it.t >= grant.t } && admits(offered, grant)
+                }
+                for (grant in usable) {
+                    observe(grant.t, now)
+                    records[offered.id] = records[offered.id]?.keepGrant(grant)
+                        ?: offered.copy(added = grant, grants = emptyList(), removed = null).withoutDetails()
+                    advanced = true
+                }
+            }
+            changed = changed || advanced
+        } while (advanced)
+        for (offered in batch) {
+            val known = records[offered.id] ?: continue
+            val removal = offered.removed?.takeIf { (known.removed == null || known.removed.t < it.t) && removes(offered.id, it) }
+            val details = offered.profile?.takeIf { (known.profile == null || known.profile.t < it.t) && describes(offered, it) }
+            var next = known
+            if (removal != null) {
+                observe(removal.t, now)
+                next = next.copy(removed = removal)
+            }
+            if (details != null) {
+                observe(details.t, now)
+                next = next.copy(os = offered.os, name = offered.name, addrs = offered.addrs, port = offered.port,
+                    push = offered.push, profile = details)
+            }
+            if (next != known) {
+                records[offered.id] = next
+                changed = true
+            }
+        }
         return changed
     }
 
-    fun remove(id: String, by: String, stamp: String): Boolean {
-        val target = records[id] ?: return false
-        if (records[by]?.active != true || stamp <= target.added.t) return false
-        return apply(target.copy(removed = MemberRemoval(by, stamp)), by)
+    private fun admits(offered: DeviceMember, grant: MemberProof): Boolean {
+        val signer = records[grant.by]?.takeIf { it.live && it.isComputer } ?: return false
+        return grant.by != offered.id && ownStamp(grant) &&
+            GroupIdentity.verify(signer, GroupIdentity.admissionInput(offered.id, offered.kind, grant.t), grant.sig)
     }
 
-    fun updateSelf(record: DeviceMember): Boolean = apply(record, record.id)
+    private fun removes(id: String, removal: MemberProof): Boolean {
+        val signer = records[removal.by] ?: return false
+        return ownStamp(removal) && signer.activeAt(removal.t) &&
+            GroupIdentity.verify(signer, GroupIdentity.removalInput(id, removal.t), removal.sig)
+    }
 
-    private fun validStamps(record: DeviceMember) = listOfNotNull(record.name.t, record.added.t, record.removed?.t)
-        .all(LibraryClock.stampPattern::matches)
+    private fun describes(offered: DeviceMember, profile: MemberProof): Boolean {
+        val signer = if (profile.by == offered.id) offered else records[profile.by]?.takeIf(DeviceMember::isComputer)
+        return signer != null && offered.addrs.size <= 8 && offered.port in 0..65535 && offered.name.t == profile.t &&
+            GroupIdentity.cleanName(offered.name.v) == offered.name.v && offered.push?.valid != false &&
+            ownStamp(profile) && signer.activeAt(profile.t) &&
+            GroupIdentity.verify(signer, GroupIdentity.profileInput(offered, profile.t), profile.sig)
+    }
 
-    private fun apply(record: DeviceMember, sender: String): Boolean {
-        val previous = records[record.id]
-        val result = if (previous == null) record else {
-            val acceptDetails = sender == record.id || record.name.t > previous.name.t
-            val addition = when {
-                record.added.t > previous.added.t -> record.added
-                record.added.t == previous.added.t && record.added.by != previous.added.by &&
-                    (records[previous.added.by]?.active == false || previous.added.by == sender) -> record.added
-                else -> previous.added
+    private fun DeviceMember.withoutDetails() = copy(
+        name = Field(if (isComputer) "Computer" else "Phone", added.t),
+        addrs = emptyList(), port = 0, push = null, profile = null,
+    )
+
+    companion object {
+        const val LIMIT = 128
+        private const val MAX_BATCH = 1024
+        private val COMPUTERS = setOf("windows", "macos", "linux")
+        private val PHONES = setOf("android", "ios")
+
+        private fun ownStamp(proof: MemberProof) =
+            isHex(proof.by, 64) && Stamps.valid(proof.t) && proof.t.regionMatches(18, proof.by, 0, 16)
+
+        private fun valid(member: DeviceMember): Boolean {
+            val os = when (member.kind) {
+                DeviceMember.COMPUTER -> COMPUTERS
+                DeviceMember.PHONE -> PHONES
+                else -> return false
             }
-            previous.copy(
-                name = newer(previous.name, record.name)!!,
-                added = addition,
-                removed = listOfNotNull(previous.removed, record.removed).maxWithOrNull(compareBy(MemberRemoval::t, MemberRemoval::by)),
-                addrs = if (acceptDetails) record.addrs else previous.addrs,
-                port = if (acceptDetails) record.port else previous.port,
-                push = if (acceptDetails) record.push else previous.push,
-            )
+            return member.os in os && ownStamp(member.added) && GroupIdentity.validKey(member)
         }
-        if (result == previous) return false
-        records[record.id] = result
-        return true
     }
 }

@@ -1,0 +1,617 @@
+package dev.cloudwind.core
+
+internal class LibraryState(
+    var rev: Long, var view: Long, var clock: ClockState, var device: String, var replica: String, var mirrorOf: String?,
+)
+
+/** The work of one transaction on the library. The rules are those of library_sync.rs. */
+internal class LibraryChange(
+    private val db: SqlDb,
+    private val files: LibraryFiles,
+    private val now: () -> Long,
+    val state: LibraryState,
+) {
+    private val view = state.view + 1
+    private val queue = LinkedHashSet<String>()
+    var shown = false
+        private set
+
+    private fun changedView(): Long {
+        shown = true
+        return view
+    }
+
+    fun finish() {
+        showQueued()
+        if (shown) state.view = view
+    }
+
+    fun newObject(kind: Int, uid: String, base: Int = 0): Boolean =
+        db.run("INSERT OR IGNORE INTO library_objects(kind, uid, base) VALUES (?, ?, ?)", kind, uid, base) != 0
+
+    fun put(kind: Int, uid: String, field: String, value: String, stamp: String) {
+        db.run("INSERT OR REPLACE INTO library_fields(kind, uid, field, value, stamp) VALUES (?, ?, ?, ?, ?)", kind, uid, field, value, stamp)
+    }
+
+    fun addKey(key: String, uid: String): Boolean =
+        db.run("INSERT OR IGNORE INTO library_keys(kind, key, uid) VALUES (1, ?, ?)", key, uid) != 0
+
+    /**
+     * The time of a user's action: now, or [at] for one that was queued earlier, but always after
+     * everything the object has, so a device whose clock was ahead cannot make it uneditable. The
+     * clock itself is not moved by that.
+     */
+    fun stamp(current: Fields, at: Long?): String {
+        val wall = now()
+        val own = if (at == null) Stamps.tick(state.clock, wall) else ClockState(minOf(at, wall).coerceAtLeast(2))
+        if (own > state.clock) state.clock = own
+        val floor = current.values.maxOfOrNull { it.t }?.let(Stamps::clock)?.next()
+        return Stamps.format(if (floor != null && floor > own) floor else own, state.device)
+    }
+
+    /** Older than every real action. */
+    fun mirrorStamp() = Stamps.format(ClockState(1), state.device)
+
+    /** Every object gets a revision of its own, so a page for another device can end anywhere. */
+    fun mark(kind: Int, uid: String, removed: Boolean, source: String? = null, merged: Boolean = false) {
+        state.rev++
+        db.run(
+            """UPDATE library_objects SET rev = ?, src = ?, base = CASE WHEN ? = 1 THEN 0 WHEN base = 1 THEN 2 ELSE base END,
+               removed_at = CASE WHEN ? = 1 THEN coalesce(removed_at, ?) END WHERE kind = ? AND uid = ?""",
+            state.rev, source, flag(merged), flag(removed), now(), kind, uid,
+        )
+    }
+
+    fun refresh(kind: Int, uid: String, current: Fields) {
+        if (kind == CATEGORY) {
+            showCollection(uid, current)
+            mark(kind, uid, deletedCollection(current))
+        } else {
+            showItem(uid, current)
+            mark(kind, uid, deleted(current))
+        }
+        showQueued()
+    }
+
+    // ==================== Actions of the user ====================
+
+    /** Only the fields the action changed get its time. */
+    fun edit(kind: Int, uid: String, current: MutableMap<String, Field<String>>, values: Map<String, String>, at: Long?, always: Boolean = false) {
+        val changed = values.filter { always || current[it.key]?.v != it.value }
+        if (changed.isEmpty()) return
+        val t = stamp(current, at)
+        for ((field, value) in changed) {
+            put(kind, uid, field, value, t)
+            current[field] = Field(value, t)
+        }
+        refresh(kind, uid, current)
+    }
+
+    fun createCollection(name: String, color: String?, at: Long?): String {
+        val uid = randomId()
+        newObject(CATEGORY, uid)
+        val t = stamp(emptyMap(), at)
+        val order = db.first("SELECT coalesce(max(sort_order), -1) + 1 FROM categories") { it.long(0) } ?: 0
+        put(CATEGORY, uid, "name", quote(name.trim()), t)
+        put(CATEGORY, uid, "color", quote(color?.takeIf(String::isNotBlank)), t)
+        put(CATEGORY, uid, "order", order.toString(), t)
+        put(CATEGORY, uid, "deleted", "false", t)
+        refresh(CATEGORY, uid, db.fields(CATEGORY, uid))
+        return uid
+    }
+
+    fun updateCollection(id: String, name: String?, color: String?, at: Long?) {
+        val uid = db.canonical(CATEGORY, id)
+        val current = db.fields(CATEGORY, uid)
+        if (current.isEmpty()) return
+        edit(CATEGORY, uid, current, buildMap {
+            name?.trim()?.takeIf(String::isNotEmpty)?.let { put("name", quote(it)) }
+            color?.let { put("color", quote(it.takeIf(String::isNotBlank))) }
+        }, at)
+    }
+
+    fun deleteCollection(id: String, at: Long?) {
+        val uid = db.canonical(CATEGORY, id)
+        val current = db.fields(CATEGORY, uid)
+        if (current.isNotEmpty()) edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
+    }
+
+    fun addItem(collection: String, content: LibraryContent, path: String?, origin: String, at: Long?): String {
+        val category = db.canonical(CATEGORY, collection)
+        val key = matchKey(category, content)
+        // The same thing again in the same collection is the same item, as on the computers.
+        val twin = key?.let {
+            db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }.firstOrNull { uid ->
+                val other = db.fields(ITEM, uid)
+                !deleted(other) && category in db.liveMemberships(other) && content(other)?.let { matchKey(category, it) } == key
+            }
+        }
+        if (twin != null) {
+            path?.let { keepOriginal(twin, content, it) }
+            edit(ITEM, twin, db.fields(ITEM, twin), mapOf(category to "true"), at, always = true)
+            return twin
+        }
+        val uid = randomId()
+        newObject(ITEM, uid)
+        val t = stamp(emptyMap(), at)
+        put(ITEM, uid, "content", encode(content), t)
+        put(ITEM, uid, "title", "null", t)
+        put(ITEM, uid, "favorite", "false", t)
+        put(ITEM, uid, "deleted", "false", t)
+        put(ITEM, uid, "origin", quote(origin), t)
+        put(ITEM, uid, "created", (at ?: now()).toString(), t)
+        put(ITEM, uid, category, "true", t)
+        key?.let { addKey(it, uid) }
+        path?.let { keepOriginal(uid, content, it) }
+        useCollection(category)
+        refresh(ITEM, uid, db.fields(ITEM, uid))
+        return uid
+    }
+
+    private fun keepOriginal(uid: String, content: LibraryContent, path: String) {
+        val hash = content.sha256 ?: return
+        val known = db.first("SELECT path FROM library_files WHERE sha256 = ?", hash) { it.string(0) }
+        if (known == null) {
+            db.run("INSERT INTO library_files(sha256, uid, path, size) VALUES (?, ?, ?, ?)", hash, uid, path, content.size ?: 0)
+        } else if (known != path) {
+            files.delete(path)
+        }
+    }
+
+    /** A mirrored collection that gets something new is no longer only a copy. */
+    private fun useCollection(uid: String) {
+        db.run("UPDATE library_objects SET base = 2 WHERE kind = 0 AND uid = ? AND base = 1", uid)
+    }
+
+    fun editItem(id: String, at: Long?, values: (Fields) -> Map<String, String>) {
+        val uid = db.canonical(ITEM, id)
+        val current = db.fields(ITEM, uid)
+        if (current.isNotEmpty() && !withdrawn(current)) edit(ITEM, uid, current, values(current), at)
+    }
+
+    /** Values are by collection. Leaving a collection the item never was in is not an action. */
+    fun changeMemberships(id: String, at: Long?, change: (Fields) -> Map<String, Boolean>) = editItem(id, at) { current ->
+        val wanted = change(current)
+        val content = content(current)
+        for ((category, present) in wanted) if (present) {
+            useCollection(category)
+            content?.let { matchKey(category, it) }?.let { addKey(it, db.canonical(ITEM, id)) }
+        }
+        wanted.filter { it.value || it.key in current }.mapValues { it.value.toString() }
+    }
+
+    fun addToCollection(id: String, collection: String, at: Long?) =
+        changeMemberships(id, at) { mapOf(db.canonical(CATEGORY, collection) to true) }
+
+    fun removeFromCollection(id: String, collection: String, at: Long?) =
+        changeMemberships(id, at) { mapOf(db.canonical(CATEGORY, collection) to false) }
+
+    /** The item is in [collection] and in no other one afterwards. */
+    fun moveItem(id: String, collection: String, at: Long?) = changeMemberships(id, at) { current ->
+        current.filter { isMember(it.key) && it.value.v == "true" }.mapValues { false } + (db.canonical(CATEGORY, collection) to true)
+    }
+
+    fun deleteItem(id: String, at: Long?) {
+        val uid = db.canonical(ITEM, id)
+        val current = db.fields(ITEM, uid)
+        // An item that is in no collection has left the shared ones already.
+        if (db.liveMemberships(current).isNotEmpty()) edit(ITEM, uid, current, mapOf("deleted" to "true"), at, always = true)
+    }
+
+    // ==================== Merging ====================
+
+    private fun observe(stamp: String) { state.clock = Stamps.observe(state.clock, stamp, now()) }
+
+    private fun mergeInto(kind: Int, uid: String, current: MutableMap<String, Field<String>>, incoming: Fields): Boolean {
+        var changed = false
+        for ((name, field) in incoming) if (newer(field, current[name])) {
+            put(kind, uid, name, field.v, field.t)
+            current[name] = field
+            changed = true
+        }
+        return changed
+    }
+
+    fun mergeCollection(peer: String, entry: LibraryCollection): String {
+        val incoming = HashMap<String, Field<String>>()
+        entry.name?.let { incoming["name"] = Field(quote(it.v), it.t) }
+        entry.color?.let { incoming["color"] = Field(quote(it.v), it.t) }
+        entry.order?.let { incoming["order"] = Field(it.v.toString(), it.t) }
+        entry.deleted?.let { incoming["deleted"] = Field(it.v.toString(), it.t) }
+        incoming.values.forEach { observe(it.t) }
+        val (uid, joined) = joinCollection(entry)
+        val current = db.fields(CATEGORY, uid)
+        if (mergeInto(CATEGORY, uid, current, incoming) || joined) {
+            showCollection(uid, current)
+            // The sender need not be told what it has just said itself.
+            val complete = uid == entry.uid && db.aliases(CATEGORY, uid).all(entry.aliases::contains) &&
+                db.owners(uid) == entry.sources && current.all { (name, field) -> name.startsWith(OWNER) || incoming[name] == field }
+            mark(CATEGORY, uid, deletedCollection(current), peer.takeIf { complete }, merged = true)
+        }
+        return uid
+    }
+
+    fun mergeItem(peer: String, entry: LibraryItem): String {
+        val incoming = HashMap<String, Field<String>>()
+        for ((category, member) in entry.memberships) {
+            val target = db.canonical(CATEGORY, category)
+            val field = Field(member.v.toString(), member.t)
+            if (newer(field, incoming[target])) incoming[target] = field
+        }
+        entry.content?.let { incoming["content"] = Field(encode(it.v.copy(preview = null)), it.t) }
+        entry.title?.let { incoming["title"] = Field(quote(it.v), it.t) }
+        entry.favorite?.let { incoming["favorite"] = Field(it.v.toString(), it.t) }
+        entry.deleted?.let { incoming["deleted"] = Field(it.v.toString(), it.t) }
+        entry.withdrawn?.let { incoming["withdrawn"] = Field(it.v.toString(), it.t) }
+        (entry.metaStamp ?: entry.content?.t)?.let { t ->
+            entry.origin?.let { incoming["origin"] = Field(quote(it), t) }
+            entry.app?.let { incoming["app"] = Field(quote(it), t) }
+            entry.created?.let { incoming["created"] = Field(it.toString(), t) }
+        }
+        var keys: Set<String> = if (entry.keys.isNotEmpty()) {
+            entry.keys.mapTo(LinkedHashSet()) { db.canonical(CATEGORY, it.substring(0, 32)) + it.substring(32) }
+        } else {
+            entry.memberships.filterValues { it.v }.keys.mapNotNullTo(LinkedHashSet()) { category ->
+                entry.content?.let { matchKey(db.canonical(CATEGORY, category), it.v) }
+            }
+        }
+        incoming.values.forEach { observe(it.t) }
+        val previous = db.fields(ITEM, db.canonical(ITEM, entry.uid))["withdrawn"]
+        val withdrawal = incoming["withdrawn"]?.takeIf { newer(it, previous) } ?: previous
+        if (withdrawal?.v == "true") {
+            incoming.keys.retainAll { isMember(it) || it == "deleted" || it == "withdrawn" }
+            keys = emptySet()
+        }
+        val (uid, joined) = joinItem(entry, keys)
+        val current = db.fields(ITEM, uid)
+        if (mergeInto(ITEM, uid, current, incoming) || joined) {
+            if (withdrawn(current)) {
+                current.keys.removeAll(PAYLOAD)
+                for (field in PAYLOAD) db.run("DELETE FROM library_fields WHERE kind = 1 AND uid = ? AND field = ?", uid, field)
+                db.run("DELETE FROM library_keys WHERE kind = 1 AND uid = ?", uid)
+            }
+            val complete = uid == entry.uid && current.all { (name, field) -> incoming[name] == field } &&
+                db.aliases(ITEM, uid).all(entry.aliases::contains) && db.itemKeys(uid).all(entry.keys::contains)
+            mark(ITEM, uid, deleted(current), peer.takeIf { complete }, merged = true)
+            showItem(uid, current)
+        }
+        return uid
+    }
+
+    private fun joinCollection(entry: LibraryCollection): Pair<String, Boolean> {
+        val original = db.canonical(CATEGORY, entry.uid)
+        val evidence = db.owners(original)
+        if (compatible(evidence, entry.sources)) evidence += entry.sources
+        val group = sortedSetOf(original)
+        for (alias in entry.aliases) {
+            val uid = db.canonical(CATEGORY, alias)
+            val other = db.owners(uid)
+            if (!compatible(evidence, other)) continue
+            evidence += other
+            group += uid
+        }
+        // A collection never seen here continues the only one with its current name. Without a key
+        // the sender saw several with that name and cannot say which one it is.
+        val name = entry.name?.v?.let(::normalizedName)
+        if (name != null && (entry.sources.isEmpty() || entry.keys.isNotEmpty()) && !db.shows(CATEGORY, original)) {
+            named(name).singleOrNull()?.let { match ->
+                val other = db.owners(match)
+                if (compatible(evidence, other)) {
+                    evidence += other
+                    group += match
+                }
+            }
+        }
+        val uid = group.first()
+        var changed = unite(CATEGORY, uid, group)
+        for ((device, member) in evidence) {
+            changed = db.run(
+                "INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp) VALUES (0, ?, ?, ?, '')", uid, OWNER + device, quote(member),
+            ) != 0 || changed
+        }
+        return uid to changed
+    }
+
+    private fun named(name: String): Set<String> {
+        if (state.mirrorOf == null) return db.query("SELECT id FROM categories WHERE match_name = ? LIMIT 2", name) { it.string(0) }.toSet()
+        // The earlier computer knows its collections by the names they had when they were copied.
+        return db.query(
+            """SELECT id FROM categories WHERE match_name = ? AND id NOT IN (SELECT uid FROM library_mirror_names)
+               UNION SELECT uid FROM library_mirror_names WHERE name = ?""", name, name,
+        ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }
+    }
+
+    private fun joinItem(entry: LibraryItem, keys: Set<String>): Pair<String, Boolean> {
+        val group = sortedSetOf(db.canonical(ITEM, entry.uid))
+        entry.aliases.mapTo(group) { db.canonical(ITEM, it) }
+        for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
+            if (uid in group) continue
+            val other = db.fields(ITEM, uid)
+            if (!withdrawn(other) && (!deleted(other) || deletedInMirror(uid))) group += uid
+        }
+        val uid = group.first()
+        var changed = unite(ITEM, uid, group)
+        for (key in keys) changed = addKey(key, uid) || changed
+        return uid to changed
+    }
+
+    private fun deletedInMirror(uid: String) = state.mirrorOf != null &&
+        db.exists("SELECT 1 FROM library_mirror_edits WHERE kind = 1 AND uid = ? AND field = 'deleted'", uid)
+
+    private fun unite(kind: Int, uid: String, group: Set<String>): Boolean {
+        var changed = newObject(kind, uid)
+        for (other in group) if (other != uid) {
+            handOver(kind, uid, other)
+            mergeInto(kind, uid, db.fields(kind, uid), db.fields(kind, other))
+            db.run("UPDATE library_aliases SET uid = ? WHERE kind = ? AND uid = ?", uid, kind, other)
+            db.run("INSERT OR IGNORE INTO library_keys(kind, key, uid) SELECT kind, key, ? FROM library_keys WHERE kind = ? AND uid = ?", uid, kind, other)
+            if (kind == CATEGORY) rekey(uid, other) else db.run("UPDATE library_files SET uid = ? WHERE uid = ?", uid, other)
+            if (state.mirrorOf != null) {
+                db.run("UPDATE OR IGNORE library_mirror_edits SET uid = ? WHERE kind = ? AND uid = ?", uid, kind, other)
+            }
+            dropObject(kind, other)
+            db.run("INSERT OR REPLACE INTO library_aliases(kind, alias, uid) VALUES (?, ?, ?)", kind, other, uid)
+            changed = true
+        }
+        return changed
+    }
+
+    /** Items keep their place when their collection turns out to be another one. */
+    private fun rekey(uid: String, old: String) {
+        val affected = db.query("SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ?", old) { it.string(0) }
+        db.run(
+            """INSERT OR IGNORE INTO library_keys(kind, key, uid) SELECT 1, ? || substr(key, 33), uid FROM library_keys
+               WHERE kind = 1 AND key >= ? AND key < ?""", uid, "$old/", "${old}0",
+        )
+        db.run("DELETE FROM library_keys WHERE kind = 1 AND key >= ? AND key < ?", "$old/", "${old}0")
+        if (affected.isEmpty()) return
+        db.run(
+            """INSERT INTO library_fields(kind, uid, field, value, stamp)
+               SELECT 1, uid, ?, value, stamp FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ?
+               ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp
+               WHERE excluded.stamp > stamp OR (excluded.stamp = stamp AND excluded.value > value)""", uid, old,
+        )
+        db.run("DELETE FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ?", old)
+        for (item in affected) {
+            state.rev++
+            db.run("UPDATE library_objects SET rev = ?, src = NULL WHERE kind = 1 AND uid = ?", state.rev, item)
+        }
+        queue += affected
+    }
+
+    fun dropObject(kind: Int, uid: String) {
+        db.run("DELETE FROM library_fields WHERE kind = ? AND uid = ?", kind, uid)
+        db.run("DELETE FROM library_keys WHERE kind = ? AND uid = ?", kind, uid)
+        db.run("DELETE FROM library_aliases WHERE kind = ? AND uid = ?", kind, uid)
+        db.run("DELETE FROM library_objects WHERE kind = ? AND uid = ?", kind, uid)
+    }
+
+    // ==================== Lists ====================
+
+    /** The row in the lists follows its object to another id. */
+    private fun handOver(kind: Int, uid: String, other: String) {
+        if (!db.shows(kind, other)) return
+        val taken = db.shows(kind, uid)
+        if (kind == CATEGORY) {
+            val members = db.query("SELECT item_id FROM item_categories WHERE category_id = ?", other) { it.string(0) }
+            db.run("UPDATE OR IGNORE item_categories SET category_id = ? WHERE category_id = ?", uid, other)
+            db.run("DELETE FROM item_categories WHERE category_id = ?", other)
+            db.run("UPDATE items SET category = ? WHERE category = ?", uid, other)
+            for (item in members) db.run("UPDATE items SET view_rev = ? WHERE id = ?", changedView(), item)
+            db.run("UPDATE OR IGNORE recent_categories SET category_id = ? WHERE category_id = ?", uid, other)
+            if (taken) db.run("DELETE FROM categories WHERE id = ?", other)
+            else {
+                db.run("UPDATE categories SET id = ?, view_rev = ? WHERE id = ?", uid, changedView(), other)
+                queueMembers(uid)
+            }
+        } else if (taken) {
+            hideRow(other)
+        } else {
+            db.run("UPDATE item_categories SET item_id = ? WHERE item_id = ?", uid, other)
+            db.run("UPDATE items SET id = ?, view_rev = ? WHERE id = ?", uid, changedView(), other)
+        }
+        gone(kind, other, uid)
+        back(kind, uid)
+    }
+
+    private fun gone(kind: Int, id: String, replacement: String? = null) {
+        db.run("INSERT OR REPLACE INTO view_removed(kind, id, view_rev, replaced_by) VALUES (?, ?, ?, ?)", kind, id, changedView(), replacement)
+    }
+
+    private fun back(kind: Int, id: String) { db.run("DELETE FROM view_removed WHERE kind = ? AND id = ?", kind, id) }
+
+    fun showCollection(uid: String, current: Fields) {
+        val name = current["name"]?.let { unquote(it.v) } ?: return
+        if (deletedCollection(current)) return hideCollection(uid)
+        val color = current["color"]?.let { unquote(it.v) }
+        val order = current["order"]?.v?.toLongOrNull() ?: 0
+        val updated = Stamps.clock(maxOf(current.getValue("name").t, current["color"]?.t.orEmpty()))?.millis ?: 0
+        if (db.shows(CATEGORY, uid)) {
+            val changed = db.run(
+                """UPDATE categories SET name = ?, match_name = ?, color = ?, sort_order = ?, updated = ?, view_rev = ?
+                   WHERE id = ? AND (name IS NOT ? OR color IS NOT ? OR sort_order IS NOT ?)""",
+                name, normalizedName(name), color, order, updated, view, uid, name, color, order,
+            )
+            if (changed != 0) changedView()
+            return
+        }
+        db.run(
+            "INSERT INTO categories(id, name, match_name, color, sort_order, updated, view_rev) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            uid, name, normalizedName(name), color, order, updated, changedView(),
+        )
+        back(CATEGORY, uid)
+        db.run("INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp) VALUES (0, ?, ?, ?, '')", uid, OWNER + state.replica, quote(uid))
+        queueMembers(uid)
+    }
+
+    /** Items can arrive before their collection and wait for it. */
+    private fun queueMembers(uid: String) {
+        queue += db.query("SELECT uid FROM library_fields WHERE kind = 1 AND length(field) = 32 AND field = ? AND value = 'true'", uid) { it.string(0) }
+    }
+
+    /** In few statements, because a collection can hold thousands of items. */
+    private fun hideCollection(uid: String) {
+        if (!db.shows(CATEGORY, uid)) return
+        val only = """SELECT item_id FROM item_categories a WHERE category_id = ? AND NOT EXISTS
+            (SELECT 1 FROM item_categories b WHERE b.item_id = a.item_id AND b.category_id != a.category_id)"""
+        db.run("INSERT OR REPLACE INTO view_removed(kind, id, view_rev) SELECT 1, item_id, ? FROM ($only)", changedView(), uid)
+        db.run("DELETE FROM items_fts WHERE docid IN (SELECT rowid FROM items WHERE id IN ($only))", uid)
+        db.run("DELETE FROM items WHERE id IN ($only)", uid)
+        val others = db.query("SELECT i.id FROM item_categories c JOIN items i ON i.id = c.item_id WHERE c.category_id = ?", uid) { it.string(0) }
+        db.run("DELETE FROM item_categories WHERE category_id = ?", uid)
+        for (item in others) db.run(
+            """UPDATE items SET view_rev = ?, category = coalesce((SELECT category_id FROM item_categories WHERE item_id = items.id
+               ORDER BY sort_idx LIMIT 1), '') WHERE id = ?""", view, item,
+        )
+        db.run("DELETE FROM categories WHERE id = ?", uid)
+        db.run("DELETE FROM recent_categories WHERE category_id = ?", uid)
+        gone(CATEGORY, uid)
+    }
+
+    private fun hideRow(uid: String) {
+        ShelfSchema.unindex(db, uid)
+        db.run("DELETE FROM items WHERE id = ?", uid)
+        db.run("DELETE FROM item_categories WHERE item_id = ?", uid)
+    }
+
+    fun showItem(uid: String, current: Fields) {
+        queue -= uid
+        val content = content(current)
+        val within = if (content == null || deleted(current) || withdrawn(current)) emptyList() else db.liveMemberships(current)
+        if (content == null || within.isEmpty()) {
+            if (db.shows(ITEM, uid)) {
+                hideRow(uid)
+                gone(ITEM, uid)
+            }
+            return
+        }
+        val next = db.itemRow(uid, content, within, current)
+        val old = db.first("$ITEM_COLUMNS FROM items WHERE id = ?", uid) { shelfItem(it, emptyMap()) }
+        val indexed = old != null && searchable(old) == searchable(next)
+        if (old != null && !indexed) ShelfSchema.unindex(db, uid)
+        val values = arrayOf<Any?>(
+            next.category, next.kind, next.text, next.title, next.custom_title, next.url, next.color, next.name, next.mime, next.size,
+            flag(next.favorite), next.source, next.created, next.updated, flag(next.has_file), flag(next.has_thumb), flag(next.has_rich),
+            next.rich_html, next.sha256, changedView(), uid,
+        )
+        if (old != null) {
+            db.run(
+                """UPDATE items SET category = ?, kind = ?, text = ?, title = ?, custom_title = ?, url = ?, color = ?, name = ?, mime = ?,
+                   size = ?, favorite = ?, source = ?, created = ?, updated = ?, has_file = ?, has_thumb = ?, has_rich = ?, rich_html = ?,
+                   sha256 = ?, view_rev = ? WHERE id = ?""", *values,
+            )
+        } else {
+            db.run(
+                """INSERT INTO items(category, kind, text, title, custom_title, url, color, name, mime, size, favorite, source, created,
+                   updated, has_file, has_thumb, has_rich, rich_html, sha256, view_rev, id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", *values,
+            )
+            back(ITEM, uid)
+        }
+        if (!indexed) ShelfSchema.index(db, uid)
+        val rows = db.query("SELECT category_id FROM item_categories WHERE item_id = ? ORDER BY sort_idx", uid) { it.string(0) }
+        if (rows != within) {
+            db.run("DELETE FROM item_categories WHERE item_id = ?", uid)
+            within.forEachIndexed { index, category ->
+                db.run("INSERT INTO item_categories(item_id, category_id, sort_idx) VALUES (?, ?, ?)", uid, category, index)
+            }
+        }
+    }
+
+    fun showQueued() {
+        while (queue.isNotEmpty()) {
+            val received = queue.first()
+            queue -= received
+            val uid = db.canonical(ITEM, received)
+            showItem(uid, db.fields(ITEM, uid))
+        }
+    }
+
+    /** Rows that were taken over from the older connection as they were. */
+    fun everythingShownAnew() {
+        db.run("UPDATE categories SET view_rev = ?", changedView())
+        db.run("UPDATE items SET view_rev = ?", changedView())
+    }
+
+    // ==================== The earlier single-computer mirror ====================
+
+    private class MirrorEdit(val field: String, val value: String, val seen: String)
+
+    private fun canonicalField(field: String) = if (isMember(field)) db.canonical(CATEGORY, field) else field
+
+    /**
+     * That computer stamped all it had when it was updated, possibly after an edit that was still
+     * waiting on this phone. If it still has what the user saw when making the edit, nobody has
+     * changed it since, so the edit is the latest action and is put after it.
+     */
+    fun repeatMirrorEdits(received: Set<Pair<Int, String>>) {
+        if (!db.exists("SELECT 1 FROM library_mirror_edits LIMIT 1")) return
+        for ((kind, uid) in received.mapTo(LinkedHashSet()) { (kind, uid) -> kind to db.canonical(kind, uid) }) {
+            val edits = db.query("SELECT field, value, seen FROM library_mirror_edits WHERE kind = ? AND uid = ?", kind, uid) {
+                MirrorEdit(canonicalField(it.string(0)), it.string(1), it.string(2))
+            }
+            if (edits.isEmpty()) continue
+            val current = db.fields(kind, uid)
+            val (deletions, single) = edits.partition { it.field == "deleted" }
+            val repeat = HashMap<String, String>()
+            for (edit in single) {
+                val value = value(current, edit.field)
+                if (value != edit.value && value == edit.seen) repeat[edit.field] = edit.value
+            }
+            val gone = if (kind == CATEGORY) deletedCollection(current) else deleted(current)
+            val deletion = deletions.firstOrNull()
+            if (deletion != null && !gone) {
+                val seen = libraryJson.decodeFromString<Map<String, String>>(deletion.seen).mapKeys { canonicalField(it.key) }
+                val fields = seen.keys + current.keys.filter(::isMember)
+                if (fields.all { field ->
+                        val value = value(current, field)
+                        value == (seen[field] ?: "false") || single.any { it.field == field && it.value == value }
+                    }) repeat["deleted"] = "true"
+            }
+            if (repeat.isNotEmpty()) {
+                val t = Stamps.format(Stamps.clock(current.values.maxOf { it.t })!!.next(), state.device)
+                for ((field, value) in repeat) {
+                    put(kind, uid, field, value, t)
+                    current[field] = Field(value, t)
+                }
+                refresh(kind, uid, current)
+            }
+            db.run("DELETE FROM library_mirror_edits WHERE kind = ? AND uid = ?", kind, uid)
+        }
+    }
+
+    private fun value(current: Fields, field: String) = current[field]?.v ?: if (isMember(field)) "false" else "null"
+
+    /** [peer] has been read completely. What only the mirror still has was deleted on that computer. */
+    fun settleMirror(peer: String) {
+        val source = state.mirrorOf ?: return
+        if (peer != source) return release("base = 2")
+        val stale = db.query("SELECT kind, uid FROM library_objects WHERE base = 1 ORDER BY kind DESC, uid") { it.long(0).toInt() to it.string(1) }
+        for ((kind, uid) in stale) {
+            if (kind == CATEGORY) {
+                hideCollection(uid)
+            } else if (db.shows(ITEM, uid)) {
+                hideRow(uid)
+                gone(ITEM, uid)
+            }
+            dropObject(kind, uid)
+        }
+        releaseMirror()
+    }
+
+    /** Nothing is held back any longer. */
+    fun releaseMirror() {
+        release("base != 0")
+        db.run("DELETE FROM library_mirror_names")
+        db.run("DELETE FROM library_mirror_edits")
+        state.mirrorOf = null
+    }
+
+    private fun release(condition: String) {
+        val held = db.query("SELECT kind, uid FROM library_objects WHERE $condition ORDER BY kind, uid") { it.long(0).toInt() to it.string(1) }
+        for ((kind, uid) in held) {
+            val current = db.fields(kind, uid)
+            mark(kind, uid, if (kind == CATEGORY) deletedCollection(current) else deleted(current), merged = true)
+        }
+    }
+}

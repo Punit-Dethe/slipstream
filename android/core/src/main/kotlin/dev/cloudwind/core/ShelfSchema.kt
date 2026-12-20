@@ -1,0 +1,134 @@
+package dev.cloudwind.core
+
+/**
+ * The phone's `shelf.db`. The tables up to version 5 show collections and clips and queue edits for
+ * a computer with the older protocol. Version 6 adds the mergeable library, of which the same
+ * display tables are a projection once this phone belongs to the user's devices.
+ */
+object ShelfSchema {
+    const val VERSION = 6
+
+    private val DISPLAY = listOf(
+        "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
+        """CREATE TABLE categories (id TEXT PRIMARY KEY, name TEXT NOT NULL, color TEXT,
+            sort_order INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT 0,
+            exclude_from_all INTEGER NOT NULL DEFAULT 0)""",
+        """CREATE TABLE items (id TEXT PRIMARY KEY, category TEXT NOT NULL, kind TEXT NOT NULL, text TEXT, title TEXT,
+            custom_title TEXT, url TEXT, color TEXT, name TEXT, mime TEXT, size INTEGER NOT NULL DEFAULT 0,
+            favorite INTEGER NOT NULL DEFAULT 0, source TEXT, created INTEGER NOT NULL DEFAULT 0,
+            updated INTEGER NOT NULL DEFAULT 0, has_file INTEGER NOT NULL DEFAULT 0, has_thumb INTEGER NOT NULL DEFAULT 0,
+            has_rich INTEGER NOT NULL DEFAULT 0, rich_html TEXT, sha256 TEXT)""",
+        "CREATE INDEX items_category ON items(category)",
+        "CREATE INDEX items_kind ON items(kind)",
+        "CREATE INDEX items_fav ON items(favorite)",
+        "CREATE INDEX items_created ON items(created DESC)",
+        """CREATE TABLE item_categories (item_id TEXT NOT NULL, category_id TEXT NOT NULL,
+            sort_idx INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, category_id))""",
+        "CREATE INDEX item_categories_cat ON item_categories(category_id)",
+        "CREATE VIRTUAL TABLE items_fts USING fts4(item_id, content, tokenize=unicode61)",
+        """CREATE TABLE pending_ops (id INTEGER PRIMARY KEY AUTOINCREMENT, op_type TEXT NOT NULL, client_id TEXT,
+            target_id TEXT, category_id TEXT, add_category_id TEXT, remove_category_id TEXT, kind TEXT, text TEXT,
+            name TEXT, mime TEXT, size INTEGER NOT NULL DEFAULT 0, color TEXT, favorite INTEGER, staged_path TEXT,
+            created_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'pending', quarantine_reason TEXT,
+            error_message TEXT, retry_count INTEGER NOT NULL DEFAULT 0)""",
+        "CREATE TABLE recent_categories (category_id TEXT PRIMARY KEY, used_at INTEGER NOT NULL)",
+    )
+
+    private val LIBRARY = listOf(
+        "ALTER TABLE categories ADD COLUMN match_name TEXT",
+        "ALTER TABLE categories ADD COLUMN view_rev INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE items ADD COLUMN view_rev INTEGER NOT NULL DEFAULT 0",
+        "CREATE INDEX categories_match ON categories(match_name)",
+        "CREATE INDEX items_view ON items(view_rev)",
+        // What disappeared from the lists since a given view revision, and what took its place.
+        """CREATE TABLE view_removed (kind INTEGER NOT NULL, id TEXT NOT NULL, view_rev INTEGER NOT NULL,
+            replaced_by TEXT, PRIMARY KEY (kind, id)) WITHOUT ROWID""",
+        "CREATE INDEX view_removed_rev ON view_removed(view_rev)",
+        """CREATE TABLE library_state (id INTEGER PRIMARY KEY CHECK (id = 1), active INTEGER NOT NULL DEFAULT 0,
+            rev INTEGER NOT NULL DEFAULT 0, view_rev INTEGER NOT NULL DEFAULT 1, millis INTEGER NOT NULL DEFAULT 0,
+            counter INTEGER NOT NULL DEFAULT 0, device TEXT NOT NULL DEFAULT '', replica TEXT NOT NULL DEFAULT '',
+            mirror_of TEXT)""",
+        "INSERT INTO library_state(id) VALUES (1)",
+        // base: 0 = ordinary, 1 = copied from the earlier single-computer mirror, 2 = copied and then edited here.
+        """CREATE TABLE library_objects (kind INTEGER NOT NULL, uid TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0,
+            src TEXT, base INTEGER NOT NULL DEFAULT 0, removed_at INTEGER, PRIMARY KEY (kind, uid)) WITHOUT ROWID""",
+        "CREATE INDEX library_revisions ON library_objects(rev)",
+        "CREATE INDEX library_base_objects ON library_objects(base) WHERE base != 0",
+        "CREATE INDEX library_removed ON library_objects(removed_at) WHERE removed_at IS NOT NULL",
+        """CREATE TABLE library_fields (kind INTEGER NOT NULL, uid TEXT NOT NULL, field TEXT NOT NULL,
+            value TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (kind, uid, field)) WITHOUT ROWID""",
+        "CREATE INDEX library_memberships ON library_fields(field, uid) WHERE kind = 1 AND value = 'true'",
+        """CREATE TABLE library_aliases (kind INTEGER NOT NULL, alias TEXT NOT NULL, uid TEXT NOT NULL,
+            PRIMARY KEY (kind, alias)) WITHOUT ROWID""",
+        "CREATE INDEX library_aliases_target ON library_aliases(kind, uid)",
+        """CREATE TABLE library_keys (kind INTEGER NOT NULL, key TEXT NOT NULL, uid TEXT NOT NULL,
+            PRIMARY KEY (kind, key, uid)) WITHOUT ROWID""",
+        "CREATE INDEX library_keys_target ON library_keys(kind, uid)",
+        // One opaque cursor for what was read from each computer, one own revision for what it was given.
+        """CREATE TABLE library_peers (peer TEXT PRIMARY KEY, cursor TEXT, sent_rev INTEGER NOT NULL DEFAULT 0)
+            WITHOUT ROWID""",
+        // Files that exist only here until a computer has confirmed them.
+        """CREATE TABLE library_files (sha256 TEXT PRIMARY KEY, uid TEXT NOT NULL, path TEXT NOT NULL,
+            size INTEGER NOT NULL) WITHOUT ROWID""",
+        "CREATE TABLE library_previews (sha256 TEXT PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID",
+        // Names and pending edits of the earlier mirror, until that computer's collections were read once.
+        "CREATE TABLE library_mirror_names (uid TEXT PRIMARY KEY, name TEXT NOT NULL) WITHOUT ROWID",
+        """CREATE TABLE library_mirror_edits (kind INTEGER NOT NULL, uid TEXT NOT NULL, field TEXT NOT NULL,
+            value TEXT NOT NULL, seen TEXT NOT NULL, PRIMARY KEY (kind, uid, field)) WITHOUT ROWID""",
+    )
+
+    fun create(db: SqlDb) {
+        DISPLAY.forEach { db.run(it) }
+        LIBRARY.forEach { db.run(it) }
+    }
+
+    fun upgrade(db: SqlDb, from: Int) {
+        if (from < 2) {
+            db.run("ALTER TABLE pending_ops ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
+            db.run("ALTER TABLE pending_ops ADD COLUMN quarantine_reason TEXT")
+            db.run("ALTER TABLE pending_ops ADD COLUMN error_message TEXT")
+            db.run("ALTER TABLE pending_ops ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
+        }
+        if (from < 3) db.run("ALTER TABLE items ADD COLUMN sha256 TEXT")
+        if (from < 4) {
+            db.run("ALTER TABLE categories ADD COLUMN exclude_from_all INTEGER NOT NULL DEFAULT 0")
+            db.run("ALTER TABLE items ADD COLUMN custom_title TEXT")
+            db.run("ALTER TABLE items ADD COLUMN has_rich INTEGER NOT NULL DEFAULT 0")
+            db.run("ALTER TABLE items ADD COLUMN rich_html TEXT")
+        }
+        if (from < 5) {
+            db.run(
+                """CREATE TABLE IF NOT EXISTS item_categories (item_id TEXT NOT NULL, category_id TEXT NOT NULL,
+                    sort_idx INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (item_id, category_id))""",
+            )
+            db.run("CREATE INDEX IF NOT EXISTS item_categories_cat ON item_categories(category_id)")
+            db.run(
+                """INSERT OR IGNORE INTO item_categories(item_id, category_id, sort_idx)
+                   SELECT id, category, 0 FROM items WHERE category IS NOT NULL AND category != ''""",
+            )
+            db.run("ALTER TABLE pending_ops ADD COLUMN add_category_id TEXT")
+            db.run("ALTER TABLE pending_ops ADD COLUMN remove_category_id TEXT")
+        }
+        if (from < 6) {
+            LIBRARY.forEach { db.run(it) }
+            // Search rows are found by the row of their item from now on, not by reading the whole index.
+            db.run("DELETE FROM items_fts")
+            db.run(
+                """INSERT INTO items_fts(docid, item_id, content) SELECT rowid, id, $SEARCH_TEXT FROM items""",
+            )
+        }
+    }
+
+    internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||
+        coalesce(title || ' ', '') || coalesce(url || ' ', '') || coalesce(name || ' ', '') ||
+        coalesce(source || ' ', '') || coalesce(color, '')"""
+
+    /** Keeps the search entry of one item up to date. Call [unindex] before its row changes or goes. */
+    fun index(db: SqlDb, id: String) {
+        db.run("INSERT INTO items_fts(docid, item_id, content) SELECT rowid, id, $SEARCH_TEXT FROM items WHERE id = ?", id)
+    }
+
+    fun unindex(db: SqlDb, id: String) {
+        db.run("DELETE FROM items_fts WHERE docid = (SELECT rowid FROM items WHERE id = ?)", id)
+    }
+}
