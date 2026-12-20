@@ -864,3 +864,178 @@ fn a_lan_relay_backs_up_verified_long_text_inline() {
     assert!(cloud_text(&cloud).contains(&text));
     assert!(!cloud.keys().iter().any(|key| key.starts_with(BLOB)));
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "20,000-item cloud timing and sampled working-set benchmark"]
+fn cloud_cost_20k() {
+    use cloudwind_shelf_core::sqlite::{
+        CloudRecord, LibraryCollection, LibraryContent, LibraryItem, Stamped,
+    };
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicBool, Ordering},
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::System::{
+        ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+
+    fn resident() -> usize {
+        let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+        counters.cb = std::mem::size_of_val(&counters) as u32;
+        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        counters.WorkingSetSize
+    }
+
+    fn measure(name: &str, run: impl FnOnce()) {
+        let before = resident();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let sampler = scope.spawn(|| {
+                let mut peak = before;
+                while !stop.load(Ordering::Relaxed) {
+                    peak = peak.max(resident());
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                peak
+            });
+            let start = Instant::now();
+            run();
+            let elapsed = start.elapsed();
+            stop.store(true, Ordering::Relaxed);
+            let peak = sampler.join().unwrap().max(resident());
+            eprintln!(
+                "{name}: {:.1} ms, {:.2} MiB peak WS (+{:.2} MiB)",
+                elapsed.as_secs_f64() * 1000.,
+                peak as f64 / MIB as f64,
+                peak.saturating_sub(before) as f64 / MIB as f64
+            );
+        });
+    }
+
+    fn publish_seed(cloud: &Fake, writer: &str, bucket: u8, mut records: File) -> String {
+        let key = StateKey::path(writer, bucket, &format!("{:032x}", random::<u128>()));
+        let mut state = write_state(&StateKey::parse(&key).unwrap(), writer, &mut records).unwrap();
+        let bytes = state.metadata().unwrap().len();
+        cloud
+            .put(
+                &key,
+                Upload {
+                    bytes,
+                    reader: &mut state,
+                },
+            )
+            .unwrap();
+        key
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let category = "c".repeat(32);
+    let col = CloudRecord::Collection(Box::new(LibraryCollection {
+        uid: category.clone(),
+        name: Some(Stamped {
+            v: "Benchmark".into(),
+            t: "000000000001-0000-0000000000000001".into(),
+        }),
+        ..LibraryCollection::default()
+    }));
+    put_state_record(&cloud, &format!("{:032x}", 1), col);
+    let mut shards: BTreeMap<(u32, u8), File> = BTreeMap::new();
+    let mut remote = None;
+    for i in 1..=20_000u32 {
+        let device = i % 3 + 1;
+        let uid = format!("{i:032x}");
+        let stamp = format!("000000000001-0000-{device:016x}");
+        let item = CloudRecord::Item(Box::new(LibraryItem {
+            uid: uid.clone(),
+            content: Some(Stamped {
+                v: LibraryContent {
+                    kind: "text".into(),
+                    text: Some(format!("Benchmark text item {i}")),
+                    ..LibraryContent::default()
+                },
+                t: stamp.clone(),
+            }),
+            memberships: BTreeMap::from([(category.clone(), Stamped { v: true, t: stamp })]),
+            ..LibraryItem::default()
+        }));
+        let shard = bucket(&item);
+        let file = shards
+            .entry((device, shard))
+            .or_insert_with(|| tempfile::tempfile().unwrap());
+        serde_json::to_writer(&mut *file, &item).unwrap();
+        file.write_all(b"\n").unwrap();
+        if i == 2 {
+            remote = Some((uid, device, shard));
+        }
+    }
+    let (remote_uid, remote_writer, remote_bucket) = remote.unwrap();
+    let mut remote_key = String::new();
+    for ((device, shard), file) in shards {
+        let key = publish_seed(&cloud, &format!("{device:032x}"), shard, file);
+        if (device, shard) == (remote_writer, remote_bucket) {
+            remote_key = key;
+        }
+    }
+
+    let a = shelf(&dir.path().join("benchmark"), 4);
+    let mut ca = computer(a.clone(), &cloud, 4);
+    measure("fresh restore", || {
+        ca.tick(Tick::default()).unwrap();
+    });
+
+    let mut revised = tempfile::tempfile().unwrap();
+    read_state(
+        &StateKey::parse(&remote_key).unwrap(),
+        cloud.get(&remote_key, 0).unwrap(),
+        |mut record| {
+            if let CloudRecord::Item(item) = &mut record {
+                if item.uid == remote_uid {
+                    let content = item.content.as_mut().unwrap();
+                    content.v.text = Some("Edited on cloud writer three".into());
+                    content.t = "000000000002-0000-0000000000000003".into();
+                }
+            }
+            serde_json::to_writer(&mut revised, &record)?;
+            revised.write_all(b"\n")?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    publish_seed(
+        &cloud,
+        &format!("{remote_writer:032x}"),
+        remote_bucket,
+        revised,
+    );
+    cloud.delete(&remote_key).unwrap();
+    cloud.advance(60);
+    measure("one remote edit", || {
+        ca.tick(Tick::default()).unwrap();
+    });
+
+    let page = a.sync_changes(None, 1).unwrap();
+    let local = page
+        .items
+        .first()
+        .map(|item| item.item.clone())
+        .unwrap_or_else(|| {
+            a.list(&cloudwind_shelf_core::Query::All, 1, 0)
+                .pop()
+                .unwrap()
+        });
+    a.update_item(&local.id, Some("Edited on this computer".into()), None)
+        .unwrap();
+    // Let the change enter the debounce queue, then time publishing it.
+    ca.tick(Tick::default()).unwrap();
+    cloud.advance(10);
+    measure("one local edit (publish)", || {
+        ca.tick(Tick::default()).unwrap();
+    });
+    measure("idle tick", || {
+        ca.tick(Tick::default()).unwrap();
+    });
+}
