@@ -90,7 +90,6 @@ pub(crate) enum BatchTransferUpdate {
 }
 
 /// Another computer wants to pair: what to show here until the session ends.
-#[allow(dead_code)] // Until the pairing half reports sessions.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct IncomingPairNotice {
     /// The other computer's name.
@@ -121,7 +120,6 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     /// Show the result of a capture / screenshot shortcut (status notch).
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
     /// Show the code of an incoming pairing until the session ends (`None`, or it expires).
-    #[allow(dead_code)] // Until the pairing half reports sessions.
     fn incoming_pair(&self, _notice: Option<IncomingPairNotice>) {}
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.

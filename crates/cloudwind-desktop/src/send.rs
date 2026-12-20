@@ -92,8 +92,27 @@ struct DropEntry {
 
 type Thumbnail = SharedPixelBuffer<Rgba8Pixel>;
 
+#[derive(Deserialize, Default)]
+struct PeersPayload {
+    #[serde(default)]
+    peers: Vec<PeerRecord>,
+}
+
+#[derive(Deserialize, Default, Clone)]
+struct PeerRecord {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    state: String,
+}
+
 struct SendSnapshot {
     devices: DevicesPayload,
+    peers: Vec<PeerRecord>,
     outbox: Vec<OutboxSummary>,
     now: u64,
     received: Vec<ReceivedEntry>,
@@ -662,6 +681,10 @@ fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<C
     thread::spawn(move || {
         let result = (|| -> anyhow::Result<SendSnapshot> {
             let devices = api.get("/api/devices")?;
+            let peers = api
+                .get::<PeersPayload>("/api/peers")
+                .map(|p| p.peers)
+                .unwrap_or_default();
             let outbox = api.get("/api/outbox")?;
             let drops: DropsPayload = api.get("/api/drops")?;
             let backend = HttpBackend::new(api.base());
@@ -685,7 +708,7 @@ fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<C
                 result.map(|pixels| (entry.item.id.clone(), pixels))
             }).collect();
             drops_cache.lock().unwrap_or_else(|e| e.into_inner()).thumbnails.extend(thumbnails);
-            Ok(SendSnapshot { devices, outbox, now: drops.now, received })
+            Ok(SendSnapshot { devices, peers, outbox, now: drops.now, received })
         })();
         let _ = slint::invoke_from_event_loop(move || {
             drops_cache.lock().unwrap_or_else(|e| e.into_inner()).refreshing = false;
@@ -703,17 +726,30 @@ fn refresh_with_cache(weak: Weak<MainWindow>, api: Api, drops_cache: Arc<Mutex<C
     });
 }
 
-fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<CachedDrops>>) {
-    let s = w.global::<SendState>();
-    let has_paired = !snap.devices.paired_phones.is_empty() || snap.devices.phone.paired;
-    s.set_phone_paired(has_paired);
-
-    // Build target chips: per paired phone, plus "All paired phones" when 2+ phones are paired.
-    // With a single paired phone, this shows the exact same single chip as before.
+fn build_send_targets(devices: &DevicesPayload, peers: &[PeerRecord]) -> Vec<SendTarget> {
     let mut targets = Vec::new();
-    let phone = &snap.devices.phone;
-    if !snap.devices.paired_phones.is_empty() {
-        for p in &snap.devices.paired_phones {
+    for p in peers {
+        if p.id.is_empty() || !p.kind.as_deref().is_none_or(|k| k == "computer") {
+            continue;
+        }
+        let online = p.state == "connected";
+        let subtitle = if online { "Online" } else { "Queues offline" };
+        let name = if p.name.trim().is_empty() {
+            "Computer"
+        } else {
+            p.name.as_str()
+        };
+        targets.push(SendTarget {
+            id: format!("peer:{}", p.id).into(),
+            name: name.into(),
+            subtitle: subtitle.into(),
+            online,
+            can_send: true,
+        });
+    }
+    let phone = &devices.phone;
+    if !devices.paired_phones.is_empty() {
+        for p in &devices.paired_phones {
             let subtitle = if p.online {
                 "Online".to_string()
             } else {
@@ -727,12 +763,12 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
                 can_send: true,
             });
         }
-        if snap.devices.paired_phones.len() >= 2 {
-            let any_online = snap.devices.paired_phones.iter().any(|p| p.online);
+        if devices.paired_phones.len() >= 2 {
+            let any_online = devices.paired_phones.iter().any(|p| p.online);
             targets.push(SendTarget {
                 id: ALL_PHONES_TARGET_ID.into(),
                 name: "All phones".into(),
-                subtitle: format!("{} phones", snap.devices.paired_phones.len()).into(),
+                subtitle: format!("{} phones", devices.paired_phones.len()).into(),
                 online: any_online,
                 can_send: true,
             });
@@ -751,13 +787,23 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
             can_send: true,
         });
     }
+    targets
+}
+
+fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<CachedDrops>>) {
+    let s = w.global::<SendState>();
+    let targets = build_send_targets(&snap.devices, &snap.peers);
+    let has_paired = !targets.is_empty() || snap.devices.phone.paired;
+    s.set_phone_paired(has_paired);
+
     let current_id = s.get_selected_target_id().to_string();
     let chosen_id = if targets.iter().any(|t| t.id.as_str() == current_id && t.can_send) {
         current_id
     } else {
         targets
             .iter()
-            .find(|t| t.can_send)
+            .find(|t| t.can_send && t.online)
+            .or_else(|| targets.iter().find(|t| t.can_send))
             .map(|t| t.id.to_string())
             .unwrap_or_default()
     };
@@ -768,6 +814,7 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
     // Build the outgoing queue
     let mut outgoing = Vec::new();
     let known_devices = w.global::<crate::ComputersState>().get_devices();
+    let phone = &snap.devices.phone;
     let phone_display = if phone.name.is_empty() {
         "Your phone".to_string()
     } else {
@@ -775,10 +822,18 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
     };
     for item in &snap.outbox {
         let stripped_id = item.device_id.strip_prefix("peer:").unwrap_or(&item.device_id);
-        let target_name = known_devices
+        let target_name = snap
+            .peers
             .iter()
-            .find(|d| d.id.as_str() == item.device_id || d.id.as_str() == stripped_id)
-            .map(|d| d.name.to_string())
+            .find(|p| p.id == stripped_id)
+            .map(|p| p.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .or_else(|| {
+                known_devices
+                    .iter()
+                    .find(|d| d.id.as_str() == item.device_id || d.id.as_str() == stripped_id)
+                    .map(|d| d.name.to_string())
+            })
             .or_else(|| {
                 snap.devices
                     .paired_phones
@@ -867,7 +922,7 @@ fn select_target_ui(w: &MainWindow, id: &str) {
                 s.set_selected_target_id(t.id.clone());
                 s.set_selected_target_name(t.name.clone());
                 let hint = if t.online {
-                    "Online on Wi-Fi".to_string()
+                    "Online".to_string()
                 } else {
                     format!("Delivers when {} connects", t.name)
                 };
@@ -930,7 +985,11 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
             source_app: None,
             icon_key: None,
             has_icon: false,
-            source_device: if drop.source == "localsend" { "LAN" } else { "Phone" }.into(),
+            source_device: match drop.source.as_str() {
+                "direct" | "cloud" | "" => "Phone",
+                "localsend" => "LAN",
+                other => other,
+            }.into(),
             secret_kind: None,
             secret_label: None,
             secret_concealed: false,
@@ -1231,5 +1290,50 @@ mod tests {
             ]
         );
         assert!(parse_picker_stdout(b"\n", '\0').unwrap().is_empty());
+    }
+
+    #[test]
+    fn send_targets_include_computers_next_to_phones() {
+        let devices = DevicesPayload {
+            phone: PhonePayload::default(),
+            paired_phones: vec![PairedPhoneRecord {
+                id: "dev-phone-1".into(),
+                name: "Pixel 9".into(),
+                online: false,
+            }],
+        };
+        let peers = vec![
+            PeerRecord {
+                id: "a".repeat(64),
+                kind: Some("computer".into()),
+                name: "Studio".into(),
+                state: "connected".into(),
+            },
+            PeerRecord {
+                id: "b".repeat(64),
+                kind: None,
+                name: "Work Laptop".into(),
+                state: "offline".into(),
+            },
+            // Phone records in /api/peers should not duplicate paired_phones entries.
+            PeerRecord {
+                id: "c".repeat(64),
+                kind: Some("phone".into()),
+                name: "Pixel 9".into(),
+                state: "connected".into(),
+            },
+        ];
+        let targets = build_send_targets(&devices, &peers);
+        assert_eq!(targets.len(), 3);
+        assert_eq!(targets[0].id.as_str(), format!("peer:{}", "a".repeat(64)));
+        assert_eq!(targets[0].name.as_str(), "Studio");
+        assert!(targets[0].online);
+        assert_eq!(targets[0].subtitle.as_str(), "Online");
+        assert_eq!(targets[1].id.as_str(), format!("peer:{}", "b".repeat(64)));
+        assert_eq!(targets[1].name.as_str(), "Work Laptop");
+        assert!(!targets[1].online);
+        assert_eq!(targets[1].subtitle.as_str(), "Queues offline");
+        assert_eq!(targets[2].id.as_str(), "dev-phone-1");
+        assert_eq!(targets[2].name.as_str(), "Pixel 9");
     }
 }
