@@ -1,15 +1,19 @@
 use std::{
     collections::BTreeSet,
     io::{self, Cursor, Read, Write},
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
 
+use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin, Payload, Query};
+
 use super::{
     auth::{self, Credentials, Endpoints},
     http::{invalid, Http},
-    Change, Drive, ObjectStore, SignIn, Upload, FOLDER_KEY, README_KEY,
+    Change, Drive, ObjectStore, SignIn, SqliteStore, Upload, FOLDER_KEY, README_KEY,
 };
+use crate::cloud::{Engine, Limits, Tick};
 
 const SMALL: [(&str, &[u8]); 3] = [
     ("probe/a", b"alpha"),
@@ -50,7 +54,7 @@ pub fn run(second_client: bool) -> io::Result<()> {
     } else {
         None
     };
-    let result = exercise(&drive, observer.as_ref());
+    let result = exercise(&drive, observer.as_ref()).and_then(|()| two_computers(&first));
     match (result, cleanup(&drive)) {
         (Ok(()), cleanup) => cleanup,
         (Err(error), Ok(())) => Err(error),
@@ -276,5 +280,157 @@ fn clean_layout(drive: &Drive) -> io::Result<()> {
         }
         drive.purge_id(&row.id)?;
     }
+    Ok(())
+}
+
+/// Runs the whole sync engine as two computers with their own temporary libraries.
+fn two_computers(auth: &Arc<SignIn>) -> io::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let namespace = format!("slipstream-probe-{}", auth::random_string()?);
+    let open = |device: u64| -> io::Result<Arc<SqliteStore>> {
+        let shelf = SqliteStore::open_in_state_dir(&temp.path().join(device.to_string()))
+            .map_err(super::db)?;
+        shelf
+            .library_set_device(&format!("{device:016x}{}", "0".repeat(48)))
+            .map_err(super::db)?;
+        Ok(Arc::new(shelf))
+    };
+    let shelves = [open(1)?, open(2)?];
+    let result = share(auth, &namespace, &shelves).map_err(io::Error::other);
+    let clean = (|| {
+        let drives = shelves
+            .iter()
+            .map(|shelf| Drive::with_namespace(auth.clone(), shelf.clone(), namespace.clone()))
+            .collect::<io::Result<Vec<_>>>()?;
+        let keys = drives[0]
+            .list("")?
+            .map(|object| object.map(|object| object.key))
+            .collect::<io::Result<Vec<_>>>()?;
+        println!("Removing {} test files.", keys.len());
+        for key in keys {
+            drives[0].delete(&key)?;
+        }
+        drives.iter().try_for_each(clean_layout)
+    })();
+    result.and(clean)
+}
+
+fn share(
+    auth: &Arc<SignIn>,
+    namespace: &str,
+    [a, b]: &[Arc<SqliteStore>; 2],
+) -> anyhow::Result<()> {
+    let engine = |shelf: &Arc<SqliteStore>, name: &str| {
+        Engine::new(
+            shelf.clone(),
+            Drive::with_namespace(auth.clone(), shelf.clone(), namespace.into())?,
+            || cloudwind_shelf_core::now_secs() as i64,
+            name.into(),
+            Limits {
+                automatic_download_bytes: 0,
+                ..Limits::default()
+            },
+        )
+    };
+    let (mut first, mut second) = (engine(a, "probe-1")?, engine(b, "probe-2")?);
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    let items = |shelf: &SqliteStore| shelf.try_list(&Query::All, 10, 0);
+    let has_text = |shelf: &SqliteStore, text: &str| -> anyhow::Result<bool> {
+        Ok(items(shelf)?
+            .iter()
+            .any(|item| matches!(&item.payload, Payload::Text(value) if value == text)))
+    };
+
+    let collection = a
+        .sync_create_category(&format!("probe-{:032x}", 1), "Probe", None)?
+        .category
+        .id;
+    let origin = || Origin::pc(None);
+    let now = cloudwind_shelf_core::now_secs();
+    let note = NewItem::from_text(Lane::Clipboard, "written on one", origin(), now);
+    a.insert_with_status(note.in_category(Some(collection.clone())), false)?;
+    let size = 3 * 1024 * 1024;
+    let (path, hash) =
+        a.write_owned_file_from("probe.pdf", &mut io::repeat(0x51).take(size), size)?;
+    let file = NewItem::from_file(
+        Lane::Clipboard,
+        path,
+        size,
+        "application/pdf",
+        Some(hash),
+        origin(),
+        now,
+    );
+    a.insert_with_status(file.in_category(Some(collection)), false)?;
+
+    until("Backed up a collection, a note and a 3 MB file", || {
+        first.tick(flush)?;
+        Ok(first.status().backed_up == 2)
+    })?;
+    until("A second, empty computer received the note", || {
+        second.tick(flush)?;
+        has_text(b, "written on one")
+    })?;
+    let remote = items(b)?
+        .into_iter()
+        .find(|item| matches!(item.payload, Payload::File { .. }));
+    let uid = match remote {
+        Some(item) => b.cloud_item_uid(&item.id)?,
+        None => {
+            // A file that is only in the cloud is not a visible library item yet.
+            let mut after = String::new();
+            loop {
+                let Some(row) = b.cloud_next_record(1, &after)? else {
+                    break None;
+                };
+                if b.cloud_pending_item(&row.uid)?.is_some() {
+                    break Some(row.uid);
+                }
+                after = row.uid;
+            }
+        }
+    }
+    .ok_or_else(|| anyhow::anyhow!("The second computer does not know the file"))?;
+    let ticket = second.fetch_now([uid]);
+    until(
+        "Downloaded the selected 3 MB file",
+        || Ok(ticket.finished()),
+    )?;
+    anyhow::ensure!(ticket.all_here(), "The selected file did not arrive");
+    let item = items(b)?
+        .into_iter()
+        .find(|item| matches!(item.payload, Payload::Text(_)))
+        .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+    b.update_item(&item.id, Some("edited on two".into()), None)?;
+    until("An edit on the second computer reached the first", || {
+        second.tick(flush)?;
+        first.tick(flush)?;
+        has_text(a, "edited on two")
+    })?;
+    let item = items(a)?
+        .into_iter()
+        .find(|item| matches!(item.payload, Payload::Text(_)))
+        .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+    a.delete(&item.id)?;
+    until(
+        "A deletion on the first computer reached the second",
+        || {
+            first.tick(flush)?;
+            second.tick(flush)?;
+            Ok(!has_text(b, "edited on two")?)
+        },
+    )
+}
+
+fn until(what: &str, mut done: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
+    let start = Instant::now();
+    while !done()? {
+        anyhow::ensure!(start.elapsed() < VISIBILITY_WAIT, "Timed out: {what}");
+        thread::sleep(Duration::from_millis(50));
+    }
+    println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
     Ok(())
 }
