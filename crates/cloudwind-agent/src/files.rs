@@ -12,7 +12,6 @@ const RESERVED: [&str; 22] = [
     "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
-/// A single-level subfolder name safe on Windows/macOS/Linux (cannot traverse or create hidden dot-dirs
 /// A file name that is safe on Windows, macOS and Linux and can't escape the destination folder.
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
@@ -22,9 +21,6 @@ pub fn safe_name(name: &str) -> String {
         .collect();
     // Windows silently strips trailing dots and spaces, which would make `a.jpg.` collide with `a.jpg`.
     let mut s = cleaned.trim().trim_end_matches(['.', ' ']).to_string();
-    if s.is_empty() {
-        return "file".into();
-    }
     let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
     if RESERVED.contains(&stem.as_str()) {
         s = format!("_{s}");
@@ -39,6 +35,11 @@ pub fn safe_name(name: &str) -> String {
             cut -= 1;
         }
         s = format!("{}{}", &stem[..cut], ext);
+        // The cut can expose a new trailing dot or space.
+        s.truncate(s.trim_end_matches(['.', ' ']).len());
+    }
+    if s.is_empty() {
+        return "file".into();
     }
     s
 }
@@ -140,4 +141,24 @@ pub fn random_id() -> String {
             .as_nanos())
         .to_le_bytes());
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filename_truncation_keeps_a_valid_windows_suffix() {
+        let stem = "x".repeat(MAX_NAME_BYTES - 1);
+        assert_eq!(safe_name(&format!("{stem} .extension-is-too-long")), stem);
+        assert_eq!(safe_name(&format!("{stem}.extension-is-too-long")), stem);
+        assert_eq!(
+            safe_name(&format!("{}extension-is-too-long", ".".repeat(MAX_NAME_BYTES))),
+            "file"
+        );
+        assert_eq!(
+            safe_name(&format!("{}.png", "é".repeat(MAX_NAME_BYTES))),
+            format!("{}.png", "é".repeat((MAX_NAME_BYTES - 4) / 2))
+        );
+    }
 }

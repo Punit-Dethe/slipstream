@@ -9,7 +9,7 @@ mod x11;
 pub(crate) mod selection;
 
 pub use x11::{accept_keyboard, place, prepare_window, release_display, sample_pick_keys, window_id};
-pub use x11::{sample_pointer, Input, PointerSample, X11Inputs};
+pub use x11::{sample_pointer, xdnd_active, Input, PointerSample, PointerWatch, X11Inputs};
 
 pub(crate) use clipboard::{
     set_clipboard_mixed, set_clipboard_secret_mixed, watch_clipboard, write_rich_text, Watch,

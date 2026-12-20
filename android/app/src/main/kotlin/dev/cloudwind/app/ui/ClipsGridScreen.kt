@@ -82,13 +82,13 @@ fun ClipsGridScreen(
 
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var searchMatchIds by remember { mutableStateOf<Set<String>?>(null) }
+    val query = searchQuery.trim()
+    var searchMatchIds by remember(query) { mutableStateOf<Set<String>?>(null) }
     var chipKind by remember(filter) { mutableStateOf<String?>(null) }
     var chipCategory by remember(filter) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(searchQuery) {
-        val q = searchQuery.trim()
-        searchMatchIds = if (q.isEmpty()) null else onSearchIds(q)
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) searchMatchIds = onSearchIds(query)
     }
 
     val screenTitle = when (filter) {
@@ -103,24 +103,21 @@ fun ClipsGridScreen(
         ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
     }
 
-    val filtered = remember(ui.shelfItems, excludedCatIds, filter, chipKind, chipCategory, searchQuery, searchMatchIds) {
-        val q = searchQuery.trim()
+    val filtered = remember(ui.shelfItems, excludedCatIds, filter, chipKind, chipCategory, query, searchMatchIds) {
         ui.shelfItems.filter { item ->
             val inExcluded = ShelfMirrorEngine.isExcludedFromAll(item, excludedCatIds)
             val baseMatch = when (filter) {
-                ClipsFilter.All -> q.isNotEmpty() || !inExcluded
+                ClipsFilter.All -> query.isNotEmpty() || !inExcluded
                 ClipsFilter.Favorites -> item.favorite
                 ClipsFilter.FromPc -> false
                 is ClipsFilter.Collection -> item.isInCategory(filter.categoryId)
-                is ClipsFilter.Type -> item.clipType == filter.kind && (q.isNotEmpty() || chipCategory != null || !inExcluded)
+                is ClipsFilter.Type -> item.clipType == filter.kind && (query.isNotEmpty() || chipCategory != null || !inExcluded)
             }
             if (!baseMatch) return@filter false
             if (chipKind != null && item.clipType != chipKind) return@filter false
             if (chipCategory != null && !item.isInCategory(chipCategory!!)) return@filter false
-            if (q.isNotEmpty()) {
-                val ids = searchMatchIds
-                if (ids != null) item.id in ids || ShelfMirrorEngine.matchesQuery(item, q)
-                else ShelfMirrorEngine.matchesQuery(item, q)
+            if (query.isNotEmpty()) {
+                searchMatchIds?.contains(item.id) == true || ShelfMirrorEngine.matchesQuery(item, query)
             } else {
                 true
             }

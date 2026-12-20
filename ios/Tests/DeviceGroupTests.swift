@@ -815,6 +815,42 @@ final class DeviceGroupTests: XCTestCase {
 
     // MARK: - Session Renewal & Removal, Migration, Concurrency, Cursors, 5 000 Items
 
+    func testProtectedElsewhereLeavesNoContentAndOlderDetailsStillArrive() throws {
+        let folder = String(repeating: "c", count: 32), uid = String(repeating: "d", count: 32)
+        func stamp(_ millis: Int64) -> String { LibraryClock.at(millis, 0, String(repeating: "a", count: 16)) }
+        func page(_ item: String) throws -> LibraryPage {
+            try JSONDecoder().decode(LibraryPage.self, from: Data("""
+            {"v":1,"cursor":"x","full":false,"more":false,"collections":[
+              {"uid":"\(folder)","name":{"v":"Work","t":"\(stamp(1))"},"order":{"v":1,"t":"\(stamp(1))"}}],
+             "items":[{"uid":"\(uid)",\(item)}]}
+            """.utf8))
+        }
+        var state = LibraryState(replica: String(repeating: "b", count: 32))
+        let saved = """
+        "content":{"v":{"kind":"text","text":"private words"},"t":"\(stamp(2))"},
+        "in":{"\(folder)":{"v":true,"t":"\(stamp(2))"}}
+        """
+        state.apply(try page(saved + #","app":"Firefox","meta_t":"\#(stamp(3))""#), now: 10)
+        state.apply(try page(saved + #","origin":"Work PC","created":5,"meta_t":"\#(stamp(2))""#), now: 10)
+        XCTAssertEqual(state.items[uid]?.app, "Firefox")
+        XCTAssertEqual(state.items[uid]?.origin, "Work PC")
+        XCTAssertEqual(state.items[uid]?.created, 5)
+
+        state.apply(try page(#""withdrawn":{"v":true,"t":"\#(stamp(4))"}"#), now: 10)
+        state.apply(try page(saved + #","origin":"Work PC","meta_t":"\#(stamp(2))""#), now: 10)
+        let row = try XCTUnwrap(state.items[uid])
+        XCTAssertNil(row.content)
+        XCTAssertNil(row.keys)
+        XCTAssertNil(row.origin)
+        XCTAssertEqual(row.membership?[folder]?.v, true)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(row), as: UTF8.self).contains("private words"))
+
+        state.apply(try page(#""content":{"v":{"kind":"text","text":"public words"},"t":"\#(stamp(5))"},"#
+            + #""withdrawn":{"v":false,"t":"\#(stamp(5))"}"#), now: 10)
+        XCTAssertEqual(state.items[uid]?.content?.v.text, "public words")
+        XCTAssertFalse(try XCTUnwrap(state.items[uid]).suppressed)
+    }
+
     func testSessionRenewalAndRemoval() async throws {
         let session = ComputerSession()
         let now = Date(timeIntervalSince1970: 100)

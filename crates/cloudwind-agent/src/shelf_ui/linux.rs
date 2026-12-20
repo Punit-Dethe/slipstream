@@ -15,10 +15,10 @@ use anyhow::Result;
 use cloudwind_platform::{
     edge_rect,
     hover::{
-        hover_deadline, AutoCloseAction, AutoCloseSample, AutoCloseState, HoverAction,
-        HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine,
+        hover_activation_band_on, hover_deadline, AutoCloseAction, AutoCloseSample, AutoCloseState,
+        HoverAction, HoverAutoCloseMachine, HoverSample, HoverState, HoverTriggerMachine,
     },
-    linux::{self, Input, PointerSample, X11Inputs},
+    linux::{self, Input, PointerSample, PointerWatch, X11Inputs},
     selection::{ClipboardChangeWatch, ForegroundWindow},
     Edge, HoverWindowState, IncomingDrag, Rect, ShelfWindowHandle, Size, DEFAULT_AUTO_CLOSE_DELAY,
 };
@@ -148,8 +148,14 @@ pub(super) fn dispatch(command: Command) {
                 }),
                 Command::Hide => host.hide(),
                 Command::PasteStack => host.paste_stack_shortcut(),
-                Command::KeepOpen(true) => host.show(ShowReason::Hotkey),
-                Command::KeepOpen(false) => host.hide(),
+                Command::KeepOpen(enabled) => {
+                    host.keep_open.set(enabled);
+                    if enabled {
+                        host.show(ShowReason::Hotkey)
+                    } else {
+                        host.hide()
+                    }
+                }
                 Command::SuspendShortcuts(_) => Ok(()),
             };
             host.report(result);
@@ -227,6 +233,10 @@ impl DesktopShelf {
             auto_close: RefCell::new(HoverAutoCloseMachine::new(24)),
             hover_open: Cell::new(false),
             hover_timer: Timer::default(),
+            keep_open: Cell::new(false),
+            outside_press: Cell::new(false),
+            opened_for_drag: Cell::new(false),
+            drag_close_timer: Timer::default(),
             arrival_timer: Timer::default(),
             pick_timer: Timer::default(),
             pick_keys: Cell::new(PickKeySample::default()),
@@ -280,6 +290,7 @@ struct InputConfig {
     /// Wayland capture slot targets.
     slots: Vec<String>,
     hover: bool,
+    drag: bool,
 }
 
 struct Host {
@@ -296,6 +307,10 @@ struct Host {
     auto_close: RefCell<HoverAutoCloseMachine>,
     hover_open: Cell<bool>,
     hover_timer: Timer,
+    keep_open: Cell<bool>,
+    outside_press: Cell<bool>,
+    opened_for_drag: Cell<bool>,
+    drag_close_timer: Timer,
     arrival_timer: Timer,
     pick_timer: Timer,
     pick_keys: Cell<PickKeySample>,
@@ -341,7 +356,7 @@ impl Host {
                 anyhow::bail!(problem);
             }
             let specs: Vec<_> = wanted.iter().map(|wanted| wanted.spec.clone()).collect();
-            let (_trial, failures) = X11Inputs::start(&specs, false, |_| {})?;
+            let (_trial, failures) = X11Inputs::start(&specs, None, |_| {})?;
             if let Some((Some(index), error)) = failures.into_iter().next() {
                 anyhow::bail!(
                     "{} is already used by another app ({error})",
@@ -360,6 +375,7 @@ impl Host {
             shortcuts: shortcuts::wanted(settings, true, |_| String::new()).0,
             slots: settings.portal_capture_slots.clone(),
             hover: settings.hover_open_enabled,
+            drag: settings.hot_zone_enabled,
         });
         if !config.enabled {
             super::paste_stack_host::stop();
@@ -461,7 +477,12 @@ impl Host {
         let specs: Vec<_> = config.shortcuts.iter().map(|wanted| wanted.spec.clone()).collect();
         let bindings = config.shortcuts.clone();
         let runtime = self.runtime.clone();
-        let (guard, failures) = X11Inputs::start(&specs, config.hover, move |event| match event {
+        let pointer = if config.hover || config.drag {
+            PointerWatch::ButtonsAndMotion
+        } else {
+            PointerWatch::Buttons
+        };
+        let (guard, failures) = X11Inputs::start(&specs, Some(pointer), move |event| match event {
             // On the X11 worker: everything `run` does is queued or on its own thread.
             Input::Shortcut(index) => {
                 if let Some(wanted) = bindings.get(index) {
@@ -473,9 +494,14 @@ impl Host {
                     let queued = motion_queued.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         queued.store(false, Ordering::Relaxed);
-                        with_host(Host::pointer_changed);
+                        with_host(|host| host.pointer_changed(None));
                     });
                 }
+            }
+            Input::Button { pressed } => {
+                let _ = slint::invoke_from_event_loop(move || {
+                    with_host(|host| host.pointer_button(pressed));
+                });
             }
         })?;
         *self.x11.borrow_mut() = Some(guard);
@@ -485,26 +511,42 @@ impl Host {
         Ok(())
     }
 
-    fn pointer_changed(&self) {
-        let Ok(sample) = linux::sample_pointer() else {
-            return;
-        };
-        let (preferred, delay) = self.runtime.with_shelf_settings(|settings| {
+    fn pointer_changed(&self, sample: Option<PointerSample>) {
+        let (preferred, delay, hover, drag) = self.runtime.with_shelf_settings(|settings| {
             (
                 platform_edge(settings.position),
                 Duration::from_millis(
                     clamp_hover_open_delay_ms(settings.hover_open_delay_ms).into(),
                 ),
+                settings.hover_open_enabled,
+                settings.hot_zone_enabled,
             )
         });
+        if !self.visibility.is_open() && !hover && !drag {
+            return;
+        }
+        let Some(sample) = sample.or_else(|| linux::sample_pointer().ok()) else {
+            return;
+        };
         let now = self.started.elapsed();
         let (trigger, close, deadline) = if self.visibility.is_open() {
             self.sync_pick_keys();
             let Some((_, edge)) = self.placement.get() else {
                 return;
             };
+            if self.opened_for_drag.get() {
+                if sample.button_down
+                    && (self.bounds.get().is_some_and(|r| r.contains(sample.point))
+                        || self.in_edge_band(sample, edge))
+                {
+                    self.drag_close_timer.stop();
+                } else {
+                    self.schedule_drag_close();
+                }
+                return;
+            }
             let mut machine = self.auto_close.borrow_mut();
-            let engaged = self.paste_in_flight.get() > 0
+            let engaged = self.keep_open.get() || self.paste_in_flight.get() > 0
                 || self.controller.borrow().as_ref().is_some_and(|controller| {
                 let ui = controller.window();
                 controller.is_dragging()
@@ -547,6 +589,21 @@ impl Host {
                 self.hover_timer.stop();
                 return;
             };
+            if drag && sample.button_down && self.in_edge_band(sample, edge) && linux::xdnd_active()
+            {
+                self.hover.borrow_mut().reset();
+                self.hover_timer.stop();
+                self.report(self.show(ShowReason::Hotkey).map(|()| {
+                    if self.visibility.is_open() {
+                        self.opened_for_drag.set(true);
+                        self.set_drop_mode(true);
+                    }
+                }));
+                return;
+            }
+            if !hover {
+                return;
+            }
             let mut machine = self.hover.borrow_mut();
             let action = machine.step(
                 HoverSample {
@@ -576,7 +633,7 @@ impl Host {
         if let Some(deadline) = deadline {
             self.hover_timer
                 .start(TimerMode::SingleShot, deadline.saturating_sub(now), || {
-                    with_host(Host::pointer_changed)
+                    with_host(|host| host.pointer_changed(None))
                 });
         } else {
             self.hover_timer.stop();
@@ -585,6 +642,73 @@ impl Host {
             self.report(self.show(ShowReason::Hover(point)));
         }
         if close == AutoCloseAction::Close {
+            self.report(self.hide());
+        }
+    }
+
+    fn in_edge_band(&self, sample: PointerSample, edge: Edge) -> bool {
+        hover_activation_band_on(
+            sample.monitor,
+            sample.work,
+            edge,
+            self.scale(Some(sample.scale)),
+            Default::default(),
+        )
+        .contains(sample.point)
+    }
+
+    fn schedule_drag_close(&self) {
+        if !self.drag_close_timer.running() {
+            // Give winit time to deliver DroppedFile after the X11 button release.
+            self.drag_close_timer.start(TimerMode::SingleShot, Duration::from_millis(250), || {
+                with_host(|host| host.report(host.hide()));
+            });
+        }
+    }
+
+    fn can_dismiss(&self) -> bool {
+        self.visibility.is_open()
+            && !self.keep_open.get()
+            && self.paste_in_flight.get() == 0
+            && self.controller.borrow().as_ref().is_some_and(|controller| {
+                let ui = controller.window();
+                ui.get_mode() == UiShelfMode::Normal
+                    && !ui.get_secret_auth_in_flight()
+                    && !controller.is_dragging()
+            })
+    }
+
+    fn pointer_button(&self, pressed: bool) {
+        if !self.visibility.is_open() {
+            self.pointer_changed(None);
+            return;
+        }
+        let Ok(sample) = linux::sample_pointer() else {
+            return;
+        };
+        if self.can_dismiss() {
+            let outside = self.bounds.get().is_some_and(|bounds| !bounds.contains(sample.point));
+            if pressed {
+                self.outside_press.set(outside);
+            } else if !sample.button_down && self.outside_press.replace(false) && outside {
+                self.report(self.hide());
+                return;
+            }
+        }
+        self.pointer_changed(Some(sample));
+    }
+
+    fn focus_changed(&self, focused: bool) {
+        let was_active = self.controller.borrow().as_ref().is_some_and(|controller| {
+            let ui = controller.window();
+            let was_active = ui.get_keyboard_active();
+            ui.set_keyboard_active(focused && ui.get_mode() == UiShelfMode::Normal);
+            was_active
+        });
+        // On X11, an outside press can become a drag into the shelf. Wait for button release.
+        if !focused && was_active && self.can_dismiss()
+            && (linux::is_wayland() || !linux::sample_pointer().is_ok_and(|p| p.button_down))
+        {
             self.report(self.hide());
         }
     }
@@ -776,7 +900,13 @@ impl Host {
                     host.sync_pick_keys();
                     host.set_drop_mode(true);
                 }),
-                WindowEvent::HoveredFileCancelled => with_host(|host| host.set_drop_mode(false)),
+                WindowEvent::HoveredFileCancelled => with_host(|host| {
+                    if host.opened_for_drag.get() {
+                        host.schedule_drag_close();
+                    } else {
+                        host.set_drop_mode(false);
+                    }
+                }),
                 WindowEvent::DroppedFile(path) => {
                     with_host(|host| host.queue_dropped_file(path.clone()))
                 }
@@ -795,6 +925,7 @@ impl Host {
                     }
                 }
                 WindowEvent::ScaleFactorChanged { .. } => relayout(),
+                WindowEvent::Focused(focused) => with_host(|host| host.focus_changed(*focused)),
                 WindowEvent::ThemeChanged(theme) => {
                     let is_light = matches!(theme, winit::window::Theme::Light);
                     with_host(|host| host.system_theme_changed(is_light));
@@ -1304,6 +1435,8 @@ impl Host {
     }
 
     fn queue_dropped_file(&self, path: PathBuf) {
+        self.opened_for_drag.set(false);
+        self.drag_close_timer.stop();
         let mut files = self.dropped_files.borrow_mut();
         if files.is_empty() {
             Timer::single_shot(Duration::ZERO, || with_host(Host::save_dropped_files));
@@ -1312,6 +1445,7 @@ impl Host {
     }
 
     fn set_drop_mode(&self, active: bool) {
+        self.outside_press.set(false);
         if let Some(controller) = self.controller.borrow().as_ref() {
             controller.set_mode(if active {
                 ShelfMode::Drag
@@ -1410,6 +1544,10 @@ impl Host {
             return Ok(());
         }
         self.hover_timer.stop();
+        self.drag_close_timer.stop();
+        self.keep_open.set(false);
+        self.outside_press.set(false);
+        self.opened_for_drag.set(false);
         self.arrival_timer.stop();
         self.pick_timer.stop();
         self.pick_keys.set(PickKeySample::default());

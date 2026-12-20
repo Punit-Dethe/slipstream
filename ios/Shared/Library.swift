@@ -218,7 +218,25 @@ struct LibraryItem: Codable, Equatable {
             if let otherApp = other.app { app = otherApp }
             if let otherCreated = other.created { created = otherCreated }
             meta_t = otherTime
+        } else if hasMeta {
+            // An older record can still carry a detail that the newer one left out.
+            origin = origin ?? other.origin
+            app = app ?? other.app
+            created = created ?? other.created
         }
+    }
+
+    /// An item protected on another device keeps only its withdrawal and memberships here, never its content.
+    mutating func dropWithdrawnContent() {
+        guard withdrawn?.v == true else { return }
+        content = nil
+        title = nil
+        favorite = nil
+        origin = nil
+        app = nil
+        created = nil
+        meta_t = nil
+        keys = nil
     }
 }
 
@@ -430,6 +448,7 @@ struct LibraryState {
             }
         }
         result.merge(incoming)
+        result.dropWithdrawnContent()
         result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
         items[uid] = result
         itemIndex.insert(uid, aliases: result.aliases, keys: result.suppressed ? nil : result.keys)

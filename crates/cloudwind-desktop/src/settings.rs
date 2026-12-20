@@ -226,7 +226,7 @@ pub fn configure_platform(window: &MainWindow) {
     state.set_is_macos(cfg!(target_os = "macos"));
     state.set_is_linux(cfg!(target_os = "linux"));
     state.set_supports_install(cfg!(windows));
-    state.set_supports_drag_zone(cfg!(windows));
+    state.set_supports_drag_zone(cfg!(windows) || (cfg!(target_os = "linux") && !wayland));
     state.set_supports_hover(!wayland);
     state.set_paste_permission(cfg!(target_os = "macos"));
     state.set_compositor_shortcuts(wayland);

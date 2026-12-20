@@ -381,7 +381,7 @@ pub fn color_to_rgb(input: &str) -> Option<String> {
     if a == 255 {
         Some(format!("rgb({r}, {g}, {b})"))
     } else {
-        let alpha = format_alpha(a);
+        let alpha = format_css_alpha(a);
         Some(format!("rgba({r}, {g}, {b}, {alpha})"))
     }
 }
@@ -393,7 +393,7 @@ pub fn color_to_hsl(input: &str) -> Option<String> {
     if a == 255 {
         Some(format!("hsl({h}, {s}%, {l}%)"))
     } else {
-        let alpha = format_alpha(a);
+        let alpha = format_css_alpha(a);
         Some(format!("hsla({h}, {s}%, {l}%, {alpha})"))
     }
 }
@@ -431,9 +431,10 @@ pub fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (u16, u8, u8) {
     (h_deg, s_pct, l_pct)
 }
 
-fn format_alpha(a: u8) -> String {
-    let v = (f64::from(a) / 255.0 * 100.0).round() / 100.0;
-    let s = format!("{v:.2}");
+/// Format opacity with enough precision to recover the original 8-bit alpha.
+pub fn format_css_alpha(a: u8) -> String {
+    let v = f64::from(a) / 255.0;
+    let s = format!("{v:.3}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
@@ -553,13 +554,21 @@ mod tests {
         assert_eq!(color_to_hex("#0af").as_deref(), Some("#00AAFF"));
         assert_eq!(color_to_rgb("#0af").as_deref(), Some("rgb(0, 170, 255)"));
         assert_eq!(color_to_hsl("#0af").as_deref(), Some("hsl(200, 100%, 50%)"));
-        assert_eq!(color_to_rgb("#FF000080").as_deref(), Some("rgba(255, 0, 0, 0.5)"));
-        assert_eq!(color_to_hsl("#FF000080").as_deref(), Some("hsla(0, 100%, 50%, 0.5)"));
+        assert_eq!(color_to_rgb("#FF000080").as_deref(), Some("rgba(255, 0, 0, 0.502)"));
+        assert_eq!(color_to_hsl("#FF000080").as_deref(), Some("hsla(0, 100%, 50%, 0.502)"));
         assert_eq!(color_to_hex("#FF000080").as_deref(), Some("#FF000080"));
 
         // Non-color rejected cleanly.
         assert_eq!(color_to_rgb("not-a-color"), None);
         assert_eq!(color_to_hsl("not-a-color"), None);
+    }
+
+    #[test]
+    fn css_alpha_round_trips_every_byte() {
+        for alpha in 0..=u8::MAX {
+            let css = format_css_alpha(alpha);
+            assert_eq!((css.parse::<f64>().unwrap() * 255.0).round() as u8, alpha, "{css}");
+        }
     }
 
     #[test]

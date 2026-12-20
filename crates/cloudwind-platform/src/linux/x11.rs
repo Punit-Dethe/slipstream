@@ -27,6 +27,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
         WM_HINTS,
+        XdndSelection,
     }
 }
 
@@ -224,6 +225,18 @@ pub fn sample_pointer() -> Result<PointerSample> {
     with_display(read_pointer)
 }
 
+pub fn xdnd_active() -> bool {
+    with_display(|conn, _, atoms| {
+        let reply = conn
+            .get_selection_owner(atoms.XdndSelection)
+            .map_err(error)?
+            .reply()
+            .map_err(error)?;
+        Ok(reply.owner != x11rb::NONE)
+    })
+    .unwrap_or(false)
+}
+
 fn read_pointer(conn: &RustConnection, index: usize, atoms: &Atoms) -> Result<PointerSample> {
     let screen = &conn.setup().roots[index];
     let root = screen.root;
@@ -409,6 +422,12 @@ pub enum Input {
     /// The shortcut at this index of the `shortcuts` passed to [`X11Inputs::start`].
     Shortcut(usize),
     Motion,
+    Button { pressed: bool },
+}
+
+pub enum PointerWatch {
+    Buttons,
+    ButtonsAndMotion,
 }
 
 pub struct X11Inputs {
@@ -417,10 +436,10 @@ pub struct X11Inputs {
 
 impl X11Inputs {
     /// Grab every shortcut on one connection and one worker thread. Failures are returned per
-    /// shortcut index (`None` for edge hover) while the rest stay active.
+    /// shortcut index (`None` for pointer input) while the rest stay active.
     pub fn start(
         shortcuts: &[HotkeySpec],
-        hover: bool,
+        pointer: Option<PointerWatch>,
         callback: impl Fn(Input) + Send + 'static,
     ) -> Result<(Self, Vec<(Option<usize>, String)>)> {
         let (conn, index) = x11rb::connect(None).map_err(error)?;
@@ -433,22 +452,24 @@ impl X11Inputs {
                 Err(err) => failures.push((Some(index), format!("Shortcut {spec}: {err}"))),
             }
         }
-        if hover {
+        if let Some(pointer) = pointer {
             use xinput::ConnectionExt as _;
             let subscribe = || -> Result<()> {
-                conn.xinput_xi_query_version(2, 0)
+                // XI 2.1 continues delivering raw motion while an XDND source grabs the pointer.
+                conn.xinput_xi_query_version(2, 1)
                     .map_err(error)?
                     .reply()
                     .map_err(error)?;
+                let mut mask =
+                    xinput::XIEventMask::RAW_BUTTON_PRESS | xinput::XIEventMask::RAW_BUTTON_RELEASE;
+                if matches!(pointer, PointerWatch::ButtonsAndMotion) {
+                    mask |= xinput::XIEventMask::RAW_MOTION;
+                }
                 conn.xinput_xi_select_events(
                     root,
                     &[xinput::EventMask {
                         deviceid: u16::from(xinput::Device::ALL_MASTER),
-                        mask: vec![
-                            xinput::XIEventMask::RAW_MOTION
-                                | xinput::XIEventMask::RAW_BUTTON_PRESS
-                                | xinput::XIEventMask::RAW_BUTTON_RELEASE,
-                        ],
+                        mask: vec![mask],
                     }],
                 )
                 .map_err(error)?
@@ -457,7 +478,7 @@ impl X11Inputs {
                 Ok(())
             };
             if let Err(err) = subscribe() {
-                failures.push((None, format!("Edge hover: {err}")));
+                failures.push((None, format!("Shelf pointer input: {err}")));
             }
         }
         let worker = Worker::start(conn, "shelf-x11-input", 128 * 1024, move |_, event| {
@@ -470,10 +491,12 @@ impl X11Inputs {
                         }
                     }
                 }
-                Event::XinputRawMotion(_)
-                | Event::XinputRawButtonPress(_)
-                | Event::XinputRawButtonRelease(_) => {
-                    callback(Input::Motion);
+                Event::XinputRawMotion(_) => callback(Input::Motion),
+                Event::XinputRawButtonPress(event) if (1..=3).contains(&event.detail) => {
+                    callback(Input::Button { pressed: true });
+                }
+                Event::XinputRawButtonRelease(event) if (1..=3).contains(&event.detail) => {
+                    callback(Input::Button { pressed: false });
                 }
                 _ => {}
             }

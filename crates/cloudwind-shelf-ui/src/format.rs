@@ -6,7 +6,9 @@
 use std::path::PathBuf;
 
 use cloudwind_platform::DragPayload;
-use cloudwind_shelf_core::{Category, CategoryId, Item, Kind, Origin, Payload};
+use cloudwind_shelf_core::{
+    transforms::format_css_alpha, Category, CategoryId, Item, Kind, Origin, Payload,
+};
 
 /// Format a relative timestamp like `"just now"`, `"23 min ago"`, `"3h ago"`, `"2d ago"`.
 pub fn format_relative_time(created_at: u64, now: u64) -> String {
@@ -500,13 +502,13 @@ pub fn source_glyph(origin: &Origin) -> &'static str {
     }
 }
 
-/// `rgb(245, 163, 83)` (or `rgba(…, 0.5)` when translucent) for a colour card's second line.
+/// `rgb(245, 163, 83)` (or `rgba(…, 0.502)` when translucent) for a colour card's second line.
 pub fn rgb_label(rgba: (u8, u8, u8, u8)) -> String {
     let (r, g, b, a) = rgba;
     if a == 255 {
         format!("rgb({r}, {g}, {b})")
     } else {
-        let alpha = (a as f32 / 255.0 * 100.0).round() / 100.0;
+        let alpha = format_css_alpha(a);
         format!("rgba({r}, {g}, {b}, {alpha})")
     }
 }
@@ -530,7 +532,7 @@ pub fn link_path_display(url: &str) -> String {
         .split('/')
         .filter(|s| !s.is_empty())
         .map(|seg| {
-            let seg = seg.replace("%20", " ").replace('+', " ");
+            let seg = seg.replace("%20", " ");
             if seg.chars().count() <= 16 {
                 return seg;
             }
@@ -666,11 +668,12 @@ mod card_format_tests {
         let long = link_path_display("https://x.dev/why-continuous-corners-feel-softer");
         assert!(long.contains("why-\u{200B}continuous-\u{200B}"));
         assert_eq!(link_path_display("https://x.dev/My%20Notes"), "My Notes");
+        assert_eq!(link_path_display("https://x.dev/C++/reference"), "C++ / reference");
     }
 
     #[test]
     fn rgb_labels() {
         assert_eq!(rgb_label((245, 163, 83, 255)), "rgb(245, 163, 83)");
-        assert_eq!(rgb_label((0, 0, 0, 128)), "rgba(0, 0, 0, 0.5)");
+        assert_eq!(rgb_label((0, 0, 0, 128)), "rgba(0, 0, 0, 0.502)");
     }
 }
