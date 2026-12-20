@@ -611,7 +611,7 @@ final class DeviceGroupTests: XCTestCase {
             }
             func uid() -> String { (0..<4).map { _ in String(format: "%08x", roll(1 << 32)) }.joined() }
             var devices = (1...4).map { LibraryState(replica: String(format: "%032x", $0)) }
-            func page(collections: [LibraryCollection] = [], items: [LibraryItem] = []) -> LibraryPage {
+            func page(collections: [LibraryCollection] = [], items: [Slipstream.LibraryItem] = []) -> LibraryPage {
                 LibraryPage(cursor: "test", full: false, more: false, collections: collections, items: items)
             }
             func send(_ from: Int, _ to: Int) {
@@ -629,7 +629,7 @@ final class DeviceGroupTests: XCTestCase {
                     row.sources = [devices[who].replica: row.uid]
                     devices[who].apply(page(collections: [row]))
                 } else {
-                    var row = LibraryItem(uid: uid())
+                    var row = Slipstream.LibraryItem(uid: uid())
                     row.content = Field(v: LibraryContent(kind: "text", text: "text \(roll(12))"), t: stamp)
                     row.deleted = Field(v: false, t: stamp)
                     row.membership = [visible[roll(visible.count)]: Field(v: true, t: stamp)]
