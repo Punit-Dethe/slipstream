@@ -161,6 +161,8 @@ pub(crate) struct SyncFeed {
     pub(super) received_dir: Box<dyn Fn() -> PathBuf + Send + Sync>,
     pub(super) progress: Box<Progress>,
     outbox: Box<dyn Fn(&str) -> bool + Send + Sync>,
+    outbox_gen: Option<Box<dyn Fn(&str) -> Option<u64> + Send + Sync>>,
+    signaled_outbox: Mutex<HashMap<String, u64>>,
     library: Option<Arc<dyn LibraryFeed>>,
     policy_generation: AtomicU64,
     listeners: Mutex<HashMap<String, Arc<AtomicBool>>>,
@@ -186,6 +188,8 @@ impl SyncFeed {
             received_dir: Box::new(received_dir),
             progress: Box::new(progress),
             outbox: Box::new(outbox),
+            outbox_gen: None,
+            signaled_outbox: Mutex::default(),
             library: None,
             policy_generation: AtomicU64::new(0),
             listeners: Mutex::default(),
@@ -193,9 +197,28 @@ impl SyncFeed {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn has_listener(&self, peer_id: &str) -> bool {
+    pub(crate) fn has_listener(&self, peer_id: &str) -> bool {
         lock(&self.listeners).contains_key(peer_id)
+    }
+
+    /// Supply a per-peer outbox generation signal (`Some(gen)` while items wait, `None` when
+    /// empty) so `poll()` wakes immediately on new Quick Send items without spinning while a
+    /// download is already in progress.
+    pub(crate) fn with_outbox_signal(
+        mut self,
+        signal: impl Fn(&str) -> Option<u64> + Send + Sync + 'static,
+    ) -> Self {
+        self.outbox_gen = Some(Box::new(signal));
+        self
+    }
+
+    fn outbox_state(&self, id: &str) -> (bool, Option<u64>) {
+        if let Some(signal) = &self.outbox_gen {
+            let gen = signal(id);
+            (gen.is_some(), gen)
+        } else {
+            ((self.outbox)(id), None)
+        }
     }
 
     pub(crate) fn with_library(mut self, library: Arc<dyn LibraryFeed>) -> Self {
@@ -390,7 +413,7 @@ impl SyncFeed {
                 reset: false,
                 entries: Vec::new(),
                 live_group: None,
-                outbox: (self.outbox)(id),
+                outbox: self.outbox_state(id).0,
                 library: self.library_tip(id),
             });
         }
@@ -409,7 +432,7 @@ impl SyncFeed {
             reset: window.reset,
             entries: groups.into_iter().rev().flatten().collect(),
             live_group,
-            outbox: (self.outbox)(id),
+            outbox: self.outbox_state(id).0,
             library: self.library_tip(id),
         })
     }
@@ -456,6 +479,15 @@ impl SyncFeed {
             if cancelled.load(Ordering::Acquire) || (self.lookup)(id).is_none() {
                 return Err(PeerError::Stopped);
             }
+            let (has_outbox, outbox_gen) = self.outbox_state(id);
+            if !has_outbox {
+                lock(&self.signaled_outbox).remove(id);
+            }
+            let outbox_wake = has_outbox
+                && match outbox_gen {
+                    Some(g) => !caught_up || lock(&self.signaled_outbox).get(id).copied() != Some(g),
+                    None => true,
+                };
             let page = if clips {
                 self.page(id, after, caught_up)?
             } else {
@@ -465,12 +497,12 @@ impl SyncFeed {
                     reset: false,
                     entries: Vec::new(),
                     live_group: None,
-                    outbox: (self.outbox)(id),
+                    outbox: has_outbox,
                     library: self.library_tip(id),
                 }
             };
             if page.reset
-                || page.outbox
+                || outbox_wake
                 || !page.entries.is_empty()
                 || (clips && after.is_some_and(|c| c.to_string() != page.cursor))
                 || start.elapsed() >= wait
@@ -478,6 +510,11 @@ impl SyncFeed {
                 || page.library.as_deref() != library_after
                 || policy != self.policy_generation.load(Ordering::Acquire)
             {
+                if page.outbox {
+                    if let Some(g) = outbox_gen {
+                        lock(&self.signaled_outbox).insert(id.to_owned(), g);
+                    }
+                }
                 return Ok(Some(page));
             }
             caught_up = true;
@@ -835,6 +872,7 @@ impl PeerFeed for SyncFeed {
     }
 
     fn forget(&self, peer_id: &str) {
+        lock(&self.signaled_outbox).remove(peer_id);
         if let Some(cancelled) = lock(&self.listeners).get(peer_id) {
             cancelled.store(true, Ordering::Release);
         }

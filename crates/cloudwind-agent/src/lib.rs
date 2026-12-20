@@ -800,46 +800,58 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let paired_devices = Arc::new(paired_devices::PairedDevices::load(&state_dir, legacy_phone_name)?);
     rt.set_paired_devices(paired_devices.clone());
     #[cfg(feature = "shelf")]
-    {
-        let feed: Arc<dyn peer::PeerFeed> = match &shelf {
-            Some(shelf) => {
-                let policy_runtime = Arc::downgrade(&rt);
-                let lookup_runtime = policy_runtime.clone();
-                let directory_runtime = policy_runtime.clone();
-                let progress_runtime = policy_runtime.clone();
-                let received_dir = rt.receive_dir();
-                Arc::new(peer::feed::SyncFeed::new(
-                    shelf.sync().store().clone(),
-                    move || {
-                        policy_runtime.upgrade().map_or_else(
-                            || peer::feed::FeedPolicy {
-                                settings: cloudwind_shelf_core::DeviceSyncSettings {
-                                    enabled: false, collections: false, ..Default::default()
-                                },
-                                capture: Default::default(),
+    let sync_feed: Option<Arc<peer::feed::SyncFeed>> = shelf.as_ref().map(|shelf| {
+        let policy_runtime = Arc::downgrade(&rt);
+        let lookup_runtime = policy_runtime.clone();
+        let directory_runtime = policy_runtime.clone();
+        let progress_runtime = policy_runtime.clone();
+        let outbox_runtime = policy_runtime.clone();
+        let received_dir = rt.receive_dir();
+        Arc::new(
+            peer::feed::SyncFeed::new(
+                shelf.sync().store().clone(),
+                move || {
+                    policy_runtime.upgrade().map_or_else(
+                        || peer::feed::FeedPolicy {
+                            settings: cloudwind_shelf_core::DeviceSyncSettings {
+                                enabled: false, collections: false, ..Default::default()
                             },
-                            |rt| rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
-                                settings: s.device_sync.clone(),
-                                capture: cloudwind_shelf_core::CapturePolicy {
-                                    blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
-                                    ..Default::default()
-                                },
-                            }),
-                        )
-                    },
-                    move |id| lookup_runtime.upgrade()?.peers.get()?.feed_peer(id),
-                    Arc::new(peer::receive::PlatformClipboard),
-                    move || directory_runtime.upgrade().map_or_else(|| received_dir.clone(), |rt| rt.receive_dir()),
-                    move |update| {
-                        if let Some(rt) = progress_runtime.upgrade() {
-                            if let Some(ui) = rt.shelf_ui.get() {
-                                ui.batch_update(update);
-                            }
+                            capture: Default::default(),
+                        },
+                        |rt| rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
+                            settings: s.device_sync.clone(),
+                            capture: cloudwind_shelf_core::CapturePolicy {
+                                blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
+                                ..Default::default()
+                            },
+                        }),
+                    )
+                },
+                move |id| lookup_runtime.upgrade()?.peers.get()?.feed_peer(id),
+                Arc::new(peer::receive::PlatformClipboard),
+                move || directory_runtime.upgrade().map_or_else(|| received_dir.clone(), |rt| rt.receive_dir()),
+                move |update| {
+                    if let Some(rt) = progress_runtime.upgrade() {
+                        if let Some(ui) = rt.shelf_ui.get() {
+                            ui.batch_update(update);
                         }
-                    },
-                    |_| false,
-                ))
-            }
+                    }
+                },
+                |_| false,
+            )
+            .with_outbox_signal(move |id| {
+                outbox_runtime
+                    .upgrade()?
+                    .outbox
+                    .get()?
+                    .pending_generation_for(&format!("peer:{id}"))
+            }),
+        )
+    });
+    #[cfg(feature = "shelf")]
+    {
+        let feed: Arc<dyn peer::PeerFeed> = match &sync_feed {
+            Some(feed) => feed.clone(),
             None => Arc::new(peer::NoopFeed),
         };
         let peers = peer::PeerManager::start(
@@ -848,6 +860,14 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         )?;
         if let Some(outbox) = rt.outbox.get() {
             peers.set_outbox(outbox);
+        }
+        {
+            let rt_changed = Arc::downgrade(&rt);
+            peers.set_changed_hook(move || {
+                if let Some(api) = rt_changed.upgrade().and_then(|rt| rt.shelf_api()) {
+                    api.notify_devices();
+                }
+            });
         }
         let _ = rt.peers.set(peers);
     }
@@ -870,6 +890,29 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         .with_shelf_sync(shelf.as_ref().map(|shelf| shelf.sync()))
         .with_push_wake(push_wake::resolve_relay_url(cfg.slipstream_wake_relay_url.as_deref()));
     let receiver = Arc::new(receiver);
+    #[cfg(feature = "shelf")]
+    if let (Some(peers), Some(outbox)) = (rt.peers.get(), rt.outbox.get()) {
+        let listener_feed = sync_feed.clone();
+        let quick_send = peer::quick_send::PeerQuickSend::new(
+            receiver.clone(),
+            outbox.clone(),
+            move |id| listener_feed.as_ref().is_some_and(|feed| feed.has_listener(id)),
+        );
+        peers.set_quick_send(quick_send.clone());
+        let wake_store = shelf.as_ref().map(|s| s.sync().store().clone());
+        let weak_qs = Arc::downgrade(&quick_send);
+        outbox.set_peer_ready_hook(Some(Arc::new(move |device_id: &str| {
+            if !device_id.starts_with("peer:") {
+                return;
+            }
+            if let Some(store) = &wake_store {
+                store.wake_peer_feed();
+            }
+            if let Some(qs) = weak_qs.upgrade() {
+                qs.on_outbox_ready(device_id);
+            }
+        })));
+    }
     if let Err(err) = receiver.sweep_expired_partials(std::time::SystemTime::now()) {
         eprintln!("warning: LAN upload cleanup deferred ({:?})", err.kind());
     }

@@ -18,6 +18,7 @@ pub(crate) use pairing::IncomingPair;
 pub(crate) use routes::{handle_local, DeviceSyncPatch};
 
 pub(crate) mod feed;
+pub(crate) mod quick_send;
 pub(crate) mod receive;
 
 use std::{io::Read, sync::Arc, time::Duration};

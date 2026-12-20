@@ -8,7 +8,8 @@ use std::{
 use cloudwind_shelf_core::{
     fake::{FakeCall, FakeShelfApi, FakeStore},
     secrets::SecretKind,
-    Category, CategoryId, ItemStore, Lane, NewItem, Origin, ShelfEdge,
+    Category, CategoryId, Device, DeviceId, DeviceType, ItemStore, Lane, NewItem, Origin,
+    ShelfEdge,
 };
 use cloudwind_shelf_ui::{
     slint::{
@@ -313,4 +314,137 @@ fn right_click_open_and_show_in_folder_dispatch_real_ids_for_every_item_type() {
         reveals_before,
         "card-reveal callback must ignore concealed protected files"
     );
+}
+
+#[test]
+fn card_send_is_one_step_with_one_target_and_opens_device_picker_with_multiple_targets() {
+    init_platform();
+    let now = 1_800_000_000;
+
+    // 1. Single target (one computer): clicking "Send to device" sends immediately in one step.
+    let store_one = Arc::new(FakeStore::new());
+    let note_one = store_one
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "single target note",
+            Origin::pc(None),
+            now - 10,
+        ))
+        .unwrap();
+    let computer = Device {
+        id: DeviceId("peer:studio".into()),
+        alias: "Studio".into(),
+        device_type: DeviceType::Desktop,
+        online: true,
+        queues_offline: true,
+    };
+    let api_one = Arc::new(FakeShelfApi::with_store(store_one, vec![computer.clone()]));
+    let ctrl_one = ShelfController::attach_deterministic(
+        ShelfWindow::new().unwrap(),
+        api_one.clone(),
+        now,
+    );
+    ctrl_one.set_reduced_motion(true);
+    ctrl_one.set_position(ShelfEdge::Top, 1000.0, 600.0);
+    ctrl_one.select_tab("history");
+    let ui_one = ctrl_one.window();
+    let fit_one = || {
+        ui_one.window().set_size(LogicalSize::new(
+            ui_one.get_shelf_canvas_width(),
+            ui_one.get_shelf_canvas_height(),
+        ));
+    };
+    fit_one();
+    ui_one.window().show().unwrap();
+    assert_eq!(ui_one.get_sendable_device_count(), 1);
+    assert_eq!(ui_one.get_selected_device_alias().as_str(), "Studio");
+
+    // Plain text card menu rows: 0 Copy, 1 Copy as plain text, 2 Transform & copy, 3 Send to device.
+    ui_one.invoke_open_menu_for_slot(0, 400.0, 60.0);
+    slint::platform::update_timers_and_animations();
+    fit_one();
+    let canvas_left = (1000.0 - ui_one.get_shelf_canvas_width()) / 2.0;
+    click_at(ui_one, LogicalPosition::new(400.0 - canvas_left + 40.0, 60.0 + 5.0 + 3.0 * 27.0 + 13.0));
+    assert!(!ui_one.get_category_menu_open());
+    assert!(api_one.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::Send(dev, ids) if dev == &computer.id && ids == &vec![note_one.id.clone()]
+    )));
+
+    // 2. Multiple targets (phone + online computer + offline computer): "Send to device" opens the device picker submenu.
+    let store_two = Arc::new(FakeStore::new());
+    let note_two = store_two
+        .insert(NewItem::from_text(
+            Lane::Clipboard,
+            "multi target note",
+            Origin::pc(None),
+            now - 10,
+        ))
+        .unwrap();
+    let phone = Device {
+        id: DeviceId("dev-pixel".into()),
+        alias: "Pixel 9".into(),
+        device_type: DeviceType::Mobile,
+        online: true,
+        queues_offline: true,
+    };
+    let laptop = Device {
+        id: DeviceId("peer:laptop".into()),
+        alias: "Work Laptop".into(),
+        device_type: DeviceType::Desktop,
+        online: true,
+        queues_offline: true,
+    };
+    let offline_pc = Device {
+        id: DeviceId("peer:home".into()),
+        alias: "Home PC".into(),
+        device_type: DeviceType::Desktop,
+        online: false,
+        queues_offline: true,
+    };
+    let api_two = Arc::new(FakeShelfApi::with_store(
+        store_two,
+        vec![phone.clone(), laptop.clone(), offline_pc],
+    ));
+    let ctrl_two = ShelfController::attach_deterministic(
+        ShelfWindow::new().unwrap(),
+        api_two.clone(),
+        now,
+    );
+    ctrl_two.set_reduced_motion(true);
+    ctrl_two.set_position(ShelfEdge::Top, 1000.0, 600.0);
+    ctrl_two.select_tab("history");
+    let ui_two = ctrl_two.window();
+    let fit_two = || {
+        ui_two.window().set_size(LogicalSize::new(
+            ui_two.get_shelf_canvas_width(),
+            ui_two.get_shelf_canvas_height(),
+        ));
+    };
+    fit_two();
+    ui_two.window().show().unwrap();
+    assert_eq!(ui_two.get_sendable_device_count(), 3);
+
+    ui_two.invoke_open_menu_for_slot(0, 400.0, 60.0);
+    slint::platform::update_timers_and_animations();
+    fit_two();
+    let canvas_left = (1000.0 - ui_two.get_shelf_canvas_width()) / 2.0;
+    click_at(ui_two, LogicalPosition::new(400.0 - canvas_left + 40.0, 60.0 + 5.0 + 3.0 * 27.0 + 13.0));
+    assert!(ui_two.get_category_menu_open());
+    assert_eq!(ui_two.get_category_menu_page().as_str(), "send-devices");
+    assert!(api_two.calls().iter().all(|c| !matches!(c, FakeCall::Send(_, _))));
+
+    // Submenu rows: back row (26px) + separator (9px) + phone row (26px) + laptop row (26px).
+    slint::platform::update_timers_and_animations();
+    fit_two();
+    let canvas_left = (1000.0 - ui_two.get_shelf_canvas_width()) / 2.0;
+    // Click second device row ("Work Laptop").
+    let laptop_y = 60.0 + 5.0 + 26.0 + 1.0 + 9.0 + 1.0 + 26.0 + 1.0 + 13.0;
+    click_at(ui_two, LogicalPosition::new(400.0 - canvas_left + 40.0, laptop_y));
+    assert!(!ui_two.get_category_menu_open());
+    assert_eq!(ui_two.get_selected_device_alias().as_str(), "Work Laptop");
+    assert!(api_two.calls().iter().any(|c| matches!(
+        c,
+        FakeCall::Send(dev, ids) if dev == &laptop.id && ids == &vec![note_two.id.clone()]
+    )));
 }

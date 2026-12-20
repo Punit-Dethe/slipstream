@@ -1658,7 +1658,8 @@ impl ControllerState {
 
     fn sync_devices(&mut self, window: &ShelfWindow) {
         let devices = self.api.devices();
-        let has_sendable = devices.iter().any(|d| d.can_send());
+        let sendable_count = devices.iter().filter(|d| d.can_send()).count();
+        let has_sendable = sendable_count > 0;
         let (chips, resolved, alias) = build_device_chips(&devices, self.selected_device.as_ref());
         let awaits_checkin = devices.iter().any(|d| {
             resolved.as_ref() == Some(&d.id) && d.queues_offline && !d.online
@@ -1667,6 +1668,7 @@ impl ControllerState {
 
         window.set_devices(ModelRc::new(VecModel::from(chips)));
         window.set_has_sendable_device(has_sendable);
+        window.set_sendable_device_count(sendable_count.min(i32::MAX as usize) as i32);
         window.set_selected_device_awaits_checkin(awaits_checkin);
         window.set_selected_device_alias(alias.into());
     }
@@ -5678,6 +5680,38 @@ impl ShelfController {
                     let item_id = ItemId(id.to_string());
                     let (ids, allow_unlocked_secrets) = {
                         let mut s = st.borrow_mut();
+                        let ids = if s.selection.selected.contains(&item_id)
+                            && s.selection.selected.len() > 1
+                        {
+                            s.ordered_selected_ids()
+                        } else {
+                            vec![item_id]
+                        };
+                        let store = s.api.store();
+                        let allow = ids.iter().all(|id| {
+                            store
+                                .get(id)
+                                .is_none_or(|it| !it.secret_concealed || s.api.secret_unlocked(id))
+                        });
+                        (ids, allow)
+                    };
+                    ControllerState::start_send_inner(&st, &w, ids, allow_unlocked_secrets);
+                }
+            });
+        }
+
+        // Send card (or selection) to a specifically chosen device from the Send submenu.
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_card_send_to(move |id, dev_id| {
+                if let Some(w) = weak.upgrade() {
+                    let item_id = ItemId(id.to_string());
+                    let target = DeviceId(dev_id.to_string());
+                    let (ids, allow_unlocked_secrets) = {
+                        let mut s = st.borrow_mut();
+                        s.selected_device = Some(target);
+                        s.sync_devices(&w);
                         let ids = if s.selection.selected.contains(&item_id)
                             && s.selection.selected.len() > 1
                         {

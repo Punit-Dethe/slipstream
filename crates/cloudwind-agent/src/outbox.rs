@@ -506,6 +506,10 @@ struct Inner {
     /// Called (under the state lock; must stay cheap and non-blocking) when items become
     /// visible to a phone. Used by Slipstream push wake (`push_wake.rs`).
     ready_hook: Mutex<Option<ReadyHook>>,
+    /// Separate non-blocking wake hook for computer peers (`peer:<id>`), used by
+    /// `SyncFeed` / `PeerQuickSend` so phone push-wake never overwrites it.
+    #[cfg(feature = "shelf")]
+    peer_ready_hook: Mutex<Option<ReadyHook>>,
 }
 
 struct WorkerExitGuard {
@@ -618,6 +622,17 @@ impl Inner {
             .clone();
         if let Some(hook) = hook {
             hook(device_id);
+        }
+        #[cfg(feature = "shelf")]
+        {
+            let peer_hook = self
+                .peer_ready_hook
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(peer_hook) = peer_hook {
+                peer_hook(device_id);
+            }
         }
     }
 
@@ -813,6 +828,8 @@ impl Inner {
                     }
                     #[cfg(feature = "shelf")]
                     StagedPayload::Private { kind, data } => {
+                        let sha256 = (*kind == Kind::File)
+                            .then(|| hex_lower(&Sha256::digest(data.as_ref())));
                         for (id, dev_id, ticket, cancelled) in &spec.targets {
                             if cancelled.load(Ordering::Relaxed) {
                                 continue;
@@ -824,7 +841,7 @@ impl Inner {
                                     blob_id: None,
                                     source_path: None,
                                     source_mtime: None,
-                                    sha256: None,
+                                    sha256: sha256.clone(),
                                     batch_id: job_batch_id.clone(),
                                     batch_total: job_batch_total,
                                     batch_bytes: job_batch_bytes,
@@ -1151,6 +1168,8 @@ impl Outbox {
             reference_threshold: AtomicU64::new(DEFAULT_REFERENCE_THRESHOLD),
             worker_idle_exit_ms: AtomicU64::new(WORKER_IDLE_EXIT.as_millis() as u64),
             ready_hook: Mutex::new(None),
+            #[cfg(feature = "shelf")]
+            peer_ready_hook: Mutex::new(None),
         });
         let outbox = Self {
             inner,
@@ -1359,9 +1378,58 @@ impl Outbox {
             .unwrap_or_else(|e| e.into_inner()) = hook;
     }
 
+    /// Register the callback run when queued items become visible to a computer peer.
+    /// Runs under the outbox lock, so it must only signal.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn set_peer_ready_hook(&self, hook: Option<ReadyHook>) {
+        *self
+            .inner
+            .peer_ready_hook
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = hook;
+    }
+
     /// Whether `device_id` still has items waiting (listed but not yet acknowledged counts).
     pub(crate) fn has_pending_for(&self, device_id: &str) -> bool {
         self.lock().has_pending_for(device_id)
+    }
+
+    /// Current per-device outbox generation while at least one item is waiting for `device_id`.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn pending_generation_for(&self, device_id: &str) -> Option<u64> {
+        let state = self.lock();
+        state
+            .has_pending_for(device_id)
+            .then(|| state.outbox_generation_for(device_id))
+    }
+
+    /// Snapshot up to `LIST_LIMIT` ready items for one-way push delivery to a computer peer.
+    #[cfg(feature = "shelf")]
+    pub(crate) fn list_for_push(&self, device_id: &str) -> Result<Vec<PushItem>> {
+        self.sweep(now_secs())?;
+        let state = self.lock();
+        Ok(state
+            .pending
+            .iter()
+            .filter(|entry| entry.item.device_id == device_id)
+            .take(LIST_LIMIT)
+            .map(|entry| {
+                let wire = entry.item.wire();
+                PushItem {
+                    id: wire.id,
+                    is_file: wire.kind == Kind::File,
+                    is_link: wire.kind == Kind::Link,
+                    name: wire.name,
+                    size: wire.size,
+                    text: wire.text,
+                    sha256: wire.sha256,
+                    batch_id: wire.batch_id,
+                    batch_total: wire.batch_total,
+                    batch_bytes: wire.batch_bytes,
+                    ticket: entry.ticket.clone(),
+                }
+            })
+            .collect())
     }
 
     /// Whether `device_id` has an active Instant Receive (`/events`) or open-app (`/outbox?wait=`)
@@ -2330,6 +2398,30 @@ pub(crate) enum Download {
         mime: String,
         sha256: Option<String>,
     },
+}
+
+#[cfg(feature = "shelf")]
+pub(crate) struct PushItem {
+    pub(crate) id: String,
+    pub(crate) is_file: bool,
+    pub(crate) is_link: bool,
+    pub(crate) name: Option<String>,
+    pub(crate) size: u64,
+    pub(crate) text: Option<String>,
+    pub(crate) sha256: Option<String>,
+    pub(crate) batch_id: Option<String>,
+    pub(crate) batch_total: Option<u32>,
+    pub(crate) batch_bytes: Option<u64>,
+    ticket: Arc<Ticket>,
+}
+
+#[cfg(feature = "shelf")]
+impl PushItem {
+    pub(crate) fn mark_inline_served(&self) {
+        if !self.is_file {
+            self.ticket.served(self.size);
+        }
+    }
 }
 
 #[cfg(test)]

@@ -320,19 +320,26 @@ impl AgentShelfApi {
 
     pub(crate) fn phone_presence_signature(&self) -> Vec<(String, bool)> {
         let now = outbox::now_secs();
-        if let Some(pd) = self.runtime.paired_devices() {
-            return pd
-                .list()
-                .into_iter()
-                .map(|d| (d.id.clone(), d.is_online(now)))
-                .collect();
-        }
-        self.runtime
-            .outbox
+        let mut sig: Vec<(String, bool)> = self
+            .runtime
+            .peers
             .get()
-            .and_then(|o| o.phone_at(now))
-            .map(|online| vec![(LEGACY_DEVICE_ID.to_string(), online)])
-            .unwrap_or_default()
+            .map(|peers| {
+                peers
+                    .quick_targets()
+                    .into_iter()
+                    .map(|d| (d.id.0, d.online))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(pd) = self.runtime.paired_devices() {
+            sig.extend(pd.list().into_iter().map(|d| (d.id.clone(), d.is_online(now))));
+            return sig;
+        }
+        if let Some(online) = self.runtime.outbox.get().and_then(|o| o.phone_at(now)) {
+            sig.push((LEGACY_DEVICE_ID.to_string(), online));
+        }
+        sig
     }
 
     /// Where a file item's bytes are now. `None` for text items.

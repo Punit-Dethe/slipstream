@@ -44,6 +44,7 @@ import {
     GlobeIcon,
     HistoryIcon,
     PhoneIcon,
+    LaptopIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -746,9 +747,11 @@ export component ShelfWindow inherits Window {
         + (root.menu-card.kind == CardKind.text ? 5 : root.menu-card.kind == CardKind.color ? 3 : 1);
     private property <length> transform-page-height: MenuMetrics.page-height(root.transform-page-actions);
     private property <length> category-page-height: MenuMetrics.page-height(2 + root.categories.length);
+    private property <length> send-devices-page-height: MenuMetrics.page-height(1 + root.sendable-device-count);
     private property <length> menu-height: min(
         root.category-menu-page == "main" ? root.main-menu-height
             : root.category-menu-page == "transforms" ? root.transform-page-height
+            : root.category-menu-page == "send-devices" ? root.send-devices-page-height
             : root.category-page-height,
         540px, max(1px, root.work-height - 12px));
     private property <length> menu-left: clamp(
@@ -1028,6 +1031,7 @@ export component ShelfWindow inherits Window {
     // Devices & Send status (shared by normal-mode send action & drag-mode Quick Send box)
     in property <[DeviceChipData]> devices;
     in property <bool> has-sendable-device: false;
+    in property <int> sendable-device-count: 0;
     in property <string> selected-device-alias: "";
     in property <bool> selected-device-awaits-checkin: false;
     in property <SendStatusData> send-status;
@@ -1174,6 +1178,7 @@ export component ShelfWindow inherits Window {
     callback card-add-to-category(item-id: string, category-id: string);
     callback card-menu-opened(id: string);
     callback card-send(id: string);
+    callback card-send-to(id: string, device-id: string);
     callback card-reveal(id: string);
     // Whether "Show in folder" applies to the card (a plain file with a user-visible location;
     // asked once when its menu opens). Default false keeps it hidden without a host.
@@ -4060,11 +4065,16 @@ export component ShelfWindow inherits Window {
                         if !root.menu-card.secret-concealed || root.menu-card.secret-unlocked : MenuRow {
                             text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
                             enabled: root.has-sendable-device;
-                            detail: root.has-sendable-device ? root.selected-device-alias : "Offline";
+                            submenu: root.sendable-device-count > 1;
+                            detail: root.sendable-device-count > 1 ? "" : (root.has-sendable-device ? root.selected-device-alias : "Offline");
                             clicked => {
-                                let id = root.menu-card.id;
-                                root.close-card-menu();
-                                root.card-send(id);
+                                if root.sendable-device-count > 1 {
+                                    root.category-menu-page = "send-devices";
+                                } else {
+                                    let id = root.menu-card.id;
+                                    root.close-card-menu();
+                                    root.card-send(id);
+                                }
                             }
                             SendIcon { y: 6.5px; width: 13px; height: 13px; icon-color: Theme.accent; }
                         }
@@ -4294,6 +4304,42 @@ export component ShelfWindow inherits Window {
                                 root.close-card-menu();
                                 root.card-move-to-category(id, cat.id);
                             }
+                        }
+                    }
+                }
+
+                if root.category-menu-page == "send-devices" : Flickable {
+                    width: 100%;
+                    height: 100%;
+                    mouse-drag-pan-enabled: false;
+                    content-height: root.send-devices-page-height;
+
+                    VerticalLayout {
+                        padding: MenuMetrics.padding;
+                        spacing: MenuMetrics.spacing;
+
+                        MenuRow {
+                            text: root.menu-sel-n > 0 ? "Send " + root.menu-sel-n + " items" : "Send to device";
+                            clicked => { root.category-menu-page = "main"; }
+                            ChevronLeftIcon { y: 8px; width: 10px; height: 10px; icon-color: Theme.ink-2; }
+                        }
+
+                        MenuSeparator {}
+
+                        for dev in root.devices : MenuRow {
+                            visible: dev.sendable;
+                            height: dev.sendable ? MenuMetrics.row-height : 0px;
+                            text: dev.alias;
+                            detail: dev.online ? "Online" : "Queues offline";
+                            checked: dev.selected;
+                            clicked => {
+                                let id = root.menu-card.id;
+                                let target = dev.id;
+                                root.close-card-menu();
+                                root.card-send-to(id, target);
+                            }
+                            if dev.device-type == "mobile" : PhoneIcon { y: 6.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
+                            if dev.device-type != "mobile" : LaptopIcon { y: 6.5px; width: 13px; height: 13px; icon-color: dev.online ? Theme.accent : Theme.ink-2; }
                         }
                     }
                 }

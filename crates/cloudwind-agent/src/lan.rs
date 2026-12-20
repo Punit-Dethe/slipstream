@@ -127,10 +127,10 @@ struct PlanRequest {
 }
 
 #[derive(Clone, Copy)]
-struct PutBatchMeta<'a> {
-    id: &'a str,
-    total: Option<u32>,
-    bytes: Option<u64>,
+pub(crate) struct PutBatchMeta<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) total: Option<u32>,
+    pub(crate) bytes: Option<u64>,
 }
 
 #[derive(Serialize, Debug, PartialEq, Eq, Default)]
@@ -290,6 +290,15 @@ pub struct Lan {
     /// Slipstream push wake (`push_wake.rs`); `None` when no relay URL is configured.
     #[cfg(feature = "shelf")]
     push_wake: Option<Arc<crate::push_wake::PushWake>>,
+    /// Optional override for peer liveness when running without a full `Runtime` (tests).
+    #[cfg(feature = "shelf")]
+    peer_active: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// Optional local batch tracker & sink when running without a full `Runtime` (tests).
+    #[cfg(feature = "shelf")]
+    local_batches: Option<(
+        Arc<crate::incoming_batch::IncomingBatchTracker>,
+        Arc<dyn Fn(crate::shelf_runtime::BatchTransferUpdate) + Send + Sync>,
+    )>,
 }
 
 /// Releases ownership when a transfer ends, but only if it still owns the slot.
@@ -331,7 +340,30 @@ impl Lan {
             shelf_sync: None,
             #[cfg(feature = "shelf")]
             push_wake: None,
+            #[cfg(feature = "shelf")]
+            peer_active: None,
+            #[cfg(feature = "shelf")]
+            local_batches: None,
         }
+    }
+
+    #[cfg(all(test, feature = "shelf"))]
+    pub(crate) fn with_peer_active(
+        mut self,
+        active: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Self {
+        self.peer_active = Some(active);
+        self
+    }
+
+    #[cfg(all(test, feature = "shelf"))]
+    pub(crate) fn with_local_batches(
+        mut self,
+        tracker: Arc<crate::incoming_batch::IncomingBatchTracker>,
+        sink: Arc<dyn Fn(crate::shelf_runtime::BatchTransferUpdate) + Send + Sync>,
+    ) -> Self {
+        self.local_batches = Some((tracker, sink));
+        self
     }
 
     #[cfg(feature = "shelf")]
@@ -520,6 +552,9 @@ impl Lan {
     fn is_device_active(&self, device_id: &str) -> bool {
         #[cfg(feature = "shelf")]
         if device_id.starts_with("peer:") {
+            if let Some(active) = &self.peer_active {
+                return active(device_id);
+            }
             return self.runtime.as_ref().and_then(|runtime| runtime.peers.get())
                 .is_some_and(|peers| peers.quick_target(device_id));
         }
@@ -584,6 +619,35 @@ impl Lan {
                             eprintln!("warning: could not remove an expired LAN upload file ({:?})", err.kind());
                         }
                     }
+                }
+            }
+        }
+        #[cfg(feature = "shelf")]
+        {
+            let parts_root = self.state.lan_dir.join("peer-quick-parts");
+            if let Ok(peers) = fs::read_dir(&parts_root) {
+                for peer_dir in peers.flatten() {
+                    if !peer_dir.file_type().is_ok_and(|ft| ft.is_dir()) {
+                        continue;
+                    }
+                    if let Ok(entries) = fs::read_dir(peer_dir.path()) {
+                        for entry in entries.flatten() {
+                            if !entry.file_type().is_ok_and(|ft| ft.is_file()) {
+                                continue;
+                            }
+                            let expired = entry
+                                .metadata()
+                                .and_then(|m| m.modified())
+                                .is_ok_and(|mtime| {
+                                    now.duration_since(mtime)
+                                        .is_ok_and(|age| age > PARTIAL_TTL)
+                                });
+                            if expired {
+                                let _ = fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                    let _ = fs::remove_dir(peer_dir.path());
                 }
             }
         }
@@ -688,23 +752,32 @@ impl Lan {
     }
 
     #[cfg(feature = "shelf")]
+    fn incoming_batches(&self) -> Option<&crate::incoming_batch::IncomingBatchTracker> {
+        self.runtime
+            .as_ref()
+            .map(|rt| rt.incoming_batches.as_ref())
+            .or_else(|| self.local_batches.as_ref().map(|(tracker, _)| tracker.as_ref()))
+    }
+
+    #[cfg(feature = "shelf")]
     fn emit_batch_update(&self, update: crate::shelf_runtime::BatchTransferUpdate) {
-        let Some(rt) = &self.runtime else {
-            return;
-        };
-        if !rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
-            || crate::shelf_runtime::arrival_suppressed()
-        {
-            return;
-        }
-        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-        if let Some(ui) = rt.shelf_ui.get() {
-            ui.batch_update(update);
-        }
-        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = update;
-        if let Some(api) = rt.shelf_api() {
-            api.runtime_wake.wake();
+        if let Some(rt) = &self.runtime {
+            if !rt.with_shelf_settings(|s| s.enabled && s.auto_reveal)
+                || crate::shelf_runtime::arrival_suppressed()
+            {
+                return;
+            }
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            if let Some(ui) = rt.shelf_ui.get() {
+                ui.batch_update(update);
+            }
+            #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+            let _ = update;
+            if let Some(api) = rt.shelf_api() {
+                api.runtime_wake.wake();
+            }
+        } else if let Some((_, sink)) = &self.local_batches {
+            sink(update);
         }
     }
 
@@ -746,8 +819,8 @@ impl Lan {
         #[cfg(feature = "shelf")]
         let batch_item_key = crate::incoming_batch::upload_item_key(clean_client_id, sha256);
         #[cfg(feature = "shelf")]
-        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-            if let Some(update) = rt.incoming_batches.ensure_batch(
+        if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+            if let Some(update) = tracker.ensure_batch(
                 device_id,
                 device_name.unwrap_or("Phone"),
                 b.id,
@@ -764,8 +837,8 @@ impl Lan {
             }
             if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
                 #[cfg(feature = "shelf")]
-                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-                    if let Some(update) = rt.incoming_batches.on_item_done(
+                if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+                    if let Some(update) = tracker.on_item_done(
                         device_id,
                         b.id,
                         &batch_item_key,
@@ -786,8 +859,8 @@ impl Lan {
         };
         if let Some(existing) = clean_client_id.and_then(|cid| self.quick_receipts.lookup(device_id, cid, now)) {
             #[cfg(feature = "shelf")]
-            if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-                if let Some(update) = rt.incoming_batches.on_item_done(
+            if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+                if let Some(update) = tracker.on_item_done(
                     device_id,
                     b.id,
                     &batch_item_key,
@@ -837,8 +910,8 @@ impl Lan {
                 hasher.update(&buf[..n]);
                 len += n as u64;
                 #[cfg(feature = "shelf")]
-                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-                    if let Some(update) = rt.incoming_batches.on_bytes(
+                if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+                    if let Some(update) = tracker.on_bytes(
                         device_id,
                         b.id,
                         &batch_item_key,
@@ -948,21 +1021,28 @@ impl Lan {
             .unwrap_or_else(crate::drops::default_receive_dir);
         #[cfg(feature = "shelf")]
         let drop_marker = batch
-            .filter(|_| self.runtime.is_some())
+            .filter(|_| self.incoming_batches().is_some())
             .map(|_| crate::incoming_batch::sha_marker(sha256));
         #[cfg(feature = "shelf")]
-        if let (Some(marker), Some(rt)) = (&drop_marker, &self.runtime) {
-            rt.incoming_batches
-                .begin_batched_place(marker.clone(), Instant::now());
+        if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
+            tracker.begin_batched_place(marker.clone(), Instant::now());
         }
-        let entry = match drops.place(&recv_dir, &part, name, mode, "direct", modified, sha256) {
+        let drop_source = if device_id.starts_with("peer:") {
+            device_name
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("direct")
+        } else {
+            "direct"
+        };
+        let entry = match drops.place(&recv_dir, &part, name, mode, drop_source, modified, sha256) {
             Ok(entry) => entry,
             Err(err) => {
                 #[cfg(feature = "shelf")]
-                if let (Some(marker), Some(rt)) = (&drop_marker, &self.runtime) {
-                    rt.incoming_batches.cancel_batched_place(marker);
+                if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
+                    tracker.cancel_batched_place(marker);
                     if let Some(b) = batch {
-                        if let Some(update) = rt.incoming_batches.on_item_failed(
+                        if let Some(update) = tracker.on_item_failed(
                             device_id,
                             b.id,
                             &batch_item_key,
@@ -975,13 +1055,15 @@ impl Lan {
                 return Err(err);
             }
         };
-        println!("received {} (direct, {})", entry.path.display(), mode.as_str());
+        if !device_id.starts_with("peer:") {
+            println!("received {} (direct, {})", entry.path.display(), mode.as_str());
+        }
         if let Some(rt) = &self.runtime {
             rt.record_drop(&entry.name, mode == DropMode::Quick);
         }
         #[cfg(feature = "shelf")]
-        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-            if let Some(update) = rt.incoming_batches.on_item_done(
+        if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+            if let Some(update) = tracker.on_item_done(
                 device_id,
                 b.id,
                 &batch_item_key,
@@ -1684,8 +1766,8 @@ impl Lan {
             Err(code) => return Ok(QuickTextReceived::BadRequest(code)),
         };
 
-        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-            if let Some(update) = rt.incoming_batches.ensure_batch(
+        if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+            if let Some(update) = tracker.ensure_batch(
                 device_id,
                 device_name.unwrap_or("Phone"),
                 b.id,
@@ -1706,8 +1788,8 @@ impl Lan {
                     .get(&ItemId(existing.drop_id.clone()))
                     .map(|it| it.kind.as_str())
                     .unwrap_or(kind.as_str());
-                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-                    if let Some(update) = rt.incoming_batches.on_item_done(
+                if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+                    if let Some(update) = tracker.on_item_done(
                         device_id,
                         b.id,
                         &batch_item_key,
@@ -1732,8 +1814,8 @@ impl Lan {
                     .get(&ItemId(existing.drop_id.clone()))
                     .map(|it| it.kind.as_str())
                     .unwrap_or(kind.as_str());
-                if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-                    if let Some(update) = rt.incoming_batches.on_item_done(
+                if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+                    if let Some(update) = tracker.on_item_done(
                         device_id,
                         b.id,
                         &batch_item_key,
@@ -1763,11 +1845,10 @@ impl Lan {
             None => format!("quick:anon:{}", crate::files::random_id()),
         };
         let ext_marker = batch
-            .filter(|_| self.runtime.is_some())
+            .filter(|_| self.incoming_batches().is_some())
             .map(|_| crate::incoming_batch::ext_marker(&external_id));
-        if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
-            rt.incoming_batches
-                .begin_batched_place(marker.clone(), Instant::now());
+        if let (Some(marker), Some(tracker)) = (&ext_marker, self.incoming_batches()) {
+            tracker.begin_batched_place(marker.clone(), Instant::now());
         }
         let (item, created) = match self.insert_quick_shelf_item(
             &store,
@@ -1779,10 +1860,10 @@ impl Lan {
         ) {
             Ok(res) => res,
             Err(err) => {
-                if let (Some(marker), Some(rt)) = (&ext_marker, &self.runtime) {
-                    rt.incoming_batches.cancel_batched_place(marker);
+                if let (Some(marker), Some(tracker)) = (&ext_marker, self.incoming_batches()) {
+                    tracker.cancel_batched_place(marker);
                     if let Some(b) = batch {
-                        if let Some(update) = rt.incoming_batches.on_item_failed(
+                        if let Some(update) = tracker.on_item_failed(
                             device_id,
                             b.id,
                             &batch_item_key,
@@ -1796,13 +1877,15 @@ impl Lan {
             }
         };
         if created {
-            println!("received quick {} (direct)", item.kind.as_str());
+            if !device_id.starts_with("peer:") {
+                println!("received quick {} (direct)", item.kind.as_str());
+            }
             if let Some(rt) = &self.runtime {
                 rt.record_drop(quick_activity_label(item.kind), true);
             }
         }
-        if let (Some(b), Some(rt)) = (batch, &self.runtime) {
-            if let Some(update) = rt.incoming_batches.on_item_done(
+        if let (Some(b), Some(tracker)) = (batch, self.incoming_batches()) {
+            if let Some(update) = tracker.on_item_done(
                 device_id,
                 b.id,
                 &batch_item_key,
@@ -1820,6 +1903,229 @@ impl Lan {
             item_id: item.id.0,
             kind: item.kind.as_str(),
             duplicate: !created,
+        })
+    }
+
+    pub(crate) fn lan_dir(&self) -> &Path {
+        &self.state.lan_dir
+    }
+
+    pub(crate) fn is_peer_active(&self, device_id: &str) -> bool {
+        self.is_device_active(device_id)
+    }
+
+    pub(crate) fn has_quick_receipt(&self, device_id: &str, client_id: &str) -> bool {
+        self.quick_receipts
+            .lookup(device_id, client_id, crate::paired_devices::now_secs())
+            .is_some()
+    }
+
+    pub(crate) fn ensure_incoming_batch(
+        &self,
+        device_id: &str,
+        device_name: &str,
+        batch: PutBatchMeta<'_>,
+    ) {
+        if let Some(tracker) = self.incoming_batches() {
+            if let Some(update) = tracker.ensure_batch(
+                device_id,
+                device_name,
+                batch.id,
+                batch.total,
+                batch.bytes,
+                Instant::now(),
+            ) {
+                self.emit_batch_update(update);
+            }
+        }
+    }
+
+    pub(crate) fn incoming_batch_bytes(
+        &self,
+        device_id: &str,
+        batch_id: &str,
+        item_key: &str,
+        received_bytes: u64,
+    ) {
+        if let Some(tracker) = self.incoming_batches() {
+            if let Some(update) =
+                tracker.on_bytes(device_id, batch_id, item_key, received_bytes, Instant::now())
+            {
+                self.emit_batch_update(update);
+            }
+        }
+    }
+
+    pub(crate) fn incoming_batch_item_done(
+        &self,
+        device_id: &str,
+        batch_id: &str,
+        item_key: &str,
+        item_size: u64,
+    ) {
+        if let Some(tracker) = self.incoming_batches() {
+            if let Some(update) =
+                tracker.on_item_done(device_id, batch_id, item_key, item_size, Instant::now())
+            {
+                self.emit_batch_update(update);
+            }
+        }
+    }
+
+    pub(crate) fn incoming_batch_item_failed(
+        &self,
+        device_id: &str,
+        batch_id: &str,
+        item_key: &str,
+    ) {
+        if let Some(tracker) = self.incoming_batches() {
+            if let Some(update) =
+                tracker.on_item_failed(device_id, batch_id, item_key, Instant::now())
+            {
+                self.emit_batch_update(update);
+            }
+        }
+    }
+
+    pub(crate) fn revoke_incoming_batches(&self, device_id: &str) {
+        if let Some(tracker) = self.incoming_batches() {
+            for update in tracker.revoke_device(device_id) {
+                self.emit_batch_update(update);
+            }
+        }
+    }
+
+    /// Store a pulled Quick Send inline text/link item through the exact same deduplication,
+    /// flight lock, receipt store, and batch tracker as `POST /lan/v1/quick`.
+    pub(crate) fn commit_pulled_quick_text(
+        &self,
+        device_id: &str,
+        device_name: &str,
+        requested_kind: Option<&str>,
+        text: &str,
+        client_id: &str,
+        batch: Option<PutBatchMeta<'_>>,
+    ) -> Result<QuickTextReceived> {
+        self.receive_quick_text_for_device_in_batch(
+            device_id,
+            Some(device_name),
+            requested_kind,
+            text,
+            Some(client_id),
+            batch,
+            crate::paired_devices::now_secs(),
+        )
+    }
+
+    /// Durably place a verified pulled Quick Send file through the exact same flight lock,
+    /// receipt store, DropStore, retention, name-collision handling, and batch tracker as
+    /// `PUT /lan/v1/file/...?delivery=quick`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn commit_pulled_quick_file(
+        &self,
+        device_id: &str,
+        device_name: &str,
+        part: &Path,
+        sha256: &str,
+        size: u64,
+        name: &str,
+        client_id: &str,
+        batch: Option<PutBatchMeta<'_>>,
+    ) -> Result<Received> {
+        let _work = self.runtime.as_ref().map(Runtime::begin_background_work);
+        if !valid_sha(sha256) {
+            bail!("bad hash");
+        }
+        let cid = client_id.trim();
+        if !valid_client_id(cid) {
+            bail!("bad client_id");
+        }
+        let now = crate::paired_devices::now_secs();
+        let batch_item_key = crate::incoming_batch::upload_item_key(Some(cid), sha256);
+
+        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+            let _ = fs::remove_file(part);
+            if let Some(b) = batch {
+                self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
+            }
+            return Ok(Received::DropStored {
+                path: None,
+                drop_id: existing.drop_id,
+                duplicate: true,
+            });
+        }
+
+        let flight_key = format!("drop:{device_id}:{cid}");
+        let Some(_flight) = self.acquire(flight_key, None) else {
+            return Ok(Received::Busy);
+        };
+
+        if let Some(existing) = self.quick_receipts.lookup(device_id, cid, now) {
+            let _ = fs::remove_file(part);
+            if let Some(b) = batch {
+                self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
+            }
+            return Ok(Received::DropStored {
+                path: None,
+                drop_id: existing.drop_id,
+                duplicate: true,
+            });
+        }
+
+        if !self.is_device_active(device_id) {
+            let _ = fs::remove_file(part);
+            return Ok(Received::Revoked);
+        }
+
+        let drops = self
+            .drops
+            .as_ref()
+            .context("Send to PC drop store not configured")?;
+        let recv_dir = self
+            .runtime
+            .as_ref()
+            .map(|r| r.receive_dir())
+            .or_else(|| self.receive_dir.clone())
+            .unwrap_or_else(crate::drops::default_receive_dir);
+
+        let drop_marker = batch
+            .filter(|_| self.incoming_batches().is_some())
+            .map(|_| crate::incoming_batch::sha_marker(sha256));
+        if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
+            tracker.begin_batched_place(marker.clone(), Instant::now());
+        }
+        let drop_source = {
+            let trimmed = device_name.trim();
+            if trimmed.is_empty() {
+                "direct"
+            } else {
+                trimmed
+            }
+        };
+        let entry = match drops.place(&recv_dir, part, name, DropMode::Quick, drop_source, None, sha256) {
+            Ok(entry) => entry,
+            Err(err) => {
+                if let (Some(marker), Some(tracker)) = (&drop_marker, self.incoming_batches()) {
+                    tracker.cancel_batched_place(marker);
+                    if let Some(b) = batch {
+                        self.incoming_batch_item_failed(device_id, b.id, &batch_item_key);
+                    }
+                }
+                return Err(err);
+            }
+        };
+        if let Some(rt) = &self.runtime {
+            rt.record_drop(&entry.name, true);
+        }
+        if let Some(b) = batch {
+            self.incoming_batch_item_done(device_id, b.id, &batch_item_key, size);
+        }
+        self.quick_receipts.record(device_id, cid, &entry.id, now);
+        self.schedule_idle_release();
+        Ok(Received::DropStored {
+            path: Some(entry.path),
+            drop_id: entry.id,
+            duplicate: false,
         })
     }
 

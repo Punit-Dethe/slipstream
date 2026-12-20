@@ -42,6 +42,7 @@ pub(crate) struct PeerManager {
     entries: Mutex<BTreeMap<String, Entry>>,
     polls: Mutex<HashSet<String>>,
     outbox: OnceLock<Weak<crate::outbox::Outbox>>,
+    quick_send: OnceLock<Arc<super::quick_send::PeerQuickSend>>,
     pair_hook: Mutex<Option<PairHook>>,
     change_hook: Mutex<Option<ChangeHook>>,
     browse_until: Mutex<Option<Instant>>,
@@ -268,6 +269,7 @@ impl PeerManager {
             entries: Mutex::new(entries),
             polls: Mutex::default(),
             outbox: OnceLock::new(),
+            quick_send: OnceLock::new(),
             pair_hook: Mutex::default(),
             change_hook: Mutex::default(),
             browse_until: Mutex::default(),
@@ -347,6 +349,10 @@ impl PeerManager {
         let _ = self.outbox.set(Arc::downgrade(outbox));
     }
 
+    pub(crate) fn set_quick_send(&self, quick_send: Arc<super::quick_send::PeerQuickSend>) {
+        let _ = self.quick_send.set(quick_send);
+    }
+
     pub(crate) fn quick_targets(&self) -> Vec<cloudwind_shelf_core::Device> {
         self.store
             .list()
@@ -409,6 +415,9 @@ impl PeerManager {
     pub(crate) fn shutdown(&self) {
         if self.stopping.swap(true, Ordering::AcqRel) {
             return;
+        }
+        if let Some(qs) = self.quick_send.get() {
+            qs.shutdown();
         }
         self.pairing.lock().unwrap().cancel_all();
         self.discovery.lock().unwrap().close();
@@ -474,6 +483,9 @@ impl PeerManager {
         pairing.forget(&record.id);
         drop(pairing);
         self.feed.forget(&record.id);
+        if let Some(qs) = self.quick_send.get() {
+            qs.forget(&record.id);
+        }
         if let Some(outbox) = self.outbox.get().and_then(Weak::upgrade) {
             let _ = outbox.purge_device(&format!("peer:{}", record.id));
         }
@@ -823,7 +835,9 @@ impl PeerManager {
                         client,
                         stop: stop.clone(),
                         id: id.into(),
+                        self_ref: OnceLock::new(),
                     });
+                    let _ = conn.self_ref.set(Arc::downgrade(&conn));
                     self.connected(control, &record, conn, &mut failures)
                 }
                 Err(error) => Err(LinkError::Peer(error)),
@@ -905,6 +919,15 @@ impl PeerManager {
             self.contact(&current, Some(&remote), ip, false);
             self.publish_state(&record.id, control, AttemptState::Connected);
             *failures = 0;
+            let _qs_guard = self.quick_send.get().map(|qs| {
+                let peer_conn: Arc<dyn PeerConn> = conn.clone();
+                qs.on_connected(peer_conn.clone());
+                QuickSendDisconnect {
+                    qs: Arc::clone(qs),
+                    id: record.id.clone(),
+                    conn: peer_conn,
+                }
+            });
             let local = self.hello(&current);
             if (local.accepts && remote.sends)
                 || (local.sends && remote.accepts)
@@ -1019,11 +1042,24 @@ fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
     }
 }
 
+struct QuickSendDisconnect {
+    qs: Arc<super::quick_send::PeerQuickSend>,
+    id: String,
+    conn: Arc<dyn PeerConn>,
+}
+
+impl Drop for QuickSendDisconnect {
+    fn drop(&mut self) {
+        self.qs.on_disconnected(&self.id, &self.conn);
+    }
+}
+
 struct Connection {
     manager: Arc<PeerManager>,
     client: Client,
     stop: Arc<Stop>,
     id: String,
+    self_ref: OnceLock<Weak<Self>>,
 }
 
 impl Connection {
@@ -1093,6 +1129,15 @@ impl PeerConn for Connection {
             PeerBody::Empty,
             idle,
         )
+    }
+
+    fn outbox_ready(&self) {
+        if let (Some(conn), Some(qs)) = (
+            self.self_ref.get().and_then(Weak::upgrade),
+            self.manager.quick_send.get(),
+        ) {
+            qs.wake_pull(conn);
+        }
     }
 
     fn stopped(&self) -> bool {
