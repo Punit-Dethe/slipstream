@@ -286,3 +286,103 @@ fn revocation_interrupts_collection_and_quick_send_downloads() {
     });
     assert_eq!(downloaded, [(crate::lan_http::BUF, true); 2]);
 }
+
+#[test]
+fn slow_upload_does_not_block_another_hash_or_peer_removal() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Arc::new(SqliteStore::open_in_memory(&root.path().join("source")).unwrap());
+    source.library_set_device(&"2".repeat(64)).unwrap();
+    let category = source
+        .sync_create_category("files", "Files", None)
+        .unwrap()
+        .category
+        .id;
+    let first = vec![1; 128 * 1024];
+    let second = vec![2; 4096];
+    for (name, contents) in [("slow.bin", &first), ("fast.bin", &second)] {
+        shared_file(&source, &category, root.path().join(name), contents);
+    }
+    let page = source.library_changes(None, 10).unwrap();
+    let peer = FakeConn {
+        source,
+        interrupt: false.into(),
+        resumed: false.into(),
+    }
+    .peer();
+    let dest = Arc::new(SqliteStore::open_in_memory(&root.path().join("dest")).unwrap());
+    let sync =
+        Arc::new(LibrarySync::new(dest.clone(), &"3".repeat(64), |_| Some(u64::MAX)).unwrap());
+    let first_hash = format!("{:x}", Sha256::digest(&first));
+    let second_hash = format!("{:x}", Sha256::digest(&second));
+    let want = dest.apply_library_push(&peer.id, &page).unwrap();
+    assert!(want.contains(&first_hash) && want.contains(&second_hash));
+    let part = sync.parts(&peer.id).join(format!("{first_hash}-push.part"));
+    let server = {
+        let sync = sync.clone();
+        let peer = peer.clone();
+        TestServer::start(root.path(), move |req| {
+            let hash = req
+                .path
+                .strip_prefix("/lan/v1/peer/blob/")
+                .unwrap()
+                .to_owned();
+            assert!(sync.upload(&peer, &hash, req));
+        })
+    };
+    let upload = |hash: &str, len: u64, reader: &mut dyn Read| {
+        server
+            .client
+            .request(
+                "PUT",
+                &format!("peer/blob/{hash}?size={len}&offset=0"),
+                &[],
+                None,
+                PeerBody::Stream { len, reader },
+                IDLE,
+            )
+            .map(|reply| reply.status)
+    };
+    thread::scope(|scope| {
+        let (release, wait) = flume::bounded(1);
+        let slow = scope.spawn(|| {
+            let (prefix, mut rest) = first.split_at(64 * 1024);
+            let mut wait = Some(wait);
+            let mut blocked = |buf: &mut [u8]| {
+                if let Some(wait) = wait.take() {
+                    wait.recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+                rest.read(buf)
+            };
+            upload(
+                &first_hash,
+                first.len() as u64,
+                &mut prefix.chain(ReadFn(&mut blocked)),
+            )
+        });
+        let start = std::time::Instant::now();
+        while part.metadata().map_or(0, |m| m.len()) < 64 * 1024 {
+            assert!(start.elapsed() < Duration::from_secs(3));
+            thread::sleep(Duration::from_millis(5));
+        }
+        let (fast_done, fast_result) = flume::bounded(1);
+        let (hash, mut bytes) = (&second_hash, second.as_slice());
+        scope.spawn(move || {
+            let _ = fast_done.send(upload(hash, bytes.len() as u64, &mut bytes));
+        });
+        let fast = fast_result.recv_timeout(Duration::from_secs(2));
+        let (forgot, forgotten) = flume::bounded(1);
+        let (sync, id) = (&sync, &peer.id);
+        scope.spawn(move || {
+            sync.forget(id);
+            let _ = forgot.send(());
+        });
+        let removed = forgotten.recv_timeout(Duration::from_secs(2));
+        release.send(()).unwrap();
+        let slow = slow.join().unwrap();
+
+        assert_eq!(fast.expect("independent hash stalled").unwrap(), 200);
+        removed.expect("peer removal stalled");
+        assert_eq!(slow.unwrap(), 403);
+        assert!(!part.exists());
+    });
+}
