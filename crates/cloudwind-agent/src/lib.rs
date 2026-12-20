@@ -860,7 +860,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             None => Arc::new(peer::NoopFeed),
         };
         let peers = peer::PeerManager::start(
-            &state_dir, identity.fingerprint.clone(), rt.device_name(), addr,
+            &state_dir, &identity, rt.device_name(), addr,
             rt.with_shelf_settings(|settings| settings.device_sync.clone()), feed,
         )?;
         if let Some(outbox) = rt.outbox.get() {

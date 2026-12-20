@@ -445,6 +445,9 @@ impl Lan {
             timing,
             Some(self.push_log_path()),
         );
+        if let Some(peers) = self.peer_manager() {
+            wake.set_group(peers);
+        }
         let hook = wake.clone();
         outbox.set_ready_hook(Some(Arc::new(move |dev: &str| hook.on_ready(dev))));
         self.push_wake = Some(wake);
@@ -519,7 +522,7 @@ impl Lan {
 
     fn is_device_active(&self, device_id: &str) -> bool {
         #[cfg(feature = "shelf")]
-        if device_id.starts_with("peer:") {
+        if device_id.starts_with("peer:") || device_id.len() == 64 {
             return self.runtime.as_ref().and_then(|runtime| runtime.peers.get())
                 .is_some_and(|peers| peers.quick_target(device_id));
         }
@@ -1007,6 +1010,22 @@ impl Lan {
     // ---- HTTP -----------------------------------------------------------------------------
 
     fn authenticate(&self, req: &crate::lan_http::Request<'_>) -> AuthOutcome {
+        #[cfg(feature = "shelf")]
+        if let Some(session) = self.peer_manager().and_then(|peers| peers.mesh_session(req)) {
+            return match session {
+                Ok(member) if member.kind == crate::peer::MemberKind::Phone => AuthOutcome::Authorized {
+                    device_id: member.id,
+                    display_name: member.name.v,
+                    legacy: false,
+                },
+                Ok(member) if req.method == "GET" && req.path == "/lan/v1/outbox/events" => AuthOutcome::Authorized {
+                    device_id: format!("peer:{}", member.id),
+                    display_name: member.name.v,
+                    legacy: false,
+                },
+                _ => AuthOutcome::Revoked,
+            };
+        }
         let Some(auth) = req.header("Authorization") else {
             return AuthOutcome::Unauthorized;
         };
@@ -1014,7 +1033,14 @@ impl Lan {
             return AuthOutcome::Unauthorized;
         };
         if let Some(pd) = &self.paired_devices {
-            pd.authenticate(bearer, &self.token, crate::paired_devices::now_secs())
+            let auth = pd.authenticate(bearer, &self.token, crate::paired_devices::now_secs());
+            #[cfg(feature = "shelf")]
+            if let AuthOutcome::Authorized { device_id, .. } = &auth {
+                if self.peer_manager().is_some_and(|peers| peers.removed_upgrade(device_id)) {
+                    return AuthOutcome::Revoked;
+                }
+            }
+            auth
         } else if constant_time_eq(bearer.as_bytes(), self.token.as_bytes()) {
             AuthOutcome::Authorized {
                 device_id: crate::paired_devices::LEGACY_DEVICE_ID.to_string(),
@@ -1042,20 +1068,26 @@ impl Lan {
             /// Optional push-wake registration (parsed leniently: a bad value never fails pairing).
             #[serde(default)]
             push: Option<serde_json::Value>,
+            #[cfg(feature = "shelf")]
+            key: Option<String>,
+            #[cfg(feature = "shelf")]
+            kind: Option<crate::peer::MemberKind>,
+            #[cfg(feature = "shelf")]
+            os: Option<String>,
+            #[cfg(feature = "shelf")]
+            #[serde(default)]
+            members: Vec<crate::peer::Member>,
         }
         let Some(pd) = &self.paired_devices else {
             req.close_after();
             req.respond_json(404, r#"{"error":"not_found"}"#);
             return;
         };
-        let mut buf = String::new();
-        let Ok(parsed) = req
-            .take(MAX_PAIR_BODY)
-            .read_to_string(&mut buf)
-            .ok()
-            .and_then(|_| serde_json::from_str::<PairReq>(&buf).ok())
-            .ok_or(())
-        else {
+        #[cfg(feature = "shelf")]
+        let limit = if self.peer_manager().is_some() { crate::peer::MAX_LIST_BODY } else { MAX_PAIR_BODY };
+        #[cfg(not(feature = "shelf"))]
+        let limit = MAX_PAIR_BODY;
+        let Ok(parsed) = serde_json::from_reader::<_, PairReq>(req.take(limit)) else {
             req.close_after();
             req.respond_json(400, r#"{"error":"bad_request"}"#);
             return;
@@ -1067,10 +1099,40 @@ impl Lan {
             .filter(|s| !s.trim().is_empty())
             .or(header_name.as_deref());
         let now = crate::paired_devices::now_secs();
+        #[cfg(feature = "shelf")]
+        if let Some(key) = &parsed.key {
+            if parsed.kind.is_some_and(|kind| kind != crate::peer::MemberKind::Phone)
+                || !matches!(parsed.os.as_deref(), Some("android" | "ios"))
+                || crate::peer::member_key_id(crate::peer::MemberKind::Phone, key).is_none()
+                || parsed.members.len() > 128 || self.peer_manager().is_none()
+            {
+                req.respond_json(400, r#"{"error":"invalid_member"}"#);
+                return;
+            }
+        }
         match pd.redeem_offer(&parsed.pair_token, reported_name, now) {
             Ok(Some((dev, lan_token))) => {
                 let pc_name = self.pc_name();
                 req.set_response_header("X-Cloudwind-Pc-Name", percent_encode_header(&pc_name));
+                #[cfg(feature = "shelf")]
+                if let (Some(peers), Some(key), Some(os)) = (self.peer_manager(), parsed.key, parsed.os) {
+                    let push = parsed.push.as_ref().and_then(|v| push_registration_from_json(v, now));
+                    match peers.mesh_phone_join(key, os, dev.display_name(), push, &parsed.members, None) {
+                        Ok(mut reply) => {
+                            reply["device_id"] = reply["member"]["id"].clone();
+                            reply["pc_name"] = pc_name.into();
+                            reply["addrs"] = crate::local_addrs().into();
+                            if self.push_wake_capable() {
+                                reply["push_wake"] = 1.into();
+                                reply["push_registered"] = (!reply["member"]["push"].is_null()).into();
+                            }
+                            req.respond_json(200, &reply.to_string());
+                        }
+                        Err(error) => self.mesh_error(req, error),
+                    }
+                    let _ = pd.revoke(&dev.id);
+                    return;
+                }
                 #[cfg(feature = "shelf")]
                 {
                     if let Some(outbox) = &self.outbox {
@@ -1126,6 +1188,29 @@ impl Lan {
     pub fn handle(&self, req: &mut crate::lan_http::Request<'_>) {
         let (path, query) = (req.path.clone(), req.query.clone());
         #[cfg(feature = "shelf")]
+        if let Some(peers) = self.peer_manager() {
+            if let Some(route) = path.strip_prefix("/lan/v1/mesh/") {
+                peers.handle_mesh(self, route, req);
+                return;
+            }
+            if let Some(result) = peers.mesh_session(req) {
+                match result {
+                    Ok(member) if member.kind == crate::peer::MemberKind::Phone => {
+                        if let Err(error) = self.finish_mesh_upgrade(peers, &member.id) {
+                            self.mesh_error(req, error);
+                            return;
+                        }
+                        peers.note_phone(&member.id);
+                    }
+                    Ok(_) => (),
+                    Err(error) => {
+                        self.mesh_error(req, error);
+                        return;
+                    }
+                }
+            }
+        }
+        #[cfg(feature = "shelf")]
         if let Some(route) = path.strip_prefix("/lan/v1/peer/") {
             if let Some(peers) = self.runtime.as_ref().and_then(|runtime| runtime.peers.get()) {
                 peers.handle_lan(route, req);
@@ -1172,6 +1257,10 @@ impl Lan {
                 .into_iter()
                 .find(|d| d.id == device_id)
                 .and_then(|d| d.reported_name.filter(|s| !s.trim().is_empty()))
+        });
+        #[cfg(feature = "shelf")]
+        let explicit_device_name = explicit_device_name.or_else(|| {
+            self.peer_manager()?.group_phone(&device_id).map(|phone| phone.name.v)
         });
         #[cfg(feature = "shelf")]
         {
@@ -1292,6 +1381,9 @@ impl Lan {
                         .paired_devices
                         .as_ref()
                         .is_some_and(|pd| pd.push_registration(&device_id).is_some());
+                    #[cfg(feature = "shelf")]
+                    let registered = registered || self.peer_manager().and_then(|peers| peers.group_phone(&device_id))
+                        .is_some_and(|member| member.push.is_some());
                     obj["push_registered"] = registered.into();
                 }
                 if self.paired_devices.is_some() {
@@ -1435,8 +1527,88 @@ impl Lan {
 }
 
 impl Lan {
+    #[cfg(feature = "shelf")]
+    fn peer_manager(&self) -> Option<&Arc<crate::peer::PeerManager>> {
+        self.runtime.as_ref()?.peers.get()
+    }
+
+    #[cfg(feature = "shelf")]
+    fn mesh_error(&self, req: &mut crate::lan_http::Request<'_>, error: crate::peer::MeshFailure) {
+        if error.status == 401 {
+            req.close_after();
+        }
+        req.respond_json(error.status, &serde_json::to_string(&error).unwrap());
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn finish_mesh_upgrade(
+        &self, peers: &crate::peer::PeerManager, id: &str,
+    ) -> std::result::Result<(), crate::peer::MeshFailure> {
+        let (Some(old), Some(paired)) = (peers.legacy_phone_id(id), &self.paired_devices) else {
+            return Ok(());
+        };
+        if !paired.is_device_active(&old) {
+            return Ok(());
+        }
+        let failure = |_| crate::peer::MeshFailure::new(500, "upgrade_unavailable");
+        if let Some(outbox) = &self.outbox {
+            outbox.migrate_device(&old, id).map_err(failure)?;
+        }
+        paired.revoke(&old).map_err(failure)?;
+        if let Some(api) = self.runtime.as_ref().and_then(|runtime| runtime.shelf_api()) {
+            api.notify_devices();
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn mesh_upgrade(
+        &self, peers: &Arc<crate::peer::PeerManager>, req: &mut crate::lan_http::Request<'_>,
+    ) -> std::result::Result<serde_json::Value, crate::peer::MeshFailure> {
+        use crate::peer::MeshFailure;
+        #[derive(Deserialize)]
+        struct Upgrade { key: String, os: String, name: Option<String> }
+        if peers.mesh_session(req).is_some() {
+            return Err(MeshFailure::new(400, "already_upgraded"));
+        }
+        let AuthOutcome::Authorized { device_id, .. } = self.authenticate(req) else {
+            return Err(MeshFailure::new(401, "unknown_device"));
+        };
+        let phone = self.paired_devices.as_ref().and_then(|paired| {
+            paired.list().into_iter().find(|phone| phone.id == device_id)
+        }).ok_or_else(|| MeshFailure::new(401, "unknown_device"))?;
+        let input: Upgrade = serde_json::from_reader(req.take(MAX_PAIR_BODY))
+            .map_err(|_| MeshFailure::new(400, "bad_request"))?;
+        let name = phone.reported_name.clone().or(input.name).unwrap_or_else(|| phone.display_name());
+        peers.mesh_phone_join(input.key, input.os, name, phone.slipstream_push, &[], Some(&device_id))
+    }
+
     /// `PUT /lan/v1/push` stores this phone's push-wake registration; `DELETE` clears it.
     fn handle_push(&self, device_id: &str, req: &mut crate::lan_http::Request<'_>) {
+        #[cfg(feature = "shelf")]
+        if let Some(peers) = self.peer_manager().filter(|peers| peers.group_phone(device_id).is_some()) {
+            let push = match req.method.as_str() {
+                "PUT" => {
+                    let registration = serde_json::from_reader(req.take(MAX_PUSH_BODY)).ok()
+                        .and_then(|value| push_registration_from_json(&value, crate::paired_devices::now_secs()));
+                    let Some(registration) = registration else {
+                        req.respond_json(400, r#"{"error":"bad_request"}"#);
+                        return;
+                    };
+                    Some(registration)
+                }
+                "DELETE" => None,
+                _ => {
+                    req.respond_json(405, r#"{"error":"method_not_allowed"}"#);
+                    return;
+                }
+            };
+            match peers.mesh_phone_push(device_id, push) {
+                Ok(()) => req.respond_empty(204, &[]),
+                Err(error) => self.mesh_error(req, error),
+            }
+            return;
+        }
         let Some(pd) = &self.paired_devices else {
             req.respond_json(404, r#"{"error":"not_found"}"#);
             return;

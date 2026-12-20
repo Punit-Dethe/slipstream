@@ -6,15 +6,14 @@ use std::{
     sync::Mutex,
 };
 
-use anyhow::{ensure, Result};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
-use zeroize::Zeroizing;
 
-use super::{Peer, PeerOs};
-
-const MAX_REVOKED: usize = 64;
+use super::{
+    members::{Kind, Member},
+    Peer, PeerOs,
+};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Record {
@@ -23,14 +22,13 @@ pub(super) struct Record {
     pub os: PeerOs,
     pub addresses: Vec<Ipv4Addr>,
     pub port: u16,
-    pub inbound_hash: String,
-    pub outbound: Zeroizing<String>,
     pub allow_send: bool,
     pub allow_receive: bool,
     #[serde(default = "default_true")]
     pub sync_collections: bool,
-    pub paired_at: u64,
     pub last_seen: u64,
+    #[serde(default)]
+    pub member_stamp: String,
 }
 
 fn default_true() -> bool {
@@ -38,6 +36,30 @@ fn default_true() -> bool {
 }
 
 impl Record {
+    pub fn for_member(member: &Member) -> Self {
+        Self {
+            id: member.id.clone(),
+            name: member.name.v.clone(),
+            os: match member.os.as_str() {
+                "windows" => PeerOs::Windows,
+                "macos" => PeerOs::Macos,
+                "linux" => PeerOs::Linux,
+                _ => PeerOs::Other,
+            },
+            addresses: member.addrs.clone(),
+            port: member.port,
+            allow_send: member.kind == Kind::Computer,
+            allow_receive: member.kind == Kind::Computer,
+            sync_collections: true,
+            last_seen: 0,
+            member_stamp: member
+                .profile
+                .as_ref()
+                .map(|profile| profile.t.0.clone())
+                .unwrap_or_default(),
+        }
+    }
+
     pub fn peer(&self, enabled: bool) -> Peer {
         Peer {
             id: self.id.clone(),
@@ -50,17 +72,9 @@ impl Record {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 struct Data {
-    v: u32,
     peers: BTreeMap<String, Record>,
-    revoked: Vec<String>,
-}
-
-pub(super) enum Auth {
-    Peer(Record),
-    Revoked,
-    Denied,
 }
 
 pub(super) struct Store {
@@ -76,15 +90,10 @@ impl Store {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("peers.json");
         let data = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice::<Data>(&Zeroizing::new(bytes))?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Data {
-                v: 1,
-                peers: BTreeMap::new(),
-                revoked: Vec::new(),
-            },
+            Ok(bytes) => serde_json::from_slice::<Data>(&zeroize::Zeroizing::new(bytes))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Data::default(),
             Err(e) => return Err(e.into()),
         };
-        ensure!(data.v == 1, "unsupported peer store version");
         Ok(Self {
             path,
             data: Mutex::new(data),
@@ -103,22 +112,6 @@ impl Store {
         self.data.lock().unwrap().peers.is_empty()
     }
 
-    pub fn authenticate(&self, bearer: &str) -> Auth {
-        if bearer.len() != 64 {
-            return Auth::Denied;
-        }
-        let digest = hash(bearer.as_bytes());
-        let data = self.data.lock().unwrap();
-        let matches = |value: &str| bool::from(value.as_bytes().ct_eq(digest.as_bytes()));
-        if let Some(peer) = data.peers.values().find(|peer| matches(&peer.inbound_hash)) {
-            Auth::Peer(peer.clone())
-        } else if data.revoked.iter().any(|revoked| matches(revoked)) {
-            Auth::Revoked
-        } else {
-            Auth::Denied
-        }
-    }
-
     fn commit(&self, current: &mut Data, updated: Data) -> Result<()> {
         let dir = self.path.parent().expect("peer store parent");
         fs::create_dir_all(dir)?;
@@ -130,29 +123,37 @@ impl Store {
         Ok(())
     }
 
-    pub fn insert(&self, peer: Record) -> Result<()> {
+    pub fn reconcile(&self, local: &str, members: &[Member]) -> Result<()> {
         let mut data = self.data.lock().unwrap();
-        let mut updated = data.clone();
-        if let Some(previous) = updated.peers.insert(peer.id.clone(), peer) {
-            revoke(&mut updated, previous.inbound_hash);
-        }
-        self.commit(&mut data, updated)
-    }
-
-    pub fn remove(&self, id: &str, inbound_hash: &str) -> Result<bool> {
-        let mut data = self.data.lock().unwrap();
-        if !data
-            .peers
-            .get(id)
-            .is_some_and(|peer| peer.inbound_hash == inbound_hash)
+        let mut next = Data::default();
+        let mut changed = false;
+        for member in members
+            .iter()
+            .filter(|member| member.id != local && member.kind == Kind::Computer && member.live())
         {
-            return Ok(false);
+            let mut record = Record::for_member(member);
+            if let Some(existing) = data.peers.get(&member.id) {
+                if record.member_stamp > existing.member_stamp {
+                    record.allow_send = existing.allow_send;
+                    record.allow_receive = existing.allow_receive;
+                    record.sync_collections = existing.sync_collections;
+                    record.last_seen = existing.last_seen;
+                    if record.addresses.is_empty() {
+                        record.addresses.clone_from(&existing.addresses);
+                    }
+                    changed = true;
+                } else {
+                    record = existing.clone();
+                }
+            } else {
+                changed = true;
+            }
+            next.peers.insert(record.id.clone(), record);
         }
-        let mut updated = data.clone();
-        let previous = updated.peers.remove(id).unwrap();
-        revoke(&mut updated, previous.inbound_hash);
-        self.commit(&mut data, updated)?;
-        Ok(true)
+        if changed || next.peers.len() != data.peers.len() {
+            self.commit(&mut data, next)?;
+        }
+        Ok(())
     }
 
     pub fn update(
@@ -170,12 +171,5 @@ impl Store {
             self.commit(&mut data, updated)?;
         }
         Ok(Some(peer))
-    }
-}
-
-fn revoke(data: &mut Data, hash: String) {
-    data.revoked.push(hash);
-    if data.revoked.len() > MAX_REVOKED {
-        data.revoked.remove(0);
     }
 }

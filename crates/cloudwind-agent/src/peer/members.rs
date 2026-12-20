@@ -1,0 +1,986 @@
+//! Signed, replicated device membership. Pairing is the only out-of-band trust entry point.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    net::Ipv4Addr,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{ensure, Result};
+use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine};
+use rustls::{
+    pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, SubjectPublicKeyInfoDer},
+    sign::Signer,
+    SignatureScheme,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use webpki::{ring, EndEntityCert, RawPublicKeyEntity};
+use zeroize::Zeroizing;
+
+use crate::paired_devices::{clean_device_name, PushRegistration};
+
+use super::{pairing::valid_hex, store::hash};
+
+#[cfg(test)]
+mod tests;
+
+pub(super) const LIMIT: usize = 128;
+pub(crate) const MAX_LIST_BODY: u64 = 2 << 20;
+const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
+
+const SCHEMES: &[SignatureScheme] = &[
+    SignatureScheme::ECDSA_NISTP256_SHA256,
+    SignatureScheme::ECDSA_NISTP384_SHA384,
+    SignatureScheme::ED25519,
+    SignatureScheme::RSA_PKCS1_SHA256,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Computer,
+    Phone,
+}
+
+impl Kind {
+    fn wire(self) -> &'static str {
+        match self {
+            Self::Computer => "computer",
+            Self::Phone => "phone",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(super) struct Stamp(pub String);
+
+impl Stamp {
+    fn valid(&self, by: &str) -> bool {
+        let Some((ms, rest)) = self.0.split_once('-') else {
+            return false;
+        };
+        let Some((counter, owner)) = rest.split_once('-') else {
+            return false;
+        };
+        valid_hex(ms, 12) && valid_hex(counter, 4) && by.get(..16) == Some(owner)
+    }
+
+    fn clock(&self) -> u64 {
+        self.0
+            .get(..12)
+            .and_then(|ms| u64::from_str_radix(ms, 16).ok())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Name {
+    pub v: String,
+    pub(super) t: Stamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Attestation {
+    pub by: String,
+    pub t: Stamp,
+    pub sig: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Member {
+    pub id: String,
+    pub kind: Kind,
+    pub os: String,
+    pub key: String,
+    pub name: Name,
+    pub addrs: Vec<Ipv4Addr>,
+    pub port: u16,
+    pub push: Option<PushRegistration>,
+    pub(super) added: Attestation,
+    pub(super) removed: Option<Attestation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) profile: Option<Attestation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    grants: Vec<Attestation>,
+}
+
+impl Member {
+    pub fn live(&self) -> bool {
+        self.removed
+            .as_ref()
+            .is_none_or(|removed| self.added.t > removed.t)
+    }
+
+    fn active_at(&self, stamp: &Stamp) -> bool {
+        self.live()
+            || self
+                .removed
+                .as_ref()
+                .is_some_and(|removed| *stamp < removed.t)
+    }
+
+    fn newest(&self) -> &Stamp {
+        [&self.added.t, &self.name.t]
+            .into_iter()
+            .chain(self.removed.iter().map(|removed| &removed.t))
+            .chain(self.profile.iter().map(|profile| &profile.t))
+            .max()
+            .unwrap()
+    }
+
+    fn valid(&self) -> bool {
+        let os = match self.kind {
+            Kind::Computer => matches!(self.os.as_str(), "windows" | "macos" | "linux"),
+            Kind::Phone => matches!(self.os.as_str(), "android" | "ios"),
+        };
+        os && valid_key(self.kind, &self.id, &self.key)
+            && self.added.t.valid(&self.added.by)
+            && valid_hex(&self.added.by, 64)
+    }
+
+    pub fn verify(&self, message: &[u8], signature: &str) -> bool {
+        verify(self.kind, &self.key, message, signature)
+    }
+
+    fn signed_by(&self, signer: &Self) -> bool {
+        self.valid_grant(&self.added, signer)
+    }
+
+    fn valid_grant(&self, grant: &Attestation, signer: &Self) -> bool {
+        signer.kind == Kind::Computer
+            && grant.by == signer.id
+            && grant.t.valid(&grant.by)
+            && signer.verify(
+                addition_input(&self.id, self.kind, &grant.t).as_bytes(),
+                &grant.sig,
+            )
+    }
+
+    fn admissions(&self) -> impl Iterator<Item = &Attestation> {
+        std::iter::once(&self.added).chain(self.grants.iter().take(LIMIT))
+    }
+
+    fn keep_grant(&mut self, mut grant: Attestation) {
+        if self
+            .admissions()
+            .any(|old| old.by == grant.by && old.t >= grant.t)
+        {
+            return;
+        }
+        if grant.t > self.added.t {
+            std::mem::swap(&mut self.added, &mut grant);
+        }
+        if grant.by == self.added.by || grant.by.is_empty() {
+            self.grants.retain(|old| old.by != self.added.by);
+            return;
+        }
+        self.grants
+            .retain(|old| old.by != grant.by && old.by != self.added.by);
+        self.grants.push(grant);
+        self.grants.sort_by(|a, b| a.by.cmp(&b.by));
+    }
+}
+
+pub(crate) fn key_id(kind: Kind, key: &str) -> Option<String> {
+    let bytes = decode_key(key)?;
+    match kind {
+        Kind::Computer => EndEntityCert::try_from(&CertificateDer::from(bytes.as_slice()))
+            .ok()
+            .map(|_| hash(&bytes)),
+        Kind::Phone => {
+            RawPublicKeyEntity::try_from(&SubjectPublicKeyInfoDer::from(bytes.as_slice()))
+                .ok()
+                .map(|_| hash(&bytes))
+        }
+    }
+}
+
+fn valid_key(kind: Kind, id: &str, key: &str) -> bool {
+    key_id(kind, key).as_deref() == Some(id)
+}
+
+fn decode_key(key: &str) -> Option<Vec<u8>> {
+    if key.len() > 8192 {
+        return None;
+    }
+    STANDARD.decode(key).ok()
+}
+
+fn verify(kind: Kind, key: &str, message: &[u8], sig: &str) -> bool {
+    if sig.len() > 1500 {
+        return false;
+    }
+    let (Some(key), Ok(sig)) = (decode_key(key), STANDARD.decode(sig)) else {
+        return false;
+    };
+    match kind {
+        Kind::Computer => {
+            let der = CertificateDer::from(key.as_slice());
+            EndEntityCert::try_from(&der).is_ok_and(|cert| {
+                [
+                    ring::ECDSA_P256_SHA256,
+                    ring::ECDSA_P384_SHA384,
+                    ring::ED25519,
+                    ring::RSA_PKCS1_2048_8192_SHA256,
+                    ring::RSA_PKCS1_2048_8192_SHA256_ABSENT_PARAMS,
+                ]
+                .into_iter()
+                .any(|alg| cert.verify_signature(alg, message, &sig).is_ok())
+            })
+        }
+        Kind::Phone => {
+            let der = SubjectPublicKeyInfoDer::from(key.as_slice());
+            RawPublicKeyEntity::try_from(&der).is_ok_and(|key| {
+                key.verify_signature(ring::ECDSA_P256_SHA256, message, &sig)
+                    .is_ok()
+            })
+        }
+    }
+}
+
+pub(super) struct LocalKey {
+    pub id: String,
+    pub key: String,
+    signer: Box<dyn Signer>,
+}
+
+impl LocalKey {
+    pub fn from_identity(identity: &crate::lan::Identity) -> Result<Arc<Self>> {
+        let cert = crate::lan::pem_to_der(&identity.cert_pem)?;
+        let private = Zeroizing::new(crate::lan::pem_to_der(&identity.key_pem)?);
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(private.as_slice()));
+        let signer = rustls::crypto::ring::sign::any_supported_type(&der)?
+            .choose_scheme(SCHEMES)
+            .ok_or_else(|| anyhow::anyhow!("unsupported LAN signing key"))?;
+        let key = Arc::new(Self {
+            id: hash(&cert),
+            key: STANDARD.encode(cert),
+            signer,
+        });
+        let message = b"slipstream-local-key/1";
+        ensure!(
+            verify(Kind::Computer, &key.key, message, &key.sign(message)?),
+            "LAN signing key does not match the certificate"
+        );
+        Ok(key)
+    }
+
+    pub fn sign(&self, message: &[u8]) -> Result<String> {
+        Ok(STANDARD.encode(self.signer.sign(message)?))
+    }
+}
+
+pub(super) fn session_input(server: &str, client: &str, nonce: &str) -> String {
+    format!("slipstream-session/1\n{server}\n{client}\n{nonce}")
+}
+
+fn addition_input(id: &str, kind: Kind, stamp: &Stamp) -> String {
+    format!("slipstream-member/1\n{id}\n{}\n{}", kind.wire(), stamp.0)
+}
+
+fn removal_input(id: &str, stamp: &Stamp) -> String {
+    format!("slipstream-remove/1\n{id}\n{}", stamp.0)
+}
+
+fn profile_input(member: &Member, stamp: &Stamp) -> Vec<u8> {
+    // Declare the field order independent of Rust struct layout and JSON object key order.
+    let push = member
+        .push
+        .as_ref()
+        .map(|p| (&p.fcm_token, &p.ticket, p.updated_at));
+    let values =
+        serde_json::to_vec(&(&member.os, &member.name.v, &member.addrs, member.port, push))
+            .expect("member profile values serialize");
+    let mut input = format!("slipstream-profile/1\n{}\n{}\n", member.id, stamp.0).into_bytes();
+    input.extend(values);
+    input
+}
+
+fn valid_profile(member: &Member, list: &BTreeMap<String, Member>) -> bool {
+    let Some(profile) = &member.profile else {
+        return false;
+    };
+    let signer = if profile.by == member.id {
+        Some(member)
+    } else {
+        list.get(&profile.by)
+    };
+    member.addrs.len() <= 8
+        && member.name.t == profile.t
+        && clean_device_name(&member.name.v).as_deref() == Some(&member.name.v)
+        && member.push.as_ref().is_none_or(|p| {
+            PushRegistration::new(&p.fcm_token, &p.ticket, p.updated_at).as_ref() == Some(p)
+        })
+        && profile.t.valid(&profile.by)
+        && signer.is_some_and(|signer| {
+            (signer.id == member.id || signer.kind == Kind::Computer)
+                && signer.active_at(&profile.t)
+                && signer.verify(&profile_input(member, &profile.t), &profile.sig)
+        })
+}
+
+fn set_profile(target: &mut Member, source: &Member) {
+    target.os.clone_from(&source.os);
+    target.name.clone_from(&source.name);
+    target.addrs.clone_from(&source.addrs);
+    target.port = source.port;
+    target.push.clone_from(&source.push);
+    target.profile.clone_from(&source.profile);
+}
+
+fn blank_profile(member: &mut Member) {
+    member.name = Name {
+        v: if member.kind == Kind::Phone {
+            "Phone"
+        } else {
+            "Computer"
+        }
+        .into(),
+        t: member.added.t.clone(),
+    };
+    member.addrs.clear();
+    member.port = 0;
+    member.push = None;
+    member.profile = None;
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Data {
+    records: BTreeMap<String, Member>,
+    #[serde(default)]
+    upgrades: BTreeMap<String, String>,
+    #[serde(default)]
+    clock_ms: u64,
+    #[serde(default)]
+    clock_counter: u16,
+}
+
+impl Data {
+    fn stamp(&mut self, id: &str, now: u64) -> Stamp {
+        if now > self.clock_ms {
+            self.clock_ms = now;
+            self.clock_counter = 0;
+        } else if let Some(counter) = self.clock_counter.checked_add(1) {
+            self.clock_counter = counter;
+        } else {
+            self.clock_ms += 1;
+            self.clock_counter = 0;
+        }
+        Stamp(format!(
+            "{:012x}-{:04x}-{}",
+            self.clock_ms,
+            self.clock_counter,
+            &id[..16]
+        ))
+    }
+
+    fn observe(&mut self, stamp: &Stamp, now: u64) {
+        let ms = stamp.clock();
+        if ms > now.saturating_add(MAX_FUTURE_MS) {
+            return;
+        }
+        let counter = stamp
+            .0
+            .get(13..17)
+            .and_then(|counter| u16::from_str_radix(counter, 16).ok())
+            .unwrap_or_default();
+        if (ms, counter) > (self.clock_ms, self.clock_counter) {
+            self.clock_ms = ms;
+            self.clock_counter = counter;
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+fn authorize_add(records: &BTreeMap<String, Member>, offered: &Member) -> bool {
+    offered.valid()
+        && offered
+            .admissions()
+            .any(|grant| usable_grant(records, offered, grant))
+}
+
+fn usable_grant(records: &BTreeMap<String, Member>, offered: &Member, grant: &Attestation) -> bool {
+    grant.by != offered.id
+        && records
+            .get(&grant.by)
+            .is_some_and(|signer| signer.live() && offered.valid_grant(grant, signer))
+}
+
+/// Each pass can establish another accepted computer. The record order on the wire is irrelevant.
+fn merge_records(data: &mut Data, batch: &[Member], now: u64) -> BTreeSet<String> {
+    let mut changed = BTreeSet::new();
+    loop {
+        let mut advanced = false;
+        for member in batch.iter().filter(|member| member.valid()) {
+            let previous = data.records.get(&member.id);
+            if previous.is_none() && data.records.len() >= LIMIT {
+                continue;
+            }
+            let grants: Vec<_> = member
+                .admissions()
+                .filter(|grant| {
+                    !previous.is_some_and(|known| {
+                        known
+                            .admissions()
+                            .any(|old| old.by == grant.by && old.t >= grant.t)
+                    }) && usable_grant(&data.records, member, grant)
+                })
+                .cloned()
+                .collect();
+            for grant in grants {
+                data.observe(&grant.t, now);
+                if let Some(known) = data.records.get_mut(&member.id) {
+                    known.keep_grant(grant);
+                } else {
+                    let mut accepted = member.clone();
+                    accepted.added = grant;
+                    accepted.grants.clear();
+                    accepted.removed = None;
+                    blank_profile(&mut accepted);
+                    data.records.insert(accepted.id.clone(), accepted);
+                }
+                changed.insert(member.id.clone());
+                advanced = true;
+            }
+        }
+        if !advanced {
+            break;
+        }
+    }
+    // Apply profile and revocation independently of whether the grant above was newer.
+    for member in batch.iter().filter(|member| member.valid()) {
+        let Some(current) = data.records.get(&member.id) else {
+            continue;
+        };
+        let removal = member.removed.as_ref().filter(|removal| {
+            current.removed.as_ref().is_none_or(|old| old.t < removal.t)
+                && removal.t.valid(&removal.by)
+                && data.records.get(&removal.by).is_some_and(|signer| {
+                    signer.active_at(&removal.t)
+                        && signer.verify(
+                            removal_input(&member.id, &removal.t).as_bytes(),
+                            &removal.sig,
+                        )
+                })
+        });
+        let profile = member.profile.as_ref().filter(|profile| {
+            current.profile.as_ref().is_none_or(|old| old.t < profile.t)
+                && valid_profile(member, &data.records)
+        });
+        if let Some(removal) = removal {
+            data.observe(&removal.t, now);
+            data.records.get_mut(&member.id).unwrap().removed = Some(removal.clone());
+            changed.insert(member.id.clone());
+        }
+        if let Some(profile) = profile {
+            data.observe(&profile.t, now);
+            set_profile(data.records.get_mut(&member.id).unwrap(), member);
+            changed.insert(member.id.clone());
+        }
+    }
+    changed
+}
+
+fn digest(records: &BTreeMap<String, Member>) -> String {
+    let mut digest = Sha256::new();
+    for (id, record) in records {
+        digest.update(format!("{id} {}\n", record.newest().0));
+    }
+    format!("{:x}", digest.finalize())
+}
+
+pub(super) struct Members {
+    path: PathBuf,
+    pub key: Arc<LocalKey>,
+    data: Mutex<Data>,
+}
+
+impl Members {
+    pub fn open(
+        dir: &Path,
+        key: Arc<LocalKey>,
+        name: String,
+        os: String,
+        addr: Vec<Ipv4Addr>,
+        port: u16,
+    ) -> Result<Self> {
+        let path = dir.join("members.json");
+        let data = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&Zeroizing::new(bytes))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Data::default(),
+            Err(error) => return Err(error.into()),
+        };
+        let members = Self {
+            path,
+            key,
+            data: Mutex::new(data),
+        };
+        members.transaction(|next, key, now| {
+            if next.records.contains_key(&key.id) {
+                return Ok(((), false));
+            }
+            let own = grant(
+                next,
+                key,
+                now,
+                Kind::Computer,
+                os,
+                key.key.clone(),
+                name,
+                addr,
+                port,
+                None,
+            )?;
+            next.records.insert(key.id.clone(), own);
+            Ok(((), true))
+        })?;
+        Ok(members)
+    }
+
+    fn transaction<T>(
+        &self,
+        change: impl FnOnce(&mut Data, &LocalKey, u64) -> Result<(T, bool)>,
+    ) -> Result<T> {
+        let mut current = self.data.lock().unwrap();
+        let mut next = current.clone();
+        let (value, changed) = change(&mut next, &self.key, now_ms())?;
+        if changed {
+            persist(&self.path, &next)?;
+            *current = next;
+        }
+        Ok(value)
+    }
+
+    pub fn get(&self, id: &str) -> Option<Member> {
+        self.data.lock().unwrap().records.get(id).cloned()
+    }
+
+    pub fn list(&self) -> Vec<Member> {
+        self.data
+            .lock()
+            .unwrap()
+            .records
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn digest(&self) -> String {
+        digest(&self.data.lock().unwrap().records)
+    }
+
+    pub fn own(&self) -> Member {
+        self.get(&self.key.id).expect("local membership")
+    }
+
+    pub fn joined(&self) -> bool {
+        self.data.lock().unwrap().records[&self.key.id].live()
+    }
+
+    pub fn update_local(&self, name: String, addrs: Vec<Ipv4Addr>, port: u16) -> Result<bool> {
+        self.transaction(|data, key, now| {
+            let mut own = data.records[&key.id].clone();
+            if own.name.v == name && own.addrs == addrs && own.port == port {
+                return Ok((false, false));
+            }
+            own.name.v = name;
+            own.addrs = addrs;
+            own.port = port;
+            sign_profile(data, key, now, &mut own)?;
+            data.records.insert(own.id.clone(), own);
+            Ok((true, true))
+        })
+    }
+
+    pub fn update_phone(
+        &self,
+        id: &str,
+        name: Option<String>,
+        push: Option<Option<PushRegistration>>,
+    ) -> Result<bool> {
+        self.transaction(|data, key, now| {
+            let Some(mut phone) = data
+                .records
+                .get(id)
+                .filter(|m| m.kind == Kind::Phone && m.live())
+                .cloned()
+            else {
+                return Ok((false, false));
+            };
+            let name = name.unwrap_or_else(|| phone.name.v.clone());
+            let push = push.unwrap_or_else(|| phone.push.clone());
+            if phone.name.v == name && phone.push == push {
+                return Ok((false, false));
+            }
+            phone.name.v = name;
+            phone.push = push;
+            sign_profile(data, key, now, &mut phone)?;
+            data.records.insert(id.into(), phone);
+            Ok((true, true))
+        })
+    }
+
+    pub fn merge(&self, caller: &str, records: &[Member]) -> Result<BTreeSet<String>> {
+        self.transaction(|data, key, now| {
+            ensure!(
+                data.records.get(caller).is_some_and(Member::live),
+                "unknown or removed member"
+            );
+            let mut changes = merge_records(data, records, now);
+            if !changes.is_empty() {
+                changes.extend(resign_orphans(data, key, now)?);
+            }
+            let changed = !changes.is_empty();
+            Ok((changes, changed))
+        })
+    }
+
+    pub fn accept_caller(&self, record: &Member) -> Result<Option<Member>> {
+        self.transaction(|data, _, now| {
+            if let Some(existing) = data.records.get(&record.id).filter(|member| member.live()) {
+                return Ok((Some(existing.clone()), false));
+            }
+            let changed = merge_records(data, std::slice::from_ref(record), now);
+            Ok((
+                data.records
+                    .get(&record.id)
+                    .filter(|member| member.live())
+                    .cloned(),
+                !changed.is_empty(),
+            ))
+        })
+    }
+
+    pub fn join_computer(
+        &self,
+        remote: &Member,
+        records: &[Member],
+        address: Ipv4Addr,
+        port: u16,
+    ) -> Result<()> {
+        ensure!(
+            remote.kind == Kind::Computer && remote.valid(),
+            "invalid computer identity"
+        );
+        self.transaction(|data, key, now| {
+            // The pairing transcript authenticates both identities. An existing record for
+            // the local member may have been removed before this new, explicitly approved join.
+            restore_self(data, key, now)?;
+            import_joined(data, key, now, records, &remote.id)?;
+            let admitted = grant(
+                data,
+                key,
+                now,
+                Kind::Computer,
+                remote.os.clone(),
+                remote.key.clone(),
+                remote.name.v.clone(),
+                vec![address],
+                port,
+                None,
+            )?;
+            data.records.insert(admitted.id.clone(), admitted);
+            Ok(((), true))
+        })
+    }
+
+    pub fn join_phone(
+        &self,
+        key: String,
+        os: String,
+        name: String,
+        push: Option<PushRegistration>,
+        records: &[Member],
+        legacy_id: Option<&str>,
+    ) -> Result<Member> {
+        let id =
+            key_id(Kind::Phone, &key).ok_or_else(|| anyhow::anyhow!("invalid phone public key"))?;
+        ensure!(matches!(os.as_str(), "ios" | "android"), "invalid phone OS");
+        self.transaction(|data, signer, now| {
+            if let Some(legacy_id) = legacy_id {
+                if let Some(existing) = data.upgrades.get(legacy_id) {
+                    ensure!(existing == &id, "legacy device already upgraded");
+                    let existing = data
+                        .records
+                        .get(existing)
+                        .filter(|m| m.live())
+                        .ok_or_else(|| anyhow::anyhow!("removed"))?;
+                    return Ok((existing.clone(), false));
+                }
+            }
+            restore_self(data, signer, now)?;
+            import_joined(data, signer, now, records, &id)?;
+            let member = grant(
+                data,
+                signer,
+                now,
+                Kind::Phone,
+                os,
+                key,
+                name,
+                Vec::new(),
+                0,
+                push,
+            )?;
+            data.records.insert(id.clone(), member.clone());
+            if let Some(legacy_id) = legacy_id {
+                data.upgrades.insert(legacy_id.into(), id);
+            }
+            Ok((member, true))
+        })
+    }
+
+    pub fn upgrade(&self, legacy_id: &str) -> Option<String> {
+        self.data.lock().unwrap().upgrades.get(legacy_id).cloned()
+    }
+
+    pub fn legacy_id(&self, id: &str) -> Option<String> {
+        self.data
+            .lock()
+            .unwrap()
+            .upgrades
+            .iter()
+            .find(|(_, upgraded)| upgraded.as_str() == id)
+            .map(|(legacy, _)| legacy.clone())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<bool> {
+        self.transaction(|data, key, now| {
+            let Some(mut removed) = data.records.get(id).filter(|m| m.live()).cloned() else {
+                return Ok((false, false));
+            };
+            data.observe(removed.newest(), now);
+            let t = data.stamp(&key.id, now);
+            let sig = key.sign(removal_input(id, &t).as_bytes())?;
+            removed.removed = Some(Attestation {
+                by: key.id.clone(),
+                t,
+                sig,
+            });
+            data.records.insert(id.into(), removed);
+            resign_orphans(data, key, now)?;
+            Ok((true, true))
+        })
+    }
+
+    pub fn clear_departed(&self) -> Result<()> {
+        self.transaction(|data, key, _| {
+            data.records.retain(|id, _| id == &key.id);
+            data.upgrades.clear();
+            Ok(((), true))
+        })
+    }
+}
+
+fn persist(path: &Path, data: &Data) -> Result<()> {
+    let dir = path.parent().expect("membership store parent");
+    fs::create_dir_all(dir)?;
+    let temp = tempfile::NamedTempFile::new_in(dir)?;
+    serde_json::to_writer_pretty(temp.as_file(), data)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
+fn restore_self(data: &mut Data, key: &LocalKey, now: u64) -> Result<()> {
+    let mut own = data.records[&key.id].clone();
+    if !own.live() {
+        data.observe(own.newest(), now);
+        sign_add(data, key, now, &mut own)?;
+        ensure!(own.live(), "local removal stamp is ahead of the clock");
+        data.records.insert(key.id.clone(), own);
+    }
+    Ok(())
+}
+
+fn sign_add(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
+    let t = data.stamp(&key.id, now);
+    let sig = key.sign(addition_input(&member.id, member.kind, &t).as_bytes())?;
+    member.keep_grant(Attestation {
+        by: key.id.clone(),
+        t,
+        sig,
+    });
+    Ok(())
+}
+
+fn sign_profile(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
+    let t = data.stamp(&key.id, now);
+    member.name.t = t.clone();
+    let sig = key.sign(&profile_input(member, &t))?;
+    member.profile = Some(Attestation {
+        by: key.id.clone(),
+        t,
+        sig,
+    });
+    Ok(())
+}
+
+fn grant(
+    data: &mut Data,
+    signer: &LocalKey,
+    now: u64,
+    kind: Kind,
+    os: String,
+    key: String,
+    name: String,
+    addrs: Vec<Ipv4Addr>,
+    port: u16,
+    push: Option<PushRegistration>,
+) -> Result<Member> {
+    let id = key_id(kind, &key).ok_or_else(|| anyhow::anyhow!("invalid member key"))?;
+    ensure!(
+        data.records.len() < LIMIT || data.records.contains_key(&id),
+        "device group is full"
+    );
+    let removed = data
+        .records
+        .get(&id)
+        .and_then(|current| current.removed.clone());
+    if let Some(removed) = &removed {
+        data.observe(&removed.t, now);
+    }
+    let grants = data
+        .records
+        .get(&id)
+        .map(|previous| previous.admissions().cloned().collect())
+        .unwrap_or_default();
+    let mut member = Member {
+        id,
+        kind,
+        os,
+        key,
+        name: Name {
+            v: clean_device_name(&name).unwrap_or_else(|| "Device".into()),
+            t: Stamp(String::new()),
+        },
+        addrs,
+        port,
+        push,
+        added: Attestation {
+            by: String::new(),
+            t: Stamp(String::new()),
+            sig: String::new(),
+        },
+        removed,
+        profile: None,
+        grants,
+    };
+    sign_add(data, signer, now, &mut member)?;
+    sign_profile(data, signer, now, &mut member)?;
+    ensure!(member.live(), "removal stamp is ahead of the clock");
+    Ok(member)
+}
+
+fn import_joined(
+    data: &mut Data,
+    key: &LocalKey,
+    now: u64,
+    records: &[Member],
+    joining: &str,
+) -> Result<()> {
+    ensure!(records.len() <= LIMIT, "device group is full");
+    let offered: BTreeMap<_, _> = records
+        .iter()
+        .filter(|member| member.valid())
+        .map(|member| (member.id.clone(), member.clone()))
+        .collect();
+    for member in offered.values() {
+        if member.id == joining
+            || member.id == key.id
+            || !member.live()
+            || !member.signed_by(
+                offered
+                    .get(&member.added.by)
+                    .or_else(|| data.records.get(&member.added.by))
+                    .unwrap_or(member),
+            )
+            || data
+                .records
+                .get(&member.id)
+                .is_some_and(|local| !local.live())
+        {
+            continue;
+        }
+        if data
+            .records
+            .get(&member.id)
+            .is_some_and(|local| local.added.t >= member.added.t)
+        {
+            continue;
+        }
+        data.observe(&member.added.t, now);
+        let profile_valid = valid_profile(member, &offered) || valid_profile(member, &data.records);
+        let accepted = grant(
+            data,
+            key,
+            now,
+            member.kind,
+            member.os.clone(),
+            member.key.clone(),
+            if profile_valid {
+                member.name.v.clone()
+            } else {
+                "Device".into()
+            },
+            if profile_valid {
+                member.addrs.clone()
+            } else {
+                Vec::new()
+            },
+            if profile_valid { member.port } else { 0 },
+            if profile_valid {
+                member.push.clone()
+            } else {
+                None
+            },
+        )?;
+        data.records.insert(accepted.id.clone(), accepted);
+    }
+    Ok(())
+}
+
+fn resign_orphans(data: &mut Data, key: &LocalKey, now: u64) -> Result<BTreeSet<String>> {
+    if !data.records[&key.id].live() {
+        return Ok(BTreeSet::new());
+    }
+    let orphans: Vec<_> = data
+        .records
+        .values()
+        .filter(|record| {
+            record.live()
+                && data
+                    .records
+                    .get(&record.added.by)
+                    .is_some_and(|adder| !adder.live())
+        })
+        .cloned()
+        .collect();
+    let mut changed = BTreeSet::new();
+    for mut record in orphans {
+        data.observe(&record.added.t, now);
+        sign_add(data, key, now, &mut record)?;
+        // If the removed computer supplied the profile, retain that authenticated snapshot.
+        if record
+            .profile
+            .as_ref()
+            .is_some_and(|profile| data.records.get(&profile.by).is_some_and(|by| !by.live()))
+        {
+            sign_profile(data, key, now, &mut record)?;
+        }
+        changed.insert(record.id.clone());
+        data.records.insert(record.id.clone(), record);
+    }
+    Ok(changed)
+}

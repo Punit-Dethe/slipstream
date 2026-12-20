@@ -17,6 +17,8 @@ struct Agent {
     server: Arc<lan_http::Server>,
     worker: Option<JoinHandle<()>>,
     lost_confirm: Arc<Mutex<Option<Confirm>>>,
+    phones: Arc<PairedDevices>,
+    outbox: Arc<crate::outbox::Outbox>,
     _dir: Arc<TempDir>,
 }
 
@@ -64,7 +66,7 @@ impl Agent {
         let (server, addr) = lan::start(presented_identity.unwrap_or(&identity), bind, 0).unwrap();
         let manager = PeerManager::new(
             dir.path(),
-            identity.fingerprint.clone(),
+            &identity,
             name.into(),
             addr.port(),
             DeviceSyncSettings {
@@ -74,7 +76,10 @@ impl Agent {
             },
             feed,
             false,
-            Box::new(Vec::new),
+            Box::new(move || match addr {
+                SocketAddr::V4(addr) => vec![*addr.ip()],
+                _ => Vec::new(),
+            }),
         )
         .unwrap();
         let runtime = Arc::new(Runtime::new(
@@ -92,9 +97,14 @@ impl Agent {
         let state = Arc::new(State::load(dir.path()).unwrap());
         let key = LibraryKey::generate();
         let phones = Arc::new(PairedDevices::load(dir.path(), None).unwrap());
+        let outbox = Arc::new(crate::outbox::Outbox::open(dir.path()).unwrap());
+        manager.set_outbox(&outbox);
+        assert!(runtime.outbox.set(outbox.clone()).is_ok());
+        runtime.set_paired_devices(phones.clone());
         let lan = lan::Lan::new(state, &key)
             .with_runtime(runtime.clone())
-            .with_paired_devices(phones);
+            .with_paired_devices(phones.clone())
+            .with_outbox(Some(outbox.clone()));
         let serving = server.clone();
         let acceptor = manager.clone();
         let lost = AtomicBool::new(false);
@@ -109,13 +119,12 @@ impl Agent {
                     {
                         let confirm: Confirm = serde_json::from_reader(&mut *req).unwrap();
                         *capture.lock().unwrap() = Some(confirm.clone());
-                        let (_, record) = acceptor
+                        acceptor
                             .pairing
                             .lock()
                             .unwrap()
-                            .confirm(confirm, &acceptor.store)
+                            .confirm(confirm, &acceptor.members)
                             .unwrap();
-                        acceptor.paired(&record.unwrap());
                         req.close_after();
                         req.respond_empty(503, &[]);
                     } else {
@@ -131,6 +140,8 @@ impl Agent {
             server,
             worker: Some(worker),
             lost_confirm,
+            phones,
+            outbox,
             _dir: dir,
         }
     }
@@ -146,6 +157,7 @@ impl Agent {
             pinned.then_some(peer.identity.fingerprint.as_str()),
             &self.manager.device(),
             self.address().port(),
+            &self.manager.members.key.key,
         )
     }
 
@@ -160,15 +172,19 @@ impl Agent {
     }
 
     fn submit(&self, started: &Started, code: &str) -> Result<Record, Failure> {
-        let record = pairing::submit_code(
+        pairing::submit_code(
             &self.manager.pairing,
-            &self.manager.store,
-            &self.manager.device().id,
+            &self.manager.members,
             &started.session,
             code,
         )?;
-        self.manager.paired(&record);
-        Ok(record)
+        let id = pairing::finish_join(
+            &self.manager.pairing,
+            &self.manager.members,
+            &started.session,
+        )?;
+        self.manager.membership_changed(None).unwrap();
+        Ok(self.manager.store.get(&id).unwrap())
     }
 
     fn pair(&self, peer: &Self) -> Record {
@@ -219,19 +235,6 @@ fn pairing_hello_permissions_and_revocation_over_tls() {
     });
     let peer = a.pair(&b);
     assert_eq!(callbacks.load(Ordering::Relaxed), 3);
-    assert!(matches!(
-        b.manager.store.authenticate(&peer.outbound),
-        crate::peer::store::Auth::Peer(_)
-    ));
-    assert!(!bool::from(subtle::ConstantTimeEq::ct_eq(
-        peer.outbound.as_bytes(),
-        b.manager
-            .store
-            .get(&a.identity.fingerprint)
-            .unwrap()
-            .outbound
-            .as_bytes(),
-    )));
 
     b.manager
         .preferences("Updated".into(), DeviceSyncSettings::default());
@@ -244,13 +247,14 @@ fn pairing_hello_permissions_and_revocation_over_tls() {
         )
         .unwrap();
     let client = b.client();
+    let (token, _) = client.session(&a.manager.members).unwrap();
     let hello = serde_json::to_vec(&a.manager.hello(&peer)).unwrap();
     let reply = client
         .request(
             "POST",
             "peer/hello",
             &[],
-            Some(&peer.outbound),
+            Some(&token),
             PeerBody::Json(&hello),
             CONTROL_IDLE,
         )
@@ -261,26 +265,20 @@ fn pairing_hello_permissions_and_revocation_over_tls() {
     assert!(!status.collections);
     assert_eq!(status.name, "Updated");
 
-    let stored = b.manager.store.get(&a.identity.fingerprint).unwrap();
-    b.manager.unpair(&stored, false).unwrap();
-    let revoked = Store::load(b._dir.path()).unwrap();
-    assert!(matches!(
-        revoked.authenticate(&peer.outbound),
-        crate::peer::store::Auth::Revoked
-    ));
+    assert!(b.manager.remove_member(&a.identity.fingerprint).unwrap());
     let raw = client
         .request(
             "POST",
             "peer/hello",
             &[],
-            Some(&peer.outbound),
+            Some(&token),
             PeerBody::Json(&hello),
             CONTROL_IDLE,
         )
         .unwrap();
     assert_eq!(raw.status, 401);
     let error: Value = serde_json::from_reader(raw.body).unwrap();
-    assert_eq!(error["error"], "device_revoked");
+    assert_eq!(error["error"], "removed");
 }
 
 #[test]
@@ -331,17 +329,15 @@ fn lost_confirm_is_idempotent_and_replay_cannot_pair_again() {
         a.submit(&started, &code).err().unwrap().error,
         "unreachable"
     );
-    let stored = b.manager.store.get(&a.identity.fingerprint).unwrap();
+    assert!(b.manager.store.is_empty());
     assert!(a.manager.store.is_empty());
-    let record = a.submit(&started, &code).ok().unwrap();
-    assert!(matches!(
-        b.manager.store.authenticate(&record.outbound),
-        crate::peer::store::Auth::Peer(_)
-    ));
-    assert_eq!(
-        b.manager.store.get(&stored.id).unwrap().inbound_hash,
-        stored.inbound_hash
-    );
+    a.submit(&started, &code).ok().unwrap();
+    assert!(b
+        .manager
+        .members
+        .get(&a.identity.fingerprint)
+        .unwrap()
+        .live());
     let request = Zeroizing::new(
         serde_json::to_vec(b.lost_confirm.lock().unwrap().as_ref().unwrap()).unwrap(),
     );
@@ -358,7 +354,7 @@ fn lost_confirm_is_idempotent_and_replay_cannot_pair_again() {
         .unwrap();
     assert_eq!(result.status, 200);
     drop(result);
-    b.manager.unpair(&stored, false).unwrap();
+    b.manager.remove_member(&a.identity.fingerprint).unwrap();
     let result = client
         .request(
             "POST",
@@ -439,19 +435,11 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
     );
     a.manager.wake_link(&peer.id, true);
     wait_until(|| {
-        a.manager
-            .store
-            .get(&peer.id)
-            .is_some_and(|record| record.port == restarted.address().port())
+        a.manager.store.get(&peer.id).is_some_and(|record| {
+            record.port == restarted.address().port()
+                && record.addresses.first() == Some(&Ipv4Addr::new(127, 0, 0, 2))
+        }) && a.manager.entries.lock().unwrap()[&peer.id].state == PeerState::Connected
     });
-    assert_eq!(
-        a.manager.store.get(&peer.id).unwrap().addresses[0],
-        Ipv4Addr::new(127, 0, 0, 2)
-    );
-    assert_eq!(
-        a.manager.entries.lock().unwrap()[&peer.id].state,
-        PeerState::Connected
-    );
 }
 
 #[test]
@@ -645,9 +633,10 @@ fn client_streams_resumes_and_cancels_without_waiting_for_poll_timeout() {
 #[ignore = "requires a local IPv4 multicast interface"]
 fn mdns_socket_can_start() {
     let dir = TempDir::new().unwrap();
+    let identity = lan::load_or_create_identity(dir.path()).unwrap();
     let manager = PeerManager::new(
         dir.path(),
-        "0".repeat(64),
+        &identity,
         "Discovery test".into(),
         47615,
         DeviceSyncSettings::default(),
@@ -767,4 +756,323 @@ fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
     assert_eq!(history[0].payload.as_text(), Some("live loopback sample"));
     assert_eq!(history[0].origin.device, "Studio");
     assert!(history[0].origin.desktop_peer);
+}
+
+struct Phone {
+    id: String,
+    key: String,
+    signer: Box<dyn rustls::sign::Signer>,
+    member: Option<crate::peer::Member>,
+}
+
+impl Phone {
+    fn new() -> Self {
+        use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine};
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let public = crate::lan::pem_to_der(&key.public_key_pem()).unwrap();
+        let secret = key.serialize_der();
+        let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(secret.as_slice()));
+        let signer = rustls::crypto::ring::sign::any_supported_type(&der)
+            .unwrap()
+            .choose_scheme(&[rustls::SignatureScheme::ECDSA_NISTP256_SHA256])
+            .unwrap();
+        Self {
+            id: crate::peer::store::hash(&public),
+            key: STANDARD.encode(public),
+            signer,
+            member: None,
+        }
+    }
+
+    fn join(&mut self, agent: &Agent, os: &str, name: &str) {
+        let offer = agent
+            .phones
+            .create_offer(crate::paired_devices::now_secs())
+            .unwrap();
+        let push = json!({"v":1,"fcm_token":"fixture_phone registration".replace(' ', "_"),"ticket":"t".repeat(43)});
+        let (status, response) = post(
+            &agent.client(),
+            "pair",
+            None,
+            json!({ "pair_token": offer, "device_name": name, "kind": "phone", "os": os, "key": self.key, "push": push }),
+        );
+        assert_eq!(status, 200);
+        self.member = Some(serde_json::from_value(response["member"].clone()).unwrap());
+        assert_eq!(response["member"]["id"], self.id);
+    }
+
+    fn login(&self, agent: &Agent, client: &Client) -> (u16, Value) {
+        use cloudwind_core::base64::{engine::general_purpose::STANDARD, Engine};
+        let (status, response) = post(client, "mesh/challenge", None, json!({ "id": self.id }));
+        if status != 200 {
+            return (status, response);
+        }
+        let nonce = response["nonce"].as_str().unwrap();
+        let input =
+            crate::peer::members::session_input(&agent.identity.fingerprint, &self.id, nonce);
+        let sig = STANDARD.encode(self.signer.sign(input.as_bytes()).unwrap());
+        post(
+            client,
+            "mesh/session",
+            None,
+            json!({ "id": self.id, "nonce": nonce, "sig": sig, "member": self.member }),
+        )
+    }
+}
+
+fn post(client: &Client, path: &str, token: Option<&str>, body: Value) -> (u16, Value) {
+    let encoded = Zeroizing::new(serde_json::to_vec(&body).unwrap());
+    let reply = client
+        .request(
+            "POST",
+            path,
+            &[],
+            token,
+            PeerBody::Json(&encoded),
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    let status = reply.status;
+    (status, read_json(reply).unwrap_or(Value::Null))
+}
+
+#[test]
+fn three_computers_and_two_phones_join_through_different_devices_and_converge() {
+    let a = Agent::new("First", false);
+    let b = Agent::new("Second", false);
+    let c = Agent::new("Third", false);
+    a.pair(&b);
+    b.pair(&c);
+    // A signed record from an already accepted issuer works before list propagation.
+    let mut iphone = Phone::new();
+    iphone.join(&a, "ios", "iPhone");
+    assert!(b.manager.members.get(&iphone.id).is_none());
+    assert_eq!(iphone.login(&b, &b.client()).0, 200);
+
+    let mut android = Phone::new();
+    android.join(&c, "android", "Android");
+    for (agent, name) in [(&a, "First"), (&b, "Second"), (&c, "Third")] {
+        agent
+            .manager
+            .preferences(name.into(), DeviceSyncSettings::default());
+    }
+    let all = [&a, &b, &c];
+    wait_until(|| {
+        all.iter().all(|agent| {
+            agent
+                .manager
+                .members
+                .list()
+                .iter()
+                .filter(|m| m.live())
+                .count()
+                == 5
+        })
+    });
+    for agent in all {
+        for phone in [&iphone, &android] {
+            let client = agent.client();
+            let (status, lease) = phone.login(agent, &client);
+            assert_eq!(status, 200);
+            let token = lease["token"].as_str().unwrap();
+            let feed = client
+                .request(
+                    "GET",
+                    "peer/feed",
+                    &[],
+                    Some(token),
+                    PeerBody::Empty,
+                    CONTROL_IDLE,
+                )
+                .unwrap();
+            assert_eq!(feed.status, 403);
+            let outbox = client
+                .request(
+                    "GET",
+                    "outbox",
+                    &[],
+                    Some(token),
+                    PeerBody::Empty,
+                    CONTROL_IDLE,
+                )
+                .unwrap();
+            assert_eq!(outbox.status, 200);
+        }
+    }
+    wait_until(|| {
+        all.iter().all(|agent| {
+            let entries = agent.manager.entries.lock().unwrap();
+            entries.len() == 2
+                && entries
+                    .values()
+                    .all(|entry| entry.state == PeerState::Connected)
+        })
+    });
+}
+
+#[test]
+fn removed_phone_loses_sessions_after_the_tombstone_arrives() {
+    let a = Agent::new("First", false);
+    let b = Agent::new("Second", false);
+    a.pair(&b);
+    let mut phone = Phone::new();
+    phone.join(&a, "ios", "Phone");
+    let client = b.client();
+    let (status, lease) = phone.login(&b, &client);
+    assert_eq!(status, 200);
+    let token = lease["token"].as_str().unwrap();
+    assert!(a.manager.remove_member(&phone.id).unwrap());
+    let response = client
+        .request(
+            "GET",
+            "outbox",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(response.status, 200);
+    b.manager.exchange_members(&a.client()).unwrap();
+    let response = client
+        .request(
+            "GET",
+            "outbox",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(response.status, 401);
+    assert_eq!(read_json::<Value>(response).unwrap()["error"], "removed");
+    assert_eq!(phone.login(&b, &client).0, 401);
+    phone.join(&a, "ios", "Phone");
+    assert_eq!(phone.login(&b, &client).0, 200);
+    let old = client
+        .request(
+            "GET",
+            "outbox",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(old.status, 401);
+}
+
+#[test]
+fn legacy_phone_upgrade_retries_and_moves_queued_items_after_first_use() {
+    let a = Agent::new("First", false);
+    let ticket = a
+        .phones
+        .create_offer(crate::paired_devices::now_secs())
+        .unwrap();
+    let client = a.client();
+    let (status, legacy) = post(
+        &client,
+        "pair",
+        None,
+        json!({"pair_token": ticket, "device_name":"Original"}),
+    );
+    assert_eq!(status, 200);
+    let old = legacy["device_id"].as_str().unwrap();
+    let token = legacy["lan_token"].as_str().unwrap();
+    a.outbox
+        .enqueue_for(
+            &[old.into()],
+            vec![crate::outbox::Outgoing::Text("queued".into())],
+        )
+        .unwrap();
+    let mut phone = Phone::new();
+    let packet = json!({"key": phone.key, "os":"android", "name":"New display name"});
+    let (status, lost) = post(&client, "mesh/upgrade", Some(token), packet.clone());
+    assert_eq!(status, 200);
+    let (status, retried) = post(&client, "mesh/upgrade", Some(token), packet);
+    assert_eq!(status, 200);
+    assert_eq!(lost["member"], retried["member"]);
+    assert_eq!(retried["member"]["name"]["v"], "Original");
+    phone.member = Some(serde_json::from_value(retried["member"].clone()).unwrap());
+    let (status, lease) = phone.login(&a, &client);
+    assert_eq!(status, 200);
+    let legacy_status = client
+        .request(
+            "GET",
+            "hello",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(legacy_status.status, 200);
+    let session = lease["token"].as_str().unwrap();
+    let outbox = client
+        .request(
+            "GET",
+            "outbox",
+            &[],
+            Some(session),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(outbox.status, 200);
+    assert_eq!(
+        read_json::<Value>(outbox).unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!a.outbox.has_pending_for(old));
+    assert!(a.outbox.has_pending_for(&phone.id));
+    let legacy_status = client
+        .request(
+            "GET",
+            "hello",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(legacy_status.status, 401);
+}
+
+#[test]
+fn group_merge_preview_precedes_commit_and_restart_preserves_membership() {
+    let a = Agent::new("First", false);
+    let b = Agent::new("Second", false);
+    let c = Agent::new("Third", false);
+    let d = Agent::new("Fourth", false);
+    a.pair(&b);
+    c.pair(&d);
+    let started = b.start(&c, true).unwrap();
+    let preview = pairing::submit_code(
+        &b.manager.pairing,
+        &b.manager.members,
+        &started.session,
+        &c.code(),
+    )
+    .unwrap();
+    assert!(preview.iter().any(|device| device.name == "Fourth"));
+    assert!(b.manager.members.get(&d.identity.fingerprint).is_none());
+    b.submit(&started, "000000").unwrap();
+    assert_eq!(b.manager.members.list().len(), 4);
+    assert_eq!(c.manager.members.list().len(), 4);
+    let dir = c._dir.clone();
+    let id = c.identity.fingerprint.clone();
+    drop(c);
+    let c = Agent::with_dir(dir, "127.0.0.1", "Third", false, false, None);
+    assert_eq!(c.identity.fingerprint, id);
+    assert_eq!(c.manager.members.list().len(), 4);
+    assert!(c
+        .manager
+        .members
+        .get(&a.identity.fingerprint)
+        .unwrap()
+        .live());
 }

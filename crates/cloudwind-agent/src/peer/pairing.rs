@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use super::{
     client::{Client, Stop},
-    store::{hash, Record, Store},
+    members::{key_id, Kind, Member, Members, MAX_LIST_BODY},
     PeerBody, PeerError, PeerOs, PROTOCOL,
 };
 
@@ -52,6 +52,7 @@ pub(super) struct Start {
     pub name: String,
     pub os: PeerOs,
     pub port: u16,
+    pub key: String,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,6 +62,7 @@ pub(super) struct Started {
     pub name: String,
     pub os: PeerOs,
     pub expires_in: u64,
+    pub key: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -85,13 +87,31 @@ pub(super) struct Confirm {
     pub mac: Zeroizing<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Confirmed {
     pub mac: Zeroizing<String>,
+    pub ticket: Zeroizing<String>,
+    pub also_joining: Vec<Joining>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Joining {
+    pub id: String,
+    pub name: String,
+    pub os: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Join {
+    pub session: String,
+    pub ticket: Zeroizing<String>,
+    pub sig: String,
+    pub member: Member,
+    pub members: Vec<Member>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct Failure {
+pub(crate) struct Failure {
     #[serde(skip)]
     pub status: u16,
     pub error: String,
@@ -135,8 +155,6 @@ type Secret = Zeroizing<[u8; 32]>;
 struct Keys {
     initiator_mac: Secret,
     acceptor_mac: Secret,
-    initiator_token: Secret,
-    acceptor_token: Secret,
 }
 
 impl Keys {
@@ -157,32 +175,6 @@ impl Keys {
         Self {
             initiator_mac: mac(derive(b"confirm-i").as_ref(), &[&transcript]),
             acceptor_mac: mac(derive(b"confirm-a").as_ref(), &[&transcript]),
-            initiator_token: derive(b"token-i2a"),
-            acceptor_token: derive(b"token-a2i"),
-        }
-    }
-
-    fn record(&self, device: Device, address: Ipv4Addr, port: u16, initiating: bool) -> Record {
-        let (outbound, inbound) = if initiating {
-            (&self.initiator_token, &self.acceptor_token)
-        } else {
-            (&self.acceptor_token, &self.initiator_token)
-        };
-        let inbound_bearer = Zeroizing::new(hex(inbound.as_ref()));
-        let now = crate::paired_devices::now_secs();
-        Record {
-            id: device.id,
-            name: device.name,
-            os: device.os,
-            addresses: vec![address],
-            port,
-            inbound_hash: hash(inbound_bearer.as_bytes()),
-            outbound: Zeroizing::new(hex(outbound.as_ref())),
-            allow_send: true,
-            allow_receive: true,
-            sync_collections: true,
-            paired_at: now,
-            last_seen: now,
         }
     }
 }
@@ -215,6 +207,7 @@ struct Attempt {
 struct Incoming {
     session: String,
     device: Device,
+    key: String,
     address: Ipv4Addr,
     port: u16,
     code: Zeroizing<String>,
@@ -229,7 +222,12 @@ struct Receipt {
     peer_id: String,
     deadline: Instant,
     initiator_mac: Secret,
-    acceptor_mac: Secret,
+    answer: Confirmed,
+    key: String,
+    address: Ipv4Addr,
+    port: u16,
+    joined: bool,
+    members: Vec<Member>,
 }
 
 struct Outgoing {
@@ -253,6 +251,7 @@ enum OutboundAttempt {
         msg: Vec<u8>,
     },
     Confirm(Keys),
+    Ready(Confirmed),
 }
 
 #[derive(Default)]
@@ -332,6 +331,7 @@ impl Pairing {
         start: Start,
         address: Ipv4Addr,
         local: &Device,
+        local_key: &str,
         now: Instant,
     ) -> Result<Started, Failure> {
         if start.v != PROTOCOL {
@@ -340,7 +340,10 @@ impl Pairing {
         if start.id == local.id {
             return Err(Failure::new(400, "self"));
         }
-        if !valid_hex(&start.id, 64) || start.port == 0 || start.os == PeerOs::Other {
+        if key_id(Kind::Computer, &start.key).as_deref() != Some(&start.id)
+            || start.port == 0
+            || start.os == PeerOs::Other
+        {
             return Err(invalid());
         }
         let name = crate::paired_devices::clean_device_name(&start.name).ok_or_else(invalid)?;
@@ -362,6 +365,7 @@ impl Pairing {
                 name,
                 os: start.os,
             },
+            key: start.key,
             address,
             port: start.port,
             code,
@@ -376,6 +380,7 @@ impl Pairing {
             name: local.name.clone(),
             os: local.os,
             expires_in: TTL.as_secs(),
+            key: local_key.into(),
         })
     }
 
@@ -427,11 +432,7 @@ impl Pairing {
         Ok(Exchanged { msg: msg_a })
     }
 
-    pub fn confirm(
-        &mut self,
-        confirm: Confirm,
-        store: &Store,
-    ) -> Result<(Confirmed, Option<Record>), Failure> {
+    pub fn confirm(&mut self, confirm: Confirm, members: &Members) -> Result<Confirmed, Failure> {
         let bytes = Zeroizing::new(
             STANDARD
                 .decode(confirm.mac.as_bytes())
@@ -445,12 +446,7 @@ impl Pairing {
             .find(|receipt| receipt.session == confirm.session)
         {
             if bool::from(receipt.initiator_mac.as_ref().ct_eq(supplied.as_ref())) {
-                return Ok((
-                    Confirmed {
-                        mac: Zeroizing::new(STANDARD.encode(receipt.acceptor_mac.as_ref())),
-                    },
-                    None,
-                ));
+                return Ok(receipt.answer.clone());
             }
             return Err(expired());
         }
@@ -473,27 +469,68 @@ impl Pairing {
             }
             return Err(wrong_code(attempts_left));
         }
-        let record = attempt.keys.record(
-            incoming.device.clone(),
-            incoming.address,
-            incoming.port,
-            false,
-        );
-        store.insert(record.clone()).map_err(|_| unavailable())?;
         let incoming = self.incoming.take().unwrap();
         let keys = incoming.attempt.unwrap().keys;
+        let mut ticket = Zeroizing::new([0; 32]);
+        cloudwind_core::fill_random(ticket.as_mut());
+        let list = members.list();
         let reply = Confirmed {
             mac: Zeroizing::new(STANDARD.encode(keys.acceptor_mac.as_ref())),
+            ticket: Zeroizing::new(hex(ticket.as_ref())),
+            also_joining: list
+                .iter()
+                .filter(|member| member.live() && member.id != members.key.id)
+                .map(|member| Joining {
+                    id: member.id.clone(),
+                    name: member.name.v.clone(),
+                    os: member.os.clone(),
+                })
+                .collect(),
         };
-        self.forget(&record.id);
+        self.forget(&incoming.device.id);
         self.receipts.push_back(Receipt {
             session: incoming.session,
-            peer_id: record.id.clone(),
+            peer_id: incoming.device.id,
             deadline: incoming.deadline,
             initiator_mac: keys.initiator_mac,
-            acceptor_mac: keys.acceptor_mac,
+            answer: reply.clone(),
+            key: incoming.key,
+            address: incoming.address,
+            port: incoming.port,
+            joined: false,
+            members: list,
         });
-        Ok((reply, Some(record)))
+        Ok(reply)
+    }
+
+    pub fn join(&mut self, join: Join, members: &Members) -> Result<Vec<Member>, Failure> {
+        let receipt = self
+            .receipts
+            .iter_mut()
+            .find(|receipt| receipt.session == join.session)
+            .ok_or_else(expired)?;
+        if !bool::from(
+            receipt
+                .answer
+                .ticket
+                .as_bytes()
+                .ct_eq(join.ticket.as_bytes()),
+        ) || join.member.id != receipt.peer_id
+            || join.member.key != receipt.key
+            || !join.member.verify(
+                join_input(&members.key.id, &receipt.peer_id, &join.session).as_bytes(),
+                &join.sig,
+            )
+        {
+            return Err(Failure::new(403, "bad_signature"));
+        }
+        if !receipt.joined {
+            members
+                .join_computer(&join.member, &join.members, receipt.address, receipt.port)
+                .map_err(|_| unavailable())?;
+            receipt.joined = true;
+        }
+        Ok(receipt.members.clone())
     }
 
     pub fn cancel_incoming(&mut self, id: &str) {
@@ -504,6 +541,8 @@ impl Pairing {
         {
             self.incoming = None;
         }
+        self.receipts
+            .retain(|receipt| receipt.session != id || receipt.joined);
     }
 
     pub fn forget(&mut self, id: &str) {
@@ -538,12 +577,17 @@ fn wrong_code(left: u8) -> Failure {
     }
 }
 
+fn join_input(server: &str, client: &str, session: &str) -> String {
+    format!("slipstream-join/1\n{server}\n{client}\n{session}")
+}
+
 pub(super) fn start_outgoing(
     pairing: &Mutex<Pairing>,
     endpoints: &[SocketAddr],
     pin: Option<&str>,
     local: &Device,
     port: u16,
+    local_key: &str,
 ) -> Result<Started, Failure> {
     let stop = pairing.lock().unwrap().reserve_outgoing()?;
     let established = (|| {
@@ -563,6 +607,7 @@ pub(super) fn start_outgoing(
                 name: local.name.clone(),
                 os: local.os,
                 port,
+                key: local_key.into(),
             },
         )
         .map_err(|error| {
@@ -579,6 +624,8 @@ pub(super) fn start_outgoing(
         {
             return Err(Failure::new(409, "incompatible"));
         }
+        // The key carried in the response must be the TLS certificate. A PAKE failure
+        // still surfaces as wrong_code on a manually entered address.
         let device = Device {
             id: client.id.clone(),
             name: crate::paired_devices::clean_device_name(&started.name)
@@ -614,11 +661,11 @@ pub(super) fn start_outgoing(
 
 pub(super) fn submit_code(
     pairing: &Mutex<Pairing>,
-    store: &Store,
-    local_id: &str,
+    members: &Members,
     session: &str,
     code: &str,
-) -> Result<Record, Failure> {
+) -> Result<Vec<Joining>, Failure> {
+    let local_id = members.key.id.as_str();
     if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
         return Err(invalid());
     }
@@ -634,6 +681,9 @@ pub(super) fn submit_code(
         .attempt
         .try_lock()
         .map_err(|_| Failure::new(409, "pairing_busy"))?;
+    if let Some(OutboundAttempt::Ready(answer)) = attempt.as_ref() {
+        return Ok(answer.also_joining.clone());
+    }
     let (i, a) = identities(local_id, &outbound.device.id);
     if attempt.is_none() {
         let (state, msg) = Spake2::<Ed25519Group>::start_a(&Password::new(code.as_bytes()), &i, &a);
@@ -689,19 +739,66 @@ pub(super) fn submit_code(
             return Err(error);
         }
     };
-    let answer = Zeroizing::new(
+    let supplied = Zeroizing::new(
         STANDARD
             .decode(answer.mac.as_bytes())
             .map_err(|_| unreachable())?,
     );
-    if !bool::from(keys.acceptor_mac.as_ref().ct_eq(&answer)) {
+    if !bool::from(keys.acceptor_mac.as_ref().ct_eq(&supplied)) {
         clear_outgoing(&mut pairing.lock().unwrap(), &outbound);
         return Err(Failure::new(403, "wrong_code"));
     }
+    if key_id(Kind::Computer, &outbound.started.key).as_deref() != Some(&outbound.device.id) {
+        clear_outgoing(&mut pairing.lock().unwrap(), &outbound);
+        return Err(Failure::new(403, "bad_signature"));
+    }
+    let preview = answer.also_joining.clone();
+    *attempt = Some(OutboundAttempt::Ready(answer));
+    Ok(preview)
+}
+
+pub(super) fn finish_join(
+    pairing: &Mutex<Pairing>,
+    members: &Members,
+    session: &str,
+) -> Result<String, Failure> {
+    let outbound = pairing
+        .lock()
+        .unwrap()
+        .outgoing
+        .as_ref()
+        .and_then(|outgoing| outgoing.session.clone())
+        .filter(|outgoing| outgoing.started.session == session)
+        .ok_or_else(expired)?;
+    let attempt = outbound
+        .attempt
+        .try_lock()
+        .map_err(|_| Failure::new(409, "pairing_busy"))?;
+    let Some(OutboundAttempt::Ready(answer)) = attempt.as_ref() else {
+        return Err(invalid());
+    };
     let SocketAddr::V4(address) = outbound.client.address else {
         return Err(unreachable());
     };
-    let record = keys.record(outbound.device.clone(), *address.ip(), address.port(), true);
+    let response: super::sessions::MemberList = call(
+        &outbound.client,
+        "join",
+        &Join {
+            session: session.into(),
+            ticket: answer.ticket.clone(),
+            sig: members
+                .key
+                .sign(join_input(&outbound.device.id, &members.key.id, session).as_bytes())
+                .map_err(|_| unavailable())?,
+            member: members.own(),
+            members: members.list(),
+        },
+    )?;
+    let remote = response
+        .members
+        .iter()
+        .find(|member| member.id == outbound.device.id && member.key == outbound.started.key)
+        .ok_or_else(invalid)?;
     let mut pairing = pairing.lock().unwrap();
     if !pairing
         .outgoing
@@ -711,9 +808,22 @@ pub(super) fn submit_code(
     {
         return Err(expired());
     }
-    store.insert(record.clone()).map_err(|_| unavailable())?;
+    members
+        .join_computer(remote, &response.members, *address.ip(), address.port())
+        .map_err(|_| unavailable())?;
     clear_outgoing(&mut pairing, &outbound);
-    Ok(record)
+    Ok(remote.id.clone())
+}
+
+pub(super) fn outgoing_id(pairing: &Mutex<Pairing>, session: &str) -> Option<String> {
+    pairing
+        .lock()
+        .unwrap()
+        .outgoing
+        .as_ref()
+        .and_then(|outgoing| outgoing.session.as_ref())
+        .filter(|outbound| outbound.started.session == session)
+        .map(|outbound| outbound.device.id.clone())
 }
 
 fn clear_outgoing(pairing: &mut Pairing, session: &Arc<OutboundSession>) {
@@ -788,10 +898,10 @@ fn call<T: Serialize, R: DeserializeOwned>(
     let mut bytes = Zeroizing::new(Vec::new());
     response
         .body
-        .take(MAX_CONTROL_BODY + 1)
+        .take(MAX_LIST_BODY + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| unreachable())?;
-    if bytes.len() as u64 > MAX_CONTROL_BODY {
+    if bytes.len() as u64 > MAX_LIST_BODY {
         return Err(unreachable());
     }
     if status == 200 {

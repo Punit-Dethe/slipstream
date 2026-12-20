@@ -271,18 +271,18 @@ impl AgentShelfApi {
                 .map(|_| vec![dev.0.clone()])
                 .ok_or_else(|| ShelfError::DeviceNotFound(dev.0.clone()));
         }
-        if let Some(pd) = self.runtime.paired_devices() {
-            let records = pd.list();
+        if self.runtime.paired_devices().is_some() || self.runtime.peers.get().is_some() {
+            let records = self.runtime.paired_phone_ids();
             if records.is_empty() {
                 return Err(ShelfError::DeviceNotFound(dev.0.clone()));
             }
             if dev.0 == ALL_PHONES_ID {
-                return Ok(records.into_iter().map(|d| d.id).collect());
+                return Ok(records);
             }
             if dev.0 == LEGACY_TARGET_ID && records.len() == 1 {
-                return Ok(vec![records[0].id.clone()]);
+                return Ok(vec![records[0].clone()]);
             }
-            if records.iter().any(|d| d.id == dev.0) {
+            if records.contains(&dev.0) {
                 return Ok(vec![dev.0.clone()]);
             }
             return Err(ShelfError::DeviceNotFound(dev.0.clone()));
@@ -593,7 +593,9 @@ impl ShelfApi for AgentShelfApi {
         let mut devices = self.runtime.peers.get().map(|peers| peers.quick_targets()).unwrap_or_default();
         if let Some(pd) = self.runtime.paired_devices() {
             let records = pd.list();
-            for rec in &records {
+            for rec in records.iter().filter(|record| {
+                self.runtime.peers.get().is_none_or(|peers| peers.upgraded_phone(&record.id).is_none())
+            }) {
                 devices.push(Device {
                     id: DeviceId(rec.id.clone()),
                     alias: rec.display_name(),
@@ -602,12 +604,12 @@ impl ShelfApi for AgentShelfApi {
                     queues_offline: true,
                 });
             }
-            if records.len() >= 2 {
+            if devices.iter().filter(|device| device.device_type == DeviceType::Mobile).count() >= 2 {
                 devices.push(Device {
                     id: DeviceId(ALL_PHONES_ID.into()),
                     alias: "All paired phones".into(),
                     device_type: DeviceType::Mobile,
-                    online: records.iter().any(|r| r.is_online(now)),
+                    online: devices.iter().any(|device| device.device_type == DeviceType::Mobile && device.online),
                     queues_offline: true,
                 });
             }
