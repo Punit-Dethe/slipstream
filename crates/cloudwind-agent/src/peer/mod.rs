@@ -3,7 +3,6 @@
 //! Two halves meet here. The *connection* half (identity, discovery, pairing, links) owns peers and
 //! implements [`PeerConn`]. The *feed* half (what is sent and how it is received) implements
 //! [`PeerFeed`] and knows nothing about addresses, pairing or retries.
-#![allow(dead_code)] // The feed and desktop hooks are wired by the integration work.
 
 mod client;
 mod discovery;

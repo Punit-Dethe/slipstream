@@ -1076,3 +1076,172 @@ fn group_merge_preview_precedes_commit_and_restart_preserves_membership() {
         .unwrap()
         .live());
 }
+
+/// The whole chain with real stores, links and sessions: three computers, of which two were never
+/// paired with each other, and a phone that joined through one of them.
+#[test]
+fn collections_reach_the_whole_group_and_survive_a_computer_being_away() {
+    use crate::peer::{
+        feed::{FeedPolicy, SyncFeed},
+        library::LibrarySync,
+        receive::{ClipboardGroup, ClipboardWriter},
+    };
+    use cloudwind_shelf_core::{
+        capture::CapturePolicy, now_secs, sqlite::SqliteStore, Item, ItemStore, Lane, NewItem,
+        Origin, Query,
+    };
+
+    struct NoClipboard;
+    impl ClipboardWriter for NoClipboard {
+        fn token(&self) -> Option<u64> {
+            None
+        }
+        fn write(&self, _: u64, _: &ClipboardGroup) -> bool {
+            false
+        }
+    }
+
+    let computer = |name: &str, dir: Arc<TempDir>, store: Arc<SqliteStore>| {
+        let identity = lan::load_or_create_identity(dir.path()).unwrap();
+        let manager = Arc::new(OnceLock::<Weak<PeerManager>>::new());
+        let (lookup, settings, allowed) = (manager.clone(), manager.clone(), manager.clone());
+        let library = Arc::new(
+            LibrarySync::new(store.clone(), &identity.fingerprint, move |peer| {
+                let manager = allowed.get()?.upgrade()?;
+                manager
+                    .feed_peer(&peer.id)?
+                    .sync_collections
+                    .then(|| manager.settings().max_file_bytes())
+            })
+            .unwrap(),
+        );
+        let wake = Arc::downgrade(&store);
+        library.on_change(move || {
+            if let Some(store) = wake.upgrade() {
+                store.wake_peer_feed();
+            }
+        });
+        let received = dir.path().join("received");
+        let feed = Arc::new(
+            SyncFeed::new(
+                store,
+                move || FeedPolicy {
+                    settings: settings
+                        .get()
+                        .and_then(Weak::upgrade)
+                        .map_or_else(DeviceSyncSettings::default, |manager| manager.settings()),
+                    capture: CapturePolicy::default(),
+                },
+                move |id| lookup.get()?.upgrade()?.feed_peer(id),
+                Arc::new(NoClipboard),
+                move || received.clone(),
+                |_| {},
+                |_| false,
+            )
+            .with_library(library),
+        );
+        let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed);
+        assert!(manager.set(Arc::downgrade(&agent.manager)).is_ok());
+        agent
+    };
+    let disk = || {
+        let dir = Arc::new(TempDir::new().unwrap());
+        let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        (dir, store)
+    };
+    let find = |store: &SqliteStore, text: &str| -> Option<Item> {
+        store
+            .list(&Query::All, 50, 0)
+            .into_iter()
+            .find(|item| item.payload.as_text() == Some(text) && item.category.is_some())
+    };
+
+    let ((dir_a, store_a), (dir_b, store_b), (dir_c, store_c)) = (disk(), disk(), disk());
+    let ideas = store_a
+        .sync_create_category("ideas", "Ideas", None)
+        .unwrap()
+        .category
+        .id;
+    let saved = store_a
+        .insert(
+            NewItem::from_text(Lane::Clipboard, "first idea", Origin::pc(None), now_secs())
+                .in_category(Some(ideas)),
+        )
+        .unwrap();
+    let a = computer("First", dir_a, store_a.clone());
+    let b = computer("Second", dir_b, store_b.clone());
+    let c = computer("Third", dir_c.clone(), store_c.clone());
+    a.pair(&b);
+    b.pair(&c);
+    // What existed before joining arrives on every computer.
+    wait_until(|| find(&store_b, "first idea").is_some() && find(&store_c, "first idea").is_some());
+
+    // The phone joined through the first computer and uses the third, which it never met.
+    let mut phone = Phone::new();
+    phone.join(&a, "ios", "iPhone");
+    let client = c.client();
+    let (status, lease) = phone.login(&c, &client);
+    assert_eq!(status, 200);
+    let token = lease["token"].as_str().unwrap();
+    let reply = client
+        .request(
+            "GET",
+            "peer/library",
+            &[],
+            Some(token),
+            PeerBody::Empty,
+            CONTROL_IDLE,
+        )
+        .unwrap();
+    assert_eq!(reply.status, 200);
+    let page: Value = read_json(reply).unwrap();
+    let collection = page["collections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"]["v"] == "Ideas")
+        .unwrap()["uid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let stamp = page["items"][0]["title"]["t"].as_str().unwrap().to_owned();
+    let mut members = serde_json::Map::new();
+    members.insert(collection, json!({"v": true, "t": stamp}));
+    let (status, answer) = post(
+        &client,
+        "peer/library",
+        Some(token),
+        json!({"v": 1, "cursor": "phone.1", "full": false, "more": false, "collections": [], "items": [{
+            "uid": "0123456789abcdef0123456789abcdef",
+            "content": {"v": {"kind": "text", "text": "from the phone"}, "t": stamp},
+            "in": members, "origin": "iPhone", "app": null, "created": 1764849000000_u64
+        }]}),
+    );
+    assert_eq!((status, &answer["want"]), (200, &json!([])));
+    wait_until(|| find(&store_a, "from the phone").is_some());
+    assert_eq!(
+        find(&store_a, "from the phone").unwrap().origin.device,
+        "iPhone"
+    );
+
+    // The third computer leaves. The item is deleted on the first, then edited on the third.
+    drop(client);
+    drop(c);
+    store_a.delete(&saved.id).unwrap();
+    wait_until(|| find(&store_b, "first idea").is_none());
+    thread::sleep(Duration::from_millis(5));
+    let offline = find(&store_c, "first idea").unwrap();
+    store_c
+        .update_item(&offline.id, None, Some(Some("kept".into())))
+        .unwrap();
+    let phone_item = find(&store_c, "from the phone").unwrap();
+    store_c.delete(&phone_item.id).unwrap();
+    let _c = computer("Third", dir_c, store_c.clone());
+    for store in [&store_a, &store_b, &store_c] {
+        wait_until(|| {
+            find(store, "from the phone").is_none()
+                && find(store, "first idea")
+                    .is_some_and(|item| item.custom_title.as_deref() == Some("kept"))
+        });
+    }
+}
