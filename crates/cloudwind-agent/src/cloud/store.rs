@@ -44,4 +44,3 @@ pub trait ObjectStore: Sync {
     fn delete(&self, key: &str) -> io::Result<()>;
     fn usage(&self) -> io::Result<Usage>;
 }
-

@@ -59,11 +59,12 @@ over 10 MB only on Wi-Fi.
 Every change is in the local database the moment it is made, with its time, and stays marked "not in the cloud yet" until it is uploaded. So a delay cannot
 miss anything: it only decides what is lost if the device itself is destroyed in that window.
 
-- **Collections:** after 10 seconds without further changes, at most 60 seconds after the first. An item added and deleted within that time never leaves.
+- **Collections:** after 10 seconds without further changes, at most 60 seconds after the first. An item added and deleted within that time sends no payload.
+  Its delete record may still be needed if a LAN copy can relay the item later.
 - **All (phase 3):** a clip is uploaded once it is 10 minutes old. Most cleaning up happens before that.
 - **Going to sleep, shutting down, or a phone app closing:** upload small changes at once if possible; otherwise at the next start.
 - **Few double uploads:** the device where the change was made uploads it. A device that got the change over the LAN waits 5 minutes and uploads it only if the cloud
-  still lacks it (the first one was switched off). Should both do it, nothing breaks.
+  still lacks it (the first one was switched off). Check the cloud before relaying, even when the next regular check is later. Should both do it, nothing breaks.
 - An item counts as **backed up** only when its record and its file are both in the cloud. Settings shows how many are waiting and which are over the limit.
 
 ## When devices look
@@ -76,8 +77,9 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 ## Deleting
 
 - Deleting from a collection deletes it everywhere, including the cloud. The time rule above decides conflicts.
-- The text is gone from the cloud with the next upload of each device that had published it. The file is removed 30 days after the last item using it is gone, in case it
-  returns through an undo or a later edit on a device that was offline.
+- The text is gone from the cloud with the next upload of each device that had published it. Long text is also kept inline in cloud state files, so replacing state
+  removes its old text. File and thumbnail objects are removed after a computer has observed 30 days without a reference, in case an undo or a returning
+  device needs them.
 - **All (phase 3):** deleting a clip, or Clear, removes it from the backup too: people delete things because they want them gone. Automatic
   clean-up by age or count does **not**; the backup has its own age limit (default 90 days). That backup is kept per computer, to look things up
   and restore. It does not fill the other devices' All.
@@ -100,31 +102,35 @@ Computers keep downloading files up to a size (default 512 MB, today's setting) 
 
 ```
 slipstream/v1/
-  state/<writer>/collections.json.gz     this device's version of all shared collections
-  state/<writer>/items-<00..3f>.json.gz  the items it contributed, in 64 files by hash of the item's uid
+  state/<writer>/collections/<write>.json.gz     this device's version of shared collections
+  state/<writer>/items-<00..3f>/<write>.json.gz  its items in 64 files by hash of the item's uid
+  state/<writer>/device.json                     reserved; ignored by the sync engine
   blob/<sha256>                          file content, never edited
   thumb/<sha256>                         thumbnail of that file
   hist/<writer>/…                        phase 3
 ```
 
 - A state file holds library records (COLLECTION_SYNC.md "Wire") with a header: format version, writer, write id, `enc` (reserved). Changing one item rewrites one
-  file: about 12 KB for a library of 5,000 text items. The number of files does not grow with use.
-- **What a device publishes:** its own changes, and changes it received that the cloud lacks. It remembers per record the library revision at which it last saw an
-  identical record in the cloud; a record with a newer revision is missing there. Once it has published a record it keeps its copy current, so nobody's folder
-  holds on to deleted or protected text.
-- **Reading:** ask which files changed, then merge by uid across all folders first, collections before items, and only then let an unknown collection join a local one by
-  name. Joining while half of the folders are unread could match an outdated name.
+  file: about 12 KB for a library of 5,000 text items. Each gzip stream holds one JSON header followed by one JSON record per line. A writer has at most one
+  current file per shard. Replacements have unique keys so readers can tell the old and new objects apart.
+- **What a device publishes:** its own changes, and changes it received that the cloud lacks. It compares the replicated fields and aliases with the merged
+  state it observed in the cloud. Name and content matching hints alone do not trigger uploads. Once a device publishes a record, it keeps its copy current.
+- **Reading:** ask which files changed, then merge by uid and explicit aliases across all folders, collections before items. An unknown cloud collection can
+  join a local collection by its current name if that local identity is absent from the cloud view. Keep distinct uploaded identities until an explicit alias
+  joins them. A complete view can still contain a new collection or item before a different writer or shard publishes the rename or edit that made room for it.
 - **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
   that finds a file gone lists again.
 - **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored
   backup, cloned disk), it treats the folder as another device's, takes a new writer id and publishes there what is missing.
 - **Folders of removed devices, or ones not updated for 180 days:** another device publishes whatever only that folder holds, checks it by reading it back, then deletes the folder.
   A device that returns after that publishes again what is missing. This keeps outdated copies from outliving the delete records, which last 365 days.
-- A new device reads all folders, then thumbnails as cards are shown.
+- A new device reads all folders, then thumbnails as cards are shown. A thumbnail begins with a 32-byte SHA-256 checksum of its image bytes.
 - Blobs carry their hash as the name and are checked after download. A device that has the file of a live item uploads it again if it is missing in the cloud.
 
-**Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix)`, `changed(token)`, `delete(key)`, `usage()`. No locks and no conditional writes. On S3, `changed` is a
-listing compared with the last one. Uploads are resumable and streamed in 8 MB pieces; neither a file nor the library is ever held in memory whole.
+**Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix)`, `changed(token)`, `delete(key)`, `usage()`. No locks and no conditional writes. An
+initial or expired checkpoint returns a complete inventory. Incremental results can lag or repeat, and give the final outcome per key at the returned checkpoint.
+On S3, `changed` compares listings. The upload stream is seekable for 8 MiB retries. The engine keeps its inventory and staged library on disk and processes
+records and blob ranges incrementally.
 
 ## Google Drive specifics (checked 2026-12-20)
 
@@ -172,7 +178,8 @@ Files travel over TLS and Google encrypts its disks, but Google, or someone in t
 
 - Random runs with three computers and a phone, each step using LAN, cloud or neither, with duplicated, delayed and reordered listings, interrupted uploads, crashes between any two steps, a restored
   database, clean-up of old folders, and a full restore on a new device: all end equal, nothing is lost except by an explicit delete, and uploads stop.
-- An old name or text in a folder that lags behind never joins two collections or items on a fresh restore.
+- An old name or text in a folder that lags behind never joins two collections or items on a fresh restore, including when a new item shard becomes visible
+  before the shard containing the edit.
 - After a delete or protection has reached every device, the text is nowhere in the cloud.
 - A change received over the LAN that is already in the cloud causes no upload.
 - Private, concealed and protected items never reach the store interface.

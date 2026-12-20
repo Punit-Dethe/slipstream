@@ -21,7 +21,10 @@ pub fn invalid() -> io::Error {
 }
 
 pub fn hex(value: &str, len: usize) -> bool {
-    value.len() == len && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    value.len() == len
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub fn kind(record: &CloudRecord) -> i64 {
@@ -81,9 +84,15 @@ impl<'a> StateKey<'a> {
             if !hex(shard, 2) {
                 return None;
             }
-            u8::from_str_radix(shard, 16).ok().filter(|b| *b < COLLECTIONS)?
+            u8::from_str_radix(shard, 16)
+                .ok()
+                .filter(|b| *b < COLLECTIONS)?
         };
-        (hex(writer, 32) && hex(write, 32)).then_some(Self { writer, bucket, write })
+        (hex(writer, 32) && hex(write, 32)).then_some(Self {
+            writer,
+            bucket,
+            write,
+        })
     }
 
     pub fn path(writer: &str, bucket: u8, write: &str) -> String {
@@ -134,7 +143,11 @@ pub fn read_state(
         return Err(invalid().into());
     }
     let header: Header = serde_json::from_slice(&line)?;
-    if header.v != 1 || header.enc.is_some() || header.writer != key.writer || header.write != key.write {
+    if header.v != 1
+        || header.enc.is_some()
+        || header.writer != key.writer
+        || header.write != key.write
+    {
         return Err(invalid().into());
     }
     let mut digest = Sha256::new();
@@ -161,4 +174,3 @@ pub fn read_state(
     }
     Ok((header.device, format!("{:x}", digest.finalize())))
 }
-

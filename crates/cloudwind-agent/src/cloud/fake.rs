@@ -12,7 +12,9 @@ type JournalEntry = (String, Option<Object>);
 struct Bytes(Arc<Vec<u8>>);
 
 impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] { self.0.as_slice() }
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
 }
 
 #[derive(Default)]
@@ -88,7 +90,10 @@ impl Fake {
         let mut data = self.0.lock().unwrap();
         data.operations += 1;
         let mut fault = None;
-        if data.fault.is_some_and(|(count, _)| count == data.operations) {
+        if data
+            .fault
+            .is_some_and(|(count, _)| count == data.operations)
+        {
             fault = data.fault.take().map(|(_, fault)| fault);
         }
         match fault {
@@ -114,8 +119,13 @@ impl ObjectStore for Fake {
     fn put(&self, key: &str, stream: Upload<'_>) -> io::Result<Object> {
         let (mut data, fault) = self.begin()?;
         let fault = data.put_fault.take().or(fault);
-        if matches!(fault, Some(Fault::CrashBefore)) { drop(data); panic!("fake caller crash"); }
-        if matches!(fault, Some(Fault::Fail)) { return Err(io::Error::other("fake upload failure")); }
+        if matches!(fault, Some(Fault::CrashBefore)) {
+            drop(data);
+            panic!("fake caller crash");
+        }
+        if matches!(fault, Some(Fault::Fail)) {
+            return Err(io::Error::other("fake upload failure"));
+        }
         let mut body = data.partial.remove(key).unwrap_or_default();
         let resumed = body.len() as u64;
         data.offsets.push(resumed);
@@ -132,12 +142,23 @@ impl ObjectStore for Fake {
             }
         }
         let bytes = body.len() as u64;
-        let used = data.objects.values().map(|(object, _)| object.bytes).sum::<u64>();
+        let used = data
+            .objects
+            .values()
+            .map(|(object, _)| object.bytes)
+            .sum::<u64>();
         let replacing = data.objects.get(key).map_or(0, |(old, _)| old.bytes);
-        if data.quota.is_some_and(|quota| used - replacing + bytes > quota) {
+        if data
+            .quota
+            .is_some_and(|quota| used - replacing + bytes > quota)
+        {
             return Err(io::Error::from(io::ErrorKind::StorageFull));
         }
-        let object = Object { key: key.into(), bytes, modified: data.now };
+        let object = Object {
+            key: key.into(),
+            bytes,
+            modified: data.now,
+        };
         let entry = (object.clone(), Arc::new(body));
         data.objects.insert(key.into(), entry.clone());
         data.history.push((key.into(), Some(object.clone())));
@@ -174,7 +195,11 @@ impl ObjectStore for Fake {
                 }
             }
         }
-        let listing = disorder(listing.into_values().collect(), data.duplicate, data.reverse);
+        let listing = disorder(
+            listing.into_values().collect(),
+            data.duplicate,
+            data.reverse,
+        );
         Ok(self.end(data, fault, Box::new(listing.into_iter().map(Ok))))
     }
 
@@ -186,10 +211,16 @@ impl ObjectStore for Fake {
         let end = if full {
             data.history.len()
         } else {
-            data.history.len().saturating_sub(data.delay).max(start.unwrap())
+            data.history
+                .len()
+                .saturating_sub(data.delay)
+                .max(start.unwrap())
         };
         let start = if full { 0 } else { start.unwrap() };
-        let changed: BTreeSet<_> = data.history[start..end].iter().map(|(key, _)| key).collect();
+        let changed: BTreeSet<_> = data.history[start..end]
+            .iter()
+            .map(|(key, _)| key)
+            .collect();
         let mut entries = Vec::new();
         let mut seen = BTreeSet::new();
         for (key, entry) in data.history[..end].iter().rev() {
@@ -202,9 +233,15 @@ impl ObjectStore for Fake {
             }
         }
         let entries = disorder(entries, data.duplicate, data.reverse);
-        Ok(self.end(data, fault, Changes {
-            token: end.to_string(), full, entries: Box::new(entries.into_iter().map(Ok)),
-        }))
+        Ok(self.end(
+            data,
+            fault,
+            Changes {
+                token: end.to_string(),
+                full,
+                entries: Box::new(entries.into_iter().map(Ok)),
+            },
+        ))
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {
@@ -219,8 +256,14 @@ impl ObjectStore for Fake {
 
     fn usage(&self) -> io::Result<Usage> {
         let (data, fault) = self.begin()?;
-        let used = data.objects.values().map(|(object, _)| object.bytes).sum::<u64>();
-        let usage = Usage { available: data.quota.map(|quota| quota.saturating_sub(used)) };
+        let used = data
+            .objects
+            .values()
+            .map(|(object, _)| object.bytes)
+            .sum::<u64>();
+        let usage = Usage {
+            available: data.quota.map(|quota| quota.saturating_sub(used)),
+        };
         Ok(self.end(data, fault, usage))
     }
 }
@@ -234,4 +277,3 @@ fn disorder<T: Clone>(mut values: Vec<T>, duplicate: bool, reverse: bool) -> Vec
     }
     values
 }
-

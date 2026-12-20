@@ -422,33 +422,25 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
 fn backfill_color_search(tx: &Transaction<'_>) -> Result<()> {
     use crate::kind::{color_search_terms, SEARCH_SEP};
 
-    let mut select = tx
-        .prepare(
-            "SELECT seq, text FROM items
+    let mut select = tx.prepare(
+        "SELECT seq, text FROM items
          WHERE seq > ?1 AND kind = 'color' AND ptype = 'hex' AND text IS NOT NULL
          ORDER BY seq LIMIT 128",
-        )
-        .db()?;
-    let mut update = tx
-        .prepare("UPDATE items SET search_body = search_body || ?1 || ?2 WHERE seq = ?3")
-        .db()?;
+    ).db()?;
+    let mut update = tx.prepare(
+        "UPDATE items SET search_body = search_body || ?1 || ?2 WHERE seq = ?3",
+    ).db()?;
     let mut after = i64::MIN;
     loop {
-        let batch = select
-            .query_map([after], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()?;
+        let batch = select.query_map([after], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
         if batch.is_empty() {
             break;
         }
         for (seq, value) in batch {
             if let Some(terms) = color_search_terms(&value) {
-                update
-                    .execute(rusqlite::params![SEARCH_SEP.to_string(), terms, seq])
-                    .db()?;
+                update.execute(rusqlite::params![SEARCH_SEP.to_string(), terms, seq]).db()?;
             }
             after = seq;
         }

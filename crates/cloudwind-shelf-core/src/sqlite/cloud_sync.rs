@@ -2,14 +2,16 @@ use super::*;
 
 pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT);
+        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, view_rev INTEGER NOT NULL DEFAULT 0);
+         CREATE TRIGGER cloud_view_privacy AFTER UPDATE OF shared ON categories
+         WHEN old.shared != new.shared BEGIN UPDATE cloud_state SET view_rev = view_rev + 1; END;
          CREATE TABLE cloud_inventory (
              key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
              writer TEXT, unused_since INTEGER
          ) WITHOUT ROWID;
          CREATE INDEX cloud_inventory_writer ON cloud_inventory(writer, modified);
          CREATE TABLE cloud_writes (
-             key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, digest TEXT NOT NULL, phase INTEGER NOT NULL
+             key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, digest TEXT NOT NULL, checksum TEXT NOT NULL, phase INTEGER NOT NULL
          ) WITHOUT ROWID;
          CREATE INDEX cloud_writes_bucket ON cloud_writes(bucket);
          CREATE TABLE cloud_coverage (
@@ -20,7 +22,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          CREATE TABLE cloud_rows (
              kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT NOT NULL, bucket INTEGER NOT NULL,
              first INTEGER NOT NULL, last INTEGER NOT NULL, local INTEGER NOT NULL, present INTEGER NOT NULL,
-             selected INTEGER NOT NULL DEFAULT 0, hash TEXT, size INTEGER, PRIMARY KEY(kind, uid)
+             selected INTEGER NOT NULL DEFAULT 0, over_limit INTEGER NOT NULL DEFAULT 0, hash TEXT, size INTEGER, PRIMARY KEY(kind, uid)
          ) WITHOUT ROWID;
          CREATE INDEX cloud_rows_bucket ON cloud_rows(bucket, selected, uid);
          CREATE INDEX cloud_rows_size ON cloud_rows(size, uid) WHERE hash IS NOT NULL;
@@ -39,6 +41,7 @@ pub struct CloudWrite {
     pub key: String,
     pub bucket: u8,
     pub digest: String,
+    pub checksum: String,
     pub phase: u8,
 }
 
@@ -63,11 +66,39 @@ impl SqliteStore {
             return Ok(state);
         }
         conn.execute(
-            "INSERT INTO cloud_state VALUES (1, lower(hex(randomblob(16))), NULL)",
+            "INSERT INTO cloud_state(id, writer) VALUES (1, lower(hex(randomblob(16))))",
             [],
         )
         .db()?;
         conn.query_row(sql, [], read).db()
+    }
+
+    pub fn cloud_bind_device(&self, device: &str) -> Result<bool> {
+        let mut conn = self.lock();
+        let prior: Option<String> = conn
+            .query_row("SELECT device FROM cloud_state", [], |row| row.get(0))
+            .db()?;
+        if prior.as_deref() == Some(device) {
+            return Ok(false);
+        }
+        let tx = conn.transaction().db()?;
+        if prior.is_some() {
+            tx.execute_batch(
+                "DELETE FROM cloud_writes;
+                 UPDATE cloud_state SET writer = lower(hex(randomblob(16)));",
+            )
+            .db()?;
+        }
+        tx.execute("UPDATE cloud_state SET device = ?1", [device])
+            .db()?;
+        tx.commit().db()?;
+        Ok(prior.is_some())
+    }
+
+    pub fn cloud_visibility_revision(&self) -> Result<i64> {
+        self.lock()
+            .query_row("SELECT view_rev FROM cloud_state", [], |r| r.get(0))
+            .db()
     }
 
     pub fn cloud_rotate_writer(&self) -> Result<String> {
@@ -161,7 +192,7 @@ impl SqliteStore {
     pub fn cloud_writes(&self) -> Result<Vec<CloudWrite>> {
         let conn = self.lock();
         let mut q = conn
-            .prepare("SELECT key, bucket, digest, phase FROM cloud_writes")
+            .prepare("SELECT key, bucket, digest, checksum, phase FROM cloud_writes")
             .db()?;
         let rows = q
             .query_map([], |r| {
@@ -169,18 +200,25 @@ impl SqliteStore {
                     key: r.get(0)?,
                     bucket: r.get(1)?,
                     digest: r.get(2)?,
-                    phase: r.get(3)?,
+                    checksum: r.get(3)?,
+                    phase: r.get(4)?,
                 })
             })
             .db()?;
         rows.collect::<rusqlite::Result<_>>().db()
     }
 
-    pub fn cloud_begin_write(&self, key: &str, bucket: u8, digest: &str) -> Result<()> {
+    pub fn cloud_begin_write(
+        &self,
+        key: &str,
+        bucket: u8,
+        digest: &str,
+        checksum: &str,
+    ) -> Result<()> {
         self.lock()
             .execute(
-                "INSERT INTO cloud_writes VALUES (?1, ?2, ?3, 0)",
-                params![key, bucket, digest],
+                "INSERT INTO cloud_writes VALUES (?1, ?2, ?3, ?4, 0)",
+                params![key, bucket, digest, checksum],
             )
             .db()?;
         Ok(())
@@ -237,22 +275,33 @@ impl SqliteStore {
     }
 
     pub fn cloud_clear_rescue(&self) -> Result<()> {
-        self.lock().execute("UPDATE cloud_coverage SET rescue = 0 WHERE rescue = 1", []).db()?;
+        self.lock()
+            .execute("UPDATE cloud_coverage SET rescue = 0 WHERE rescue = 1", [])
+            .db()?;
         Ok(())
     }
 
     pub fn cloud_reference(&self, hash: &str) -> Result<()> {
-        self.lock().execute("INSERT OR IGNORE INTO cloud_refs VALUES (?1)", [hash]).db()?;
+        self.lock()
+            .execute("INSERT OR IGNORE INTO cloud_refs VALUES (?1)", [hash])
+            .db()?;
         Ok(())
     }
 
     pub fn cloud_reset_scan(&self) -> Result<()> {
-        self.lock().execute("UPDATE cloud_rows SET present = 0 WHERE present = 1", []).db()?;
+        self.lock()
+            .execute("UPDATE cloud_rows SET present = 0 WHERE present = 1", [])
+            .db()?;
         Ok(())
     }
 
     pub fn cloud_track(
-        &self, kind: i64, row: &CloudSelection, bucket: u8, now: i64, local: bool,
+        &self,
+        kind: i64,
+        row: &CloudSelection,
+        bucket: u8,
+        now: i64,
+        local: bool,
         file: Option<(&str, u64)>,
     ) -> Result<()> {
         let (hash, size) = file.unzip();
@@ -300,12 +349,18 @@ impl SqliteStore {
     }
 
     pub fn cloud_bucket_waiting(&self, bucket: u8, now: i64) -> Result<bool> {
-        self.lock().query_row(
-            "SELECT EXISTS(SELECT 1 FROM cloud_rows r JOIN cloud_coverage c USING(kind, uid)
+        self.lock()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cloud_rows r JOIN cloud_coverage c USING(kind, uid)
                  WHERE r.bucket = ?1 AND c.own AND c.own_digest IS NOT r.digest
-                   AND r.last > ?2 - 10 AND r.first > ?2 - 60)",
-            params![bucket, now], |r| r.get(0),
-        ).db()
+                   AND r.last > ?2 - 10 AND r.first > ?2 - 60)
+             AND NOT EXISTS(SELECT 1 FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
+                 WHERE r.bucket = ?1 AND r.selected AND c.own_digest IS NOT r.digest
+                    AND (r.last <= ?2 - 10 OR r.first <= ?2 - 60))",
+                params![bucket, now],
+                |r| r.get(0),
+            )
+            .db()
     }
 
     pub fn cloud_selected(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
@@ -351,6 +406,22 @@ impl SqliteStore {
             )
             .optional()
             .db()
+    }
+
+    pub fn cloud_set_over_limit(&self, uid: &str, over: bool) -> Result<()> {
+        self.lock().execute(
+            "UPDATE cloud_rows SET over_limit = ?2 WHERE kind = 1 AND uid = ?1 AND over_limit != ?2",
+            params![uid, over],
+        ).db()?;
+        Ok(())
+    }
+
+    pub fn cloud_backup_state(&self, uid: &str) -> Result<Option<(bool, bool)>> {
+        self.lock().query_row(
+            "SELECT c.digest IS r.digest, r.over_limit FROM cloud_rows r LEFT JOIN cloud_coverage c
+                USING(kind, uid) WHERE r.kind = 1 AND r.uid = ?1 AND r.present",
+            [uid], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional().db()
     }
 
     pub fn cloud_counts(&self) -> Result<(u64, u64)> {

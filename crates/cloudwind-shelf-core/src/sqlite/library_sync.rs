@@ -118,8 +118,8 @@ pub const CLOUD_PENDING: &str = "cloud";
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudRecord {
-    Collection(LibraryCollection),
-    Item(LibraryItem),
+    Collection(Box<LibraryCollection>),
+    Item(Box<LibraryItem>),
 }
 
 impl CloudRecord {
@@ -149,9 +149,10 @@ fn cloud_wire_record(conn: &Connection, kind: i64, uid: String) -> Result<Option
         return Ok(None);
     }
     if kind == CATEGORY {
-        Ok(read_category(conn, uid)?.map(CloudRecord::Collection))
+        Ok(read_category(conn, uid)?
+            .map(|collection| CloudRecord::Collection(Box::new(collection))))
     } else {
-        Ok(read_item(conn, uid, true)?.map(CloudRecord::Item))
+        Ok(read_item(conn, uid, true)?.map(|item| CloudRecord::Item(Box::new(item))))
     }
 }
 
@@ -788,13 +789,13 @@ fn project_category(
         conn.execute("INSERT INTO categories(id, sync_uid, name, color, position) VALUES (?1, ?2, ?3, ?4, ?5)",
                      params![id, uid, name.v, color, order]).db()?;
         if remember_owner {
-        conn.execute(
-            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+            conn.execute(
+                "INSERT INTO library_fields(kind, uid, field, value, stamp)
              SELECT 0, ?1, 'owner:' || replica, json_quote(?1), '' FROM library_state WHERE true
              ON CONFLICT DO NOTHING",
-            [uid],
-        )
-        .db()?;
+                [uid],
+            )
+            .db()?;
         }
         queue_category(conn, uid)?;
         1
@@ -1373,8 +1374,9 @@ fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<Libra
     for (field, s) in &f {
         if is_member(field) && !private(conn, field)? {
             let present = s.v == "true";
-            any_shared |= present;
-            any_removed |= !present;
+            let live = present && (!cloud || !deleted_collection(&fields(conn, CATEGORY, field)?));
+            any_shared |= live;
+            any_removed |= !live;
             memberships.insert(
                 field.clone(),
                 Stamped {
@@ -1409,6 +1411,31 @@ fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<Libra
                 if s.v.sha256.is_none() {
                     return Ok(None);
                 }
+            }
+            if cloud && !matches!(s.v.kind.as_str(), "file" | "image") && s.v.text.is_none() {
+                // A large text received on the LAN initially has only its file-style digest.
+                // Publish the verified text inline so replacing state also erases the old text.
+                let Some(item) = query_one(
+                    conn,
+                    "WHERE sync_uid = ?1 AND secret_concealed = 0",
+                    &[&uid],
+                )?
+                else {
+                    return Ok(None);
+                };
+                let text = match item.payload {
+                    Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) => text,
+                    Payload::File { .. } => return Ok(None),
+                };
+                if s.v.size != Some(text.len() as u64)
+                    || s.v.sha256.as_deref()
+                        != Some(format!("{:x}", Sha256::digest(text.as_bytes())).as_str())
+                {
+                    return Ok(None);
+                }
+                s.v.sha256 = None;
+                s.v.size = None;
+                s.v.text = Some(text);
             }
             s.v = output_content(s.v, cloud)?;
             content = Some(s);
@@ -1753,8 +1780,8 @@ impl SqliteStore {
             ..LibraryPage::default()
         };
         match record {
-            CloudRecord::Collection(record) => page.collections.push(record),
-            CloudRecord::Item(record) => page.items.push(record),
+            CloudRecord::Collection(record) => page.collections.push(*record),
+            CloudRecord::Item(record) => page.items.push(*record),
         }
         self.merge_library_page(if aggregate { "" } else { CLOUD_PENDING }, &page, None)?;
         Ok(())
@@ -1784,6 +1811,16 @@ impl SqliteStore {
             Ok(CloudRow { uid, record, local })
         })
         .transpose()
+    }
+
+    pub fn cloud_item_uid(&self, id: &ItemId) -> Result<Option<String>> {
+        self.lock()
+            .query_row("SELECT sync_uid FROM items WHERE id = ?1", [&id.0], |row| {
+                row.get(0)
+            })
+            .optional()
+            .db()
+            .map(Option::flatten)
     }
 
     pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
@@ -1846,7 +1883,8 @@ impl SqliteStore {
         {
             return Err(bad_page());
         }
-        let by_uid = lan.is_none() && peer.is_empty();
+        let cloud = lan.is_none();
+        let by_uid = cloud && peer.is_empty();
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
         tx.execute_batch(
@@ -1861,8 +1899,20 @@ impl SqliteStore {
         for c in &page.collections {
             let incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
+            let mut uid_only_match = by_uid;
+            if cloud && !by_uid {
+                if let Some(name) = &c.name {
+                    let candidates = category_matches(&tx, &name.v)?;
+                    if let [candidate] = candidates.as_slice() {
+                        uid_only_match = tx.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM cloud_coverage WHERE kind = 0 AND uid = ?1)",
+                            [candidate], |row| row.get(0),
+                        ).db()?;
+                    }
+                }
+            }
             let uid_only;
-            let matchable = if by_uid {
+            let matchable = if uid_only_match {
                 uid_only = LibraryCollection {
                     name: None,
                     ..c.clone()
@@ -1923,7 +1973,7 @@ impl SqliteStore {
                 ITEM,
                 &item.uid,
                 &item.aliases,
-                (&keys, if by_uid { None } else { content.as_deref() }),
+                (&keys, if cloud { None } else { content.as_deref() }),
                 None,
                 &mut events,
             )?
@@ -1978,7 +2028,7 @@ impl SqliteStore {
             let Some(queued) = uid else { break };
             let mut uid = queued.clone();
             let mut merged = fields(&tx, ITEM, &uid)?;
-            if !by_uid && !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
+            if !cloud && !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
                 // The same content in two collections that became one is one item.
                 let same = keys(&tx, ITEM, &uid)?;
                 let content = content_key(&merged)?;
