@@ -146,8 +146,12 @@ thread_local! {
 }
 
 fn with(f: impl FnOnce(&Controller, &MainWindow)) {
-    let Some(controller) = CONTROLLER.with_borrow(Clone::clone) else { return };
-    let Some(window) = controller.window.upgrade() else { return };
+    let Some(controller) = CONTROLLER.with_borrow(Clone::clone) else {
+        return;
+    };
+    let Some(window) = controller.window.upgrade() else {
+        return;
+    };
     f(&controller, &window);
 }
 
@@ -174,13 +178,24 @@ pub fn attach(window: &MainWindow, api: Api) {
     s.set_nearby(ModelRc::new(VecModel::<NearbyComputerView>::default()));
     s.on_toggle_add(|| with(Controller::toggle_add));
     s.on_pair_nearby(|id, name| {
-        with(|c, w| c.start_pair(w, Target { body: json!({ "id": id.as_str() }), name: name.into() }));
+        with(|c, w| {
+            c.start_pair(
+                w,
+                Target {
+                    body: json!({ "id": id.as_str() }),
+                    name: name.into(),
+                },
+            )
+        });
     });
     s.on_pair_address(|address| {
         // "192.168.1.42 : 47615" is how the other computer shows it.
         let address: String = address.chars().filter(|c| !c.is_whitespace()).collect();
         if !address.is_empty() {
-            let target = Target { body: json!({ "address": address }), name: address };
+            let target = Target {
+                body: json!({ "address": address }),
+                name: address,
+            };
             with(|c, w| c.start_pair(w, target));
         }
     });
@@ -189,17 +204,28 @@ pub fn attach(window: &MainWindow, api: Api) {
     s.on_cancel_pair(|| with(Controller::cancel_pair));
     s.on_cancel_incoming(|| with(Controller::cancel_incoming));
     s.on_set_allow(|id, key, on| {
-        with(|c, _| c.change(format!("/api/peers/{id}"), json!({ key.as_str(): on }), |_, _, _: Value| {}));
+        with(|c, _| {
+            c.change(
+                format!("/api/peers/{id}"),
+                json!({ key.as_str(): on }),
+                |_, _, _: Value| {},
+            )
+        });
     });
     s.on_set_option(|key, on| with(|c, _| c.save_setting(json!({ key.as_str(): on }))));
     s.on_set_max_file(|mb| with(|c, _| c.save_setting(json!({ "max_file_mb": mb }))));
     s.on_confirm_unpair(|id| {
         with(|c, _| {
-            c.change(format!("/api/peers/{id}/unpair"), json!({}), |c, w, data: Snapshot| {
-                w.global::<ComputersState>().set_confirm_unpair_id("".into());
-                c.apply(w, data);
-                crate::notifications::show(&c.window, "Computer unpaired", false);
-            });
+            c.change(
+                format!("/api/peers/{id}/unpair"),
+                json!({}),
+                |c, w, data: Snapshot| {
+                    w.global::<ComputersState>()
+                        .set_confirm_unpair_id("".into());
+                    c.apply(w, data);
+                    crate::notifications::show(&c.window, "Computer unpaired", false);
+                },
+            );
         });
     });
 }
@@ -223,7 +249,10 @@ impl Controller {
         if !self.visible.get() {
             return;
         }
-        let minimized = self.window.upgrade().is_some_and(|w| w.window().is_minimized());
+        let minimized = self
+            .window
+            .upgrade()
+            .is_some_and(|w| w.window().is_minimized());
         if minimized || self.polling.replace(true) {
             self.schedule(POLL_IDLE);
             return;
@@ -243,7 +272,8 @@ impl Controller {
 
     fn schedule(&self, delay: Duration) {
         if self.visible.get() {
-            self.poll.start(TimerMode::SingleShot, delay, || with(|c, _| c.fetch()));
+            self.poll
+                .start(TimerMode::SingleShot, delay, || with(|c, _| c.fetch()));
         }
     }
 
@@ -268,12 +298,21 @@ impl Controller {
 
     fn apply(&self, w: &MainWindow, data: Snapshot) {
         let s = w.global::<ComputersState>();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
         s.set_available(true);
         s.set_can_search(data.discovery != "unavailable");
         apply_settings(&s, &data.settings);
-        update_rows(&s.get_nearby(), data.nearby.iter().map(nearby_view).collect());
-        update_rows(&s.get_computers(), data.peers.iter().map(|p| computer_view(p, now)).collect());
+        update_rows(
+            &s.get_nearby(),
+            data.nearby.iter().map(nearby_view).collect(),
+        );
+        update_rows(
+            &s.get_computers(),
+            data.peers.iter().map(|p| computer_view(p, now)).collect(),
+        );
 
         match data.incoming_pair {
             Some(incoming) => {
@@ -303,14 +342,14 @@ impl Controller {
 
     fn sync_clock(&self, w: &MainWindow) {
         self.tick(w);
-        let counting =
-            self.code_deadline.get().is_some() || self.incoming_deadline.get().is_some();
+        let counting = self.code_deadline.get().is_some() || self.incoming_deadline.get().is_some();
         if !counting || !self.visible.get() {
             self.clock.stop();
         } else if !self.clock.running() {
-            self.clock.start(TimerMode::Repeated, Duration::from_secs(1), || {
-                with(Controller::sync_clock);
-            });
+            self.clock
+                .start(TimerMode::Repeated, Duration::from_secs(1), || {
+                    with(Controller::sync_clock);
+                });
         }
     }
 
@@ -361,9 +400,13 @@ impl Controller {
     }
 
     fn save_setting(&self, body: Value) {
-        self.change("/api/peers/settings".into(), body, |_, w, settings: SyncSettings| {
-            apply_settings(&w.global::<ComputersState>(), &settings);
-        });
+        self.change(
+            "/api/peers/settings".into(),
+            body,
+            |_, w, settings: SyncSettings| {
+                apply_settings(&w.global::<ComputersState>(), &settings);
+            },
+        );
     }
 
     fn toggle_add(&self, w: &MainWindow) {
@@ -416,8 +459,9 @@ impl Controller {
                     s.set_pair_name(display_name(&started.name).into());
                 }
                 self.session.replace(Some(started.session));
-                self.code_deadline
-                    .set(Some(Instant::now() + Duration::from_secs(started.expires_in)));
+                self.code_deadline.set(Some(
+                    Instant::now() + Duration::from_secs(started.expires_in),
+                ));
                 s.set_pair_code("".into());
                 s.set_step("code".into());
                 self.sync_clock(w);
@@ -441,7 +485,9 @@ impl Controller {
 
     fn submit_code(&self, w: &MainWindow, code: String) {
         let s = w.global::<ComputersState>();
-        let Some(session) = self.session.borrow().clone() else { return };
+        let Some(session) = self.session.borrow().clone() else {
+            return;
+        };
         if s.get_pair_busy() {
             return;
         }
@@ -565,7 +611,9 @@ fn apply_settings(s: &ComputersState, settings: &SyncSettings) {
 
 /// Change only the rows that differ, so a poll never disturbs a hovered or focused control.
 fn update_rows<T: Clone + PartialEq + 'static>(model: &ModelRc<T>, rows: Vec<T>) {
-    let Some(model) = model.as_any().downcast_ref::<VecModel<T>>() else { return };
+    let Some(model) = model.as_any().downcast_ref::<VecModel<T>>() else {
+        return;
+    };
     while model.row_count() > rows.len() {
         model.remove(model.row_count() - 1);
     }
@@ -612,7 +660,11 @@ fn computer_view(p: &Computer, now: u64) -> ComputerView {
         "connected" => ("Connected", "green", os.to_owned()),
         "connecting" => ("Connecting…", "neutral", os.to_owned()),
         "needs_pairing" => ("Pair again", "red", os.to_owned()),
-        "incompatible" => ("Needs update", "neutral", format!("Update Slipstream on {name}")),
+        "incompatible" => (
+            "Needs update",
+            "neutral",
+            format!("Update Slipstream on {name}"),
+        ),
         "paused" => ("Sync is off", "neutral", os.to_owned()),
         _ => {
             let seen = match p.last_seen {
@@ -689,7 +741,9 @@ fn pair_error(error: &CallError, name: &str) -> String {
         "pairing_locked" => {
             format!("Too many tries. Open Send in Slipstream on {name}, or wait a few minutes.")
         }
-        "incompatible" => format!("Update Slipstream on {name} and on this computer, then try again."),
+        "incompatible" => {
+            format!("Update Slipstream on {name} and on this computer, then try again.")
+        }
         "self" => "That's this computer.".into(),
         _ => "Couldn't start pairing. Try again.".into(),
     }
@@ -744,7 +798,11 @@ mod tests {
 
     fn status(code: u16, body: &str) -> CallError {
         let body: Value = serde_json::from_str(body).unwrap();
-        CallError::Status { code, error: body["error"].as_str().unwrap_or("").into(), body }
+        CallError::Status {
+            code,
+            error: body["error"].as_str().unwrap_or("").into(),
+            body,
+        }
     }
 
     #[test]
@@ -757,11 +815,17 @@ mod tests {
         assert_eq!(group_code(&incoming.code), "048 213");
 
         let mac = computer_view(&data.peers[0], 1010);
-        assert_eq!((mac.status.as_str(), mac.tone.as_str()), ("Connected", "green"));
+        assert_eq!(
+            (mac.status.as_str(), mac.tone.as_str()),
+            ("Connected", "green")
+        );
         assert_eq!(mac.send_note, "Studio Mac isn't receiving right now");
         assert_eq!(mac.receive_note, "");
         assert!(mac.sync_collections && data.settings.collections);
-        assert_eq!(mac.collections_note, "Studio Mac isn't syncing collections right now");
+        assert_eq!(
+            mac.collections_note,
+            "Studio Mac isn't syncing collections right now"
+        );
         // What the other side allows is only known while connected.
         let laptop = computer_view(&data.peers[1], 1010);
         assert_eq!(laptop.status, "Offline");
@@ -772,7 +836,11 @@ mod tests {
     #[test]
     fn every_state_has_a_plain_label() {
         let label = |state: &str| {
-            let p = Computer { name: "Mac".into(), state: state.into(), ..Default::default() };
+            let p = Computer {
+                name: "Mac".into(),
+                state: state.into(),
+                ..Default::default()
+            };
             let v = computer_view(&p, 0);
             (v.status.to_string(), v.detail.to_string())
         };
@@ -798,14 +866,22 @@ mod tests {
             let body = format!(r#"{{"error":"wrong_code","attempts_left":{left}}}"#);
             code_error(&status(403, &body), "Mac")
         };
-        assert_eq!(wrong(4), CodeError::Wrong("Wrong code. 4 tries left.".into()));
+        assert_eq!(
+            wrong(4),
+            CodeError::Wrong("Wrong code. 4 tries left.".into())
+        );
         assert_eq!(wrong(1), CodeError::Wrong("Wrong code. 1 try left.".into()));
         assert!(matches!(wrong(0), CodeError::Ended(_)));
         let expired = status(410, r#"{"error":"expired"}"#);
         assert!(matches!(code_error(&expired, "Mac"), CodeError::Ended(_)));
-        assert!(matches!(code_error(&CallError::Failed, "Mac"), CodeError::Retry(_)));
+        assert!(matches!(
+            code_error(&CallError::Failed, "Mac"),
+            CodeError::Retry(_)
+        ));
         let text = pair_error(&status(502, r#"{"error":"unreachable"}"#), "Mac");
-        assert!(["same network", "firewall", "Private"].iter().all(|hint| text.contains(hint)));
+        assert!(["same network", "firewall", "Private"]
+            .iter()
+            .all(|hint| text.contains(hint)));
     }
 
     #[test]
@@ -841,10 +917,17 @@ mod tests {
             serve("404 Not Found", "").call("/api/peers", None, GET_TIMEOUT);
         assert!(matches!(result, Err(CallError::Status { code: 404, .. })));
 
-        let result: Result<Paired, _> =
-            serve("403 Forbidden", r#"{"error":"wrong_code","attempts_left":3}"#)
-                .call("/code", Some(&json!({ "code": "000000" })), GET_TIMEOUT);
-        let Err(error) = result else { panic!("expected an error") };
-        assert_eq!(code_error(&error, "Mac"), CodeError::Wrong("Wrong code. 3 tries left.".into()));
+        let result: Result<Paired, _> = serve(
+            "403 Forbidden",
+            r#"{"error":"wrong_code","attempts_left":3}"#,
+        )
+        .call("/code", Some(&json!({ "code": "000000" })), GET_TIMEOUT);
+        let Err(error) = result else {
+            panic!("expected an error")
+        };
+        assert_eq!(
+            code_error(&error, "Mac"),
+            CodeError::Wrong("Wrong code. 3 tries left.".into())
+        );
     }
 }

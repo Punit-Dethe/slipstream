@@ -263,36 +263,13 @@ export component IncomingPairCard inherits SurfaceCard {
 }
 
 component AddComputerCard inherits SurfaceCard {
-    if ComputersState.step != "code": VerticalLayout {
-        if ComputersState.nearby.length == 0: HorizontalLayout {
-            padding: 14px;
-            padding-left: 16px;
-            padding-right: 16px;
-            spacing: 11px;
-            VerticalLayout {
-                alignment: center;
-                ComputerBadge { }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 1px;
-                RowTitle { text: ComputersState.can-search ? "Looking for computers…" : "Can't search on this network"; }
-                RowDetail {
-                    text: ComputersState.can-search
-                        ? "Open Slipstream on the other computer. Both must be on the same network."
-                        : "Enter the other computer's address instead.";
-                }
-            }
-        }
-
-        for computer[idx] in ComputersState.nearby: VerticalLayout {
-            if idx > 0: Hairline { }
-            HorizontalLayout {
+    // `if` children only count towards the card height inside a layout.
+    VerticalLayout {
+        if ComputersState.step != "code": VerticalLayout {
+            if ComputersState.nearby.length == 0: HorizontalLayout {
+                padding: 14px;
                 padding-left: 16px;
                 padding-right: 16px;
-                padding-top: 11px;
-                padding-bottom: 11px;
                 spacing: 11px;
                 VerticalLayout {
                     alignment: center;
@@ -302,134 +279,160 @@ component AddComputerCard inherits SurfaceCard {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 1px;
-                    RowTitle { text: computer.name; }
-                    RowDetail { text: computer.os; }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    PillButton {
-                        label: "Pair";
-                        btn-height: 28px;
-                        enabled: !ComputersState.pair-busy;
-                        clicked => { ComputersState.pair-nearby(computer.id, computer.name); }
+                    RowTitle { text: ComputersState.can-search ? "Looking for computers…" : "Can't search on this network"; }
+                    RowDetail {
+                        text: ComputersState.can-search
+                            ? "Open Slipstream on the other computer. Both must be on the same network."
+                            : "Enter the other computer's address instead.";
                     }
                 }
+            }
+
+            for computer[idx] in ComputersState.nearby: VerticalLayout {
+                if idx > 0: Hairline { }
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 11px;
+                    padding-bottom: 11px;
+                    spacing: 11px;
+                    VerticalLayout {
+                        alignment: center;
+                        ComputerBadge { }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 1px;
+                        RowTitle { text: computer.name; }
+                        RowDetail { text: computer.os; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        PillButton {
+                            label: "Pair";
+                            btn-height: 28px;
+                            enabled: !ComputersState.pair-busy;
+                            clicked => { ComputersState.pair-nearby(computer.id, computer.name); }
+                        }
+                    }
+                }
+            }
+
+            Hairline { }
+
+            VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 11px;
+                padding-bottom: 11px;
+                spacing: 9px;
+
+                if ComputersState.step != "address" && !ComputersState.pair-busy: HorizontalLayout {
+                    alignment: start;
+                    PillButton {
+                        label: "Enter an address";
+                        btn-height: 28px;
+                        clicked => {
+                            ComputersState.pair-error = "";
+                            ComputersState.step = "address";
+                        }
+                    }
+                }
+
+                if ComputersState.step == "address" && !ComputersState.pair-busy: VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        DarkInput {
+                            horizontal-stretch: 1;
+                            mono: true;
+                            text <=> ComputersState.address;
+                            placeholder: "192.168.1.20";
+                            accepted(address) => { ComputersState.pair-address(address); }
+                        }
+                        PillButton {
+                            label: "Connect";
+                            enabled: ComputersState.address != "";
+                            clicked => { ComputersState.pair-address(ComputersState.address); }
+                        }
+                    }
+                    RowDetail { text: "It's on the Home page in Slipstream on the other computer."; }
+                }
+
+                if ComputersState.pair-busy: HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "Connecting to " + ComputersState.pair-name + "…";
+                        color: DesktopTheme.ink-2;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    PillButton {
+                        label: "Cancel";
+                        btn-height: 28px;
+                        clicked => { ComputersState.cancel-pair(); }
+                    }
+                }
+
+                if ComputersState.pair-error != "": ErrorText { text: ComputersState.pair-error; }
             }
         }
 
-        Hairline { }
+        if ComputersState.step == "code": VerticalLayout {
+            padding: 20px;
+            spacing: 11px;
 
-        VerticalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-            padding-top: 11px;
-            padding-bottom: 11px;
-            spacing: 9px;
-
-            if ComputersState.step != "address" && !ComputersState.pair-busy: HorizontalLayout {
-                alignment: start;
-                PillButton {
-                    label: "Enter an address";
-                    btn-height: 28px;
-                    clicked => {
-                        ComputersState.pair-error = "";
-                        ComputersState.step = "address";
-                    }
-                }
-            }
-
-            if ComputersState.step == "address" && !ComputersState.pair-busy: VerticalLayout {
-                spacing: 7px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    DarkInput {
-                        horizontal-stretch: 1;
-                        mono: true;
-                        text <=> ComputersState.address;
-                        placeholder: "192.168.1.20";
-                        accepted(address) => { ComputersState.pair-address(address); }
-                    }
-                    PillButton {
-                        label: "Connect";
-                        enabled: ComputersState.address != "";
-                        clicked => { ComputersState.pair-address(ComputersState.address); }
-                    }
-                }
-                RowDetail { text: "It's in Slipstream on the other computer, under General."; }
-            }
-
-            if ComputersState.pair-busy: HorizontalLayout {
-                spacing: 10px;
+            VerticalLayout {
+                spacing: 3px;
                 Text {
-                    horizontal-stretch: 1;
-                    text: "Connecting to " + ComputersState.pair-name + "…";
-                    color: DesktopTheme.ink-2;
+                    text: "Type the code shown on " + ComputersState.pair-name;
+                    color: DesktopTheme.ink;
                     font-family: Theme.font-sans;
-                    font-size: 12px;
-                    vertical-alignment: center;
+                    font-size: 15px;
+                    font-weight: 650;
+                    horizontal-alignment: center;
                     overflow: elide;
                 }
-                PillButton {
-                    label: "Cancel";
-                    btn-height: 28px;
-                    clicked => { ComputersState.cancel-pair(); }
+                Text {
+                    text: "Don't see it? Open Send in Slipstream on that computer.";
+                    color: DesktopTheme.ink-2;
+                    font-family: Theme.font-sans;
+                    font-size: 11.5px;
+                    horizontal-alignment: center;
                 }
             }
-
-            if ComputersState.pair-error != "": ErrorText { text: ComputersState.pair-error; }
-        }
-    }
-
-    if ComputersState.step == "code": VerticalLayout {
-        padding: 20px;
-        spacing: 11px;
-
-        VerticalLayout {
-            spacing: 3px;
-            Text {
-                text: "Type the code shown on " + ComputersState.pair-name;
-                color: DesktopTheme.ink;
-                font-family: Theme.font-sans;
-                font-size: 15px;
-                font-weight: 650;
-                horizontal-alignment: center;
-                overflow: elide;
+            HorizontalLayout {
+                alignment: center;
+                CodeInput { enabled: ComputersState.pair-action != "Get a new code"; }
             }
-            Text {
-                text: "Don't see it? Open Send in Slipstream on that computer.";
+            if ComputersState.pair-error != "": ErrorText {
+                text: ComputersState.pair-error;
+                horizontal-alignment: center;
+            }
+            if ComputersState.pair-busy || ComputersState.pair-countdown != "": Text {
+                text: ComputersState.pair-busy ? "Checking…" : ComputersState.pair-countdown;
                 color: DesktopTheme.ink-2;
                 font-family: Theme.font-sans;
                 font-size: 11.5px;
                 horizontal-alignment: center;
             }
-        }
-        HorizontalLayout {
-            alignment: center;
-            CodeInput { enabled: ComputersState.pair-action != "Get a new code"; }
-        }
-        if ComputersState.pair-error != "": ErrorText {
-            text: ComputersState.pair-error;
-            horizontal-alignment: center;
-        }
-        if ComputersState.pair-busy || ComputersState.pair-countdown != "": Text {
-            text: ComputersState.pair-busy ? "Checking…" : ComputersState.pair-countdown;
-            color: DesktopTheme.ink-2;
-            font-family: Theme.font-sans;
-            font-size: 11.5px;
-            horizontal-alignment: center;
-        }
-        HorizontalLayout {
-            alignment: center;
-            spacing: 8px;
-            if ComputersState.pair-action != "": PillButton {
-                label: ComputersState.pair-action;
-                variant: "primary";
-                enabled: !ComputersState.pair-busy;
-                clicked => { ComputersState.retry-pair(); }
-            }
-            PillButton {
-                label: "Cancel";
-                clicked => { ComputersState.cancel-pair(); }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                if ComputersState.pair-action != "": PillButton {
+                    label: ComputersState.pair-action;
+                    variant: "primary";
+                    enabled: !ComputersState.pair-busy;
+                    clicked => { ComputersState.retry-pair(); }
+                }
+                PillButton {
+                    label: "Cancel";
+                    clicked => { ComputersState.cancel-pair(); }
+                }
             }
         }
     }
@@ -503,10 +506,13 @@ export component ComputersSection inherits VerticalLayout {
     spacing: 8px;
 
     HorizontalLayout {
-        SectionHeader {
-            title: "Computers";
-            badge: ComputersState.computers.length == 0 ? ""
-                : ComputersState.computers.length + (ComputersState.computers.length == 1 ? " computer" : " computers");
+        VerticalLayout {
+            alignment: center;
+            SectionHeader {
+                title: "Computers";
+                badge: ComputersState.computers.length == 0 ? ""
+                    : ComputersState.computers.length + (ComputersState.computers.length == 1 ? " computer" : " computers");
+            }
         }
         Rectangle { horizontal-stretch: 1; }
         if ComputersState.computers.length > 0 || ComputersState.step != "": PillButton {
