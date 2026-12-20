@@ -16,6 +16,8 @@ mod os_memory;
 mod outbox;
 mod paired_devices;
 #[cfg(feature = "shelf")]
+mod peer;
+#[cfg(feature = "shelf")]
 mod push_wake;
 mod runtime;
 #[cfg(feature = "shelf")]

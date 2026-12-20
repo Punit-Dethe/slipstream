@@ -358,6 +358,45 @@ impl ShortcutAction {
     }
 }
 
+/// Clipboard sync with paired computers (docs/DEVICE_SYNC.md, "Settings"). The type switches and
+/// the size limit apply both when sending and when receiving.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceSyncSettings {
+    pub enabled: bool,
+    /// Put the newest live clip from another computer on this computer's clipboard.
+    pub write_clipboard: bool,
+    /// Plain text, rich text and colors.
+    pub text: bool,
+    pub links: bool,
+    pub images: bool,
+    pub files: bool,
+    pub max_file_mb: u32,
+}
+
+impl DeviceSyncSettings {
+    pub const MIN_FILE_MB: u32 = 1;
+    pub const MAX_FILE_MB: u32 = 4096;
+
+    pub fn max_file_bytes(&self) -> u64 {
+        u64::from(self.max_file_mb.clamp(Self::MIN_FILE_MB, Self::MAX_FILE_MB)) << 20
+    }
+}
+
+impl Default for DeviceSyncSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            write_clipboard: true,
+            text: true,
+            links: true,
+            images: true,
+            files: true,
+            max_file_mb: 512,
+        }
+    }
+}
+
 /// Shelf settings, persisted in the agent's existing config (SHELF_PLAN 5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -444,6 +483,8 @@ pub struct ShelfSettings {
     pub detect_secrets: bool,
     /// Require OS authentication (Windows Hello / Touch ID / polkit) to reveal or copy secrets.
     pub require_auth_for_secrets: bool,
+    /// Clipboard sync with paired computers (docs/DEVICE_SYNC.md).
+    pub device_sync: DeviceSyncSettings,
     /// User-configured app names excluded from clipboard capture (merged with `DEFAULT_BLOCKLIST`).
     pub excluded_apps: Vec<String>,
 }
@@ -545,6 +586,7 @@ impl Default for ShelfSettings {
             portal_capture_slots: Vec::new(),
             detect_secrets: true,
             require_auth_for_secrets: true,
+            device_sync: DeviceSyncSettings::default(),
             excluded_apps: Vec::new(),
         }
     }
