@@ -34,7 +34,7 @@ pub struct Changes<'a> {
 /// Keys refer to individual objects even when the backend permits duplicate display names.
 /// A failed put must leave either the complete object or no readable object. The seekable
 /// source lets adapters resume and retry 8 MiB chunks without buffering the whole object.
-/// Calls on different objects may overlap. If a read from the upload source is paused,
+/// Calls may overlap, including range reads of the same object. If an upload source pauses,
 /// retain completed chunks for a subsequent put of the same key.
 pub trait ObjectStore: Send + Sync + 'static {
     fn put(&self, key: &str, stream: Upload<'_>) -> io::Result<Object>;

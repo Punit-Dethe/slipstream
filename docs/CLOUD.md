@@ -136,7 +136,7 @@ slipstream/v1/
   Ordinary changes only rebuild affected shards. Item aliases can connect shards, so they are merged together. A changed collection alias can affect memberships in
   every shard. A verified local publication updates coverage without being imported back into the library.
 - Unreadable state objects remain in place and do not count as coverage. Other objects still merge. Readers bound each line before parsing and limit each gzip
-  stream to 256 MiB of decompressed data.
+  stream to 256 MiB of decompressed data. Blob cleanup waits while a state file is unreadable because it could contain the only reference.
 - **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
   that finds a file gone lists again.
 - **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored

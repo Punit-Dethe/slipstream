@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT);
+        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, category_aliases TEXT);
          CREATE TABLE cloud_inventory (
              key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
              writer TEXT, bucket INTEGER, health INTEGER NOT NULL DEFAULT 0,
@@ -183,6 +183,19 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn cloud_collection_alias_digest(&self) -> Result<Option<String>> {
+        self.lock()
+            .query_row("SELECT category_aliases FROM cloud_state", [], |r| r.get(0))
+            .db()
+    }
+
+    pub fn cloud_set_collection_alias_digest(&self, digest: &str) -> Result<()> {
+        self.lock()
+            .execute("UPDATE cloud_state SET category_aliases = ?1", [digest])
+            .db()?;
+        Ok(())
+    }
+
     pub fn cloud_inventory_reset(&self) -> Result<()> {
         self.lock()
             .execute("DELETE FROM cloud_inventory", [])
@@ -195,6 +208,7 @@ impl SqliteStore {
         self.lock().execute(
             "INSERT INTO cloud_inventory(key, bytes, modified, writer, bucket) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, modified = excluded.modified,
+               health = CASE WHEN bytes = excluded.bytes AND modified = excluded.modified THEN health ELSE 0 END,
                unused_since = CASE WHEN modified = excluded.modified THEN unused_since END",
             params![object.key, to_db(object.bytes), object.modified, writer, bucket],
         ).db()?;
@@ -209,6 +223,17 @@ impl SqliteStore {
             )
             .db()?;
         Ok(())
+    }
+
+    pub fn cloud_object_version(&self, key: &str) -> Result<Option<(u64, i64)>> {
+        self.lock()
+            .query_row(
+                "SELECT bytes, modified FROM cloud_inventory WHERE key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()
     }
 
     pub fn cloud_object_health(&self, key: &str) -> Result<Option<i8>> {

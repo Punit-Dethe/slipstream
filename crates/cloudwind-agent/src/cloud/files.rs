@@ -20,8 +20,8 @@ use crate::peer::{
 const THUMB_BYTES: u64 = 30 * 1024;
 
 pub trait LanFiles: Send + Sync {
-    /// Returns true after installing the verified file into the shelf.
-    fn fetch(&self, item: &LibraryPending) -> io::Result<bool>;
+    /// Returns true after installing the verified file. Check `allowed` between chunks.
+    fn fetch(&self, item: &LibraryPending, allowed: &dyn Fn() -> bool) -> io::Result<bool>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -594,7 +594,7 @@ impl<S: ObjectStore> FileHandle<S> {
             return Ok(true);
         }
         let lan = self.inner.lan.lock().unwrap().clone();
-        if lan.is_some_and(|lan| lan.fetch(item).unwrap_or(false)) {
+        if lan.is_some_and(|lan| lan.fetch(item, &allowed).unwrap_or(false)) {
             return Ok(true);
         }
         if !allowed() {

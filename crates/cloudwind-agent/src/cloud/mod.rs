@@ -271,7 +271,18 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Change::Put(object) => {
                     let state = StateKey::parse(&object.key);
                     if state.is_some() || blob_key(&object.key) {
-                        let known = self.shelf.cloud_object_health(&object.key)?.is_some();
+                        let previous = self.shelf.cloud_object_version(&object.key)?;
+                        if let Some(key) = state
+                            .as_ref()
+                            .filter(|_| previous != Some((object.bytes, object.modified)))
+                        {
+                            self.drop_cached(&object.key)?;
+                            self.shelf.cloud_mark_rebuild(key.bucket)?;
+                            self.expand_deleted_aliases(
+                                key.bucket,
+                                self.shelf.cloud_object_aliases(&object.key)?,
+                            )?;
+                        }
                         self.shelf.cloud_object_put(
                             &object,
                             state.as_ref().map(|key| (key.writer, key.bucket)),
@@ -279,9 +290,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         if let Some(hash) = object.key.strip_prefix(BLOB) {
                             self.shelf.cloud_mark_blob(&object.key, 0)?;
                             self.shelf.cloud_clear_file_error(hash, false)?;
-                        }
-                        if let Some(key) = state.filter(|_| !known) {
-                            self.shelf.cloud_mark_rebuild(key.bucket)?;
                         }
                     }
                 }
@@ -310,9 +318,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     }
 
     fn expand_deleted_aliases(&self, bucket: u8, aliases: i64) -> anyhow::Result<()> {
-        if aliases != 0 {
+        if aliases != 0 && bucket != COLLECTIONS {
             for shard in 0..COLLECTIONS {
-                if bucket == COLLECTIONS || (aliases as u64 >> shard) & 1 != 0 {
+                if (aliases as u64 >> shard) & 1 != 0 {
                     self.shelf.cloud_mark_rebuild(shard)?;
                 }
             }
@@ -387,14 +395,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
         }
         let mut buckets: BTreeSet<_> = self.shelf.cloud_rebuild_buckets()?.into_iter().collect();
-        // A collection alias changes the spelling of memberships in any item shard.
-        if buckets.contains(&COLLECTIONS)
-            && inventory
-                .iter()
-                .any(|row| row.bucket == COLLECTIONS && row.aliases != 0)
-        {
-            buckets.extend(0..COLLECTIONS);
-        }
         let mut mask = buckets
             .iter()
             .filter(|&&bucket| bucket < COLLECTIONS)
@@ -412,7 +412,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
         }
         buckets.extend((0..COLLECTIONS).filter(|bucket| mask & (1 << bucket) != 0));
-        self.merge_inventory(&buckets)?;
+        self.merge_inventory(&mut buckets)?;
 
         self.shelf.cloud_clear_rescue()?;
         for row in inventory.into_iter().filter(|row| row.health == 1) {
@@ -458,38 +458,50 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(next_writer)
     }
 
-    fn merge_inventory(&self, buckets: &BTreeSet<u8>) -> anyhow::Result<()> {
+    fn merge_inventory(&self, buckets: &mut BTreeSet<u8>) -> anyhow::Result<()> {
         if buckets.is_empty() {
             return Ok(());
         }
         let stage = tempfile::tempdir_in(self.cache.path())?;
         let aggregate =
             SqliteStore::open(&stage.path().join("merge.db"), &stage.path().join("shelf"))?;
-        for &bucket in buckets.iter().rev() {
-            self.shelf.cloud_reset_coverage(bucket)?;
+        let collections_changed = buckets.contains(&COLLECTIONS);
+        let mut collection_alias_digest = None;
+        if collections_changed {
+            self.merge_bucket(&aggregate, COLLECTIONS, false)?;
+            let mut digest = Sha256::new();
+            let mut has_aliases = false;
             let mut after = String::new();
-            while let Some(object) = self.shelf.cloud_bucket_objects(bucket, &after)? {
-                let key = StateKey::parse(&object.key).ok_or_else(invalid)?;
-                let path = self.cached_state(&object)?;
-                read_state(&key, File::open(path)?, |mut record| {
-                    if !buckets.contains(&COLLECTIONS) {
-                        if let cloudwind_shelf_core::sqlite::CloudRecord::Item(item) = &mut record {
-                            let mut members = std::collections::BTreeMap::new();
-                            for (uid, member) in std::mem::take(&mut item.memberships) {
-                                let uid = self.shelf.cloud_collection_uid(&uid)?;
-                                let entry = members.entry(uid).or_insert_with(|| member.clone());
-                                if (&member.t, member.v) > (&entry.t, entry.v) {
-                                    *entry = member;
-                                }
-                            }
-                            item.memberships = members;
-                        }
+            while let Some(row) = aggregate.cloud_next_record(0, &after)? {
+                if let Some(cloudwind_shelf_core::sqlite::CloudRecord::Collection(collection)) =
+                    row.record
+                {
+                    if !collection.aliases.is_empty() {
+                        has_aliases = true;
+                        serde_json::to_writer(
+                            &mut digest,
+                            &(&collection.uid, &collection.aliases),
+                        )?;
                     }
-                    aggregate.cloud_apply(record, true)?;
-                    Ok(())
-                })?;
-                after = object.key;
+                }
+                after = row.uid;
             }
+            let digest = format!("{:x}", digest.finalize());
+            let prior = self.shelf.cloud_collection_alias_digest()?;
+            if prior
+                .as_deref()
+                .map_or(has_aliases, |prior| prior != digest)
+            {
+                // A changed collection alias can change memberships in any item shard.
+                for bucket in 0..COLLECTIONS {
+                    self.shelf.cloud_mark_rebuild(bucket)?;
+                }
+                buckets.extend(0..COLLECTIONS);
+            }
+            collection_alias_digest = Some(digest);
+        }
+        for &bucket in buckets.iter().filter(|&&bucket| bucket != COLLECTIONS) {
+            self.merge_bucket(&aggregate, bucket, !collections_changed)?;
         }
         // Record identities before applying any name matches against local collections.
         for kind in 0..=1 {
@@ -512,6 +524,42 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 }
                 after = row.uid;
             }
+        }
+        if let Some(digest) = collection_alias_digest {
+            self.shelf.cloud_set_collection_alias_digest(&digest)?;
+        }
+        Ok(())
+    }
+
+    fn merge_bucket(
+        &self,
+        aggregate: &SqliteStore,
+        bucket: u8,
+        reuse_collection_aliases: bool,
+    ) -> anyhow::Result<()> {
+        self.shelf.cloud_reset_coverage(bucket)?;
+        let mut after = String::new();
+        while let Some(object) = self.shelf.cloud_bucket_objects(bucket, &after)? {
+            let key = StateKey::parse(&object.key).ok_or_else(invalid)?;
+            let path = self.cached_state(&object)?;
+            read_state(&key, File::open(path)?, |mut record| {
+                if reuse_collection_aliases {
+                    if let cloudwind_shelf_core::sqlite::CloudRecord::Item(item) = &mut record {
+                        let mut members = std::collections::BTreeMap::new();
+                        for (uid, member) in std::mem::take(&mut item.memberships) {
+                            let uid = self.shelf.cloud_collection_uid(&uid)?;
+                            let entry = members.entry(uid).or_insert_with(|| member.clone());
+                            if (&member.t, member.v) > (&entry.t, entry.v) {
+                                *entry = member;
+                            }
+                        }
+                        item.memberships = members;
+                    }
+                }
+                aggregate.cloud_apply(record, true)?;
+                Ok(())
+            })?;
+            after = object.key;
         }
         Ok(())
     }

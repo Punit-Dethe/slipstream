@@ -1341,3 +1341,76 @@ fn a_file_handle_can_fetch_and_publish_state_during_a_blocked_upload() {
         .iter()
         .any(|key| key == &format!("{BLOB}{:x}", Sha256::digest(b"slow upload"))));
 }
+
+#[test]
+fn a_collection_rename_with_unchanged_aliases_leaves_item_shards_alone() {
+    use cloudwind_shelf_core::sqlite::CloudRecord;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Before");
+    note(&a, &shared, "belongs to the renamed collection");
+    let page = a.library_changes(None, 200).unwrap();
+    let mut collection = page.collections.into_iter().next().unwrap();
+    collection.aliases.push("e".repeat(32));
+    let writer = "1".repeat(32);
+    put_state_record(
+        &cloud,
+        &writer,
+        CloudRecord::Collection(Box::new(collection.clone())),
+    );
+    for item in page.items {
+        put_state_record(&cloud, &writer, CloudRecord::Item(Box::new(item)));
+    }
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut cb);
+    let name = collection.name.as_mut().unwrap();
+    name.t = "ffffffffffff-ffff-ffffffffffffffff".into();
+    name.v = "After".into();
+    put_state_record(
+        &cloud,
+        &writer,
+        CloudRecord::Collection(Box::new(collection)),
+    );
+    let b_writer = b.cloud_identity().unwrap().0;
+    cb.refresh(&b_writer, cloud.now(), None).unwrap();
+    assert_eq!(cb.work, BTreeSet::from([COLLECTIONS]));
+    assert!(remote_texts(&b).contains("belongs to the renamed collection"));
+}
+
+#[test]
+fn a_failed_automatic_download_does_not_block_the_next_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Shared");
+    let first = pdf(&a, &shared, b"short");
+    let second = pdf(&a, &shared, b"a larger download");
+    let first = a.cloud_item_uid(&first.id).unwrap().unwrap();
+    let second = a.cloud_item_uid(&second.id).unwrap().unwrap();
+    flush(&mut computer(a, &cloud, 1));
+
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b, &cloud, 2);
+    cloud.file_fault(
+        &format!("{BLOB}{:x}", Sha256::digest(b"short")),
+        false,
+        Fault::Fail,
+    );
+    flush(&mut cb);
+    assert!(!cb.file_availability(&first).unwrap().unwrap().here);
+    assert!(cb.file_availability(&second).unwrap().unwrap().here);
+    assert_eq!(
+        cb.item_backup_state(&first).unwrap(),
+        Some(BackupState::Error)
+    );
+    cloud.advance(5);
+    flush(&mut cb);
+    assert!(cb.file_availability(&first).unwrap().unwrap().here);
+    assert_eq!(
+        cb.item_backup_state(&first).unwrap(),
+        Some(BackupState::BackedUp)
+    );
+}
