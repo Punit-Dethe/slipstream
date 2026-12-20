@@ -1,10 +1,16 @@
-// Unified Send page: Paired phones + expandable Pairing QR + Quick Send settings + Transfer Queue.
+// Unified Send page: Your devices + Add a device + Quick Send settings + Transfer Queue.
 import { LibCard } from "../library/types.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { LinkIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { DevicesState, PairingQrCard } from "devices.slint";
-import { ComputersSection, ComputersState, IncomingPairCard } from "computers.slint";
+import {
+    AddComputerCard,
+    AddDeviceChooserCard,
+    ComputersState,
+    IncomingPairCard,
+    YourDevicesSection,
+} from "computers.slint";
 import { SettingsState } from "settings.slint";
 import {
     SectionHeader,
@@ -12,7 +18,6 @@ import {
     Hairline,
     SettingIconBadge,
     PillButton,
-    StatusPill,
     DarkInput,
     SegChoice,
     SegmentedTrack,
@@ -151,22 +156,6 @@ component TextNoteGlyph inherits Path {
     commands: "M 5 7 H 19 M 5 12 H 19 M 5 17 H 13";
 }
 
-component PhoneGlyph inherits Path {
-    in property <color> icon-color: DesktopTheme.tile-green-fg;
-    width: 15px;
-    height: 15px;
-    viewbox-x: 0;
-    viewbox-y: 0;
-    viewbox-width: 24;
-    viewbox-height: 24;
-    fill: transparent;
-    stroke: root.icon-color;
-    stroke-width: 1.7px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    commands: "M 7 3 H 17 A 2 2 0 0 1 19 5 V 19 A 2 2 0 0 1 17 21 H 7 A 2 2 0 0 1 5 19 V 5 A 2 2 0 0 1 7 3 Z M 10.5 17.5 H 13.5";
-}
-
 export component SendPage inherits Rectangle {
     clip: true;
     background: DesktopTheme.canvas-bg;
@@ -202,11 +191,11 @@ export component SendPage inherits Rectangle {
 
                 PillButton {
                     y: (parent.height - self.height) / 2;
-                    label: DevicesState.pair-panel-open ? "Hide QR" : "Pair phone";
-                    variant: DevicesState.pair-panel-open ? "default" : "primary";
+                    label: ComputersState.add-mode != "" ? "Close" : "Add a device";
+                    variant: ComputersState.add-mode != "" ? "default" : "primary";
                     btn-height: 29px;
                     hpad: 13px;
-                    clicked => { DevicesState.toggle-pair-panel(); }
+                    clicked => { ComputersState.toggle-add(); }
                 }
             }
 
@@ -222,174 +211,16 @@ export component SendPage inherits Rectangle {
 
             if ComputersState.available && ComputersState.incoming-code != "": IncomingPairCard { }
 
-            // Expandable Pairing QR (collapsed by default; expands on demand with big 260px QR)
-            if DevicesState.pair-panel-open: PairingQrCard { }
+            if ComputersState.add-mode == "choose": AddDeviceChooserCard { }
 
-            // 1. Paired phones (unified here with online status & unpair)
-            VerticalLayout {
-                spacing: 8px;
+            if ComputersState.add-mode == "computer": AddComputerCard { }
 
-                SectionHeader {
-                    title: "Paired phones";
-                    badge: DevicesState.paired-phones.length > 0
-                        ? (DevicesState.paired-phones.length + (DevicesState.paired-phones.length == 1 ? " phone" : " phones"))
-                        : "";
-                }
-
-                SurfaceCard {
-                    VerticalLayout {
-                        if DevicesState.paired-phones.length == 0: HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 16px;
-                            padding-top: 14px;
-                            padding-bottom: 14px;
-                            spacing: 12px;
-                            alignment: space-between;
-
-                            HorizontalLayout {
-                                spacing: 11px;
-                                horizontal-stretch: 1;
-                                SettingIconBadge {
-                                    bg: DesktopTheme.tile-blue-bg;
-                                    y: (parent.height - self.height) / 2;
-                                    PhoneGlyph {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
-                                        icon-color: DesktopTheme.tile-blue-fg;
-                                    }
-                                }
-                                VerticalLayout {
-                                    spacing: 1px;
-                                    alignment: center;
-                                    Text {
-                                        text: "No paired phones";
-                                        color: DesktopTheme.ink;
-                                        font-family: Theme.font-sans;
-                                        font-size: 13px;
-                                        font-weight: 550;
-                                    }
-                                    Text {
-                                        text: "Scan a pairing QR code from Slipstream on your phone";
-                                        color: DesktopTheme.ink-2;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11.5px;
-                                    }
-                                }
-                            }
-
-                            if !DevicesState.pair-panel-open: PillButton {
-                                y: (parent.height - self.height) / 2;
-                                label: "Show QR";
-                                variant: "default";
-                                btn-height: 28px;
-                                hpad: 12px;
-                                clicked => { DevicesState.toggle-pair-panel(); }
-                            }
-                        }
-
-                        for phone[idx] in DevicesState.paired-phones: VerticalLayout {
-                            if idx > 0: Hairline { }
-
-                            VerticalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                spacing: 10px;
-
-                                HorizontalLayout {
-                                    spacing: 12px;
-                                    alignment: space-between;
-
-                                    HorizontalLayout {
-                                        spacing: 11px;
-                                        horizontal-stretch: 1;
-                                        SettingIconBadge {
-                                            bg: phone.online ? DesktopTheme.tile-green-bg : DesktopTheme.tile-slate-bg;
-                                            y: (parent.height - self.height) / 2;
-                                            PhoneGlyph {
-                                                x: (parent.width - self.width) / 2;
-                                                y: (parent.height - self.height) / 2;
-                                                icon-color: phone.online ? DesktopTheme.tile-green-fg : DesktopTheme.tile-slate-fg;
-                                            }
-                                        }
-                                        VerticalLayout {
-                                            spacing: 2px;
-                                            alignment: center;
-                                            horizontal-stretch: 1;
-                                            HorizontalLayout {
-                                                spacing: 8px;
-                                                alignment: start;
-                                                Text {
-                                                    text: phone.name;
-                                                    color: DesktopTheme.ink;
-                                                    font-family: Theme.font-sans;
-                                                    font-size: 13px;
-                                                    font-weight: 600;
-                                                    vertical-alignment: center;
-                                                    overflow: elide;
-                                                }
-                                                StatusPill {
-                                                    y: (parent.height - self.height) / 2;
-                                                    text: phone.online ? "Online" : "Offline";
-                                                    tone: phone.online ? "green" : "neutral";
-                                                    show-dot: true;
-                                                }
-                                            }
-                                            Text {
-                                                text: "Last seen: " + phone.last-seen;
-                                                color: DesktopTheme.ink-2;
-                                                font-family: Theme.font-sans;
-                                                font-size: 11.5px;
-                                            }
-                                        }
-                                    }
-
-                                    if DevicesState.unpair-supported && DevicesState.confirm-unpair-id != phone.id: PillButton {
-                                        y: (parent.height - self.height) / 2;
-                                        label: "Unpair";
-                                        variant: "danger";
-                                        btn-height: 27px;
-                                        hpad: 11px;
-                                        clicked => { DevicesState.request-unpair-phone(phone.id); }
-                                    }
-                                }
-
-                                if DevicesState.confirm-unpair-id == phone.id: HorizontalLayout {
-                                    spacing: 10px;
-                                    alignment: space-between;
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: "Revoke LAN access for \"" + phone.name + "\"?";
-                                        color: DesktopTheme.danger-fg;
-                                        font-family: Theme.font-sans;
-                                        font-size: 12px;
-                                        vertical-alignment: center;
-                                        wrap: word-wrap;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 6px;
-                                        PillButton {
-                                            label: "Confirm";
-                                            variant: "danger";
-                                            btn-height: 27px;
-                                            clicked => { DevicesState.confirm-unpair-phone(phone.id); }
-                                        }
-                                        PillButton {
-                                            label: "Cancel";
-                                            variant: "default";
-                                            btn-height: 27px;
-                                            clicked => { DevicesState.cancel-unpair-phone(); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            if ComputersState.add-mode == "phone": PairingQrCard {
+                done => { ComputersState.close-add(); }
             }
 
-            if ComputersState.available: ComputersSection { }
+            // 1. Your devices (this device, computers, and phones in one card)
+            YourDevicesSection { }
 
             // 2. Quick Send settings (Received folder inline + Expiry TTL)
             VerticalLayout {

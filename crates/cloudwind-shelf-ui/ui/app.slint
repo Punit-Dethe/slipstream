@@ -1009,7 +1009,7 @@ export component ShelfWindow inherits Window {
 
     // Empty state copy & storage health status
     in property <string> empty-title: "No items yet";
-    in property <string> empty-subtitle: "Copy something or send a file from your phone.";
+    in property <string> empty-subtitle: "Copy something or send a file from your devices.";
     in property <string> storage-notice: "";
     in property <bool> storage-error: false;
 
@@ -3600,7 +3600,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            text: "Only on this computer";
+                            text: "Only on this device";
                             checked: root.pill-menu-private;
                             clicked => {
                                 root.pill-menu-private = !root.pill-menu-private;

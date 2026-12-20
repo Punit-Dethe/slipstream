@@ -176,6 +176,7 @@ fn main() -> anyhow::Result<()> {
                 "settings" => {
                     settings::refresh(&w);
                     devices::refresh(&w);
+                    computers::fetch_once();
                 }
                 _ => {}
             }

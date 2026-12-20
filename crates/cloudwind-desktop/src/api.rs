@@ -83,6 +83,35 @@ impl Api {
         }
     }
 
+    /// `POST` with a JSON body where a `204` or empty body is also a valid success.
+    pub fn post_optional_json(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        timeout: std::time::Duration,
+    ) -> Result<Option<serde_json::Value>, CallError> {
+        let url = format!("{}{path}", self.base);
+        match ureq::post(&url).timeout(timeout).send_json(body) {
+            Ok(ok) => {
+                let text = ok.into_string().map_err(|_| CallError::Failed)?;
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    Ok(None)
+                } else {
+                    serde_json::from_str(trimmed)
+                        .map(Some)
+                        .map_err(|_| CallError::Failed)
+                }
+            }
+            Err(ureq::Error::Status(code, resp)) => {
+                let body: serde_json::Value = resp.into_json().unwrap_or_default();
+                let error = body["error"].as_str().unwrap_or_default().to_owned();
+                Err(CallError::Status { code, error, body })
+            }
+            Err(_) => Err(CallError::Failed),
+        }
+    }
+
     pub fn post_empty(&self, path: &str) -> Result<()> {
         let resp = ureq::post(&format!("{}{path}", self.base))
             .timeout(std::time::Duration::from_secs(10))

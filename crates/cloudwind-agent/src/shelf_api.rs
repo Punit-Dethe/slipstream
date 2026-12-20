@@ -655,7 +655,7 @@ impl ShelfApi for AgentShelfApi {
                     .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
                 if item.secret_concealed {
                     return Err(ShelfError::InvalidInput(
-                        "Concealed secrets stay on this PC and cannot be sent".into(),
+                        "Concealed secrets stay on this device and cannot be sent".into(),
                     ));
                 }
                 Ok(match item.payload {

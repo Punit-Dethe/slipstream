@@ -1,4 +1,4 @@
-//! Devices page controller: This PC name, paired phone & pairing QR.
+//! Devices page controller: This device name, fallback phones & pairing QR.
 
 use std::{
     thread,
@@ -9,7 +9,12 @@ use qrcode::{Color, QrCode};
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 
-use crate::{api::Api, send::fmt_ago, DevicesState, MainWindow, PairedPhoneView};
+use crate::{
+    api::Api,
+    computers::FallbackPhone,
+    send::fmt_ago,
+    DevicesState, MainWindow, PairedPhoneView,
+};
 
 #[derive(Deserialize, Default)]
 struct DevicesPayload {
@@ -112,8 +117,10 @@ pub fn attach(window: &MainWindow, api: Api) {
                     match res {
                         Ok(saved) => {
                             state.set_pc_name_revision(state.get_pc_name_revision().wrapping_add(1));
-                            state.set_pc_name(saved.device_name.into());
+                            state.set_pc_name(saved.device_name.as_str().into());
                             state.set_pc_name_dirty(false);
+                            w.global::<crate::ComputersState>()
+                                .set_this_name(saved.device_name.into());
                             crate::notifications::show(&weak, "Device name saved", false);
                         }
                         Err(err) => crate::notifications::show(&weak, &format!("{err}"), true),
@@ -183,7 +190,7 @@ pub fn attach(window: &MainWindow, api: Api) {
                     match res {
                         Ok(data) => {
                             apply_devices(&w, data);
-                            crate::notifications::show(&weak2, "Phone unpaired and LAN access revoked", false);
+                            crate::notifications::show(&weak2, "Device removed", false);
                         }
                         Err(err) => crate::notifications::show(&weak2, &format!("{err}"), true),
                     }
@@ -212,6 +219,12 @@ pub fn attach(window: &MainWindow, api: Api) {
 
 pub fn refresh(window: &MainWindow) {
     window.global::<DevicesState>().invoke_refresh();
+}
+
+pub fn open_pair_qr(window: &MainWindow) {
+    let s = window.global::<DevicesState>();
+    s.set_pair_panel_open(true);
+    s.invoke_regenerate_pair_qr();
 }
 
 fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
@@ -252,7 +265,7 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
         if cfg!(target_os = "macos") {
             "No suitable LAN address. Connect this Mac to Wi-Fi or Ethernet.".into()
         } else {
-            "No suitable LAN address. Connect the PC to Wi-Fi or Ethernet.".into()
+            "No suitable LAN address. Connect this device to Wi-Fi or Ethernet.".into()
         }
     } else {
         format!("{} : {}", data.this_pc.lan_ips.join(", "), data.this_pc.lan_port)
@@ -284,18 +297,29 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
     } else if data.phone.paired {
         "Open Slipstream on Wi-Fi once"
     } else {
-        "Pair to connect"
+        "Add a phone to connect"
     };
     s.set_phone_channel_note(channel_note.into());
     s.set_unpair_supported(data.phone.unpair_supported);
 
+    let fallback_phones: Vec<FallbackPhone> = data
+        .paired_phones
+        .iter()
+        .map(|p| FallbackPhone {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            legacy: p.legacy,
+            last_seen: p.last_seen,
+            online: p.online,
+        })
+        .collect();
     let paired_phones: Vec<PairedPhoneView> = data
         .paired_phones
         .into_iter()
         .map(|p| PairedPhoneView {
             id: p.id.into(),
             name: if p.name.is_empty() {
-                "Paired phone".into()
+                "Phone".into()
             } else {
                 p.name.into()
             },
@@ -305,6 +329,12 @@ fn apply_devices(w: &MainWindow, data: DevicesPayload) {
         })
         .collect();
     s.set_paired_phones(ModelRc::new(VecModel::from(paired_phones)));
+
+    crate::computers::set_devices_fallback(
+        data.this_pc.name,
+        fallback_phones,
+        data.phone.unpair_supported,
+    );
 }
 
 /// Render a QR code string into a crisp high-contrast RGBA `slint::Image`.

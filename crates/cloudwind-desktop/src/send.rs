@@ -128,7 +128,7 @@ pub fn attach(window: &MainWindow, api: Api) {
             let Some(w) = weak.upgrade() else { return };
             let state = w.global::<SendState>();
             if !state.get_has_selected_target() {
-                crate::notifications::show(&weak, "Pair a phone first", true);
+                crate::notifications::show(&weak, "Add a device first", true);
                 return;
             }
             send_payload_async(
@@ -159,15 +159,12 @@ pub fn attach(window: &MainWindow, api: Api) {
         });
     }
 
-    // Open inline pairing QR on Send page
+    // Open inline "Add a device" panel on Send page
     {
         let weak = weak.clone();
         state.on_open_devices(move || {
             if let Some(w) = weak.upgrade() {
-                let devices = w.global::<crate::DevicesState>();
-                if !devices.get_pair_panel_open() {
-                    devices.invoke_toggle_pair_panel();
-                }
+                w.global::<crate::ComputersState>().invoke_open_add();
                 w.set_page("send".into());
                 w.invoke_page_changed("send".into());
             }
@@ -734,7 +731,7 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
             let any_online = snap.devices.paired_phones.iter().any(|p| p.online);
             targets.push(SendTarget {
                 id: ALL_PHONES_TARGET_ID.into(),
-                name: "All paired phones".into(),
+                name: "All phones".into(),
                 subtitle: format!("{} phones", snap.devices.paired_phones.len()).into(),
                 online: any_online,
                 can_send: true,
@@ -770,19 +767,32 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
 
     // Build the outgoing queue
     let mut outgoing = Vec::new();
+    let known_devices = w.global::<crate::ComputersState>().get_devices();
     let phone_display = if phone.name.is_empty() {
         "Your phone".to_string()
     } else {
         phone.name.clone()
     };
     for item in &snap.outbox {
-        let target_name = snap
-            .devices
-            .paired_phones
+        let stripped_id = item.device_id.strip_prefix("peer:").unwrap_or(&item.device_id);
+        let target_name = known_devices
             .iter()
-            .find(|p| p.id == item.device_id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| phone_display.clone());
+            .find(|d| d.id.as_str() == item.device_id || d.id.as_str() == stripped_id)
+            .map(|d| d.name.to_string())
+            .or_else(|| {
+                snap.devices
+                    .paired_phones
+                    .iter()
+                    .find(|p| p.id == item.device_id)
+                    .map(|p| p.name.clone())
+            })
+            .unwrap_or_else(|| {
+                if item.device_id.starts_with("peer:") {
+                    "Device".to_string()
+                } else {
+                    phone_display.clone()
+                }
+            });
         let kind_label = match item.kind.as_str() {
             "file" => "FILE",
             "link" => "LINK",
@@ -811,13 +821,13 @@ fn apply_snapshot(w: &MainWindow, snap: SendSnapshot, drops_cache: &Arc<Mutex<Ca
                 Some(served) if item.size > 0 => {
                     let frac = (served as f32 / item.size as f32).clamp(0.0, 1.0);
                     (
-                        format!("Downloading to phone · {}%", (frac * 100.0).round() as u32),
+                        format!("Sending · {}%", (frac * 100.0).round() as u32),
                         true,
                         frac,
                     )
                 }
-                Some(_) => ("Delivering to phone…".into(), true, 0.5),
-                None => ("Queued · waiting for phone".into(), false, 0.08),
+                Some(_) => ("Delivering…".into(), true, 0.5),
+                None => (format!("Queued · waiting for {target_name}"), false, 0.08),
             }
         };
         outgoing.push(OutgoingItemView {
@@ -859,7 +869,7 @@ fn select_target_ui(w: &MainWindow, id: &str) {
                 let hint = if t.online {
                     "Online on Wi-Fi".to_string()
                 } else {
-                    "Delivers when your phone checks in".to_string()
+                    format!("Delivers when {} connects", t.name)
                 };
                 s.set_selected_target_hint(hint.into());
                 s.set_has_selected_target(t.can_send);

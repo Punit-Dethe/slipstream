@@ -8,7 +8,7 @@ import { CustomTitleBar, ResizeHandles, TitleBarState, TitleDragArea } from "tit
 import { LibraryState } from "pages/library.slint";
 import { SendPage, SendState, SendTarget, OutgoingItemView, ReceivedItemView } from "pages/send.slint";
 import { DevicesState, PairedPhoneView } from "pages/devices.slint";
-import { ComputersState, ComputerView, NearbyComputerView } from "pages/computers.slint";
+import { ComputersState, DeviceView, NearbyComputerView } from "pages/computers.slint";
 import { SettingsPage, SettingsState, ActivityView, ShortcutRowView } from "pages/settings.slint";
 
 export {
@@ -24,7 +24,7 @@ export {
     DevicesState,
     PairedPhoneView,
     ComputersState,
-    ComputerView,
+    DeviceView,
     NearbyComputerView,
     SettingsState,
     ActivityView,
@@ -231,13 +231,13 @@ export component MainWindow inherits Window {
         }
     }
 
-    function open-send-tab(open-qr: bool) {
+    function open-send-tab(open-add: bool) {
         SettingsState.set-recording(false);
         if SettingsState.keep-shelf-open {
             SettingsState.set-keep-shelf-open(false);
         }
-        if open-qr && !DevicesState.pair-panel-open {
-            DevicesState.toggle-pair-panel();
+        if open-add {
+            ComputersState.open-add();
         }
         root.page = "send";
         root.page-changed("send");
