@@ -78,3 +78,5 @@ Not decided yet: private-category UX details. Clipboard, shared categories and p
 - **The most recent action wins**, as if every device had been online on one timeline, whatever order they reconnect in.
 - **Live clipboard syncs between computers only**, not to phones.
 - Behaviour is matched to CrossPaste, but its code (AGPL) is never copied.
+- **Cloud backup and sync through Google Drive**, S3-compatible stores later. Collections by default, All optional. LAN on the same
+  network, the cloud for other networks and switched-off devices. Keep the architecture simple. Design: docs/CLOUD.md.

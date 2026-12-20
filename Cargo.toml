@@ -15,6 +15,13 @@ version = "0.1.6"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
+# Full debug info made target/ grow past 180 GB. Line tables keep file and line numbers in backtraces.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 # Priority is runtime memory, then speed; binary size comes last. "s" keeps code pages small without
 # the slowdowns "z" can cause (it saved only ~1.3 MiB of disk, see docs/SIZE_MEMORY.md). Fat LTO is

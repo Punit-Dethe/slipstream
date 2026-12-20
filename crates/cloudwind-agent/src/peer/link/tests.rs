@@ -421,7 +421,9 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
     wait_until(|| a.manager.entries.lock().unwrap()[&peer.id].state == PeerState::Connected);
     drop(b);
 
-    let restarted = Agent::with_dir(dir, "127.0.0.2", "Restarted", false, false, None);
+    // macOS has only 127.0.0.1 on loopback; there just the port changes.
+    let ip = Ipv4Addr::new(127, 0, 0, if cfg!(target_os = "macos") { 1 } else { 2 });
+    let restarted = Agent::with_dir(dir, &ip.to_string(), "Restarted", false, false, None);
     assert_ne!(restarted.address(), old);
     a.manager.discovery.lock().unwrap().nearby.insert(
         peer.id.clone(),
@@ -436,8 +438,7 @@ fn reconnects_after_peer_restarts_at_new_endpoint() {
     a.manager.wake_link(&peer.id, true);
     wait_until(|| {
         a.manager.store.get(&peer.id).is_some_and(|record| {
-            record.port == restarted.address().port()
-                && record.addresses.first() == Some(&Ipv4Addr::new(127, 0, 0, 2))
+            record.port == restarted.address().port() && record.addresses.first() == Some(&ip)
         }) && a.manager.entries.lock().unwrap()[&peer.id].state == PeerState::Connected
     });
 }
@@ -1250,7 +1251,14 @@ fn collections_reach_the_whole_group_and_survive_a_computer_being_away() {
         let has = |status| {
             let path = format!("peer/blob/{hash}?item={uid}&offset={}", size - 1);
             let reply = client
-                .request("GET", &path, &[], Some(token), PeerBody::Empty, CONTROL_IDLE)
+                .request(
+                    "GET",
+                    &path,
+                    &[],
+                    Some(token),
+                    PeerBody::Empty,
+                    CONTROL_IDLE,
+                )
                 .unwrap();
             assert_eq!(reply.status, status);
             io::copy(&mut { reply.body }, &mut io::sink()).unwrap();
