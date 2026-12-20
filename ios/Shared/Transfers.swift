@@ -29,9 +29,17 @@ enum Transfers {
         guard let lock = disk.drainLock() else { return [] }
         defer { close(lock); progress(nil) }
         var failures: [String] = []
-        for job in try disk.queued() {
+        for var job in try disk.queued() {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
+            if let computer = job.computer, computer != lan.pairing.fingerprint { continue }
+            if lan.pairing.group == true {
+                guard job.category == nil, job.mutation == nil else { continue }
+                if job.computer == nil {
+                    job.computer = lan.pairing.fingerprint
+                    try JSONEncoder().encode(job).write(to: disk.jobDirectory(job.id).appendingPathComponent("job.json"), options: .atomic)
+                }
+            }
             var destination = job.category
             if let mutation = job.mutation {
                 let body = try mutation.body.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] }
@@ -159,7 +167,7 @@ enum Transfers {
         throw LANError(status: 0, code: "incomplete_upload")
     }
 
-    private static func copyTail(_ source: URL, to target: URL, offset: Int64) throws {
+    static func copyTail(_ source: URL, to target: URL, offset: Int64) throws {
         try Data().write(to: target, options: .atomic)
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
