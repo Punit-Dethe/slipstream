@@ -943,10 +943,7 @@ pub fn item_to_card_data_with_link_previews(
         .origin
         .app
         .as_ref()
-        .filter(|_| {
-            item.origin.device == cloudwind_shelf_core::Origin::THIS_PC
-                && source_glyph_id.is_empty()
-        })
+        .filter(|_| source_glyph_id.is_empty())
         .and_then(|a| a.icon_png.as_ref())
         .and_then(|bytes| thumbs.get_or_decode_icon(bytes));
     let has_source_icon = source_icon.is_some();

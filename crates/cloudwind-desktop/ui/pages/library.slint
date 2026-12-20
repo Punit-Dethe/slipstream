@@ -832,8 +832,7 @@ export component LibraryPage inherits Rectangle {
                         clicked => { root.renaming-id = root.menu-tab-id; root.menu-mode = ""; }
                     }
                     MenuRow {
-                        text: "Don't sync";
-                        detail: root.menu-tab-private ? "PC only" : "";
+                        text: "Only on this computer";
                         checked: root.menu-tab-private;
                         clicked => { LibraryState.set-category-private(root.menu-tab-id, !root.menu-tab-private); root.close-menu(); }
                         LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }

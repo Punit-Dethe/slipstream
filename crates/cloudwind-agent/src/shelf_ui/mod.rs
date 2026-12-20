@@ -10,7 +10,7 @@ use crate::{
     outbox::Outgoing,
     runtime::trim_memory,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{BatchTransferUpdate, ShelfUiHandle, ShowReason},
+    shelf_runtime::{BatchTransferUpdate, IncomingPairNotice, ShelfUiHandle, ShowReason},
 };
 
 #[cfg(windows)]
@@ -90,6 +90,10 @@ impl ShelfUiHandle for SlintShelfUi {
         native::dispatch_feedback(feedback);
     }
 
+    fn incoming_pair(&self, notice: Option<IncomingPairNotice>) {
+        native::dispatch_pair(notice);
+    }
+
     fn toggle_paste_stack(&self) {
         native::dispatch(Command::PasteStack);
     }
@@ -163,6 +167,24 @@ fn finish_hide(
     api.store().release_memory();
     refresh_inputs();
     trim_memory();
+    // A pairing code made way for the shelf: show it again.
+    native::resume_pair();
+}
+
+/// What the notch scheduler needs for `notice`; `None` also for a malformed code.
+fn pair_for_notch(
+    notice: Option<&IncomingPairNotice>,
+) -> Option<(String, cloudwind_shelf_ui::PairCode, std::time::Duration)> {
+    let notice = notice?;
+    let code = cloudwind_shelf_ui::PairCode::parse(&notice.code)?;
+    Some((notice.name.clone(), code, notice.expires_in))
+}
+
+/// With the shelf open the code is a toast; the notch takes over once the shelf closes.
+fn pair_toast(pair: &(String, cloudwind_shelf_ui::PairCode, std::time::Duration)) -> String {
+    let notice = cloudwind_shelf_ui::StatusNotice::PairCode(pair.1);
+    let (text, _) = cloudwind_shelf_ui::status_notch_text(notice, &pair.0);
+    format!("{text}: {}", pair.1.grouped())
 }
 
 fn platform_edge(edge: ShelfEdge) -> Edge {
@@ -362,6 +384,21 @@ mod capture_feedback_tests {
 
     use super::*;
     use crate::shelf_runtime::{CaptureFeedback, CaptureResult};
+
+    #[test]
+    fn incoming_pair_becomes_notch_text_and_never_logs_the_code() {
+        let mut notice = IncomingPairNotice {
+            name: "Studio Mac".into(),
+            code: "482193".into(),
+            expires_in: std::time::Duration::from_secs(97),
+        };
+        let pair = pair_for_notch(Some(&notice)).unwrap();
+        assert_eq!(pair_toast(&pair), "Studio Mac wants to pair: 482 193");
+        assert!(!format!("{notice:?} {pair:?}").contains("482"));
+        notice.code = "48219".into();
+        assert!(pair_for_notch(Some(&notice)).is_none());
+        assert!(pair_for_notch(None).is_none());
+    }
 
     #[test]
     fn capture_results_become_notch_text_and_click_targets() {

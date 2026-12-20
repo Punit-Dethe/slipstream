@@ -3600,8 +3600,7 @@ export component ShelfWindow inherits Window {
                         MenuSeparator {}
 
                         MenuRow {
-                            text: "Don't sync";
-                            detail: root.pill-menu-private ? "PC only" : "";
+                            text: "Only on this computer";
                             checked: root.pill-menu-private;
                             clicked => {
                                 root.pill-menu-private = !root.pill-menu-private;

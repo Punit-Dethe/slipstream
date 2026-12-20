@@ -5,6 +5,15 @@
 use anyhow::{Context, Result};
 use serde::{de::DeserializeOwned, Serialize};
 
+/// Why [`Api::call`] failed, for callers that react to the agent's error codes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallError {
+    /// The agent answered with an error: its `error` code and the whole body.
+    Status { code: u16, error: String, body: serde_json::Value },
+    /// No usable answer.
+    Failed,
+}
+
 #[derive(Clone, Debug)]
 pub struct Api {
     base: String,
@@ -48,6 +57,29 @@ impl Api {
             Ok(ok) => ok.into_json().with_context(|| format!("decoding {path}")),
             Err(ureq::Error::Status(code, resp)) => Err(extract_error(path, code, resp)),
             Err(e) => Err(anyhow::Error::new(e)).with_context(|| format!("POST {path}")),
+        }
+    }
+
+    /// `GET` without a body, `POST` with one.
+    pub fn call<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        timeout: std::time::Duration,
+    ) -> Result<T, CallError> {
+        let url = format!("{}{path}", self.base);
+        let resp = match body {
+            None => ureq::get(&url).timeout(timeout).call(),
+            Some(body) => ureq::post(&url).timeout(timeout).send_json(body),
+        };
+        match resp {
+            Ok(ok) => ok.into_json().map_err(|_| CallError::Failed),
+            Err(ureq::Error::Status(code, resp)) => {
+                let body: serde_json::Value = resp.into_json().unwrap_or_default();
+                let error = body["error"].as_str().unwrap_or_default().to_owned();
+                Err(CallError::Status { code, error, body })
+            }
+            Err(_) => Err(CallError::Failed),
         }
     }
 
