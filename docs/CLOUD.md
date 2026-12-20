@@ -156,9 +156,9 @@ records and blob ranges incrementally.
 - The API is free at our size: per minute 1,000,000 units per project and 325,000 per user, no daily request limit. Back off on 403/429.
 - Sign-in: desktop uses the system browser with a loopback address and PKCE, iPhone the system sign-in sheet, Android Google Play services.
   Tokens are kept in the operating system's protected storage. The consent screen must be published: in "Testing" sign-ins expire after 7 days.
-- **Must be proven first:** that the desktop, iPhone and Android client ids of one Google Cloud project see each other's `drive.file` files.
-  Google's pages do not state it, and one library author reports isolation per client id for the app-data folder. If they are isolated, phones use the same client id through
-  the browser sign-in, or the design changes before any phone work.
+- **Proven with real Google on 2026-12-20:** the desktop and iPhone client ids of one Google Cloud project see each other's `drive.file` files. Both ways:
+  listing, search by app properties, download and the change feed (each visible within about 0.7 s), and each can change and delete the other's files.
+  So access belongs to the project, not to the client id, and phones can use their own normal sign-in. Android is expected to behave the same but has no client id yet: check it first there.
 
 ## Signing in, your devices and other people's computers
 
