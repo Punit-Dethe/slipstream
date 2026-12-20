@@ -142,8 +142,12 @@ class LanUnauthorized(
 /** `POST /lan/v1/pair` rejected an expired or already-used pairing token (`401 {"error":"invalid_pair_token"}`). */
 class LanInvalidPairToken(message: String = "Pairing code expired or already used") : IOException(message)
 
-/** The paired PC explicitly revoked this phone's credential (`401 {"error":"device_revoked"}`). */
-class LanRevoked(message: String = "This phone was unpaired from the PC") : IOException(message)
+/**
+ * The paired PC explicitly revoked this phone's credential (`401 {"error":"device_revoked"}`), or,
+ * with [removed], this phone is no longer one of the user's devices.
+ */
+class LanRevoked(val removed: Boolean = false) :
+    IOException(if (removed) "This phone was removed from your devices" else "This phone was unpaired from the PC")
 
 /** Another event listener is already parked for this phone or the PC hit its 4-listener cap (`409 {"error":"event_listener_busy"}`). */
 class LanEventListenerBusy(message: String = "Another event listener is already active on the PC") : IOException(message)
@@ -170,19 +174,21 @@ class LanClient(
     private val session: GroupSession? = null,
 ) : java.io.Closeable {
     private val json = Json { ignoreUnknownKeys = true }
-    internal val http = LanHttp(host, port, sslFactory ?: pinnedSslSocketFactory(pinSha256Hex), connectTimeoutMs, readTimeoutMs, openSocket)
+    internal val http = LanHttp(host, port, sslFactory ?: pinnedSslSocketFactory(pinSha256Hex), connectTimeoutMs, readTimeoutMs, openSocket,
+        renewAuth = session?.let { session ->
+            { refused, reply ->
+                if (parseErrorCode(reply) != "session_expired") null else {
+                    session.expire(refused.removePrefix(BEARER))
+                    BEARER + session.token()
+                }
+            }
+        })
     internal val auth: List<Pair<String, String>> get() = buildList {
-        add("Authorization" to "Bearer ${session?.token()?.also { used = it } ?: token}")
+        add(LanHttp.AUTHORIZATION to BEARER + (session?.token() ?: token))
         deviceName?.let { ShelfSync.encodeDeviceName(it) }?.takeIf { it.isNotEmpty() }?.let {
             add(ShelfSync.HEADER_DEVICE_NAME to it)
         }
     }
-
-    /** The session token of the latest request, so a late refusal does not discard a newer one. */
-    @Volatile
-    private var used: String? = null
-
-    internal fun expireSession() { session?.expire(used) }
 
     /** Digest of the device list that computer had when the session was opened. */
     val remoteMembers: String? get() = session?.members
@@ -215,13 +221,16 @@ class LanClient(
     internal fun parseErrorCode(body: String): String? =
         try { json.decodeFromString(LanErrorBody.serializer(), body).error?.trim()?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
 
-    internal fun isRevokedBody(code: Int, body: String): Boolean =
-        code == 401 && parseErrorCode(body) in setOf("device_revoked", "removed")
+    /** Only `removed` ends a membership; `device_revoked` is about a token of the older protocol. */
+    private fun revocation(code: Int, body: String): LanRevoked? = when (parseErrorCode(body).takeIf { code == 401 }) {
+        "removed" -> LanRevoked(removed = true)
+        "device_revoked" -> if (session == null) LanRevoked() else null
+        else -> null
+    }
 
     internal fun throwAuthError(code: Int, body: String): Nothing {
         val err = parseErrorCode(body)
-        if (code == 401 && err in setOf("device_revoked", "removed")) throw LanRevoked()
-        if (code == 401 && err == "session_expired") expireSession()
+        revocation(code, body)?.let { throw it }
         if (code == 401 && err == "invalid_pair_token") throw LanInvalidPairToken()
         throw LanUnauthorized(err ?: "unauthorized")
     }
@@ -244,8 +253,7 @@ class LanClient(
                 info
             }
             401 -> {
-                if (isRevokedBody(r.code, text)) throw LanRevoked()
-                if (parseErrorCode(text) == "session_expired") expireSession()
+                revocation(r.code, text)?.let { throw it }
                 null
             }
             else -> null
@@ -289,7 +297,7 @@ class LanClient(
                 reply
             }
             401 -> {
-                if (isRevokedBody(r.code, text)) throw LanRevoked()
+                revocation(r.code, text)?.let { throw it }
                 throw LanInvalidPairToken()
             }
             else -> {
@@ -657,16 +665,20 @@ class LanClient(
         const val DEFAULT_EVENT_WAIT_SECS = 45
         const val MAX_EVENT_WAIT_SECS = 60
         private const val BUF = 256 * 1024
+        private const val BEARER = "Bearer "
 
         /** Builds a pinned-certificate TLS [SSLSocketFactory] that trusts only [pinSha256Hex] (reusable across probes). */
-        fun pinnedSslSocketFactory(pinSha256Hex: String): SSLSocketFactory {
-            val pin = pinSha256Hex.lowercase()
+        fun pinnedSslSocketFactory(pinSha256Hex: String): SSLSocketFactory = pinnedSslSocketFactory(setOf(pinSha256Hex))
+
+        /** Trusts any of several computers. [identify] then tells which one has answered. */
+        fun pinnedSslSocketFactory(pins: Set<String>): SSLSocketFactory {
+            val accepted = pins.map { it.lowercase().toByteArray() }
             val tm = object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
                     throw CertificateException("no client auth")
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
                     val got = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(chain[0].encoded))
-                    if (!MessageDigest.isEqual(got.toByteArray(), pin.toByteArray())) {
+                    if (accepted.none { MessageDigest.isEqual(got.toByteArray(), it) }) {
                         throw CertificateException("certificate does not match the paired PC")
                     }
                 }
@@ -676,6 +688,17 @@ class LanClient(
             ctx.init(null, arrayOf(tm), SecureRandom())
             return ctx.socketFactory
         }
+
+        /** The certificate fingerprint of the computer at this address, if [factory] accepts it. */
+        fun identify(host: String, port: Int, factory: SSLSocketFactory, openSocket: () -> java.net.Socket, connectTimeoutMs: Int, readTimeoutMs: Int): String =
+            openSocket().use { raw ->
+                raw.connect(java.net.InetSocketAddress(host, port), connectTimeoutMs)
+                raw.soTimeout = readTimeoutMs
+                (factory.createSocket(raw, host, port, true) as javax.net.ssl.SSLSocket).use {
+                    it.startHandshake()
+                    sha256Hex(it.session.peerCertificates[0].encoded)
+                }
+            }
 
         /** Matches LAN_PROTOCOL.md: 1–128 printable ASCII bytes (`0x21..=0x7E`, no whitespace). */
         fun isValidClientId(raw: String): Boolean =

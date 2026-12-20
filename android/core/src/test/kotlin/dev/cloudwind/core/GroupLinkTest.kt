@@ -101,11 +101,9 @@ class GroupLinkTest {
         pc.valid.clear()   // the computer was restarted
         assertEquals("x.1", remote.pull("x.1").cursor)
         assertEquals(2, pc.sessions)
-        // Other requests of the same session end with an error once, then work again.
+        // The same holds for every other request.
         pc.valid.clear()
-        val client = pc.client(session)
-        assertNull(client.helloInfo())
-        assertNotNull(client.helloInfo())
+        assertNotNull(pc.client(session).helloInfo())
         assertEquals(3, pc.sessions)
     }
 
@@ -137,7 +135,10 @@ class GroupLinkTest {
     @Test fun removalIsToldApartFromEverythingElse() {
         val pc = start { _, _ -> 200 to "{}" }
         pc.refuseWith = "removed"
-        assertFailsWith<LanRevoked> { pc.client(pc.session()).exchangeMembers(listOf(own)) }
+        assertTrue(assertFailsWith<LanRevoked> { pc.client(pc.session()).exchangeMembers(listOf(own)) }.removed)
+        // That is about a token of the older protocol and never ends a membership.
+        pc.refuseWith = "device_revoked"
+        assertFailsWith<LanUnauthorized> { pc.client(pc.session()).exchangeMembers(listOf(own)) }
         pc.refuseWith = "unknown_device"
         assertEquals("unknown_device", assertFailsWith<LanUnauthorized> { pc.client(pc.session()).exchangeMembers(listOf(own)) }.errorCode)
         pc.refuseWith = "bad_signature"

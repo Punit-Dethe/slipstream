@@ -33,8 +33,8 @@ class GroupSession(private val elapsedMs: () -> Long, private val open: () -> Gr
     }
 
     /** Only the token that was refused, not one another thread has obtained since. */
-    @Synchronized fun expire(refused: String?) {
-        if (refused == null || refused == lease?.token) lease = null
+    @Synchronized fun expire(refused: String) {
+        if (refused == lease?.token) lease = null
     }
 }
 
@@ -183,20 +183,14 @@ fun LanClient.fetchLibraryBlob(
     onBytes: (Long) -> Unit = {},
 ): ShelfFileFetch = fetchFile(blobPath(uid, sha256), offset, sink, shouldStop, onBytes, ifRange = "\"$sha256\"")
 
-/** A session that has just expired is renewed once, without the caller noticing. */
 internal fun LanClient.exchangeText(method: String, path: String, payload: String? = null, signedIn: Boolean = true): Pair<Int, String> {
     val bytes = payload?.toByteArray()
-    var renewed = false
-    while (true) {
-        val headers = (if (signedIn) auth else emptyList()) +
-            if (bytes == null) emptyList() else listOf("Content-Type" to "application/json")
-        val response = http.exchange(method, "/lan/v1$path", headers, bytes?.size?.toLong() ?: -1, body = bytes?.let { data -> { it.write(data) } })
-        val text = response.text()
-        if (response.code != 401) return response.code to text
-        if (!signedIn || renewed || parseErrorCode(text) != "session_expired") throwAuthError(response.code, text)
-        expireSession()
-        renewed = true
-    }
+    val headers = (if (signedIn) auth else emptyList()) +
+        if (bytes == null) emptyList() else listOf("Content-Type" to "application/json")
+    val response = http.exchange(method, "/lan/v1$path", headers, bytes?.size?.toLong() ?: -1, body = bytes?.let { data -> { it.write(data) } })
+    val text = response.text()
+    if (response.code == 401) throwAuthError(response.code, text)
+    return response.code to text
 }
 
 private fun <T> LanClient.call(method: String, path: String, payload: String, type: KSerializer<T>, signedIn: Boolean = true): T {

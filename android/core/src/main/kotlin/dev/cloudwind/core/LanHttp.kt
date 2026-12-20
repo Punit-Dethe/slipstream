@@ -31,6 +31,8 @@ internal class LanHttp(
     private val connectTimeoutMs: Int,
     private val readTimeoutMs: Int,
     private val openSocket: () -> Socket = { Socket() },
+    /** Gets the refused authorization and the reply; returns a new one if the request is worth repeating. */
+    private val renewAuth: ((refused: String, reply: String) -> String?)? = null,
 ) : Closeable {
     private val idle = ArrayDeque<Conn>()
 
@@ -45,18 +47,20 @@ internal class LanHttp(
     inner class Response internal constructor(
         val code: Int,
         private val headers: Map<String, String>,
-        private val conn: Conn,
+        private val conn: Conn?,
         private var reusable: Boolean,
         val body: InputStream,
     ) : Closeable {
         private var closed = false
         fun header(name: String): String? = headers[name.lowercase()]
+        /** The same reply again after its body was read. */
+        internal fun with(text: String) = Response(code, headers, null, false, text.toByteArray().inputStream())
         fun text(): String = use { body.readBytes().toString(Charsets.UTF_8) }
         override fun close() {
             if (closed) return
             closed = true
             val done = reusable && try { drain(body, 64 * 1024) } catch (_: IOException) { false }
-            if (done) release(conn) else conn.close()
+            if (conn != null) if (done) release(conn) else conn.close()
         }
     }
 
@@ -104,10 +108,7 @@ internal class LanHttp(
         synchronized(idle) { idle.forEach { it.close() }; idle.clear() }
     }
 
-    /**
-     * One request. [body] writes exactly [length] bytes; it may be called again on a fresh connection when a pooled
-     * one turned out to be stale, so it must be replayable. A stale connection is retried once; anything else throws.
-     */
+    /** A session that has just ended is renewed once, without the caller noticing. */
     fun exchange(
         method: String,
         path: String,
@@ -116,6 +117,27 @@ internal class LanHttp(
         readTimeoutMs: Int = this.readTimeoutMs,
         onSocket: ((Socket) -> Unit)? = null,
         body: ((OutputStream) -> Unit)? = null,
+    ): Response {
+        val reply = request(method, path, headers, length, readTimeoutMs, onSocket, body)
+        val refused = headers.firstOrNull { it.first == AUTHORIZATION }?.second
+        if (reply.code != 401 || renewAuth == null || refused == null) return reply
+        val text = reply.text()
+        val renewed = renewAuth.invoke(refused, text) ?: return reply.with(text)
+        return request(method, path, headers.map { if (it.first == AUTHORIZATION) AUTHORIZATION to renewed else it }, length, readTimeoutMs, onSocket, body)
+    }
+
+    /**
+     * One request. [body] writes exactly [length] bytes; it may be called again on a fresh connection when a pooled
+     * one turned out to be stale, so it must be replayable. A stale connection is retried once; anything else throws.
+     */
+    private fun request(
+        method: String,
+        path: String,
+        headers: List<Pair<String, String>>,
+        length: Long,
+        readTimeoutMs: Int,
+        onSocket: ((Socket) -> Unit)?,
+        body: ((OutputStream) -> Unit)?,
     ): Response {
         val head = buildString {
             append(method).append(' ').append(path).append(" HTTP/1.1\r\n")
@@ -193,6 +215,7 @@ internal class LanHttp(
     }
 
     companion object {
+        const val AUTHORIZATION = "Authorization"
         private const val MAX_IDLE = 4
         private const val IDLE_NS = 10_000_000_000L
 
