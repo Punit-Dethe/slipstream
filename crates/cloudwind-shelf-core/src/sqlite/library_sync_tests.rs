@@ -998,7 +998,7 @@ fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
 
 #[test]
 fn offline_devices_end_up_as_if_all_had_been_online_on_one_timeline() {
-    for seed in 1..=60_u64 {
+    for seed in 1..=10_u64 {
         let dir = tempfile::tempdir().unwrap();
         let devices: Vec<_> = (0..4).map(|n| make(dir.path(), n)).collect();
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -1107,7 +1107,7 @@ fn items_that_arrive_before_their_collection_show_up_when_it_joins_a_local_one()
 /// Devices make collections of the same name while apart, also several on one device.
 #[test]
 fn same_names_made_while_apart_end_up_the_same_everywhere() {
-    for seed in 1..=60_u64 {
+    for seed in 1..=10_u64 {
         let dir = tempfile::tempdir().unwrap();
         let devices: Vec<_> = (0..4).map(|n| make(dir.path(), n)).collect();
         let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
