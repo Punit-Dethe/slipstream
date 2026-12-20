@@ -686,6 +686,7 @@ fn concealed_secrets_never_sync_to_phone_even_in_shared_category() {
 
 #[test]
 fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
+    const RUNS: usize = 24;
     use std::collections::BTreeSet;
     use cloudwind_shelf_core::sqlite::LibraryPage;
 
@@ -787,7 +788,7 @@ fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
         }
     };
 
-    for run in 0..24 {
+    for run in 0..RUNS {
         let name = format!("Collection {run:03}");
         let secondary = format!("Other {run:03}");
         let start_a = a.library_tip().unwrap();
@@ -840,7 +841,7 @@ fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
         // Each phone spends a different interval disconnected, then posts to an arbitrary
         // answering computer. The computer can serve it further before the other phone returns.
         for i in 0..phones.len() {
-            if run % (11 + i * 7) == i || run == 255 {
+            if run % (11 + i * 7) == i || run == RUNS - 1 {
                 let destination = [&a, &b, &c][next() as usize % 3];
                 loop {
                     let from_phone = phones[i].library_changes(Some(&phone_push_baselines[i]), 500).unwrap();
@@ -899,7 +900,7 @@ fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
             assert_eq!(tip, store.library_tip().unwrap(), "run {run}, uid {item_uid}");
         }
         for (i, group_phone) in phones.iter().enumerate() {
-            if run % (11 + i * 7) == i || run == 255 {
+            if run % (11 + i * 7) == i || run == RUNS - 1 {
                 let source = next() as usize % 3;
                 let source_id = format!("computer-{source}");
                 let mut since = group_phone.library_cursor(&source_id).unwrap();

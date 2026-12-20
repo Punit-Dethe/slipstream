@@ -3,7 +3,8 @@ use crate::Result;
 use rusqlite::Transaction;
 
 pub(super) const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
-const STAMP: &str = "(SELECT stamp FROM library_stamp)";
+/// Set by `tick` at the start of every local change.
+const STAMP: &str = "(SELECT stamp FROM library_state)";
 const REV: &str = "(SELECT rev FROM library_state)";
 pub(super) const CATEGORY: i64 = 0;
 pub(super) const ITEM: i64 = 1;
@@ -22,7 +23,8 @@ CREATE TABLE library_state (
     counter INTEGER NOT NULL DEFAULT 0,
     device TEXT NOT NULL,
     replica TEXT NOT NULL,
-    applying INTEGER NOT NULL DEFAULT 0
+    applying INTEGER NOT NULL DEFAULT 0,
+    stamp TEXT NOT NULL DEFAULT ''
 );
 INSERT INTO library_state(id, epoch, device, replica)
 VALUES (1, lower(hex(randomblob(8))), lower(hex(randomblob(8))), lower(hex(randomblob(16))));
@@ -33,8 +35,6 @@ CREATE TABLE library_sessions (
     ended_at INTEGER
 ) WITHOUT ROWID;
 INSERT INTO library_sessions(epoch, started_rev) SELECT epoch, rev FROM library_state;
-CREATE VIEW library_stamp AS
-SELECT printf('%012x-%04x-%s', millis, counter, device) AS stamp, device FROM library_state;
 CREATE TABLE library_objects (
     kind INTEGER NOT NULL,
     uid TEXT NOT NULL,
@@ -86,26 +86,21 @@ CREATE TABLE library_pending (
 CREATE INDEX library_pending_uid ON library_pending(uid);
 ";
 
-fn tick() -> String {
+/// Start a local change of one object: advance the revision and the clock, and choose the stamp.
+/// The stamp normally is the clock, but always passes every stamp the object already has, so a
+/// device whose clock ran far ahead cannot make the object uneditable or undeletable. The clock
+/// itself is not moved forward by that.
+fn tick(kind: i64, uid: &str) -> String {
     format!(
         "UPDATE library_state SET rev = rev + 1,
           millis = MAX({NOW}, millis + (counter = 65535)),
-          counter = CASE WHEN {NOW} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;"
-    )
-}
-
-/// The stamp of a local change. It normally is the clock, but always passes every stamp the object
-/// already has, so a device whose clock ran far ahead cannot make the object uneditable or
-/// undeletable. The clock itself is not moved forward by that.
-fn stamp(kind: i64, uid: &str) -> String {
-    format!(
-        "(SELECT CASE WHEN f.last IS NULL OR f.last < s.stamp THEN s.stamp ELSE
-              printf('%012x-%04x-%s', f.next >> 16, f.next & 65535, s.device) END
-          FROM (SELECT stamp, device FROM library_stamp) s, (
-              SELECT last, ((('0x' || substr(last, 1, 12)) ->> '$') << 16)
+          counter = CASE WHEN {NOW} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;
+         UPDATE library_state SET stamp = max(printf('%012x-%04x-%s', millis, counter, device), coalesce((
+            SELECT printf('%012x-%04x-%s', next >> 16, next & 65535, device) FROM (
+              SELECT ((('0x' || substr(last, 1, 12)) ->> '$') << 16)
                   + (('0x' || substr(last, 14, 4)) ->> '$') + 1 AS next
-              FROM (SELECT nullif(max(stamp), '') AS last FROM library_fields
-                    WHERE kind = {kind} AND uid = {uid})) f)"
+              FROM (SELECT max(stamp) AS last FROM library_fields
+                    WHERE kind = {kind} AND uid = {uid}) WHERE last != '')), ''));"
     )
 }
 
@@ -117,9 +112,8 @@ fn touch(kind: i64, uid: &str) -> String {
 }
 
 fn field(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
-    let stamp = stamp(kind, uid);
     format!("INSERT INTO library_fields(kind, uid, field, value, stamp)
-             SELECT {kind}, {uid}, {name}, {value}, {stamp} WHERE {when}
+             SELECT {kind}, {uid}, {name}, {value}, {STAMP} WHERE {when}
              ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp;")
 }
 
@@ -172,25 +166,22 @@ fn formats(id: &str) -> String {
 }
 
 fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
-    let mut sql = String::new();
-    let stamp = stamp(ITEM, uid);
     // Only missing fields: they are complete from the first share on, also while the item is only
     // in History. Writing one again here would give a possibly outdated value a new time.
-    for (name, expr) in [
-        ("content", content("i", &formats("i.id"))),
-        ("title", "json_quote(i.custom_title)".into()),
-        (
-            "favorite",
-            "CASE i.favorite WHEN 1 THEN 'true' ELSE 'false' END".into(),
-        ),
-        ("origin", "json_quote(i.origin_device)".into()),
-        ("app", "json_quote(i.app_name)".into()),
-        ("created", "json_quote(i.created_at * 1000)".into()),
-    ] {
-        sql.push_str(&format!("INSERT INTO library_fields(kind, uid, field, value, stamp)
-            SELECT 1, {uid}, '{name}', {expr}, {stamp} FROM items i WHERE i.id = {item}
-            AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = {uid} AND field = '{name}');"));
-    }
+    let content = content("i", &formats("i.id"));
+    let mut sql = format!(
+        "INSERT INTO library_fields(kind, uid, field, value, stamp)
+            SELECT 1, {uid}, f.column1, CASE f.column1
+                WHEN 'content' THEN {content}
+                WHEN 'title' THEN json_quote(i.custom_title)
+                WHEN 'favorite' THEN CASE i.favorite WHEN 1 THEN 'true' ELSE 'false' END
+                WHEN 'origin' THEN json_quote(i.origin_device)
+                WHEN 'app' THEN json_quote(i.app_name)
+                ELSE json_quote(i.created_at * 1000) END, {STAMP}
+            FROM (VALUES ('content'), ('title'), ('favorite'), ('origin'), ('app'), ('created')) f, items i
+            WHERE i.id = {item} AND NOT EXISTS (
+                SELECT 1 FROM library_fields WHERE kind = 1 AND uid = {uid} AND field = f.column1);"
+    );
     sql.push_str(&field(ITEM, uid, "'withdrawn'", "'false'",
         &format!("(SELECT value FROM library_fields WHERE kind = 1 AND uid = {uid} AND field = 'withdrawn') IS 'true'")));
     sql.push_str(&field(ITEM, uid, "'deleted'", "'false'",
@@ -203,7 +194,11 @@ fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
 }
 
 fn triggers() -> String {
-    let tick = tick();
+    let cat_tick = tick(CATEGORY, CAT_UID);
+    let cat_gone = tick(CATEGORY, "old.sync_uid");
+    let item_tick = tick(ITEM, "new.sync_uid");
+    let item_gone = tick(ITEM, "old.sync_uid");
+    let member_gone = tick(ITEM, "(SELECT sync_uid FROM items WHERE id = old.item_id)");
     let cat_touch = touch(CATEGORY, CAT_UID);
     let cat_init = category_fields(true);
     let cat_edit = category_fields(false);
@@ -288,13 +283,13 @@ fn triggers() -> String {
     let mut sql = format!("
 CREATE TRIGGER library_cat_ai AFTER INSERT ON categories WHEN {LOCAL} BEGIN
     UPDATE categories SET sync_uid = lower(hex(randomblob(16))) WHERE id = new.id AND sync_uid IS NULL;
-    {tick} {cat_touch} {cat_init} {cat_owner} {cat_live}
+    {cat_tick} {cat_touch} {cat_init} {cat_owner} {cat_live}
 END;
 CREATE TRIGGER library_cat_au AFTER UPDATE OF name, color, position, shared ON categories
 WHEN {LOCAL} AND new.shared = 1 AND (old.shared = 0 OR old.name IS NOT new.name
      OR old.color IS NOT new.color OR old.position IS NOT new.position)
 BEGIN
-    {tick} {cat_touch} {cat_edit} {cat_live}
+    {cat_tick} {cat_touch} {cat_edit} {cat_live}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND old.shared = 0 AND uid IN
         (SELECT i.sync_uid FROM items i JOIN item_categories ic ON ic.item_id = i.id WHERE ic.category_id = new.id);
     INSERT INTO item_categories(item_id, category_id, added_at)
@@ -303,7 +298,7 @@ BEGIN
 END;
 CREATE TRIGGER library_cat_bd BEFORE DELETE ON categories
 WHEN {LOCAL} AND old.shared = 1 BEGIN
-    {tick} {cat_delete}
+    {cat_gone} {cat_delete}
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 0 AND uid = old.sync_uid;
 END;
 CREATE TRIGGER library_item_bd BEFORE DELETE ON items
@@ -312,7 +307,7 @@ WHEN {LOCAL} AND old.secret_concealed = 0 AND EXISTS (
     WHERE ic.item_id = old.id AND c.shared = 1)
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = old.sync_uid)
 BEGIN
-    {tick} {item_delete}
+    {item_gone} {item_delete}
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 1 AND uid = old.sync_uid;
 END;
 CREATE TRIGGER library_item_au AFTER UPDATE OF {content_columns}, custom_title, favorite, secret_concealed ON items
@@ -320,14 +315,14 @@ WHEN {LOCAL} AND new.secret_concealed = 0 AND {KNOWN} AND
     (old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title
      OR old.favorite IS NOT new.favorite OR {content_changed})
 BEGIN
-    {tick} {item_touch} {item_content} {title} {favorite} {unprotect} {restore_origin} {restore_app} {restore_created}
+    {item_tick} {item_touch} {item_content} {title} {favorite} {unprotect} {restore_origin} {restore_app} {restore_created}
     UPDATE library_objects SET removed_at = NULL WHERE kind = 1 AND uid = new.sync_uid;
 END;
 CREATE TRIGGER library_item_withdraw AFTER UPDATE OF secret_concealed ON items
 WHEN {LOCAL} AND new.secret_concealed = 1 AND old.secret_concealed = 0
 AND EXISTS (SELECT 1 FROM library_objects WHERE kind = 1 AND uid = new.sync_uid)
 BEGIN
-    {tick} {item_touch} {withdraw}
+    {item_tick} {item_touch} {withdraw}
     DELETE FROM library_fields WHERE kind = 1 AND uid = new.sync_uid AND field IN ('content', 'title', 'favorite', 'origin', 'app', 'created');
     DELETE FROM library_keys WHERE kind = 1 AND uid = new.sync_uid;
 END;
@@ -336,7 +331,7 @@ WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = old.category_id AND
 AND EXISTS (SELECT 1 FROM items JOIN library_objects o ON o.uid = items.sync_uid AND o.kind = 1
             WHERE items.id = old.item_id AND o.removed_at IS NULL AND items.secret_concealed = 0)
 BEGIN
-    {tick}
+    {member_gone}
     UPDATE library_objects SET rev = {REV} WHERE kind = 1 AND uid = (SELECT sync_uid FROM items WHERE id = old.item_id);
     {remove_member}
 END;");
@@ -347,10 +342,11 @@ CREATE TRIGGER library_member_{suffix} AFTER {operation} ON item_categories
 WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = new.category_id AND shared = 1)
 AND EXISTS (SELECT 1 FROM items WHERE id = new.item_id AND secret_concealed = 0)
 BEGIN
-    {tick}
+    {}
     {}
     {make_member}
 END;",
+            tick(ITEM, ITEM_UID),
             touch(ITEM, ITEM_UID)
         ));
     }
@@ -362,7 +358,6 @@ END;",
         let id = format!("{row}.item_id");
         let uid = format!("(SELECT sync_uid FROM items WHERE id = {id})");
         let content = content("i", &formats("i.id"));
-        let stamp = stamp(ITEM, &uid);
         sql.push_str(&format!(
             "
 CREATE TRIGGER library_format_{suffix} AFTER {operation} ON item_formats
@@ -370,13 +365,14 @@ WHEN {LOCAL} AND EXISTS (
     SELECT 1 FROM items i JOIN library_objects o ON o.kind = 1 AND o.uid = i.sync_uid
     WHERE i.id = {id} AND i.secret_concealed = 0)
 BEGIN
-    {tick}
+    {}
     {}
     INSERT INTO library_fields(kind, uid, field, value, stamp)
-    SELECT 1, {uid}, 'content', {content}, {stamp} FROM items i WHERE i.id = {id}
+    SELECT 1, {uid}, 'content', {content}, {STAMP} FROM items i WHERE i.id = {id}
     ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp
     WHERE value IS NOT excluded.value;
 END;",
+            tick(ITEM, &uid),
             touch(ITEM, &uid)
         ));
     }
@@ -400,7 +396,7 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
              UNION ALL SELECT 0, sync_uid, 'owner:' || (SELECT replica FROM library_state), json_quote(sync_uid), {STAMP}
                  FROM categories;
          UPDATE item_categories SET added_at = added_at;",
-        tick()
+        tick(CATEGORY, "NULL")
     )).db()?;
     sync::multi_category_triggers(tx).db()
 }
@@ -413,15 +409,18 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
         .db()?;
     if shared {
         // Physical membership removal is projection of the category delete, not independent edits.
-        tx.execute_batch(&tick()).db()?;
+        let uid: String = tx
+            .query_row("SELECT sync_uid FROM categories WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .db()?;
+        tx.execute_batch(&tick(CATEGORY, &format!("'{uid}'")))
+            .db()?;
         tx.execute(
-            &format!(
-                "INSERT INTO library_fields(kind, uid, field, value, stamp)
-                SELECT 0, sync_uid, 'deleted', 'true', {}
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+                SELECT 0, sync_uid, 'deleted', 'true', (SELECT stamp FROM library_state)
                 FROM categories WHERE id = ?1 AND shared = 1
                 ON CONFLICT(kind, uid, field) DO UPDATE SET value = 'true', stamp = excluded.stamp",
-                stamp(CATEGORY, "categories.sync_uid")
-            ),
             [id],
         )
         .db()?;
