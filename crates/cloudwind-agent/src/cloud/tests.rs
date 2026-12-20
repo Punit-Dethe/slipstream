@@ -103,7 +103,9 @@ fn flush(computer: &mut Computer) -> Status {
             flush: true,
             ..Tick::default()
         })
-        .unwrap()
+        .unwrap();
+    computer.file_handle().wait_idle();
+    computer.status()
 }
 
 fn remote_texts(shelf: &SqliteStore) -> BTreeSet<String> {
@@ -278,7 +280,12 @@ fn concurrent_takeovers_leave_verified_replacements() {
         let writer = engine.shelf.cloud_identity().unwrap().0;
         engine.refresh(&writer, now, None).unwrap();
         engine.scan(now).unwrap();
-        engine.shelf.cloud_select(now, true, true).unwrap();
+        for &bucket in &engine.work {
+            engine
+                .shelf
+                .cloud_select_bucket(bucket, now, true, true)
+                .unwrap();
+        }
         assert!(!engine.takeover.is_empty());
         engine.publish(&writer, now, true).unwrap();
     }
@@ -405,12 +412,12 @@ fn blob_limits_thumbnail_and_ranges() {
     );
     let pending = b.cloud_pending_item(&uid).unwrap().unwrap();
     assert!(!b.cloud_file_here(&pending).unwrap());
-    let ticket = cb.fetch_now([uid.clone()]);
     cloud.fault(1, Fault::Cut(3));
-    cb.serve_requests();
+    let ticket = cb.fetch_now([uid.clone()]);
+    cb.file_handle().wait_idle();
     assert_eq!(ticket.progress()[0].state, FileState::Error);
     let ticket = cb.fetch_now([uid]);
-    cb.serve_requests();
+    cb.file_handle().wait_idle();
     assert!(ticket.all_here());
     assert!(cloud.offsets().contains(&3));
     assert!(b.cloud_file_here(&pending).unwrap());
@@ -791,9 +798,8 @@ fn sha_checked_download_tries_lan_first_and_can_outlive_its_ticket() {
         attempts: attempts.clone(),
     })));
     let ticket = cb.fetch_now([uid.clone()]);
-    assert!(!ticket.finished());
     drop(ticket);
-    cb.tick(Tick::default()).unwrap();
+    cb.file_handle().wait_idle();
     assert_eq!(attempts.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(cb.file_availability(&uid).unwrap().unwrap().here);
     assert_eq!(
@@ -835,14 +841,14 @@ fn corrupt_cloud_file_is_never_installed_and_missing_file_is_reuploaded() {
     flush(&mut cb);
     let uid = b.cloud_next_record(1, "").unwrap().unwrap().uid;
     let ticket = cb.fetch_now([uid.clone()]);
-    cb.serve_requests();
+    cb.file_handle().wait_idle();
     assert_eq!(ticket.progress()[0].state, FileState::Error);
     assert!(!cb.file_availability(&uid).unwrap().unwrap().here);
 
     cloud.delete(&key).unwrap();
     flush(&mut ca);
     let ticket = cb.fetch_now([uid]);
-    cb.serve_requests();
+    cb.file_handle().wait_idle();
     assert!(ticket.all_here());
 }
 
@@ -885,7 +891,13 @@ fn cloud_cost_20k() {
     fn resident() -> usize {
         let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
         counters.cb = std::mem::size_of_val(&counters) as u32;
-        unsafe { GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb) };
+        unsafe {
+            GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                &mut counters,
+                std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        };
         counters.WorkingSetSize
     }
 
@@ -902,7 +914,7 @@ fn cloud_cost_20k() {
                 peak
             });
             let start = Instant::now();
-            run();
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
             let elapsed = start.elapsed();
             stop.store(true, Ordering::Relaxed);
             let peak = sampler.join().unwrap().max(resident());
@@ -912,6 +924,9 @@ fn cloud_cost_20k() {
                 peak as f64 / MIB as f64,
                 peak.saturating_sub(before) as f64 / MIB as f64
             );
+            if let Err(payload) = outcome {
+                std::panic::resume_unwind(payload);
+            }
         });
     }
 
@@ -1038,4 +1053,291 @@ fn cloud_cost_20k() {
     measure("idle tick", || {
         ca.tick(Tick::default()).unwrap();
     });
+}
+
+#[test]
+fn bad_state_objects_do_not_cover_records_or_block_good_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    note(&a, &cat(&a, "Shared"), "good shard");
+    flush(&mut computer(a, &cloud, 1));
+
+    let bad_writer = "a".repeat(32);
+    let mut bad_keys = Vec::new();
+    for (index, version, enc) in [(1, 2, None), (2, 1, Some("unknown")), (3, 1, None)] {
+        let write = format!("{index:032x}");
+        let key = StateKey::path(&bad_writer, 3, &write);
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        writeln!(gzip, "{}", serde_json::json!({
+            "v": version, "writer": &bad_writer, "write": write, "device": "removed-bad", "enc": enc,
+        })).unwrap();
+        if index == 3 {
+            io::copy(&mut io::repeat(b'x').take(9 * MIB), &mut gzip).unwrap();
+        }
+        let data = gzip.finish().unwrap();
+        cloud
+            .put(
+                &key,
+                Upload {
+                    bytes: data.len() as u64,
+                    reader: &mut Cursor::new(data),
+                },
+            )
+            .unwrap();
+        bad_keys.push(key);
+    }
+    let key = StateKey::path(&bad_writer, 4, &"4".repeat(32));
+    cloud
+        .put(
+            &key,
+            Upload {
+                bytes: 5,
+                reader: &mut Cursor::new(b"trash"),
+            },
+        )
+        .unwrap();
+    bad_keys.push(key);
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    cloud.advance(SILENT + 1);
+    let status = cb
+        .tick(Tick {
+            flush: true,
+            removed_devices: Some(&BTreeSet::from(["removed-bad".into()])),
+            ..Tick::default()
+        })
+        .unwrap();
+    assert!(status.unreadable_state);
+    assert!(remote_texts(&b).contains("good shard"));
+    assert!(bad_keys.iter().all(|key| cloud.keys().contains(key)));
+}
+
+#[test]
+fn a_cross_shard_alias_rebuilds_both_shards_without_opening_the_rest() {
+    use cloudwind_shelf_core::sqlite::CloudRecord;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Shared");
+    let first = note(&a, &shared, "first version");
+    let second = note(&a, &shared, "independent version");
+    let first_uid = a.cloud_item_uid(&first.id).unwrap().unwrap();
+    let second_uid = a.cloud_item_uid(&second.id).unwrap().unwrap();
+    let CloudRecord::Item(mut alias_base) = a.cloud_record(1, &first_uid).unwrap().unwrap() else {
+        unreachable!();
+    };
+    let CloudRecord::Item(mut alias_target) = a.cloud_record(1, &second_uid).unwrap().unwrap()
+    else {
+        unreachable!();
+    };
+    alias_target.uid = "f".repeat(32);
+    while item_bucket(&alias_target.uid) == item_bucket(&first_uid) {
+        alias_target.uid = format!("{:032x}", random::<u128>());
+    }
+    alias_base.aliases.push(alias_target.uid.clone());
+    alias_target.content.as_mut().unwrap().v.text = Some("newer from a different shard".into());
+    alias_target.content.as_mut().unwrap().t = "ffffffffffff-ffff-ffffffffffffffff".into();
+
+    let mut ca = computer(a, &cloud, 1);
+    flush(&mut ca);
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut cb);
+    let base_bucket = item_bucket(&first_uid);
+    let alias_bucket = item_bucket(&alias_target.uid);
+    put_state_record(&cloud, &"1".repeat(32), CloudRecord::Item(alias_base));
+    put_state_record(&cloud, &"2".repeat(32), CloudRecord::Item(alias_target));
+    let writer = b.cloud_identity().unwrap().0;
+    cb.refresh(&writer, cloud.now(), None).unwrap();
+    assert_eq!(cb.work, BTreeSet::from([base_bucket, alias_bucket]));
+    let values = remote_texts(&b);
+    assert!(!values.contains("first version"));
+    assert!(values.contains("newer from a different shard"));
+}
+
+#[test]
+fn one_file_error_does_not_stop_the_pass_and_respects_backoff() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(dir.path(), 1);
+    let shared = cat(&a, "Shared");
+    let first = pdf(&a, &shared, b"small file");
+    pdf(&a, &shared, b"larger file works");
+    let bad = format!("{BLOB}{:x}", Sha256::digest(b"small file"));
+    let good = format!("{BLOB}{:x}", Sha256::digest(b"larger file works"));
+    cloud.file_fault(&bad, true, Fault::Fail);
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    assert!(cloud.keys().contains(&good));
+    assert!(!cloud.keys().contains(&bad));
+    let uid = a.cloud_item_uid(&first.id).unwrap().unwrap();
+    assert_eq!(
+        ca.item_backup_state(&uid).unwrap(),
+        Some(BackupState::Error)
+    );
+
+    cloud.advance(4);
+    flush(&mut ca);
+    assert!(!cloud.keys().contains(&bad));
+    cloud.advance(1);
+    cloud.file_fault(&bad, true, Fault::Fail);
+    flush(&mut ca);
+    cloud.advance(5);
+    flush(&mut ca);
+    assert!(!cloud.keys().contains(&bad));
+    cloud.advance(5);
+    flush(&mut ca);
+    assert!(cloud.keys().contains(&bad));
+    assert_eq!(
+        ca.item_backup_state(&uid).unwrap(),
+        Some(BackupState::BackedUp)
+    );
+}
+
+#[test]
+fn a_network_down_error_ends_the_file_pass_and_the_owner_repairs_bad_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(dir.path(), 1);
+    let shared = cat(&a, "Shared");
+    pdf(&a, &shared, b"one file");
+    pdf(&a, &shared, b"the other file");
+    let first = format!("{BLOB}{:x}", Sha256::digest(b"one file"));
+    let second = format!("{BLOB}{:x}", Sha256::digest(b"the other file"));
+    cloud.file_fault(&first, true, Fault::NetworkDown);
+    let mut ca = computer(a, &cloud, 1);
+    assert!(flush(&mut ca).error);
+    assert!(!cloud.keys().contains(&second));
+
+    cloud.advance(5);
+    assert!(!flush(&mut ca).error);
+    assert!(cloud.keys().contains(&second));
+    cloud
+        .put(
+            &first,
+            Upload {
+                bytes: 8,
+                reader: &mut Cursor::new(b"bad bytes"[..8].to_vec()),
+            },
+        )
+        .unwrap();
+    flush(&mut ca);
+    let mut good = Vec::new();
+    cloud
+        .get(&first, 0)
+        .unwrap()
+        .read_to_end(&mut good)
+        .unwrap();
+    assert_eq!(good, b"one file");
+}
+
+#[test]
+fn a_file_handle_can_fetch_and_publish_state_during_a_blocked_upload() {
+    use std::{
+        sync::{mpsc, Mutex},
+        time::Duration,
+    };
+
+    struct BlockUpload {
+        cloud: Fake,
+        blocked_key: String,
+        gate: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
+    }
+
+    impl ObjectStore for BlockUpload {
+        fn put(&self, key: &str, upload: Upload<'_>) -> io::Result<Object> {
+            if key == self.blocked_key {
+                let gate = self.gate.lock().unwrap().take();
+                if let Some((started, release)) = gate {
+                    started.send(()).unwrap();
+                    release.recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }
+            self.cloud.put(key, upload)
+        }
+
+        fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+            self.cloud.get(key, offset)
+        }
+
+        fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>> {
+            self.cloud.list(prefix)
+        }
+
+        fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
+            self.cloud.changed(token)
+        }
+
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.cloud.delete(key)
+        }
+        fn usage(&self) -> io::Result<Usage> {
+            self.cloud.usage()
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let remote = pdf(&a, &cat(&a, "Files"), b"download from cloud");
+    let uid = a.cloud_item_uid(&remote.id).unwrap().unwrap();
+    flush(&mut computer(a, &cloud, 1));
+
+    let b = shelf(&dir.path().join("b"), 2);
+    let shared = cat(&b, "Local changes");
+    pdf(&b, &shared, b"slow upload");
+    let (started, wait_started) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
+    let store = BlockUpload {
+        cloud: cloud.clone(),
+        blocked_key: format!("{BLOB}{:x}", Sha256::digest(b"slow upload")),
+        gate: Mutex::new(Some((started, wait_release))),
+    };
+    let clock = cloud.clone();
+    let mut cb = Engine::new(
+        b.clone(),
+        store,
+        move || clock.now(),
+        "pc-2".into(),
+        Limits {
+            reserve_bytes: 0,
+            automatic_download_bytes: 0,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    cb.tick(flush).unwrap();
+    wait_started.recv_timeout(Duration::from_secs(8)).unwrap();
+    let handle = cb.file_handle().clone();
+    let ticket = handle.fetch_now([uid]);
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while !ticket.finished() {
+        assert!(
+            std::time::Instant::now() < until,
+            "fetch waited for the upload"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(ticket.all_here());
+    note(&b, &shared, "state while upload is blocked");
+    cb.tick(flush).unwrap();
+    assert!(cloud_text(&cloud).contains("state while upload is blocked"));
+    release.send(()).unwrap();
+    handle.wait_idle();
+    assert!(!cloud
+        .keys()
+        .iter()
+        .any(|key| key == &format!("{BLOB}{:x}", Sha256::digest(b"slow upload"))));
+    cb.tick(flush).unwrap();
+    handle.wait_idle();
+    assert!(cloud
+        .keys()
+        .iter()
+        .any(|key| key == &format!("{BLOB}{:x}", Sha256::digest(b"slow upload"))));
 }

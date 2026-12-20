@@ -27,6 +27,8 @@ struct Data {
     operations: usize,
     fault: Option<(usize, Fault)>,
     put_fault: Option<Fault>,
+    put_faults: BTreeMap<String, Fault>,
+    get_faults: BTreeMap<String, Fault>,
     duplicate: bool,
     reverse: bool,
     delay: usize,
@@ -37,6 +39,7 @@ struct Data {
 #[derive(Clone, Copy, Debug)]
 pub enum Fault {
     Fail,
+    NetworkDown,
     Cut(usize),
     CrashBefore,
     CrashAfter,
@@ -70,6 +73,16 @@ impl Fake {
         self.0.lock().unwrap().put_fault = Some(fault);
     }
 
+    pub fn file_fault(&self, key: &str, upload: bool, fault: Fault) {
+        let mut data = self.0.lock().unwrap();
+        if upload {
+            &mut data.put_faults
+        } else {
+            &mut data.get_faults
+        }
+        .insert(key.to_owned(), fault);
+    }
+
     pub fn quota(&self, limit: Option<u64>) {
         self.0.lock().unwrap().quota = limit;
     }
@@ -98,6 +111,7 @@ impl Fake {
         }
         match fault {
             Some(Fault::Fail) => Err(io::Error::other("fake store failure")),
+            Some(Fault::NetworkDown) => Err(io::Error::from(io::ErrorKind::NetworkDown)),
             Some(Fault::CrashBefore) => {
                 drop(data);
                 panic!("fake caller crash");
@@ -118,7 +132,11 @@ impl Fake {
 impl ObjectStore for Fake {
     fn put(&self, key: &str, stream: Upload<'_>) -> io::Result<Object> {
         let (mut data, fault) = self.begin()?;
-        let fault = data.put_fault.take().or(fault);
+        let fault = data
+            .put_faults
+            .remove(key)
+            .or_else(|| data.put_fault.take())
+            .or(fault);
         if matches!(fault, Some(Fault::CrashBefore)) {
             drop(data);
             panic!("fake caller crash");
@@ -126,20 +144,31 @@ impl ObjectStore for Fake {
         if matches!(fault, Some(Fault::Fail)) {
             return Err(io::Error::other("fake upload failure"));
         }
+        if matches!(fault, Some(Fault::NetworkDown)) {
+            return Err(io::Error::from(io::ErrorKind::NetworkDown));
+        }
         let mut body = data.partial.remove(key).unwrap_or_default();
         let resumed = body.len() as u64;
         data.offsets.push(resumed);
-        stream.reader.seek(SeekFrom::Start(resumed))?;
-        if let Some(Fault::Cut(bytes)) = fault {
-            stream.reader.take(bytes as u64).read_to_end(&mut body)?;
-            data.partial.insert(key.into(), body);
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-        }
-        while (body.len() as u64) < stream.bytes {
-            let take = CHUNK_BYTES.min((stream.bytes - body.len() as u64) as usize);
-            if stream.reader.take(take as u64).read_to_end(&mut body)? != take {
+        drop(data);
+        let transferred = (|| -> io::Result<()> {
+            stream.reader.seek(SeekFrom::Start(resumed))?;
+            if let Some(Fault::Cut(bytes)) = fault {
+                stream.reader.take(bytes as u64).read_to_end(&mut body)?;
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
             }
+            while (body.len() as u64) < stream.bytes {
+                let take = CHUNK_BYTES.min((stream.bytes - body.len() as u64) as usize);
+                if stream.reader.take(take as u64).read_to_end(&mut body)? != take {
+                    return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+                }
+            }
+            Ok(())
+        })();
+        let mut data = self.0.lock().unwrap();
+        if let Err(err) = transferred {
+            data.partial.insert(key.into(), body);
+            return Err(err);
         }
         let bytes = body.len() as u64;
         let used = data
@@ -168,6 +197,13 @@ impl ObjectStore for Fake {
 
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         let (mut data, fault) = self.begin()?;
+        let fault = data.get_faults.remove(key).or(fault);
+        if matches!(fault, Some(Fault::NetworkDown)) {
+            return Err(io::Error::from(io::ErrorKind::NetworkDown));
+        }
+        if matches!(fault, Some(Fault::Fail)) {
+            return Err(io::Error::other("fake download failure"));
+        }
         let Some((_, contents)) = data.objects.get(key).cloned() else {
             return Err(io::Error::from(io::ErrorKind::NotFound));
         };

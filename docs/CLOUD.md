@@ -66,6 +66,8 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 - **Few double uploads:** the device where the change was made uploads it. A device that got the change over the LAN waits 5 minutes and uploads it only if the cloud
   still lacks it (the first one was switched off). Check the cloud before relaying, even when the next regular check is later. Should both do it, nothing breaks.
 - An item counts as **backed up** only when its record and its file are both in the cloud. Settings shows how many are waiting and which are over the limit.
+- Background file transfers pause between chunks for state changes or an immediate file request. A file error is retried with a growing delay while other files continue.
+  A disconnected store ends the current file pass. File quota errors leave state uploads eligible.
 
 ## When devices look
 
@@ -131,6 +133,10 @@ slipstream/v1/
 - **Reading:** ask which files changed, then merge by uid and explicit aliases across all folders, collections before items. An unknown cloud collection can
   join a local collection by its current name if that local identity is absent from the cloud view. Keep distinct uploaded identities until an explicit alias
   joins them. A complete view can still contain a new collection or item before a different writer or shard publishes the rename or edit that made room for it.
+  Ordinary changes only rebuild affected shards. Item aliases can connect shards, so they are merged together. A changed collection alias can affect memberships in
+  every shard. A verified local publication updates coverage without being imported back into the library.
+- Unreadable state objects remain in place and do not count as coverage. Other objects still merge. Readers bound each line before parsing and limit each gzip
+  stream to 256 MiB of decompressed data.
 - **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
   that finds a file gone lists again.
 - **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored
@@ -138,7 +144,8 @@ slipstream/v1/
 - **Folders of removed devices, or ones not updated for 180 days:** another device publishes whatever only that folder holds, checks it by reading it back, then deletes the folder.
   A device that returns after that publishes again what is missing. This keeps outdated copies from outliving the delete records, which last 365 days.
 - A new device reads all folders, then thumbnails as cards are shown. A thumbnail begins with a 32-byte SHA-256 checksum of its image bytes.
-- Blobs carry their hash as the name and are checked after download. A device that has the file of a live item uploads it again if it is missing in the cloud.
+- Blobs carry their hash as the name and are checked after download. A device that has the verified file of a live item uploads it again if the cloud copy is
+  missing or corrupt.
 
 **Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix)`, `changed(token)`, `delete(key)`, `usage()`. No locks and no conditional writes. An
 initial or expired checkpoint returns a complete inventory. Incremental results can lag or repeat, and give the final outcome per key at the returned checkpoint.
@@ -198,7 +205,9 @@ An optional passphrase may come later. The `enc` header exists from the first da
 - After a delete or protection has reached every device, the text is nowhere in the cloud.
 - A change received over the LAN that is already in the cloud causes no upload.
 - Private, concealed and protected items never reach the store interface.
-- Idle memory does not grow with the size of the library or of a file.
+- Idle memory does not grow with the size of the library or of a file. The ignored `cloud_cost_20k` test samples the process working set and timings for
+  edits, idle polling and a restore from three writers.
+- A bad state object does not block a good shard or get deleted during takeover. A stalled background transfer does not block a requested download or a state upload.
 
 ## What this asks of the sync being built now
 
