@@ -66,8 +66,10 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 - **Few double uploads:** the device where the change was made uploads it. A device that got the change over the LAN waits 5 minutes and uploads it only if the cloud
   still lacks it (the first one was switched off). Check the cloud before relaying, even when the next regular check is later. Should both do it, nothing breaks.
 - An item counts as **backed up** only when its record and its file are both in the cloud. Settings shows how many are waiting and which are over the limit.
-- Background file transfers pause between chunks for state changes or an immediate file request. A file error is retried with a growing delay while other files continue.
-  A disconnected store ends the current file pass. File quota errors leave state uploads eligible.
+- A cloneable file handle starts immediate requests without waiting for a sync tick or the engine lock. It runs up to four requests concurrently, including
+  while a background transfer waits for I/O. No transfer workers stay alive while idle. Background transfers pause between chunks when the engine starts
+  state work or a user requests a download. Transfer errors back off per file hash and direction, starting at five seconds and growing to five minutes.
+  A disconnected store ends the current background pass. Blob and thumbnail uploads honor the free-space reserve. State uploads can use it.
 
 ## When devices look
 
@@ -134,9 +136,11 @@ slipstream/v1/
   join a local collection by its current name if that local identity is absent from the cloud view. Keep distinct uploaded identities until an explicit alias
   joins them. A complete view can still contain a new collection or item before a different writer or shard publishes the rename or edit that made room for it.
   Ordinary changes only rebuild affected shards. Item aliases can connect shards, so they are merged together. A changed collection alias can affect memberships in
-  every shard. A verified local publication updates coverage without being imported back into the library.
-- Unreadable state objects remain in place and do not count as coverage. Other objects still merge. Readers bound each line before parsing and limit each gzip
-  stream to 256 MiB of decompressed data. Blob cleanup waits while a state file is unreadable because it could contain the only reference.
+  every shard. A verified local publication updates coverage without being imported back into the library. SQLite tracks changed library rows and file work by shard.
+- Unreadable state objects remain in place, do not count as coverage, and are surfaced in status. Other objects still merge. Readers cap headers at 4 KiB,
+  record lines at 8 MiB, and each gzip stream at 256 MiB after decompression. Unknown versions and non-null `enc` headers are unreadable.
+  The engine checks an object's bytes again before deleting a replaced or taken-over shard. Blob cleanup waits while a state file is unreadable because it
+  could contain the only reference.
 - **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
   that finds a file gone lists again.
 - **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored

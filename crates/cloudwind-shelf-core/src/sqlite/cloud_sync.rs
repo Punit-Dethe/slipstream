@@ -57,6 +57,20 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          CREATE INDEX cloud_inventory_writer ON cloud_inventory(writer, modified);
          CREATE INDEX cloud_inventory_bucket ON cloud_inventory(bucket, key);
          CREATE INDEX cloud_inventory_health ON cloud_inventory(health) WHERE health != 0;
+         CREATE TABLE cloud_file_usage (bytes INTEGER NOT NULL);
+         INSERT INTO cloud_file_usage VALUES (0);
+         CREATE TRIGGER cloud_file_usage_insert AFTER INSERT ON cloud_inventory
+         WHEN new.bucket IS NULL BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes + new.bytes;
+         END;
+         CREATE TRIGGER cloud_file_usage_update AFTER UPDATE OF bytes ON cloud_inventory
+         WHEN new.bucket IS NULL AND new.bytes != old.bytes BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes + (new.bytes - old.bytes);
+         END;
+         CREATE TRIGGER cloud_file_usage_delete AFTER DELETE ON cloud_inventory
+         WHEN old.bucket IS NULL BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes - old.bytes;
+         END;
          CREATE TABLE cloud_coverage (
              kind INTEGER NOT NULL, uid TEXT NOT NULL, bucket INTEGER NOT NULL, digest TEXT, own_digest TEXT, own INTEGER NOT NULL DEFAULT 0,
              rescue INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, uid)
@@ -103,7 +117,7 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
              selected INTEGER NOT NULL DEFAULT 0, needs INTEGER NOT NULL DEFAULT 1, over_limit INTEGER NOT NULL DEFAULT 0, hash TEXT, size INTEGER, PRIMARY KEY(kind, uid)
          ) WITHOUT ROWID;
          CREATE INDEX cloud_rows_bucket ON cloud_rows(bucket, selected, uid);
-         CREATE INDEX cloud_rows_size ON cloud_rows(size, uid) WHERE hash IS NOT NULL;
+         CREATE INDEX cloud_rows_file_bucket ON cloud_rows(bucket, size, uid) WHERE hash IS NOT NULL;
          CREATE INDEX cloud_rows_hash ON cloud_rows(hash) WHERE hash IS NOT NULL;
          CREATE INDEX cloud_rows_relay ON cloud_rows(last) WHERE needs AND present AND NOT local;
          CREATE INDEX cloud_rows_needs ON cloud_rows(bucket) WHERE needs;
@@ -190,6 +204,7 @@ pub struct CloudFileRow {
     pub hash: String,
     pub bytes: u64,
     pub record_backed_up: bool,
+    pub over_limit: bool,
 }
 
 impl SqliteStore {
@@ -712,16 +727,6 @@ impl SqliteStore {
         tx.commit().db()
     }
 
-    pub fn cloud_has_files(&self) -> Result<bool> {
-        self.lock()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM cloud_rows WHERE hash IS NOT NULL)",
-                [],
-                |r| r.get(0),
-            )
-            .db()
-    }
-
     pub fn cloud_mark_blob(&self, key: &str, health: i8) -> Result<()> {
         self.lock()
             .execute(
@@ -751,15 +756,29 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_file_retry_due(&self, now: i64) -> Result<bool> {
-        self.lock()
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM cloud_file_errors e WHERE e.retry <= ?1
-                AND EXISTS(SELECT 1 FROM cloud_rows r WHERE r.hash = e.hash))",
-                [now],
-                |r| r.get(0),
+    pub fn cloud_file_retry_buckets(&self, now: i64, blob_prefix: &str) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT r.bucket FROM cloud_file_errors e
+             JOIN cloud_rows r ON r.hash = e.hash
+             LEFT JOIN cloud_inventory i ON i.key = ?2 || e.hash
+             WHERE e.retry <= ?1 AND (e.direction = 1 OR (i.health >= 0 AND i.bytes = r.size))",
             )
-            .db()
+            .db()?;
+        let rows = stmt
+            .query_map(params![now, blob_prefix], |r| r.get(0))
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    pub fn cloud_file_buckets(&self, hash: &str) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT bucket FROM cloud_rows WHERE hash = ?1")
+            .db()?;
+        let rows = stmt.query_map([hash], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
     }
 
     pub fn cloud_file_error_state(&self, hash: &str, upload: bool) -> Result<Option<(i64, bool)>> {
@@ -831,20 +850,26 @@ impl SqliteStore {
             .db()
     }
 
-    pub fn cloud_next_file(&self, bytes: u64, after: &str) -> Result<Option<CloudFileRow>> {
+    pub fn cloud_next_file(
+        &self,
+        bucket: u8,
+        bytes: u64,
+        after: &str,
+    ) -> Result<Option<CloudFileRow>> {
         self.lock()
             .query_row(
                 "SELECT r.uid, hash, size, EXISTS(SELECT 1 FROM cloud_coverage c
-                 WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest))
-             FROM cloud_rows r WHERE hash IS NOT NULL AND (size, uid) > (?1, ?2)
+                 WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest)), r.over_limit
+             FROM cloud_rows r WHERE bucket = ?3 AND hash IS NOT NULL AND (size, uid) > (?1, ?2)
              ORDER BY size, uid LIMIT 1",
-                params![to_db(bytes), after],
+                params![to_db(bytes), after, bucket],
                 |r| {
                     Ok(CloudFileRow {
                         uid: r.get(0)?,
                         hash: r.get(1)?,
                         bytes: r.get(2)?,
                         record_backed_up: r.get(3)?,
+                        over_limit: r.get(4)?,
                     })
                 },
             )
@@ -868,13 +893,9 @@ impl SqliteStore {
         ).optional().db()
     }
 
-    pub fn cloud_blob_bytes(&self, start: &str, end: &str) -> Result<u64> {
+    pub fn cloud_file_bytes(&self) -> Result<u64> {
         self.lock()
-            .query_row(
-                "SELECT coalesce(sum(bytes), 0) FROM cloud_inventory WHERE key > ?1 AND key < ?2",
-                params![start, end],
-                |r| r.get(0),
-            )
+            .query_row("SELECT bytes FROM cloud_file_usage", [], |r| r.get(0))
             .db()
     }
 

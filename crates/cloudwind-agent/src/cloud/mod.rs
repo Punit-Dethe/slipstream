@@ -70,9 +70,11 @@ pub struct Engine<S, C> {
     limits: Limits,
     cache: Arc<tempfile::TempDir>,
     next_poll: i64,
+    next_cleanup: i64,
     dirty: bool,
     full: bool,
     work: BTreeSet<u8>,
+    file_work: BTreeSet<u8>,
     text_counts: [(u64, u64); 65],
     takeover: BTreeSet<String>,
     status: Status,
@@ -99,9 +101,11 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             limits,
             cache,
             next_poll: i64::MIN,
+            next_cleanup: i64::MIN,
             dirty: true,
             full: false,
             work: (0..=COLLECTIONS).collect(),
+            file_work: BTreeSet::new(),
             text_counts: [(0, 0); 65],
             takeover: BTreeSet::new(),
             status: Status::default(),
@@ -111,6 +115,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
 
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
+        self.file_work.extend(0..COLLECTIONS);
+        self.files.interrupt();
     }
 
     pub fn status(&self) -> Status {
@@ -137,7 +143,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     pub fn tick(&mut self, options: Tick<'_>) -> anyhow::Result<Status> {
         let now = (self.clock)();
         self.files.set_time(now);
-        if self.shelf.cloud_dirty_pending()? || now >= self.next_poll || options.flush {
+        if self.shelf.cloud_dirty_pending()? || options.flush {
             self.files.interrupt();
         }
         let result = self.sync(options);
@@ -183,18 +189,30 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         for &bucket in &self.work {
             self.text_counts[bucket as usize] = self.shelf.cloud_refresh_counts(bucket)?;
         }
+        self.file_work.extend(
+            self.work
+                .iter()
+                .copied()
+                .filter(|&bucket| bucket < COLLECTIONS),
+        );
         if publication.is_ok() {
             self.work.clear();
         }
         self.status.unreadable_state = self.shelf.cloud_unreadable()?;
+        let published = publication.as_ref().is_ok_and(|changed| *changed);
         if !publication.as_ref().err().is_some_and(files::network_down) {
-            let published = publication.as_ref().is_ok_and(|changed| *changed);
-            let retry = self.shelf.cloud_file_retry_due(now)?;
+            self.file_work
+                .extend(self.shelf.cloud_file_retry_buckets(now, BLOB)?);
             self.files
-                .start_background(self.limits, checked || published || retry)?;
+                .start_background(self.limits, std::mem::take(&mut self.file_work));
         }
-        if checked && !self.dirty && !self.status.unreadable_state {
+        if checked
+            && (published || options.flush || now >= self.next_cleanup)
+            && !self.dirty
+            && !self.status.unreadable_state
+        {
             self.clean_unused(now)?;
+            self.next_cleanup = now.saturating_add(60 * 60);
         }
         publication?;
         Ok(())
@@ -290,6 +308,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         if let Some(hash) = object.key.strip_prefix(BLOB) {
                             self.shelf.cloud_mark_blob(&object.key, 0)?;
                             self.shelf.cloud_clear_file_error(hash, false)?;
+                            self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
+                        } else if let Some(hash) = object.key.strip_prefix(THUMB) {
+                            self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
                         }
                     }
                 }
@@ -304,6 +325,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         }
                     } else if let Some(hash) = key.strip_prefix(BLOB) {
                         self.shelf.cloud_clear_file_error(hash, false)?;
+                        self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
+                    } else if let Some(hash) = key.strip_prefix(THUMB) {
+                        self.file_work.extend(self.shelf.cloud_file_buckets(hash)?);
                     }
                     self.drop_cached(&key)?;
                     self.shelf.cloud_object_drop(&key)?;
@@ -458,6 +482,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         if buckets.is_empty() {
             return Ok(());
         }
+        self.files.interrupt();
         let stage = tempfile::tempdir_in(self.cache.path())?;
         let aggregate =
             SqliteStore::open(&stage.path().join("merge.db"), &stage.path().join("shelf"))?;
@@ -617,7 +642,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     }
                     Err(err) if missing(&err) => {}
                     Err(err) if invalid_state(&err) => {
-                        self.invalidate_write(&write)?;
+                        self.invalidate_state(&write.key, write.bucket)?;
                         self.shelf.cloud_drop_write(&write.key)?;
                     }
                     Err(err) => return Err(err),
@@ -752,7 +777,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             match self.verify_write(&write) {
                 Ok(()) => {}
                 Err(err) if invalid_state(&err) => {
-                    self.invalidate_write(&write)?;
+                    self.invalidate_state(&write.key, write.bucket)?;
                     self.shelf.cloud_drop_write(&write.key)?;
                     continue;
                 }
@@ -780,7 +805,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             match self.verify_write(write) {
                 Ok(()) => self.remove_object(&write.key)?,
                 Err(err) if missing(&err) => self.remove_object(&write.key)?,
-                Err(err) if invalid_state(&err) => self.invalidate_write(write)?,
+                Err(err) if invalid_state(&err) => {
+                    self.invalidate_state(&write.key, write.bucket)?
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -788,13 +815,13 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(())
     }
 
-    fn invalidate_write(&mut self, write: &CloudWrite) -> anyhow::Result<()> {
+    fn invalidate_state(&mut self, key: &str, bucket: u8) -> anyhow::Result<()> {
         // A checksum mismatch can also indicate a valid foreign replacement.
         // Exclude the object until its current contents are indexed.
-        let aliases = self.shelf.cloud_object_aliases(&write.key)?;
-        self.expand_deleted_aliases(write.bucket, aliases)?;
-        self.shelf.cloud_index_state(&write.key, None, 0)?;
-        self.shelf.cloud_mark_rebuild(write.bucket)?;
+        let aliases = self.shelf.cloud_object_aliases(key)?;
+        self.expand_deleted_aliases(bucket, aliases)?;
+        self.shelf.cloud_index_state(key, None, 0)?;
+        self.shelf.cloud_mark_rebuild(bucket)?;
         self.full = true;
         self.dirty = true;
         Ok(())
@@ -821,7 +848,12 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             let state = StateKey::parse(&key).ok_or_else(invalid)?;
             let mut safe = true;
             let outcome = (|| {
-                read_state(&state, self.store.get(&key, 0)?, |record| {
+                let cached = file_checksum(&mut File::open(self.cache_path(&key))?)?;
+                let mut fresh = DigestReader {
+                    source: self.store.get(&key, 0)?,
+                    digest: Sha256::new(),
+                };
+                let device = read_state(&state, &mut fresh, |record| {
                     self.shelf.cloud_validate(&record)?;
                     let kind = kind(&record);
                     let current = self.shelf.cloud_record(kind, record.uid())?;
@@ -837,12 +869,20 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         None => false,
                     };
                     Ok(())
-                })
+                })?;
+                if format!("{:x}", fresh.digest.finalize()) != cached {
+                    return Err(invalid().into());
+                }
+                Ok(device)
             })();
             let device = match outcome {
                 Ok(device) => device,
                 Err(err) if files::network_down(&err) => return Err(err),
-                Err(err) if invalid_state(&err) || missing(&err) => {
+                Err(err) if invalid_state(&err) => {
+                    self.invalidate_state(&key, state.bucket)?;
+                    continue;
+                }
+                Err(err) if missing(&err) => {
                     self.full = true;
                     self.dirty = true;
                     continue;

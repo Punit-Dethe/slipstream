@@ -1003,7 +1003,8 @@ fn cloud_cost_20k() {
     let a = shelf(&dir.path().join("benchmark"), 4);
     let mut ca = computer(a.clone(), &cloud, 4);
     measure("fresh restore", || {
-        ca.tick(Tick::default()).unwrap();
+        let status = ca.tick(Tick::default()).unwrap();
+        assert_eq!(status.backed_up, 20_000);
     });
 
     let mut revised = tempfile::tempfile().unwrap();
@@ -1035,6 +1036,13 @@ fn cloud_cost_20k() {
     measure("one remote edit", || {
         ca.tick(Tick::default()).unwrap();
     });
+    let CloudRecord::Item(remote) = a.cloud_record(1, &remote_uid).unwrap().unwrap() else {
+        unreachable!();
+    };
+    assert_eq!(
+        remote.content.unwrap().v.text.as_deref(),
+        Some("Edited on cloud writer three")
+    );
 
     let page = a.sync_changes(None, 1).unwrap();
     let local = page
@@ -1051,12 +1059,16 @@ fn cloud_cost_20k() {
     // Let the change enter the debounce queue, then time publishing it.
     ca.tick(Tick::default()).unwrap();
     cloud.advance(10);
+    let uploads = cloud.uploads();
     measure("one local edit (publish)", || {
         ca.tick(Tick::default()).unwrap();
     });
+    assert_eq!(cloud.uploads(), uploads + 1);
+    let reads = cloud.offsets().len();
     measure("idle tick", || {
         ca.tick(Tick::default()).unwrap();
     });
+    assert_eq!(cloud.offsets().len(), reads);
 }
 
 #[test]
@@ -1071,14 +1083,23 @@ fn bad_state_objects_do_not_cover_records_or_block_good_shards() {
     let mut bad_keys = Vec::new();
     for (index, version, enc) in [(1, 2, None), (2, 1, Some("unknown")), (3, 1, None)] {
         let write = format!("{index:032x}");
-        let key = StateKey::path(&bad_writer, 3, &write);
+        let key = StateKey::path(&bad_writer, COLLECTIONS, &write);
         let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         writeln!(gzip, "{}", serde_json::json!({
             "v": version, "writer": &bad_writer, "write": write, "device": "removed-bad", "enc": enc,
         })).unwrap();
+        let record = cloudwind_shelf_core::sqlite::CloudRecord::Collection(Box::new(
+            cloudwind_shelf_core::sqlite::LibraryCollection {
+                uid: format!("{index:032x}"),
+                ..Default::default()
+            },
+        ));
+        serde_json::to_writer(&mut gzip, &record).unwrap();
         if index == 3 {
-            io::copy(&mut io::repeat(b'x').take(9 * MIB), &mut gzip).unwrap();
+            // This record is valid JSON even with the extra whitespace.
+            io::copy(&mut io::repeat(b' ').take(LINE_BYTES), &mut gzip).unwrap();
         }
+        gzip.write_all(b"\n").unwrap();
         let data = gzip.finish().unwrap();
         cloud
             .put(
@@ -1115,6 +1136,9 @@ fn bad_state_objects_do_not_cover_records_or_block_good_shards() {
     assert!(status.unreadable_state);
     assert!(remote_texts(&b).contains("good shard"));
     assert!(bad_keys.iter().all(|key| cloud.keys().contains(key)));
+    for key in bad_keys {
+        assert_eq!(b.cloud_object_health(&key).unwrap(), Some(-1));
+    }
 }
 
 #[test]
@@ -1513,4 +1537,158 @@ fn a_failed_automatic_download_does_not_block_the_next_item() {
         cb.item_backup_state(&first).unwrap(),
         Some(BackupState::BackedUp)
     );
+}
+
+#[test]
+fn disconnect_during_a_download_stops_the_pass_until_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Shared");
+    let small = pdf(&a, &shared, b"short");
+    let large = pdf(&a, &shared, b"longer download");
+    let first = a.cloud_item_uid(&small.id).unwrap().unwrap();
+    let second = a.cloud_item_uid(&large.id).unwrap().unwrap();
+    flush(&mut computer(a, &cloud, 1));
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut engine = computer(b, &cloud, 2);
+    cloud.file_fault(
+        &format!("{BLOB}{:x}", Sha256::digest(b"short")),
+        false,
+        Fault::ReadNetworkDown,
+    );
+    assert!(flush(&mut engine).error);
+    for uid in [&first, &second] {
+        assert!(!engine.file_availability(uid).unwrap().unwrap().here);
+    }
+    cloud.advance(5);
+    engine.tick(Tick::default()).unwrap();
+    engine.file_handle().wait_idle();
+    assert!(!engine.status().error);
+    for uid in [&first, &second] {
+        assert!(engine.file_availability(uid).unwrap().unwrap().here);
+    }
+}
+
+#[test]
+fn file_quota_reserves_space_for_state_and_retries_when_space_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    cloud.quota(Some(GIB));
+    let shelf = shelf(dir.path(), 1);
+    let cat = cat(&shelf, "Shared");
+    let file = pdf(&shelf, &cat, b"blocked by the reserve");
+    let uid = shelf.cloud_item_uid(&file.id).unwrap().unwrap();
+    let mut engine = computer(shelf.clone(), &cloud, 1);
+    engine.set_limits(Limits::default());
+    assert_eq!(flush(&mut engine).over_limit, 1);
+    assert_eq!(
+        engine.item_backup_state(&uid).unwrap(),
+        Some(BackupState::OverLimit)
+    );
+    assert!(cloud.keys().iter().all(|key| !key.starts_with(BLOB)));
+    note(&shelf, &cat, "text fits in the reserve");
+    flush(&mut engine);
+    assert!(cloud_text(&cloud).contains("text fits in the reserve"));
+
+    cloud.quota(Some(GIB + MIB));
+    cloud.advance(5);
+    engine.tick(Tick::default()).unwrap();
+    engine.file_handle().wait_idle();
+    assert_eq!(
+        engine.item_backup_state(&uid).unwrap(),
+        Some(BackupState::BackedUp)
+    );
+}
+
+#[test]
+fn four_foreground_downloads_start_while_a_background_download_is_blocked() {
+    use std::{
+        sync::{mpsc, Condvar, Mutex},
+        time::Duration,
+    };
+
+    struct HoldDownloads {
+        background: String,
+        started: mpsc::Sender<String>,
+        released: Mutex<(bool, bool)>,
+        gate: Condvar,
+    }
+
+    impl LanFiles for HoldDownloads {
+        fn fetch(
+            &self,
+            item: &cloudwind_shelf_core::sqlite::LibraryPending,
+            _: &dyn Fn() -> bool,
+        ) -> io::Result<bool> {
+            let background = item.uid == self.background;
+            self.started.send(item.uid.clone()).unwrap();
+            let (_released, timeout) = self
+                .gate
+                .wait_timeout_while(
+                    self.released.lock().unwrap(),
+                    Duration::from_secs(10),
+                    |(foreground, background_released)| {
+                        if background {
+                            !*background_released
+                        } else {
+                            !*foreground
+                        }
+                    },
+                )
+                .unwrap();
+            assert!(!timeout.timed_out(), "download gate timed out");
+            Ok(false)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Shared");
+    let background = pdf(&a, &shared, b"1");
+    let background = a.cloud_item_uid(&background.id).unwrap().unwrap();
+    let foreground: Vec<_> = (0..5)
+        .map(|i| {
+            let file = pdf(&a, &shared, format!("foreground {i}").as_bytes());
+            a.cloud_item_uid(&file.id).unwrap().unwrap()
+        })
+        .collect();
+    flush(&mut computer(a, &cloud, 1));
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut engine = computer(b, &cloud, 2);
+    let handle = engine.file_handle();
+    let (started, waiting) = mpsc::channel();
+    let lan = Arc::new(HoldDownloads {
+        background: background.clone(),
+        started,
+        released: Mutex::new((false, false)),
+        gate: Condvar::new(),
+    });
+    handle.set_lan_files(Some(lan.clone()));
+    engine.tick(Tick::default()).unwrap();
+    let timeout = Duration::from_secs(5);
+    assert_eq!(waiting.recv_timeout(timeout).unwrap(), background);
+    let ticket = handle.fetch_now(foreground.clone());
+    // Thread arrival order is independent of queue order.
+    let started = (0..4)
+        .map(|_| waiting.recv_timeout(timeout).unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(started, foreground[..4].iter().cloned().collect());
+    assert!(waiting.try_recv().is_err());
+    lan.released.lock().unwrap().0 = true;
+    lan.gate.notify_all();
+    assert_eq!(waiting.recv_timeout(timeout).unwrap(), foreground[4]);
+    let until = std::time::Instant::now() + timeout;
+    while !ticket.finished() {
+        assert!(
+            std::time::Instant::now() < until,
+            "foreground waited for background"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(ticket.all_here());
+    lan.released.lock().unwrap().1 = true;
+    lan.gate.notify_all();
+    handle.wait_idle();
 }

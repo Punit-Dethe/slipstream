@@ -40,6 +40,7 @@ struct Data {
 pub enum Fault {
     Fail,
     NetworkDown,
+    ReadNetworkDown,
     Cut(usize),
     CrashBefore,
     CrashAfter,
@@ -210,10 +211,16 @@ impl ObjectStore for Fake {
         data.offsets.push(offset);
         let mut cursor = Cursor::new(Bytes(contents));
         cursor.set_position(offset);
-        let result: Box<dyn Read + Send> = if let Some(Fault::Cut(n)) = fault {
-            Box::new(cursor.take(n as u64))
-        } else {
-            Box::new(cursor)
+        struct Disconnected;
+        impl Read for Disconnected {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::from(io::ErrorKind::NetworkDown))
+            }
+        }
+        let result: Box<dyn Read + Send> = match fault {
+            Some(Fault::Cut(n)) => Box::new(cursor.take(n as u64)),
+            Some(Fault::ReadNetworkDown) => Box::new(Disconnected),
+            _ => Box::new(cursor),
         };
         Ok(self.end(data, fault, result))
     }

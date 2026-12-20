@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
@@ -86,13 +86,28 @@ impl FetchTicket {
 
 type Request = Arc<Mutex<FetchProgress>>;
 
-#[derive(Default)]
 struct Work {
     queue: VecDeque<Request>,
     active: Vec<Request>,
     background: bool,
-    resume: bool,
-    status: Status,
+    pending: BTreeSet<u8>,
+    retry_at: i64,
+    pass_error: bool,
+    status: [Status; COLLECTIONS as usize],
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Self {
+            queue: VecDeque::new(),
+            active: Vec::new(),
+            background: false,
+            pending: BTreeSet::new(),
+            retry_at: i64::MIN,
+            pass_error: false,
+            status: [Status::default(); COLLECTIONS as usize],
+        }
+    }
 }
 
 struct Transfers<S> {
@@ -172,7 +187,18 @@ impl<S: ObjectStore> FileHandle<S> {
     }
 
     pub(super) fn status(&self) -> Status {
-        self.inner.work.lock().unwrap().status
+        let work = self.inner.work.lock().unwrap();
+        let mut total = Status {
+            error: work.pass_error,
+            ..Status::default()
+        };
+        for status in work.status {
+            total.waiting += status.waiting;
+            total.backed_up += status.backed_up;
+            total.over_limit += status.over_limit;
+            total.error |= status.error;
+        }
+        total
     }
 
     /// Starts up to four downloads without waiting for a sync tick. The handle owns pending
@@ -215,7 +241,8 @@ impl<S: ObjectStore> FileHandle<S> {
                 handle.run_request(&request);
                 let mut work = handle.inner.work.lock().unwrap();
                 work.active.retain(|active| !Arc::ptr_eq(active, &request));
-                work.resume = true;
+                work.pending
+                    .insert(item_bucket(&request.lock().unwrap().uid));
                 handle.start_queued(&mut work);
             });
         }
@@ -261,33 +288,39 @@ impl<S: ObjectStore> FileHandle<S> {
         }
     }
 
-    pub(super) fn start_background(&self, limits: Limits, due: bool) -> anyhow::Result<()> {
+    pub(super) fn start_background(&self, limits: Limits, buckets: BTreeSet<u8>) {
         let mut work = self.inner.work.lock().unwrap();
-        work.resume |= due;
-        if !work.resume || work.background || !work.active.is_empty() || !work.queue.is_empty() {
-            return Ok(());
+        work.pending.extend(buckets);
+        let now = self.inner.now.load(Ordering::Relaxed);
+        if work.pending.is_empty()
+            || work.background
+            || !work.active.is_empty()
+            || !work.queue.is_empty()
+            || now < work.retry_at
+        {
+            return;
         }
-        work.resume = false;
-        if !self.inner.shelf.cloud_has_files()? {
-            work.status = Status::default();
-            return Ok(());
-        }
+        let buckets = std::mem::take(&mut work.pending);
         let generation = self.inner.generation.load(Ordering::Relaxed);
         let handle = self.clone();
         work.background = true;
         std::thread::spawn(move || {
-            let result = handle.sync_files(limits, generation);
+            let result = handle.sync_files(limits, generation, &buckets);
             let mut work = handle.inner.work.lock().unwrap();
             if let Ok(status) = result {
-                work.status = status;
-            } else if result.as_ref().err().is_some_and(paused) {
-                work.resume = true;
+                work.pass_error = false;
+                for bucket in buckets {
+                    work.status[bucket as usize] = status[bucket as usize];
+                }
             } else {
-                work.status.error = true;
+                if !result.as_ref().err().is_some_and(paused) {
+                    work.pass_error = true;
+                    work.retry_at = now.saturating_add(5);
+                }
+                work.pending.extend(buckets);
             }
             work.background = false;
         });
-        Ok(())
     }
 
     #[cfg(test)]
@@ -358,28 +391,34 @@ impl<S: ObjectStore> FileHandle<S> {
         }))
     }
 
-    fn sync_files(&self, limits: Limits, generation: u64) -> anyhow::Result<Status> {
-        let allowed = || {
-            self.inner.generation.load(Ordering::Relaxed) == generation
-                && self
-                    .inner
-                    .shelf
-                    .cloud_dirty_pending()
-                    .is_ok_and(|pending| !pending)
-        };
+    fn sync_files(
+        &self,
+        limits: Limits,
+        generation: u64,
+        buckets: &BTreeSet<u8>,
+    ) -> anyhow::Result<[Status; COLLECTIONS as usize]> {
+        let allowed = || self.inner.generation.load(Ordering::Relaxed) == generation;
         let now = self.inner.now.load(Ordering::Relaxed);
         let shelf = &self.inner.shelf;
-        let mut status = Status::default();
-        let mut bytes = shelf
-            .cloud_blob_bytes(BLOB, BLOB_END)?
-            .saturating_add(shelf.cloud_blob_bytes(THUMB, THUMB_END)?);
+        let mut status = [Status::default(); COLLECTIONS as usize];
+        let mut bytes = None;
         let mut available = None;
-        let mut cursor = (0, String::new());
-        while let Some(row) = shelf.cloud_next_file(cursor.0, &cursor.1)? {
+        // One candidate per changed shard keeps small transfers first without a
+        // library-sized sort or scan of file rows in other shards.
+        let mut next = BTreeMap::new();
+        for &bucket in buckets {
+            if let Some(row) = shelf.cloud_next_file(bucket, 0, "")? {
+                next.insert((row.bytes, row.uid.clone()), (bucket, row));
+            }
+        }
+        while let Some(((size, uid), (bucket, row))) = next.pop_first() {
             if !allowed() {
                 return Err(pause().into());
             }
-            cursor = (row.bytes, row.uid.clone());
+            if let Some(row) = shelf.cloud_next_file(bucket, size, &uid)? {
+                next.insert((row.bytes, row.uid.clone()), (bucket, row));
+            }
+            let status = &mut status[bucket as usize];
             let key = format!("{BLOB}{}", row.hash);
             let cloud_size = shelf.cloud_object_size(&key)?;
             let health = shelf.cloud_object_health(&key)?;
@@ -392,17 +431,22 @@ impl<S: ObjectStore> FileHandle<S> {
                         .cloud_pending_item(&row.uid)?
                         .is_some_and(|item| shelf.cloud_file_here(&item).unwrap_or(false));
                     if backed && health == Some(0) && local {
-                        let mut reader = ChunkReader {
-                            source: self.inner.store.get(&key, 0)?,
-                            allowed: &allowed,
+                        backed = match self.inner.store.get(&key, 0) {
+                            Ok(source) => {
+                                let mut reader = ChunkReader {
+                                    source,
+                                    allowed: &allowed,
+                                };
+                                let mut digest = Sha256::new();
+                                let count = io::copy(
+                                    &mut reader.by_ref().take(row.bytes.saturating_add(1)),
+                                    &mut digest,
+                                )?;
+                                count == row.bytes && format!("{:x}", digest.finalize()) == row.hash
+                            }
+                            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+                            Err(err) => return Err(err.into()),
                         };
-                        let mut digest = Sha256::new();
-                        let count = io::copy(
-                            &mut reader.by_ref().take(row.bytes.saturating_add(1)),
-                            &mut digest,
-                        )?;
-                        backed =
-                            count == row.bytes && format!("{:x}", digest.finalize()) == row.hash;
                         shelf.cloud_mark_blob(&key, if backed { 1 } else { -1 })?;
                     }
                     if !backed {
@@ -412,7 +456,7 @@ impl<S: ObjectStore> FileHandle<S> {
                                 shelf.library_blob(&row.uid, &row.hash, limits.file_bytes)?
                             {
                                 let added = blob.size.saturating_sub(cloud_size.unwrap_or(0));
-                                if self.upload_room(limits, &mut available, bytes, added)? {
+                                if self.upload_room(limits, &mut available, &mut bytes, added)? {
                                     let mut reader = ChunkReader {
                                         source: blob.body,
                                         allowed: &allowed,
@@ -431,6 +475,7 @@ impl<S: ObjectStore> FileHandle<S> {
                                     backed = true;
                                 } else {
                                     over = true;
+                                    return Err(io::Error::from(io::ErrorKind::StorageFull).into());
                                 }
                             }
                         }
@@ -454,12 +499,16 @@ impl<S: ObjectStore> FileHandle<S> {
                     if network_down(&err) {
                         return Err(err);
                     }
-                    if io_kind(&err) == Some(io::ErrorKind::StorageFull) {
+                    if !backed && io_kind(&err) == Some(io::ErrorKind::StorageFull) {
                         over = true;
                     }
+                    status.error = true;
                 } else {
                     shelf.cloud_clear_file_error(&row.hash, true)?;
                 }
+            } else if retry.is_some() {
+                over |= !backed && row.over_limit;
+                status.error = true;
             }
             shelf.cloud_set_over_limit(&row.uid, over)?;
             if backed && row.record_backed_up {
@@ -483,9 +532,11 @@ impl<S: ObjectStore> FileHandle<S> {
                         if network_down(&err) {
                             return Err(err);
                         }
+                        status.error = true;
                     }
                 }
             }
+            status.error |= shelf.cloud_file_error_state(&row.hash, false)?.is_some();
         }
         Ok(status)
     }
@@ -494,9 +545,17 @@ impl<S: ObjectStore> FileHandle<S> {
         &self,
         limits: Limits,
         free: &mut Option<u64>,
-        used: u64,
+        used: &mut Option<u64>,
         bytes: u64,
-    ) -> io::Result<bool> {
+    ) -> anyhow::Result<bool> {
+        let used = match *used {
+            Some(used) => used,
+            None => {
+                let total = self.inner.shelf.cloud_file_bytes()?;
+                *used = Some(total);
+                total
+            }
+        };
         if used.saturating_add(bytes) > limits.total_bytes {
             return Ok(false);
         }
@@ -517,7 +576,7 @@ impl<S: ObjectStore> FileHandle<S> {
         uid: &str,
         hash: &str,
         free: &mut Option<u64>,
-        used: &mut u64,
+        used: &mut Option<u64>,
     ) -> anyhow::Result<()> {
         let key = format!("{THUMB}{hash}");
         if self.inner.shelf.cloud_object_size(&key)?.is_some() {
@@ -530,8 +589,11 @@ impl<S: ObjectStore> FileHandle<S> {
             return Ok(());
         };
         let len = file.metadata()?.len();
-        if len > THUMB_BYTES || !self.upload_room(limits, free, *used, len + 32)? {
+        if len > THUMB_BYTES {
             return Ok(());
+        }
+        if !self.upload_room(limits, free, used, len + 32)? {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
         }
         let mut data = Vec::new();
         file.take(THUMB_BYTES + 1).read_to_end(&mut data)?;
@@ -576,8 +638,8 @@ impl<S: ObjectStore> FileHandle<S> {
     }
 }
 
-fn debit(free: &mut Option<u64>, used: &mut u64, size: u64) {
-    *used = used.saturating_add(size);
+fn debit(free: &mut Option<u64>, used: &mut Option<u64>, size: u64) {
+    *used = used.map(|used| used.saturating_add(size));
     *free = free.map(|free| free.saturating_sub(size));
 }
 
@@ -615,22 +677,29 @@ impl<S: ObjectStore> FileHandle<S> {
         } else {
             match self.inner.store.get(&key, offset) {
                 Ok(body) => body,
-                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    shelf.cloud_mark_blob(&key, -1)?;
+                    return Ok(false);
+                }
                 Err(err) => return Err(err.into()),
             }
         };
         progress(offset);
+        let mut reader = DownloadReader {
+            body: &mut body,
+            error: None,
+        };
         let result = receive_blob_part(
             &part,
             offset,
             item.size,
             &item.sha256,
-            &mut body,
+            &mut reader,
             allowed,
             progress,
         )
-        .map_err(|err| match err {
-            PeerError::Offline(err) => err,
+        .map_err(|err| match (reader.error, err) {
+            (Some(err), _) | (None, PeerError::Offline(err)) => err,
             _ => io::Error::other("cloud download interrupted"),
         })?;
         match result {
@@ -649,6 +718,21 @@ impl<S: ObjectStore> FileHandle<S> {
             BlobPart::Paused => Err(pause().into()),
             _ => Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
         }
+    }
+}
+
+struct DownloadReader<R> {
+    body: R,
+    error: Option<io::Error>,
+}
+
+impl<R: Read> Read for DownloadReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.body.read(buffer).map_err(|err| {
+            let kind = err.kind();
+            self.error = Some(err);
+            io::Error::from(kind)
+        })
     }
 }
 
