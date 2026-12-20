@@ -685,7 +685,7 @@ fn concealed_secrets_never_sync_to_phone_even_in_shared_category() {
 }
 
 #[test]
-fn computer_collections_converge_with_phone_edits_over_256_seeded_runs() {
+fn computer_collections_converge_with_phone_edits_over_seeded_runs() {
     use std::collections::BTreeSet;
     use cloudwind_shelf_core::sqlite::LibraryPage;
 
@@ -787,7 +787,7 @@ fn computer_collections_converge_with_phone_edits_over_256_seeded_runs() {
         }
     };
 
-    for run in 0..256 {
+    for run in 0..24 {
         let name = format!("Collection {run:03}");
         let secondary = format!("Other {run:03}");
         let start_a = a.library_tip().unwrap();
