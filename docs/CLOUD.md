@@ -94,7 +94,20 @@ Phones already show a thumbnail and fetch the file on demand. Computers get the 
 | On another device only, not reachable | "On Work PC" |
 | Being uploaded | Small progress on the card where it was added |
 
-Computers keep downloading files up to a size (default 512 MB, today's setting) and leave larger ones on demand.
+Computers keep downloading by themselves, so most things are simply here: from the LAN up to 512 MB per file (today's setting), from the cloud up to 100 MB. Larger files stay on
+demand. Opening a collection moves its missing files to the front of the queue.
+
+### Dragging, copying and previewing something that is not here
+
+Dropping and pasting need real files: many apps accept only those, and an app that waits for a file during a drop freezes. So nothing is promised before it exists.
+
+- **Pictures and normal files are here already.** This is the answer for nearly every drag, and why computers do not keep thumbnails only.
+- **Selecting or pressing a card that is not here starts its download at once.** With 5 photos selected, all five start, up to four at a time, with one shared progress.
+- **Dragging** starts as usual once all selected files are here. Until then the cards show progress and the drag does not start. When the download finishes after the button was released, the
+  files are put on the clipboard and the notch says "5 photos ready. Paste them", so nobody has to repeat the selection.
+- **Copy** works the same way: the notch shows progress and then that they can be pasted. Copying something else meanwhile cancels that, never the download.
+- **Preview** shows the thumbnail at once and replaces it when the picture is here. A video downloads with progress, then plays. Playing while downloading can follow, since stores serve parts of a file.
+- Files promised to the system (virtual files on Windows, file promises on macOS) are not used at first: not every app takes them. They can be added later without changing anything above.
 
 ## Storage layout
 
@@ -129,7 +142,7 @@ listing compared with the last one. Uploads are resumable and streamed in 8 MB p
 ## Google Drive specifics (checked 2026-12-20)
 
 - Scope **`drive.file`**: the app sees only files it created. Google classes it non-sensitive: no security assessment, and full
-  verification is not mandatory. Brand verification is wanted to show the app's name.
+  verification is not mandatory. Before release the consent screen needs a home page and a privacy policy on a domain we have verified, and brand verification to show the app's name.
 - A visible folder, not the hidden app-data folder: that one is erased when someone disconnects the app from their Drive, and people could
   not see what fills their storage. The folder contains a readme saying not to edit it. Files are found by app properties, not by folder, so
   moving or renaming it does no harm.
@@ -141,29 +154,31 @@ listing compared with the last one. Uploads are resumable and streamed in 8 MB p
   Google's pages do not state it, and one library author reports isolation per client id for the app-data folder. If they are isolated, phones use the same client id through
   the browser sign-in, or the design changes before any phone work.
 
-## Your devices and the cloud
+## Signing in, your devices and other people's computers
 
+- **Signing in with Google is a way in of its own.** Install Slipstream, choose "Sign in with Google", and the collections appear, with no other device switched on or nearby.
+  No account system of our own.
+- **No QR code or 6-digit code needed afterwards.** A device that signs in leaves its signed join request (id, public key, name) in `state/<writer>/device.json`. The user's other
+  devices ask once: "Punit's laptop signed in with your Google account. Add it to your devices?" One tap on any computer gives it live clipboard and Quick Send on the same network. A phone can
+  show the question, but a computer has to sign the admission (DEVICE_GROUP.md). The question exists because Google access alone should not open the live clipboard.
+- **Someone else's computer:** the sign-in screen offers "This isn't my computer". Then nothing joins the group, files download only on demand, and signing out, or 12 hours without use,
+  removes every item, file and token from it.
 - Each device signs in to Google itself, so a computer never hands its Google access to another device.
-- Signing in to the same Google account is enough to sync collections through the cloud. Direct LAN access, live clipboard and Quick Send still need joining once.
-- So the Google account is trusted for collections: whoever has it can read, change or erase what is in the cloud, and the devices would merge it. Erasing cloud files never deletes
+- The Google account is trusted for collections: whoever has it can read, change or erase what is in the cloud, and the devices would merge it. Erasing cloud files never deletes
   anything on a device.
 - Removing a device stops LAN sync at once and signs it out of Google when it hears about the removal. A stolen device that stays offline keeps its access until the
   user revokes it in their Google account; the removal screen must say so and link there.
 - Turning the cloud off asks: keep the backup, or delete it from Drive.
 
-## Encryption: needs the owner's decision
+## Encryption (owner's decision, 2026-12-20)
 
-Files travel over TLS and Google encrypts its disks, but Google, or someone in the account, could read them.
-
-- **A (recommended): not encrypted by us in v1, with an optional passphrase later.** Restoring needs only the Google sign-in. The `enc`
-  header is there from the first day, so adding it does not change the format.
-- **B: always end-to-end encrypted.** Best privacy, but someone who loses all devices and has not saved a recovery code loses the backup, which is the one thing
-  it is for.
+Not encrypted by us for now. Files travel over TLS and Google encrypts its disks, but Google, or someone in the account, could read them; the sign-in screen says so in one sentence.
+An optional passphrase may come later. The `enc` header exists from the first day, so that needs no new format. No switch is shown until it works.
 
 ## Order of work
 
 0. **Proof** with a real Google project: sign-in on three platforms, shared visibility, listing delay, resumable upload, quota errors.
-1. **Computers:** engine against a fake store, then Drive; collections, files, thumbnails; the "not here" states; Settings.
+1. **Computers:** engine against a fake store, then Drive; sign-in; collections, files, thumbnails; the "not here" states with dragging; Settings. Joining by sign-in and "This isn't my computer" follow.
 2. **Phones:** same format, shared test fixtures, away-from-home use.
 3. **All** as an optional backup.
 4. Quick Send through the cloud. Then S3-compatible stores.
