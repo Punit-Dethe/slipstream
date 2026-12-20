@@ -30,6 +30,7 @@
 mod grain;
 mod library;
 mod maintenance;
+pub mod peer_feed;
 mod promotion;
 mod protect;
 mod recovery;
@@ -50,7 +51,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError},
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -98,12 +99,12 @@ macro_rules! item_columns {
             "origin_device, app_name, ", $icon, ", created_at, expires_at, favorite, category, ",
             "thumb, link_present, link_title, link_image, link_fetched_at, app_key, ",
             "link_image_kind, link_description, grain_dictation_id, has_rich, custom_title, secret_kind, secret_concealed, link_favicon, last_used_at, hidden_from_history, ",
-            "(SELECT group_concat(category_id, char(31)) FROM item_categories WHERE item_id = items.id)"
+            "(SELECT group_concat(category_id, char(31)) FROM item_categories WHERE item_id = items.id), desktop_peer"
         )
     };
 }
 /// Number of columns selected by `COLS` / `CARD_COLS`.
-const ITEM_COL_COUNT: usize = 34;
+const ITEM_COL_COUNT: usize = 35;
 const COLS: &str = item_columns!(
     "text",
     "(SELECT png FROM source_icons WHERE id = items.source_icon_id)"
@@ -176,6 +177,7 @@ pub struct SqliteStore {
     health: Mutex<HealthState>,
     fts: bool,
     keep_grain_out_of_all: AtomicBool,
+    peer_feed_wake: (Mutex<u64>, Condvar),
     gc_scan: Mutex<Option<(fs::ReadDir, fs::ReadDir)>>,
     sealer: Mutex<Option<Arc<dyn crate::secrets::SecretSealer>>>,
 }
@@ -318,7 +320,8 @@ fn decode_item(
         payload,
         origin: Origin {
             grain_dictation_id: r.get(o + 25)?,
-            device: if origin_device == "localsend" {
+            desktop_peer: r.get(o + 34)?,
+            device: if origin_device == "localsend" && !r.get::<_, bool>(o + 34)? {
                 "LAN".into()
             } else {
                 origin_device
@@ -553,6 +556,7 @@ impl SqliteStore {
                     }),
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
+                    peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
                     sealer: Mutex::new(None),
                 };
@@ -620,6 +624,7 @@ impl SqliteStore {
                     }),
                     fts,
                     keep_grain_out_of_all: AtomicBool::new(true),
+                    peer_feed_wake: Default::default(),
                     gc_scan: Mutex::new(None),
                     sealer: Mutex::new(None),
                 })
@@ -653,6 +658,7 @@ impl SqliteStore {
             }),
             fts,
             keep_grain_out_of_all: AtomicBool::new(true),
+                    peer_feed_wake: Default::default(),
             gc_scan: Mutex::new(None),
             sealer: Mutex::new(None),
         };
@@ -1926,9 +1932,19 @@ fn insert_row(conn: &Connection, n: NewItem, external_id: Option<&str>) -> Resul
 
 fn insert_row_with_sealed(
     conn: &Connection,
+    n: NewItem,
+    external_id: Option<&str>,
+    sealed_secret: Option<&[u8]>,
+) -> Result<Item> {
+    insert_row_with_uid(conn, n, external_id, sealed_secret, None)
+}
+
+fn insert_row_with_uid(
+    conn: &Connection,
     mut n: NewItem,
     external_id: Option<&str>,
     sealed_secret: Option<&[u8]>,
+    uid: Option<&str>,
 ) -> Result<Item> {
     let (seq, id) = next_id(conn)?;
     if n.secret_concealed {
@@ -1953,9 +1969,9 @@ fn insert_row_with_sealed(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed)
+            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid, desktop_peer)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, coalesce(?29, ?2), ?30)",
     )
     .db()?;
     insert
@@ -1988,6 +2004,8 @@ fn insert_row_with_sealed(
             item.custom_title,
             item.secret_kind.map(|k| k.as_str()),
             item.secret_concealed,
+            uid,
+            item.origin.desktop_peer,
         ])
         .db()?;
     if let Some(cat) = &item.category {
@@ -2240,6 +2258,98 @@ fn move_corrupt_aside(db_path: &Path) -> Result<String> {
         .unwrap_or_else(|| backup_path.display().to_string()))
 }
 
+fn insert_or_refresh(
+    tx: &Connection,
+    item: NewItem,
+    sealed: Option<&[u8]>,
+    refresh_history: bool,
+) -> Result<(Item, bool, bool)> {
+    check_category(tx, &item.category)?;
+    if !item.secret_concealed {
+        if let Some(key) = dedupe_key(&item.payload) {
+            let name = match &item.payload {
+                Payload::File { name, .. } => Some(name.as_str()),
+                _ => None,
+            };
+            let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));
+            let hi = to_db(item.created_at.saturating_add(DEDUPE_WINDOW_SECS));
+            // Re-copying something already in uncategorized History moves it to the top at
+            // any age (Ditto/CopyQ/Maccy behaviour); everything else only dedupes within the
+            // window.
+            let history =
+                refresh_history && item.lane == Lane::Clipboard && item.category.is_none();
+            // Signed storage wraps once within the u64 time domain.
+            let time = if history {
+                "?6 = ?6 AND ?7 = ?7 ORDER BY created_at DESC, seq DESC"
+            } else if lo <= hi {
+                "created_at BETWEEN ?6 AND ?7 ORDER BY seq"
+            } else {
+                "(created_at >= ?6 OR created_at <= ?7) ORDER BY seq"
+            };
+            if let Some(mut dup) = query_one(
+                tx,
+                &format!(
+                    "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
+                          AND origin_device = ?4 AND file_name IS ?5 AND desktop_peer = ?8
+                          AND grain_dictation_id IS NULL AND secret_concealed = 0 AND {time}"
+                ),
+                &[
+                    &key,
+                    &item.lane.as_str(),
+                    &item.category.as_ref().map(|c| &c.0),
+                    &item.origin.device,
+                    &name,
+                    &lo,
+                    &hi,
+                    &item.origin.desktop_peer,
+                ],
+            )? {
+                if refresh_history
+                    && item.lane == Lane::Clipboard
+                    && item.category.is_none()
+                    && item.created_at >= dup.created_at
+                {
+                    dup.created_at = item.created_at;
+                    let order = next_order(&tx)?;
+                    tx.execute(
+                        "UPDATE items SET created_at = ?1, refreshed_order = ?2, hidden_from_history = 0 WHERE id = ?3",
+                        params![to_db(dup.created_at), order, dup.id.0],
+                    )
+                    .db()?;
+                    if dup.origin.app != item.origin.app {
+                        dup.origin = item.origin;
+                        tx.execute(
+                            "UPDATE items SET app_name = ?1, app_key = ?2, source_icon_id = ?3,
+                                search_body = ?4 WHERE id = ?5",
+                            params![
+                                dup.origin.app.as_ref().map(|app| &app.name),
+                                dup.origin.app.as_ref().and_then(|app| app.key.as_deref()),
+                                source_icon_id(tx, dup.origin.app.as_ref())?,
+                                search_body(&dup),
+                                dup.id.0,
+                            ],
+                        )
+                        .db()?;
+                    }
+                    return Ok((dup, false, true));
+                }
+                return Ok((dup, false, false));
+            }
+        }
+    }
+    let stored = insert_row_with_sealed(tx, item, None, sealed)?;
+    Ok((stored, true, false))
+}
+
+fn stored_events(item: &Item, inserted: bool, refreshed: bool) -> impl Iterator<Item = ShelfEvent> {
+    [
+        if inserted { Some(ShelfEvent::Added(item.id.clone())) }
+        else if refreshed { Some(ShelfEvent::Changed(item.id.clone())) }
+        else { None },
+        inserted.then_some(ShelfEvent::CountsChanged),
+    ].into_iter().flatten()
+}
+
 impl ItemStore for SqliteStore {
     fn health(&self) -> StorageHealth {
         SqliteStore::health(self)
@@ -2388,86 +2498,11 @@ impl ItemStore for SqliteStore {
             };
             let mut conn = self.lock();
             let tx = conn.transaction().db()?;
-            check_category(&tx, &item.category)?;
-            if !item.secret_concealed {
-                if let Some(key) = dedupe_key(&item.payload) {
-                    let name = match &item.payload {
-                        Payload::File { name, .. } => Some(name.as_str()),
-                        _ => None,
-                    };
-                    let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));
-                    let hi = to_db(item.created_at.saturating_add(DEDUPE_WINDOW_SECS));
-                    // Re-copying something already in uncategorized History moves it to the top at
-                    // any age (Ditto/CopyQ/Maccy behaviour); everything else only dedupes within the
-                    // window.
-                    let history =
-                        refresh_history && item.lane == Lane::Clipboard && item.category.is_none();
-                    // Signed storage wraps once within the u64 time domain.
-                    let time = if history {
-                        "?6 = ?6 AND ?7 = ?7 ORDER BY created_at DESC, seq DESC"
-                    } else if lo <= hi {
-                        "created_at BETWEEN ?6 AND ?7 ORDER BY seq"
-                    } else {
-                        "(created_at >= ?6 OR created_at <= ?7) ORDER BY seq"
-                    };
-                    if let Some(mut dup) = query_one(
-                        &tx,
-                        &format!(
-                            "WHERE dedupe_key = ?1 AND lane = ?2 AND category IS ?3
-                                  AND origin_device = ?4 AND file_name IS ?5
-                                  AND grain_dictation_id IS NULL AND secret_concealed = 0 AND {time}"
-                        ),
-                        &[
-                            &key,
-                            &item.lane.as_str(),
-                            &item.category.as_ref().map(|c| &c.0),
-                            &item.origin.device,
-                            &name,
-                            &lo,
-                            &hi,
-                        ],
-                    )? {
-                        if refresh_history
-                            && item.lane == Lane::Clipboard
-                            && item.category.is_none()
-                            && item.created_at >= dup.created_at
-                        {
-                            dup.created_at = item.created_at;
-                            let order = next_order(&tx)?;
-                            tx.execute(
-                                "UPDATE items SET created_at = ?1, refreshed_order = ?2, hidden_from_history = 0 WHERE id = ?3",
-                                params![to_db(dup.created_at), order, dup.id.0],
-                            )
-                            .db()?;
-                            if dup.origin.app != item.origin.app {
-                                dup.origin = item.origin;
-                                tx.execute(
-                                    "UPDATE items SET app_name = ?1, app_key = ?2, source_icon_id = ?3,
-                                        search_body = ?4 WHERE id = ?5",
-                                    params![
-                                        dup.origin.app.as_ref().map(|app| &app.name),
-                                        dup.origin.app.as_ref().and_then(|app| app.key.as_deref()),
-                                        source_icon_id(&tx, dup.origin.app.as_ref())?,
-                                        search_body(&dup),
-                                        dup.id.0,
-                                    ],
-                                )
-                                .db()?;
-                            }
-                            tx.commit().db()?;
-                            self.emit([ShelfEvent::Changed(dup.id.clone())]);
-                        }
-                        return Ok((dup, false));
-                    }
-                }
-            }
-            let stored = insert_row_with_sealed(&tx, item, None, sealed.as_deref())?;
+            let (stored, inserted, refreshed) =
+                insert_or_refresh(&tx, item, sealed.as_deref(), refresh_history)?;
             tx.commit().db()?;
-            self.emit([
-                ShelfEvent::Added(stored.id.clone()),
-                ShelfEvent::CountsChanged,
-            ]);
-            Ok((stored, true))
+            self.emit(stored_events(&stored, inserted, refreshed));
+            Ok((stored, inserted))
         })();
         self.observe(res, true)
     }

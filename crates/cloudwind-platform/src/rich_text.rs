@@ -116,12 +116,13 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn is_valid_cf_html(bytes: &[u8]) -> bool {
-    let Ok(s) = std::str::from_utf8(bytes) else {
-        return false;
-    };
-    if !s.starts_with("Version:") {
-        return false;
-    }
+    cf_html_document(bytes).is_some()
+}
+
+/// Extract the HTML document without Windows' clipboard format header or SourceURL.
+pub fn cf_html_document(bytes: &[u8]) -> Option<&[u8]> {
+    let s = std::str::from_utf8(bytes).ok()?;
+    if !s.starts_with("Version:") { return None; }
     let mut start_html: Option<usize> = None;
     let mut end_html: Option<usize> = None;
     let mut start_frag: Option<usize> = None;
@@ -146,9 +147,9 @@ fn is_valid_cf_html(bytes: &[u8]) -> bool {
 
     match (start_html, end_html, start_frag, end_frag) {
         (Some(sh), Some(eh), Some(sf), Some(ef)) => {
-            sh <= sf && sf <= ef && ef <= eh && eh <= bytes.len()
+            (sh <= sf && sf <= ef && ef <= eh && eh <= bytes.len()).then(|| &bytes[sh..eh])
         }
-        _ => false,
+        _ => None,
     }
 }
 

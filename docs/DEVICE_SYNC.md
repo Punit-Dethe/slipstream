@@ -110,14 +110,22 @@ per database, `seq` only grows. A receiver stores one cursor per source.
 - Items from one copy share a `group`, so several files are pasted together.
 - `age_ms` is measured by the source when it answers, so clocks don't matter.
 - Text up to 64 KiB is inline; longer text has `size`, `sha256` and no `text`, and is fetched as a blob. Formats above
-  1 MiB in total are dropped. Files and images are always blobs. Videos are `file`.
+  1 MiB in total are dropped. HTML uses native HTML bytes without the Win32 format header.
+  Bitmap captures are PNG blobs. Copied filesystem paths are `file`, including images and videos.
+  Directory references stay in the local shelf. The feed only transfers regular files.
 
 ### Pull (normal path)
 
-- `GET /lan/v1/peer/feed?after=<cursor>&wait=45` → `{"v":1,"cursor":"…","reset":bool,"entries":[…]}`, oldest first, at most 50.
+- `GET /lan/v1/peer/feed?after=<cursor>&wait=45&live=1` → `{"v":1,"cursor":"…","reset":bool,"entries":[…]}`, oldest first, at most 50.
   Missing, unknown-epoch or too-old `after`: `reset:true` and only the **newest 50**; older ones are not sent.
-  More than 50 waiting: only the newest 50 as well. An empty answer after `wait` keeps the cursor.
-- A group is never split across answers: an answer may exceed or stay below 50 to keep it whole.
+  More than 50 waiting: only the newest 50 as well. After filtering, the answer can have no entries and still advance the cursor past the filtered positions.
+  A timeout with no changes keeps the cursor. A page has an 8 MiB JSON budget and keeps the newest complete groups within it.
+- A group is never split across answers. Apply the sender policy first, then number the remaining entries from zero.
+- The first poll on a link omits `live=1`. Once caught up, the receiver includes it on later polls. A source that observed
+  the receiver caught up may set `live_group` to the newest group, if it is still young enough. The source can mark a copy
+  that arrives while the first poll is parked. A reset page cannot be live.
+- `clips=0` omits clip entries and leaves the clip cursor alone. The optional `library=<last tip>` ends the wait
+  when the authorized collection feed's tip differs and includes the current `library` in the answer.
 - `GET /lan/v1/peer/blob/<sha256>?seq=<seq>` with `Range: bytes=N-` → `200`/`206`, `ETag`. Served only for an entry this
   peer may receive. `404` if the file changed or is gone.
 - Parked peer listeners have their own limit (one per peer, 8 in total) and never use up phone slots.
@@ -138,11 +146,12 @@ entry is applied exactly once whichever way it arrives.
 2. Text-like entries go into History in the same transaction as the cursor. Blobs are recorded as pending in that
    transaction, then downloaded: at most 3 at once, resumable, SHA-256 checked, continued after a restart or reconnect,
    dropped when the source answers `404` or after 5 failed connections.
-3. Items are stored with `Origin.device` = the peer's name plus the source app name, and follow normal History limits and
-   de-duplication. Files up to 50 MiB and images up to 64 MiB are shelf-owned. Larger files go to the Received folder and are referenced.
+3. Items use the source computer's name for `Origin.device` and the captured application for `Origin.app`. They follow
+   History retention. Repeated copies with the same UID refresh the existing item and keep its collection memberships. Files up to 50 MiB and images up to 64 MiB are shelf-owned. Larger files go to the Received folder and are referenced.
 4. **Clipboard**: only the newest **live** group (`age_ms` ≤ 15 000 on arrival) is written to the OS clipboard, with all its
    formats, once its blobs are complete, and only if nothing newer was copied here or received since it arrived.
-   Catch-up items never touch the clipboard. Writing can be switched off (`write_clipboard`).
+   Catch-up items never touch the clipboard. Writing can be switched off (`write_clipboard`). On a Wayland session the
+   data-control protocol offers no conditional clipboard write. Received clips go into History for manual copying there.
 5. Silent for small clips: no notch. A file group above 8 MiB uses the one-notch batch progress, never stacked notches.
 
 Target: text copied on one computer is on the other's clipboard within 150 ms on a normal LAN.

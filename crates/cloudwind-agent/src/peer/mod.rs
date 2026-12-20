@@ -17,6 +17,9 @@ pub(crate) use link::{NoopFeed, PeerManager};
 pub(crate) use pairing::IncomingPair;
 pub(crate) use routes::{handle_local, DeviceSyncPatch};
 
+pub(crate) mod feed;
+pub(crate) mod receive;
+
 use std::{io::Read, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -39,6 +42,12 @@ pub(crate) struct Peer {
     pub allow_receive: bool,
     /// Shared collections are kept the same on both computers.
     pub sync_collections: bool,
+}
+
+impl Peer {
+    fn is_computer(&self) -> bool {
+        matches!(self.os, PeerOs::Windows | PeerOs::Macos | PeerOs::Linux)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +145,8 @@ pub(crate) trait PeerConn: Send + Sync {
         }
         Err(PeerError::Offline(std::io::ErrorKind::Unsupported.into()))
     }
+    /// Wake a Quick Send receiver when the feed advertises waiting work.
+    fn outbox_ready(&self) {}
     fn stopped(&self) -> bool;
     /// Sleep that returns early (`true`) when the link stops.
     fn wait_stopped(&self, dur: Duration) -> bool;

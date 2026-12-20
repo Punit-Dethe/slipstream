@@ -195,17 +195,20 @@ impl PeerManager {
                 let settings = self.settings();
                 let collections = settings.collections && peer.sync_collections;
                 let collection_blob = req.query.split('&').any(|pair| pair.starts_with("item="));
+                let can_send = settings.enabled && peer.allow_send;
+                let can_receive = settings.enabled && peer.allow_receive;
                 let allowed = match (req.method.as_str(), route) {
                     ("GET" | "POST", "library") => collections,
                     (_, "library") => false,
-                    ("GET", "feed") => peer.allow_send || collections,
+                    ("GET", "feed") => can_send || collections,
                     ("GET", _) if collection_blob => collections,
-                    ("GET", _) => peer.allow_send,
-                    ("POST", "feed") => peer.allow_receive,
-                    ("PUT", _) => peer.allow_receive || collections,
+                    ("GET", _) => can_send,
+                    ("POST", "feed") => can_receive,
+                    ("PUT", _) if collection_blob => collections,
+                    ("PUT" | "DELETE", _) => can_receive,
                     _ => false,
                 };
-                if !settings.enabled || !allowed {
+                if !allowed {
                     reply::<Value>(req, Err(Failure::new(403, "permission_denied")));
                     return;
                 }
@@ -222,7 +225,7 @@ impl PeerManager {
                     None
                 };
                 self.contact(&peer, None, None, true);
-                let mut context = peer.peer(true);
+                let mut context = peer.peer(settings.enabled);
                 context.sync_collections &= settings.collections;
                 if !self.feed.handle(&context, route, req) {
                     reply::<Value>(req, Err(not_found()));

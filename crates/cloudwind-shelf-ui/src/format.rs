@@ -208,17 +208,16 @@ pub fn file_extension_badge(name: &str) -> String {
     }
 }
 
-/// Whether `origin` is an item synced from another computer. Those always carry a source app;
-/// phone items never do.
+/// Whether `origin` is an item synced from another computer (not a phone).
 pub fn is_computer_origin(origin: &Origin) -> bool {
-    origin.device != Origin::THIS_PC && origin.app.is_some()
+    origin.desktop_peer
 }
 
 /// Whether `origin` is a local PC item with no attributed application: `app: None`, an empty
 /// name, the `"clipboard:unknown"` pseudo-key, or the neutral `"Clipboard"` source stored by
 /// clipboard capture and legacy items.
 pub fn is_neutral_clipboard_origin(origin: &Origin) -> bool {
-    if origin.device != Origin::THIS_PC {
+    if !origin.is_local() {
         return false;
     }
     let Some(app) = origin.app.as_ref() else {
@@ -256,7 +255,7 @@ pub fn source_badge_info(origin: &Origin) -> (String, String, (u8, u8, u8)) {
         return ("Clipboard".to_owned(), "Cl".to_owned(), (72, 72, 78));
     }
 
-    if let Some(app) = origin.app.as_ref().filter(|_| origin.device == Origin::THIS_PC) {
+    if let Some(app) = origin.app.as_ref().filter(|_| origin.is_local()) {
         let name = app.name.trim();
         let (mono, rgb) = match name {
             "Figma" => ("Fg".to_owned(), (162, 89, 255)),
@@ -276,7 +275,7 @@ pub fn source_badge_info(origin: &Origin) -> (String, String, (u8, u8, u8)) {
         return (name.to_owned(), mono, rgb);
     }
 
-    if origin.device == Origin::THIS_PC {
+    if origin.is_local() {
         ("Clipboard".to_owned(), "Cl".to_owned(), (72, 72, 78))
     } else {
         let dev = origin.device.trim();
@@ -635,10 +634,12 @@ mod card_format_tests {
         let phone = Origin {
             grain_dictation_id: None,
             device: "Pixel 8".into(),
+            desktop_peer: false,
             app: None,
         };
         assert_eq!(source_glyph(&phone), "phone");
         let computer = |name: &str| Origin {
+            desktop_peer: true,
             app: Some(cloudwind_shelf_core::SourceApp {
                 name: name.into(),
                 key: None,

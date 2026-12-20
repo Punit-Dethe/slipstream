@@ -357,7 +357,7 @@ fn pick_latest_by_origin<'a>(
     is_unlocked: impl Fn(&cloudwind_shelf_core::ItemId) -> bool,
 ) -> Option<&'a cloudwind_shelf_core::Item> {
     items.iter().find(|item| {
-        let is_local = item.origin.device == cloudwind_shelf_core::Origin::THIS_PC;
+        let is_local = item.origin.is_local();
         is_local == local
             && !item.effective_expires_at().is_some_and(|at| at <= now)
             && (!item.secret_concealed || is_unlocked(&item.id))

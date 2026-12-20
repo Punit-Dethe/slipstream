@@ -1944,6 +1944,7 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
     let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
     let from_computer = |app: &str| Origin {
         app: Some(cloudwind_shelf_core::SourceApp { name: app.into(), key: None, icon_png: None }),
+        desktop_peer: true,
         ..Origin::device("Work Laptop")
     };
     for (text, origin) in [

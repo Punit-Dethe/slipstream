@@ -433,6 +433,7 @@ impl RawSnapshot {
                 .then(|| slice.to_vec())
         };
         ClipboardSnapshot {
+            remote_clipboard: false,
             sequence: self.sequence,
             grain_dictation_id: text.as_ref().and_then(|_| parse_grain_marker(&self.grain_marker)),
             text,
@@ -536,7 +537,7 @@ fn handle_clipboard_update(hwnd: HWND, state: &WatcherState) {
 fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
     let missed_files;
     (job.files, missed_files) = read_hdrop();
-    if job.files.is_empty() && missed_files == 0 {
+    if missed_files == 0 {
         job.text = read_raw(CF_UNICODETEXT.0.into(), MAX_TEXT_RAW_BYTES);
         let units = job
             .text
@@ -549,7 +550,7 @@ fn read_payload(formats: &ClipboardFormats, job: &mut RawSnapshot) -> usize {
             job.grain_marker = read_raw(formats.grain_dictation, MAX_GRAIN_ALLOCATION_BYTES);
             job.html = read_raw(formats.html, crate::MAX_RICH_FORMAT_BYTES);
             job.rtf = read_raw(formats.rtf, crate::MAX_RICH_FORMAT_BYTES);
-        } else {
+        } else if job.files.is_empty() {
             let budget = MAX_IMAGE_RAW_BYTES
                 .min(MAX_QUEUE_BYTES - job.text.capacity() - MAX_HTML_RAW_BYTES);
             for (png, format) in [
@@ -957,7 +958,11 @@ fn check_image_dims(width: u32, height: u32) -> Option<usize> {
 /// Decode a PNG byte slice into an RGBA8 [`Image`], enforcing dimension and pixel caps before
 /// allocating the frame buffer.
 pub(crate) fn decode_png(bytes: &[u8]) -> Option<Image> {
-    let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    decode_png_reader(Cursor::new(bytes))
+}
+
+pub(super) fn decode_png_reader(reader: impl std::io::BufRead + std::io::Seek) -> Option<Image> {
+    let mut decoder = png::Decoder::new(reader);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let info = reader.info();
@@ -977,7 +982,8 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Option<Image> {
             if data.len() != rgba_len {
                 return None;
             }
-            data.to_vec()
+            buf.truncate(rgba_len);
+            buf
         }
         png::ColorType::Rgb => {
             let mut out = Vec::with_capacity(rgba_len);

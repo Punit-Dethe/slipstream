@@ -539,8 +539,23 @@ impl Shared {
         let collector = self.stack_collector();
         let sequence = input.sequence;
         let _work = self.runtime.begin_background_work();
-        match execute_owned_capture(&*self.store, &*self.store, input, policy, now_secs()) {
-            Ok(outcome) => {
+        let captured_ms = crate::peer::feed::now_ms();
+        let remote = input.remote_clipboard;
+        let bitmap = input.files.is_empty() && input.image.is_some();
+        let publish = self.runtime.with_shelf_settings(|s| s.device_sync.enabled && s.clipboard_capture);
+        let result = if publish {
+            cloudwind_shelf_core::capture::execute_peer_capture(&self.store, input, policy, captured_ms)
+        } else {
+            execute_owned_capture(&*self.store, &*self.store, input, policy, captured_ms / 1000)
+                .map(|outcome| (outcome, true))
+        };
+        match result {
+            Ok((outcome, already_published)) => {
+                if publish && !already_published {
+                    if let CaptureOutcome::Stored(items) | CaptureOutcome::Partial { items, .. } = &outcome {
+                        crate::peer::feed::publish_capture(&self.store, items, remote, bitmap, captured_ms);
+                    }
+                }
                 match &outcome {
                     CaptureOutcome::Stored(items) => {
                         #[cfg(windows)]
@@ -619,6 +634,7 @@ impl Shared {
             paused,
             blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
             detect_secrets: s.detect_secrets,
+            mixed_files: s.device_sync.enabled && s.clipboard_capture,
             ..CapturePolicy::default()
         })
     }
@@ -760,6 +776,7 @@ fn link_event_handler(
 pub(crate) fn capture_input(snap: ClipboardSnapshot) -> CaptureInput {
     CaptureInput {
         sequence: snap.sequence,
+        remote_clipboard: snap.remote_clipboard,
         grain_dictation_id: snap.grain_dictation_id,
         text: snap.text,
         html: snap.html,
