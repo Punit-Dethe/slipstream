@@ -3,257 +3,474 @@ package dev.cloudwind.app
 import android.content.Context
 import android.net.Network
 import android.os.SystemClock
+import dev.cloudwind.core.CollectionsOff
 import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.GroupSession
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanDiscovery
 import dev.cloudwind.core.LanEndpoint
+import dev.cloudwind.core.LanEvent
+import dev.cloudwind.core.LanEventListenerBusy
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.MdnsDiscovery
 import dev.cloudwind.core.OutboxUnsupported
 import dev.cloudwind.core.ReconnectBackoff
+import dev.cloudwind.core.ShelfSyncUnsupported
+import dev.cloudwind.core.UploadInterrupted
 import dev.cloudwind.core.openGroupSession
 import java.io.IOException
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.ExecutorCompletionService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.random.Random
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 
+/**
+ * Connections to the user's computers. One is kept per computer and shared by everything in the
+ * process. Workers and the share sheet look for what they need and stop; while the app is open or
+ * Instant receive is on, [hold] keeps every reachable computer linked and waits for its events.
+ */
 internal object DeviceLinks {
-    private data class Connection(val network: Network, val own: String, val client: LanClient)
+    private class Connection(val network: Network, val own: String, val client: LanClient) {
+        @Volatile var checkedAt = SystemClock.elapsedRealtime()
+    }
+
+    private const val DIALERS = 6
+    private const val CONNECT_MS = 1_500
+    private const val SESSION_READ_MS = 5_000
+    private const val SEARCH_MS = MdnsDiscovery.RACE_GRACE_MS + 3_500
+    /** A connection unused for longer is asked for a sign of life before it is handed out. */
+    private const val TRUSTED_MS = 15_000L
+    private const val EVENT_WAIT_SECS = 50
+    /** Changes that came from one computer are passed on to the others after a pause, together. */
+    private const val RELAY_MS = 5_000L
+    private const val MISSING_VISIBLE_MS = 60_000L
+    private const val MISSING_MS = 300_000L
+
     private val connections = ConcurrentHashMap<String, Connection>()
     private val hints = ConcurrentHashMap<String, LanEndpoint>()
-    private val dialing = Executors.newFixedThreadPool(4) { job ->
+    private val installing = Any()
+    private val dialers = ThreadPoolExecutor(DIALERS, DIALERS, 20, TimeUnit.SECONDS, LinkedBlockingQueue()) { job ->
         Thread(job, "slipstream-connect").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+
+    private val _online = MutableStateFlow(emptySet<String>())
+    /** The computers this phone has a connection to. */
+    val online: StateFlow<Set<String>> = _online
+
+    private fun publish(ctx: Context?) {
+        _online.value = connections.keys.toSet()
+        ctx?.let { Settings(it).pcOnNetwork = connections.isNotEmpty() }
     }
-    private val connectLocks = ConcurrentHashMap<String, Any>()
-    private val listeners = ConcurrentHashMap.newKeySet<String>()
-    private val eventSockets = ConcurrentHashMap<String, Socket>()
-    private val syncedMembers = ConcurrentHashMap<String, String>()
 
-    fun connectedIds(): Set<String> = connections.keys.toSet()
+    // ==================== Finding computers ====================
 
-    fun first(ctx: Context, target: String? = null, shouldStop: () -> Boolean = { false }): LanClient? =
-        find(ctx, target, first = true, shouldStop).firstOrNull()
-
-    fun reachable(ctx: Context, shouldStop: () -> Boolean = { false }): List<LanClient> =
-        find(ctx, null, first = false, shouldStop)
-
-    private fun find(ctx: Context, target: String?, first: Boolean, shouldStop: () -> Boolean): List<LanClient> {
-        val net = Device.localNetwork(ctx) ?: return emptyList()
-        val state = YourDevices.load(ctx) ?: return emptyList()
-        val devices = computers(state).filter { target == null || it.id == target }
-        if (devices.isEmpty()) return emptyList()
-        val ready = devices.mapNotNull { current(it.id, net, state.own) }
-        if (first && ready.isNotEmpty() || ready.size == devices.size) return ready
-        val missing = devices.filter { device -> ready.none { it.computerId == device.id } }
-        val accepted = missing.mapTo(hashSetOf(), DeviceMember::id)
-        val discovered = java.util.concurrent.LinkedBlockingQueue<String>()
-        val browser = MdnsBrowser(ctx, "", net, {}, groupEndpoint = { endpoint ->
-            val next = LanEndpoint(endpoint.host, endpoint.port)
-            if (hints.put(endpoint.deviceId, next) != next) discovered.offer(endpoint.deviceId)
-        }, acceptsDevice = accepted::contains)
-        val completion = ExecutorCompletionService<LanClient?>(dialing)
-        val requested = mutableMapOf<String, java.util.concurrent.Future<LanClient?>>()
-        fun submit(device: DeviceMember) {
-            if (requested[device.id]?.isDone == false) return
-            requested[device.id] = completion.submit { connect(ctx, net, state.own, device, shouldStop) }
-        }
-        val result = ready.toMutableList()
-        val deadline = SystemClock.elapsedRealtime() + MdnsDiscovery.RACE_GRACE_MS + 3500
-        try {
-            browser.start()
-            missing.forEach(::submit)
-            while (!shouldStop() && SystemClock.elapsedRealtime() < deadline) {
-                val found = completion.poll(100, TimeUnit.MILLISECONDS)
-                val client = try { found?.get() } catch (e: ExecutionException) {
-                    if (e.cause is LanRevoked) throw LanRevoked()
-                    null
-                }
-                if (client != null && result.none { it.computerId == client.computerId }) {
-                    result += client
-                    if (first || result.size == devices.size) break
-                }
-                while (true) {
-                    val id = discovered.poll() ?: break
-                    missing.firstOrNull { it.id == id }?.let(::submit)
-                }
-                if (requested.values.all { it.isDone } && SystemClock.elapsedRealtime() >= deadline - 3500) break
-            }
-        } catch (_: InterruptedException) {
-            Thread.currentThread().interrupt()
-        } finally {
-            browser.close()
-        }
+    /** The first computer that answers, or only [target]. */
+    fun first(ctx: Context, target: String? = null, force: Boolean = false, shouldStop: () -> Boolean = { false }): LanClient? {
+        var result: LanClient? = null
+        search(ctx, target?.let(::setOf), force, shouldStop) { result = it; false }
         return result
     }
 
-    private fun computers(state: YourDevices.Stored) = state.records.filter { it.active && it.kind == "computer" }
+    /** Runs [use] for each computer as soon as it answers, until that returns false. */
+    fun eachReachable(ctx: Context, shouldStop: () -> Boolean = { false }, force: Boolean = false, use: (LanClient) -> Boolean) =
+        search(ctx, null, force, shouldStop, use)
 
-    private fun current(id: String, network: Network, own: String) = connections[id]
-        ?.takeIf { it.network == network && it.own == own }?.client
+    /** The computers that are connected right now, without looking for others. */
+    fun connected(ctx: Context): List<LanClient> {
+        val network = Device.localNetwork(ctx) ?: return emptyList()
+        val state = YourDevices.current(ctx) ?: return emptyList()
+        return state.computers.mapNotNull { current(it.id, network, state.own)?.client }
+    }
 
-    private fun connect(ctx: Context, net: Network, ownId: String, device: DeviceMember, stop: () -> Boolean): LanClient? =
-        synchronized(connectLocks.computeIfAbsent(device.id) { Any() }) {
-            current(device.id, net, ownId)?.let { return@synchronized it }
-            val state = YourDevices.load(ctx)?.takeIf { it.own == ownId } ?: return@synchronized null
-            if (state.records.none { it.id == device.id && it.active }) return@synchronized null
-            val endpoints = (listOfNotNull(hints[device.id]) + device.addrs.take(8).map { LanEndpoint(it, device.port) }).distinct()
-            for (endpoint in endpoints) {
-                if (stop() || endpoint.port !in 1..65535 || LanDiscovery.parseIpv4(endpoint.host)
-                        ?.let(LanDiscovery::isPrivateLanIpv4) != true) continue
-                val socket = { net.socketFactory.createSocket() }
-                val session = GroupSession(open = {
-                    val own = YourDevices.updateLocal(ctx)?.takeIf { it.own == ownId }?.records
-                        ?.firstOrNull { it.id == ownId && it.active } ?: throw IOException("Device session ended")
-                    LanClient(endpoint.host, endpoint.port, device.id, "", openSocket = socket).use { bootstrap ->
-                        bootstrap.openGroupSession(device.id, own, YourDevices::sign)
-                    }
-                }, elapsedMs = SystemClock::elapsedRealtime)
-                val client = LanClient(endpoint.host, endpoint.port, device.id, "", deviceName = Settings(ctx).effectiveDeviceName(),
-                    openSocket = socket, computerId = device.id, session = session)
-                var keep = false
+    private fun current(id: String, network: Network, own: String) =
+        connections[id]?.takeIf { it.network == network && it.own == own }
+
+    private fun alive(ctx: Context, connection: Connection): Boolean {
+        if (SystemClock.elapsedRealtime() - connection.checkedAt < TRUSTED_MS) return true
+        if (connection.client.helloInfo() == null) {
+            invalidate(connection.client, ctx)
+            return false
+        }
+        connection.checkedAt = SystemClock.elapsedRealtime()
+        return true
+    }
+
+    private fun search(ctx: Context, wanted: Set<String>?, force: Boolean, shouldStop: () -> Boolean, found: (LanClient) -> Boolean) {
+        val network = Device.localNetwork(ctx) ?: return
+        val state = YourDevices.current(ctx) ?: return
+        val missing = LinkedHashMap<String, DeviceMember>()
+        var any = false
+        for (device in state.computers) {
+            if (wanted != null && device.id !in wanted) continue
+            val ready = current(device.id, network, state.own)?.takeIf { alive(ctx, it) }
+            if (shouldStop()) return
+            if (ready == null) {
+                missing[device.id] = device
+            } else {
+                any = true
+                if (!found(ready.client)) return
+            }
+        }
+        if (missing.isEmpty()) return
+        if (!dial(ctx, network, state.own, missing, shouldStop) { any = true; found(it) }) return
+        if (any || shouldStop()) return
+        // Nothing answered at its last address and nothing was announced: look through the network.
+        val (id, endpoint) = LanSession.scanForComputer(ctx, network, missing.values, force, shouldStop) ?: return
+        try {
+            connect(ctx, network, state.own, id, endpoint)?.let(found)
+        } catch (e: LanRevoked) {
+            throw e
+        } catch (_: IOException) {
+            // Gone again.
+        }
+    }
+
+    /** False when [found] wants no more. Every known and announced address is tried at the same time. */
+    private fun dial(
+        ctx: Context,
+        network: Network,
+        own: String,
+        missing: MutableMap<String, DeviceMember>,
+        shouldStop: () -> Boolean,
+        found: (LanClient) -> Boolean,
+    ): Boolean {
+        val ended = AtomicBoolean(false)
+        val running = AtomicInteger(0)
+        val results = LinkedBlockingQueue<Any>()
+        val tried = ConcurrentHashMap.newKeySet<Pair<String, LanEndpoint>>()
+        fun submit(id: String, endpoint: LanEndpoint) {
+            if (!tried.add(id to endpoint)) return
+            running.incrementAndGet()
+            dialers.execute {
                 try {
-                    if (client.helloInfo() == null) continue
-                    exchange(ctx, client, force = true)
-                    if (YourDevices.load(ctx)?.takeIf { it.own == ownId }?.records?.none { it.id == device.id && it.active } != false) continue
-                    connections.put(device.id, Connection(net, ownId, client))?.client?.close()
-                    keep = true
-                    hints[device.id] = endpoint
-                    SecureStore(ctx).clearLegacyPairing()
-                    Settings(ctx).apply { pcMultiCategory = true; pcOnNetwork = true }
-                    DataChangeBus.notifyShelfChanged()
-                    return@synchronized client
+                    if (!ended.get() && !shouldStop()) connect(ctx, network, own, id, endpoint)?.let(results::put)
                 } catch (e: LanRevoked) {
-                    RevocationHandler.handleRevoked(ctx)
-                    throw e
-                } catch (_: IOException) {
-                    // Try the next known address or a fresh mDNS advertisement.
+                    results.put(e)
+                } catch (_: Exception) {
+                    // Not there, or not ready to answer.
                 } finally {
-                    if (!keep) client.close()
+                    running.decrementAndGet()
+                    results.put(Unit)
                 }
             }
-            null
         }
-
-    fun exchange(ctx: Context, client: LanClient, force: Boolean = false) {
-        val id = client.computerId ?: return
-        val state = YourDevices.updateLocal(ctx) ?: return
-        val digest = dev.cloudwind.core.DeviceGroup(state.records).digest()
-        if (!force && syncedMembers[id] == digest) return
-        YourDevices.exchange(ctx, client)
-        syncedMembers[id] = digest
-    }
-
-    fun invalidate(client: LanClient) {
-        val id = client.computerId ?: return
-        connections.computeIfPresent(id) { _, value ->
-            if (value.client !== client) value else {
-                runCatching { eventSockets.remove(id)?.close() }
-                value.client.close()
-                syncedMembers.remove(id)
-                DataChangeBus.notifyShelfChanged()
-                null
+        val ids = missing.keys.toSet()
+        val started = SystemClock.elapsedRealtime()
+        val browser = browse(ctx, network, ids) { id, endpoint ->
+            hints[id] = endpoint
+            submit(id, endpoint)
+        }
+        try {
+            val known = missing.values.map { it.id to endpoints(it) }
+            for (i in 0 until (known.maxOfOrNull { it.second.size } ?: 0)) {
+                for ((id, list) in known) list.getOrNull(i)?.let { submit(id, it) }
             }
+            while (missing.isNotEmpty() && !shouldStop()) {
+                when (val result = results.poll(100, TimeUnit.MILLISECONDS)) {
+                    is LanClient -> if (missing.remove(result.computerId) != null && !found(result)) return false
+                    is LanRevoked -> throw result
+                }
+                val elapsed = SystemClock.elapsedRealtime() - started
+                if (results.isEmpty() && (elapsed >= SEARCH_MS || elapsed >= MdnsDiscovery.RACE_GRACE_MS && running.get() == 0)) break
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return false
+        } finally {
+            ended.set(true)
+            browser.close()
+        }
+        return true
+    }
+
+    private fun browse(ctx: Context, network: Network, ids: Set<String>, found: (String, LanEndpoint) -> Unit) = MdnsBrowser(
+        ctx, "", network, {}, groupEndpoint = { found(it.deviceId, LanEndpoint(it.host, it.port)) }, acceptsDevice = ids::contains,
+    ).also { it.start() }
+
+    private fun endpoints(device: DeviceMember): List<LanEndpoint> =
+        (listOfNotNull(hints[device.id]) + device.addrs.map { LanEndpoint(it, device.port) }).distinct()
+            .filter { it.port in 1..65535 && LanDiscovery.parseIpv4(it.host)?.let(LanDiscovery::isPrivateLanIpv4) == true }
+
+    /** Opens a session with exactly this computer, as its certificate is the id. */
+    private fun connect(ctx: Context, network: Network, own: String, id: String, endpoint: LanEndpoint): LanClient? {
+        current(id, network, own)?.let { return it.client }
+        val socket = { network.socketFactory.createSocket() }
+        val factory = LanClient.pinnedSslSocketFactory(id)
+        val session = GroupSession(SystemClock::elapsedRealtime) {
+            val record = YourDevices.refreshOwn(ctx)?.takeIf { it.own == own }?.ownRecord ?: throw IOException("This phone is not one of the devices")
+            LanClient(endpoint.host, endpoint.port, id, "", CONNECT_MS, SESSION_READ_MS, openSocket = socket, sslFactory = factory)
+                .use { it.openGroupSession(id, record, YourDevices::sign) }
+        }
+        val client = LanClient(
+            endpoint.host, endpoint.port, id, "", CONNECT_MS, deviceName = Settings(ctx).effectiveDeviceName(),
+            openSocket = socket, sslFactory = factory, computerId = id, session = session,
+        )
+        var kept = false
+        try {
+            if (client.helloInfo() == null) return null
+            YourDevices.exchange(ctx, client)
+            synchronized(installing) {
+                // The exchange can have shown that this computer has left meanwhile.
+                val state = YourDevices.current(ctx)?.takeIf { it.own == own }
+                if (state?.computer(id) == null) return null
+                current(id, network, own)?.let { return it.client }
+                connections.put(id, Connection(network, own, client))?.client?.close()
+                kept = true
+            }
+            hints[id] = endpoint
+            LanSession.onComputerFound(ctx)
+            publish(ctx)
+            return client
+        } finally {
+            if (!kept) client.close()
         }
     }
+
+    fun invalidate(client: LanClient, ctx: Context? = null) {
+        val id = client.computerId ?: return
+        connections.computeIfPresent(id) { _, connection -> connection.takeIf { it.client !== client } }
+        client.close()
+        YourDevices.forgetTold(id)
+        publish(ctx)
+    }
+
+    fun drop(id: String) { connections[id]?.client?.let { invalidate(it) } }
 
     fun reset() {
-        eventSockets.values.forEach { runCatching { it.close() } }
-        eventSockets.clear()
-        connections.values.forEach { it.client.close() }
-        connections.clear()
+        connections.values.forEach { invalidate(it.client) }
         hints.clear()
-        syncedMembers.clear()
     }
 
-    suspend fun listen(ctx: Context, active: () -> Boolean, onState: (Boolean) -> Unit) = coroutineScope {
-        val jobs = mutableMapOf<String, Job>()
-        val wake = Channel<Unit>(Channel.CONFLATED)
-        val discovery = launch {
-            Device.networkChanges.collect {
-                eventSockets.values.forEach { socket -> runCatching { socket.close() } }
-                wake.trySend(Unit)
+    // ==================== Standing links ====================
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val wake = Channel<Unit>(Channel.CONFLATED)
+    private val links = ConcurrentHashMap<String, Link>()
+    private var holders = 0
+    private var hub: Job? = null
+    @Volatile private var visible = 0
+
+    /** Looks for the missing computers now instead of at the next turn. */
+    fun nudge() { wake.trySend(Unit) }
+
+    /** Keeps the links while the caller runs. Several callers share them. Returns when this phone has no devices any more. */
+    suspend fun hold(ctx: Context, onScreen: Boolean) {
+        val app = ctx.applicationContext
+        val job = synchronized(this) {
+            holders++
+            if (onScreen) visible++
+            hub?.takeIf(Job::isActive) ?: scope.launch { run(app) }.also { hub = it }
+        }
+        nudge()
+        try {
+            job.join()
+        } finally {
+            synchronized(this) {
+                holders--
+                if (onScreen) visible--
+                if (holders == 0) {
+                    hub?.cancel()
+                    hub = null
+                }
             }
         }
-        val changes = launch { DataChangeBus.shelfVersion.collect { wake.trySend(Unit) } }
+    }
+
+    private suspend fun run(ctx: Context) = supervisorScope {
+        ShelfDb(ctx).library.prune()
+        launch { Device.networkChanges.drop(1).collect { nudge() } }
+        launch { DataChangeBus.localEdits.drop(1).collect { links.values.forEach(Link::tell) } }
+        launch { DataChangeBus.devicesVersion.drop(1).collect { links.values.forEach(Link::tell); nudge() } }
+        launch { DataChangeBus.shelfVersion.drop(1).collectLatest { delay(RELAY_MS); links.values.forEach(Link::tell) } }
+        val mine = ConcurrentHashMap<String, Link>()
         var attempt = 0
         try {
-            while (isActive && active()) {
-                val state = withContext(Dispatchers.IO) { YourDevices.load(ctx) } ?: break
-                val ids = computers(state).mapTo(hashSetOf(), DeviceMember::id)
-                jobs.keys.retainAll(ids)
-                val connected = withContext(Dispatchers.IO) { reachable(ctx) { !isActive || !active() } }
-                onState(connected.isNotEmpty())
-                for (lan in connected) {
-                    val id = lan.computerId ?: continue
-                    if (jobs[id]?.isActive == true || !listeners.add(id)) continue
-                    jobs[id] = launch(Dispatchers.IO) {
-                        try { listenTo(ctx, lan) { !isActive || !active() } }
-                        finally { listeners.remove(id); wake.trySend(Unit) }
+            while (true) {
+                ensureActive()
+                val ids = YourDevices.current(ctx)?.computers?.mapTo(HashSet()) { it.id } ?: break
+                mine.filterKeys { it !in ids }.values.forEach { it.job?.cancel() }
+                val network = Device.localNetwork(ctx)
+                if (network != null && !mine.keys.containsAll(ids)) {
+                    search(ctx, ids - mine.keys, force = false, shouldStop = { !isActive }) { lan ->
+                        val link = Link(ctx, lan)
+                        mine[link.id] = link
+                        links[link.id] = link
+                        link.job = launch { link.run() }.apply {
+                            invokeOnCompletion {
+                                mine.remove(link.id, link)
+                                links.remove(link.id, link)
+                                nudge()
+                            }
+                        }
+                        true
                     }
                 }
-                val complete = connected.size == ids.size
-                val delayMs = if (complete) 60_000 else ReconnectBackoff.delayMs(attempt++, Random.nextDouble())
-                if (complete) attempt = 0
-                withTimeoutOrNull(delayMs) { select<Unit> { wake.onReceive {} } }
+                publish(ctx)
+                val missing = ids - mine.keys
+                if (network == null || missing.isEmpty()) {
+                    attempt = 0
+                    wake.receive()
+                    continue
+                }
+                val alone = mine.isEmpty()
+                val pause = when {
+                    alone -> ReconnectBackoff.delayMs(attempt++, Random.nextDouble())
+                    visible > 0 -> MISSING_VISIBLE_MS
+                    else -> MISSING_MS
+                }
+                if (waitForNews(ctx, network, missing.takeIf { alone }, pause)) attempt = 0
             }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
         } finally {
-            jobs.forEach { (id, job) -> job.cancel(); runCatching { eventSockets.remove(id)?.close() } }
-            discovery.cancel()
-            changes.cancel()
-            wake.close()
+            coroutineContext.cancelChildren()
         }
     }
 
-    private suspend fun listenTo(ctx: Context, lan: LanClient, stop: () -> Boolean) {
-        val id = lan.computerId ?: return
-        val receiver = OutboxReceiver(ctx)
-        val shelf = ShelfSyncManager(ctx)
-        val db = ShelfDb(ctx)
-        try {
-            var event = lan.events(waitSecs = 0)
-            var drain = true
-            while (!stop() && YourDevices.load(ctx)?.records?.any { it.id == id && it.active } == true) {
-                if (drain) {
-                    val summary = OutboxDrainLoop.drain(shouldStop = stop) { receiver.check(0, shouldStop = stop, connection = lan) }
-                    if (summary.lastOutcome == OutboxReceiver.Outcome.Revoked) return
+    /** Computers announce themselves when they wake up. Listening for that is only worth it when none is linked. */
+    private suspend fun waitForNews(ctx: Context, network: Network, listenFor: Set<String>?, pause: Long): Boolean {
+        val browser = listenFor?.let { ids ->
+            browse(ctx, network, ids) { id, endpoint -> if (hints.put(id, endpoint) != endpoint) nudge() }
+        }
+        return try {
+            withTimeoutOrNull(pause) { wake.receive(); true } ?: false
+        } finally {
+            browser?.close()
+        }
+    }
+
+    /** One computer: one parked request for its events, and work only when there is something to do. */
+    private class Link(private val ctx: Context, private val lan: LanClient) {
+        val id = lan.computerId!!
+        @Volatile var job: Job? = null
+        @Volatile private var parked: Socket? = null
+        private val pull = AtomicBoolean(true)
+        private val collections = Channel<Unit>(Channel.CONFLATED)
+        private val outbox = Channel<Unit>(Channel.CONFLATED)
+
+        /** There may be something this computer does not know. */
+        fun tell() { collections.trySend(Unit) }
+
+        suspend fun run() {
+            try {
+                coroutineScope {
+                    // Ending the link also ends the request that waits for events.
+                    launch { try { awaitCancellation() } finally { runCatching { parked?.close() } } }
+                    launch { for (turn in collections) exchangeCollections() }
+                    launch { for (turn in outbox) receiveOutbox() }
+                    waitForEvents()
                 }
-                val outcome = shelf.syncOnce(0, shouldStop = stop, connection = lan)
-                if (outcome == ShelfSyncManager.Outcome.Revoked) return
-                event = try {
-                    lan.events(afterOutbox = event.outbox_generation, after = event.generation,
-                        sinceLibrary = db.libraryCursor(id), waitSecs = 25, onSocket = { eventSockets[id] = it })
-                } finally {
-                    eventSockets.remove(id)
+            } catch (e: LanRevoked) {
+                RevocationHandler.handleRevoked(ctx, e)
+            } catch (_: IOException) {
+                invalidate(lan, ctx)
+            }
+        }
+
+        private suspend fun waitForEvents() {
+            // The cursors come first, so nothing can slip in between them and the first reading.
+            var event: LanEvent? = null
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val started = SystemClock.elapsedRealtime()
+                val before = event
+                val next = try {
+                    lan.events(
+                        afterOutbox = before?.outbox_generation, sinceShelf = before?.shelf_cursor, after = before?.generation,
+                        waitSecs = if (before == null) 0 else EVENT_WAIT_SECS, onSocket = { parked = it },
+                    )
+                } catch (_: LanEventListenerBusy) {
+                    delay(5_000)
+                    continue
+                } catch (_: OutboxUnsupported) {
+                    // A computer without events is asked now and then.
+                    pull.set(true)
+                    tell()
+                    delay(MISSING_MS)
+                    continue
                 }
-                drain = event.hasOutbox || event.isLegacy
+                connections[id]?.checkedAt = SystemClock.elapsedRealtime()
+                val news = before == null || next.hasShelf || next.shelf_cursor != before.shelf_cursor
+                val offers = before == null || next.hasOutbox || next.outbox_generation != before.outbox_generation
+                if (news) {
+                    pull.set(true)
+                    tell()
+                }
+                if (offers) outbox.trySend(Unit)
+                if (before != null && SystemClock.elapsedRealtime() - started < 1_000) delay(if (news || offers) 250 else 3_000)
+                event = next
             }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
-        } catch (_: OutboxUnsupported) {
-            while (!stop()) {
-                shelf.syncOnce(0, shouldStop = stop, connection = lan)
-                delay(25_000)
+        }
+
+        private suspend fun exchangeCollections() {
+            val context = currentCoroutineContext()
+            var pause = 3_000L
+            while (true) {
+                context.ensureActive()
+                val read = pull.getAndSet(false)
+                try {
+                    YourDevices.exchange(ctx, lan)
+                    SharedCollections.sync(ctx, lan, read) { !context.isActive }
+                    return
+                } catch (_: CollectionsOff) {
+                    return
+                } catch (_: ShelfSyncUnsupported) {
+                    return
+                } catch (_: UploadInterrupted) {
+                    return
+                } catch (e: LanRevoked) {
+                    throw e
+                } catch (e: IOException) {
+                    if (read) pull.set(true)
+                    if (lan.helloInfo() == null) throw e
+                }
+                delay(pause)
+                pause = (pause * 2).coerceAtMost(60_000)
             }
-        } catch (_: IOException) {
-            if (!stop()) invalidate(lan)
+        }
+
+        private suspend fun receiveOutbox() {
+            val context = currentCoroutineContext()
+            val receiver = OutboxReceiver(ctx)
+            var pause = 0L
+            while (true) {
+                context.ensureActive()
+                val started = SystemClock.elapsedRealtime()
+                val outcome = OutboxDrainLoop.drain(shouldStop = { !context.isActive }) {
+                    receiver.check(0, shouldStop = { !context.isActive }, connection = lan)
+                }.lastOutcome
+                when (outcome) {
+                    is OutboxReceiver.Outcome.Checked -> if (outcome.received > 0 || outcome.offered <= outcome.deferred) return
+                    OutboxReceiver.Outcome.Busy -> Unit
+                    OutboxReceiver.Outcome.PcNotFound -> if (lan.helloInfo() == null) throw IOException("Connection lost")
+                    else -> return
+                }
+                pause = OutboxPolling.nextDelayMs(outcome, pause, SystemClock.elapsedRealtime() - started)
+                delay(pause)
+            }
         }
     }
 }

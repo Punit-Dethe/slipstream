@@ -21,7 +21,8 @@ class SlipstreamMessagingService : FirebaseMessagingService() {
             Log.i(TAG, "wake ignored: not paired")
             return
         }
-        val deviceId = secure.loadPairing()?.deviceId
+        // Any of the user's computers wakes this phone by its own id.
+        val deviceId = YourDevices.current(this)?.own ?: secure.loadPairing()?.deviceId
         if (!SlipstreamWake.isWakeFor(message.data, deviceId)) {
             Log.i(TAG, "wake ignored: not a wake for this pairing")
             return

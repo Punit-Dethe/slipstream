@@ -318,3 +318,20 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
         }
     }
 }
+
+/** The devices as one of them keeps them: its own id, every record and its clock. */
+@Serializable data class DeviceList(val own: String, val records: List<DeviceMember>, val clock: ClockState = ClockState()) {
+    val ownRecord: DeviceMember? get() = records.firstOrNull { it.id == own }
+    val devices: List<DeviceMember> get() = records.filter(DeviceMember::live)
+    val computers: List<DeviceMember> get() = devices.filter(DeviceMember::isComputer)
+    val digest: String by lazy { DeviceGroup(records).digest() }
+
+    fun computer(id: String?): DeviceMember? = computers.firstOrNull { it.id == id }
+    fun encode(): ByteArray = groupJson.encodeToString(serializer(), this).toByteArray()
+    override fun toString() = "DeviceList(devices=${records.size})"
+
+    companion object {
+        fun decode(bytes: ByteArray): DeviceList? =
+            runCatching { groupJson.decodeFromString(serializer(), bytes.toString(Charsets.UTF_8)) }.getOrNull()
+    }
+}

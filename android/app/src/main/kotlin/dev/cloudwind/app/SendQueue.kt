@@ -741,6 +741,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         val interrupted = AtomicBoolean(false)
         val lost = AtomicBoolean(false)
         val revoked = AtomicBoolean(false)
+        val removed = AtomicBoolean(false)
         val stop = { interrupted.get() || revoked.get() || shouldStop() }
         val worker = Runnable {
             while (!interrupted.get() && !lost.get() && !revoked.get()) {
@@ -777,7 +778,8 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
                     }
                 } catch (_: UploadInterrupted) {
                     interrupted.set(true)
-                } catch (_: LanRevoked) {
+                } catch (e: LanRevoked) {
+                    if (e.removed) removed.set(true)
                     revoked.set(true)
                 } catch (_: IOException) {
                     lost.set(true)
@@ -789,7 +791,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         val extra = (1 until minOf(DIRECT_STREAMS, ready.size)).map { Thread(worker, "cloudwind-send-$it").apply { start() } }
         worker.run()
         extra.forEach { it.join() }
-        if (revoked.get()) throw LanRevoked()
+        if (revoked.get()) throw LanRevoked(removed.get())
         if (lost.get()) throw LanUnavailable("PC connection lost")
         return delivered.get()
     }
@@ -977,8 +979,8 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     Result.success()
                 }
             }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             Result.failure()
         } catch (_: IOException) {
             lan?.let { LanSession.invalidate(it) }

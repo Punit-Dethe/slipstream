@@ -31,6 +31,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
 import kotlinx.coroutines.Dispatchers
@@ -86,6 +87,27 @@ class OutboxStore(context: Context) {
     /** Ids with an in-flight download row. */
     fun partialIds(): List<String> = sp.all.keys.filter { it.startsWith("partial_") && !it.startsWith("partial_etag_") }.map { it.removePrefix("partial_") }
 
+    /** The computer that offers an item, as only its list says whether the item still exists. Null with a single PC. */
+    fun owner(id: String): String? = sp.getString("owner_$id", null)
+    fun setOwner(id: String, computer: String?) {
+        if (computer != null && owner(id) != computer) sp.edit().putString("owner_$id", computer).apply()
+    }
+
+    private fun unfinished() = (partialIds() + promptedIds() + pendingDownloads().map { it.id }).distinct()
+
+    /** Unfinished work from the time with a single PC belongs to that computer. */
+    fun assignOwner(computer: String) = unfinished().forEach { if (owner(it) == null) setOwner(it, computer) }
+
+    /** [computer] is no longer one of the devices, so what it offered can never be finished. */
+    fun forgetOwner(context: Context, computer: String) {
+        val writer = DownloadsWriter(context.applicationContext)
+        for (id in unfinished()) if (owner(id) == computer) {
+            partialUri(id)?.let { writer.delete(Uri.parse(it)) }
+            if (isLargePrompted(id)) FromPcNotifications.dismiss(context, OutboxActions.notificationId(id))
+            clearWork(id)
+        }
+    }
+
     fun clearPartial(id: String) = sp.edit().remove("partial_$id").remove("partial_etag_$id").apply()
 
     /** Large (>100 MB) outbox files wait for explicit user tap on the Download notification or in-app list. */
@@ -110,10 +132,10 @@ class OutboxStore(context: Context) {
         }
     }
 
-    fun savePendingDownloads(list: List<PendingOutboxDownload>) {
+    fun updatePendingDownloads(change: (List<PendingOutboxDownload>) -> List<PendingOutboxDownload>) {
         var changed = false
         synchronized(LOCK) {
-            val encoded = PendingOutboxDownload.encode(list)
+            val encoded = PendingOutboxDownload.encode(change(pendingDownloads()))
             if (encoded != read(pendingDownloadsFile)) {
                 if (encoded.isEmpty()) pendingDownloadsFile.delete() else write(pendingDownloadsFile, encoded)
                 changed = true
@@ -157,6 +179,7 @@ class OutboxStore(context: Context) {
             .remove("failnote_$id")
             .remove("approved_$id")
             .remove("prompted_$id")
+            .remove("owner_$id")
             .apply()
         removePendingDownload(id)
     }
@@ -177,7 +200,7 @@ class OutboxStore(context: Context) {
         val editor = sp.edit()
         for (key in sp.all.keys) {
             if (key.startsWith("partial_") || key.startsWith("fail_") || key.startsWith("failnote_") ||
-                key.startsWith("approved_") || key.startsWith("prompted_")
+                key.startsWith("approved_") || key.startsWith("prompted_") || key.startsWith("owner_")
             ) {
                 editor.remove(key)
             }
@@ -280,8 +303,8 @@ private class DownloadIntegrityException(message: String) : IOException(message)
  * text and links in the "From your PC" list plus a heads-up notification. Every item is acked only after it
  * is safely on the phone, and handled at most once (see [DeliveredIds]).
  *
- * One check at a time per process: the visible-app long-poll, FCM wake service, and on-demand worker
- * share [lock].
+ * One check at a time per computer: the visible-app long-poll, FCM wake service, and on-demand worker
+ * share its lock. Checks of different computers do not wait for each other.
  */
 class OutboxReceiver(context: Context) {
     private val ctx = context.applicationContext
@@ -319,6 +342,8 @@ class OutboxReceiver(context: Context) {
         onTransferProgress: ((TransferProgress) -> Boolean)? = null,
         connection: LanClient? = null,
     ): Outcome {
+        if (connection == null && secure.hasGroup()) return checkAll(waitSecs, shouldStop, onLargeDownload, onTransferProgress)
+        val lock = locks.computeIfAbsent(connection?.computerId.orEmpty()) { ReentrantLock() }
         if (!lock.tryLock()) return Outcome.Busy
         try {
             if (shouldStop()) return Outcome.Stopped
@@ -326,6 +351,8 @@ class OutboxReceiver(context: Context) {
             if (connection == null && !Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
             if (!LanSession.hasLanPairing(ctx)) return Outcome.Unsupported
             var lan = connection ?: LanSession.obtain(ctx) ?: return Outcome.PcNotFound
+            // The computer was updated and has just taken this phone among the user's devices.
+            if (connection == null && lan.computerId != null) return checkAll(waitSecs, shouldStop, onLargeDownload, onTransferProgress)
             val items = try {
                 lan.outbox(waitSecs)
             } catch (e: OutboxUnsupported) {
@@ -339,10 +366,10 @@ class OutboxReceiver(context: Context) {
                 lan.outbox(waitSecs)
             }
             if (shouldStop()) return Outcome.Stopped
-            dropOrphanPartials(items)
+            dropOrphanPartials(items, lan.computerId)
             return process(lan, items, shouldStop, onLargeDownload, onTransferProgress)
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return Outcome.Revoked
         } catch (e: OutboxUnsupported) {
             return Outcome.Unsupported
@@ -361,20 +388,44 @@ class OutboxReceiver(context: Context) {
         }
     }
 
+    /** Receives from every computer that answers. [waitSecs] only applies when there is just one. */
+    private fun checkAll(
+        waitSecs: Int,
+        shouldStop: () -> Boolean,
+        onLargeDownload: () -> Unit,
+        onTransferProgress: ((TransferProgress) -> Boolean)?,
+    ): Outcome {
+        if (!Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
+        val wait = if (YourDevices.current(ctx)?.computers?.size == 1) waitSecs else 0
+        val outcomes = ArrayList<Outcome>()
+        try {
+            DeviceLinks.eachReachable(ctx, shouldStop) { lan ->
+                val outcome = check(wait, shouldStop, onLargeDownload, onTransferProgress, lan)
+                if (outcome == Outcome.PcNotFound) LanSession.invalidate(lan)
+                outcomes += outcome
+                outcome != Outcome.Revoked && outcome != Outcome.Stopped
+            }
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
+            return Outcome.Revoked
+        }
+        return together(outcomes) ?: if (shouldStop()) Outcome.Stopped else Outcome.PcNotFound
+    }
+
     /**
      * A half-downloaded file whose item the PC no longer lists (cancelled or expired there) would otherwise stay
      * hidden in Downloads until MediaStore's 7-day cleanup. Only trusted when the listing isn't truncated.
      */
-    private fun dropOrphanPartials(items: List<OutboxItem>) {
+    private fun dropOrphanPartials(items: List<OutboxItem>, computer: String?) {
         if (items.size >= Outbox.MAX_LISTED) return
         val listed = items.mapTo(HashSet()) { it.id }
         for (id in store.partialIds()) {
-            if (id in listed) continue
+            if (id in listed || store.owner(id) != computer) continue
             store.partialUri(id)?.let { downloads.delete(Uri.parse(it)) }
             store.clearWork(id)
         }
         for (id in store.promptedIds()) {
-            if (id in listed) continue
+            if (id in listed || store.owner(id) != computer) continue
             FromPcNotifications.dismiss(ctx, OutboxActions.notificationId(id))
             store.clearWork(id)
         }
@@ -420,7 +471,8 @@ class OutboxReceiver(context: Context) {
                     !DownloadIntegrity.shouldAutoDownloadOutbox(item.size) &&
                     !store.isDownloadApproved(item.id))
         }
-        val plans = batchCoordinator.preparePage(actionable, settings.pcName, System.currentTimeMillis())
+        val sender = YourDevices.current(ctx)?.computer(lan.computerId)?.name?.v ?: settings.pcName
+        val plans = batchCoordinator.preparePage(actionable, sender, System.currentTimeMillis())
 
         try {
             for (item in items) {
@@ -435,6 +487,7 @@ class OutboxReceiver(context: Context) {
                     !store.isDownloadApproved(item.id)
                 ) {
                     deferred++
+                    store.setOwner(item.id, lan.computerId)
                     deferredEntries += PendingOutboxDownload(
                         id = item.id,
                         name = ReceivedNaming.sanitize(item.name),
@@ -532,14 +585,16 @@ class OutboxReceiver(context: Context) {
                 if (ack(lan, item.id)) acknowledged++
             }
         } finally {
-            val reconciled = PendingOutboxDownload.reconcile(
-                existing = store.pendingDownloads(),
-                deferred = deferredEntries,
-                listedIds = items.mapTo(HashSet()) { it.id },
-                listingComplete = items.size < Outbox.MAX_LISTED,
-                deliveredOrGoneIds = doneOrGoneIds,
-            )
-            store.savePendingDownloads(reconciled)
+            store.updatePendingDownloads { all ->
+                val (own, others) = all.partition { store.owner(it.id) == lan.computerId }
+                (others + PendingOutboxDownload.reconcile(
+                    existing = own,
+                    deferred = deferredEntries,
+                    listedIds = items.mapTo(HashSet()) { it.id },
+                    listingComplete = items.size < Outbox.MAX_LISTED,
+                    deliveredOrGoneIds = doneOrGoneIds,
+                )).sortedByDescending { it.created }
+            }
             if (touchedTrackers.isNotEmpty()) {
                 val hasMorePages = !interrupted && items.size >= Outbox.MAX_LISTED && acknowledged > 0
                 for (finalNotif in batchCoordinator.finalizePage(touchedTrackers, hasMorePages, interrupted, System.currentTimeMillis())) {
@@ -590,6 +645,7 @@ class OutboxReceiver(context: Context) {
         if (uri == null || have == null) {
             ensureSpace(item.size)
             uri = downloads.createPending(name, mime)
+            store.setOwner(item.id, lan.computerId)
             store.setPartialUri(item.id, uri.toString())
             have = 0L
         } else {
@@ -707,7 +763,19 @@ class OutboxReceiver(context: Context) {
         private const val TAG = "CloudwindOutbox"
         private const val LARGE_BYTES = 16L shl 20
         private const val RESERVE_BYTES = DownloadIntegrity.FREE_SPACE_RESERVE_BYTES
-        private val lock = ReentrantLock()
+        private val locks = ConcurrentHashMap<String, ReentrantLock>()
+
+        /** One answer for checks of several computers; null when there were none. */
+        internal fun together(outcomes: List<Outcome>): Outcome? {
+            if (Outcome.Revoked in outcomes) return Outcome.Revoked
+            if (Outcome.Stopped in outcomes) return Outcome.Stopped
+            val checked = outcomes.filterIsInstance<Outcome.Checked>()
+            if (checked.isEmpty()) return if (Outcome.Busy in outcomes) Outcome.Busy else outcomes.firstOrNull()
+            return Outcome.Checked(
+                offered = checked.sumOf { it.offered }, received = checked.sumOf { it.received },
+                acknowledged = checked.sumOf { it.acknowledged }, deferred = checked.sumOf { it.deferred },
+            )
+        }
         private val batchCoordinator = BatchReceiveCoordinator()
 
         /** Forget the remembered PC link (after unpairing). */
@@ -813,7 +881,7 @@ class OutboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         }
         // Replay any pending user-initiated shelf edits while on Wi-Fi (only when pending ops exist).
         var shelfOutcome: ShelfSyncManager.Outcome? = null
-        if (!isStopped && Device.onLocalNetwork(ctx) && ShelfDb(ctx).pendingCount() > 0) {
+        if (!isStopped && Device.onLocalNetwork(ctx) && ShelfDb(ctx).unsentCount > 0) {
             shelfOutcome = ShelfSyncManager(ctx).syncOnce(waitSecs = 0, shouldStop = { isStopped })
             if (shelfOutcome == ShelfSyncManager.Outcome.Revoked) return@withContext Result.success()
         }

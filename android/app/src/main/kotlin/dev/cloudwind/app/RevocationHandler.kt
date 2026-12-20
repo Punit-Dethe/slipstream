@@ -1,6 +1,9 @@
 package dev.cloudwind.app
 
 import android.content.Context
+import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.exchangeMembers
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,15 +17,22 @@ import kotlinx.coroutines.flow.StateFlow
  *    nothing from the old PC can leak to a newly paired PC.
  *  - Records `revokedByPc` + the PC's name so the app shows a calm re-pair prompt.
  *  - **Keeps already-synced local data** (ShelfDb mirror, OutboxStore received list, preferences).
+ *
+ * The same when one of the user's devices has removed this phone from the list. Then also the changes
+ * and files no computer has yet stay here, as they belong to the user and not to one computer.
  */
 object RevocationHandler {
     private val counter = AtomicLong(0L)
     private val _events = MutableStateFlow(0L)
     val events: StateFlow<Long> = _events
 
-    fun handleRevoked(context: Context) {
+    fun handleRevoked(context: Context, cause: LanRevoked? = null) {
         val app = context.applicationContext
+        // The earlier token ends when this phone joins the devices. Late answers to it mean nothing.
+        val removed = cause?.removed == true
+        if (removed != SecureStore(app).hasGroup()) return
         val settings = Settings(app)
+        if (!removed) settings.earlierComputer = SecureStore(app).loadPairing()?.lanFingerprint?.lowercase()
         val rememberedPc = settings.pcName ?: settings.revokedPcName
         settings.revokedPcName = rememberedPc
         settings.revokedByPc = true
@@ -32,7 +42,44 @@ object RevocationHandler {
         settings.clearDiscoveryRateLimit()
 
         settings.instantReceiveEnabled = false
-        SecureStore(app).clear()
+        endConnection(app)
+        _events.value = counter.incrementAndGet()
+    }
+
+    /** The user takes this phone off the list. It tells the computers it reaches; the rest learn it from them. */
+    internal fun leave(context: Context) {
+        val app = context.applicationContext
+        val state = YourDevices.current(app) ?: return
+        val farewell = YourDevices.remove(app, state.own)
+        if (farewell != null) {
+            try {
+                DeviceLinks.eachReachable(app) { lan ->
+                    try {
+                        lan.exchangeMembers(farewell.records)
+                    } catch (_: LanRevoked) {
+                        // It knows now.
+                    } catch (_: IOException) {
+                        // The others tell it.
+                    }
+                    true
+                }
+            } catch (_: LanRevoked) {
+                // Another device was faster.
+            }
+        }
+        Settings(app).apply {
+            instantReceiveEnabled = false
+            pcOnNetwork = false
+            pcName = null
+        }
+        endConnection(app)
+        _events.value = counter.incrementAndGet()
+    }
+
+    private fun endConnection(app: Context) {
+        val shared = SecureStore(app).hasGroup()
+        YourDevices.clear(app)
+        if (shared) ShelfDb(app).library.leaveDevices()
         InstantReceiveService.stop(app)
         SlipstreamWakeService.stop(app)
         SlipstreamPush.onUnpaired(app)
@@ -43,7 +90,5 @@ object RevocationHandler {
         ShelfDb(app).clearPendingOps()
         ShelfCache.clearPartials(app)
         LanSession.reset()
-
-        _events.value = counter.incrementAndGet()
     }
 }

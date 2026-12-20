@@ -3,122 +3,207 @@ package dev.cloudwind.app
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import dev.cloudwind.core.ClockState
 import dev.cloudwind.core.DeviceGroup
+import dev.cloudwind.core.DeviceList
 import dev.cloudwind.core.DeviceMember
-import dev.cloudwind.core.Field
 import dev.cloudwind.core.GroupIdentity
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPairReply
 import dev.cloudwind.core.LanRevoked
-import dev.cloudwind.core.LibraryClock
-import dev.cloudwind.core.MemberList
 import dev.cloudwind.core.exchangeMembers
-import dev.cloudwind.core.libraryJson
 import java.io.IOException
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
-import kotlinx.serialization.Serializable
+import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * The user's devices as this phone knows them (docs/DEVICE_GROUP.md), and the phone's own key. The
+ * list is kept encrypted, the private key never leaves the Android Keystore.
+ */
 internal object YourDevices {
     private const val KEY_ALIAS = "slipstream_device_v1"
     private val lock = Any()
+    private val joining = Any()
 
-    @Serializable data class Stored(val own: String, val records: List<DeviceMember>) {
-        override fun toString() = "Stored(devices=${records.size})"
+    @Volatile private var known: DeviceList? = null
+    /** What each computer had, by its id, when the lists were last compared. */
+    private val told = ConcurrentHashMap<String, String>()
+
+    fun current(ctx: Context): DeviceList? = known ?: synchronized(lock) {
+        known ?: SecureStore(ctx).loadGroup()
+            ?.let(DeviceList::decode)
+            ?.also { known = it }
     }
 
+    /** The key is made once and kept, also after leaving, so this phone stays the same device. */
     fun publicKey(): String = synchronized(lock) {
-        val ks = keyStore()
-        val existing = ks.getCertificate(KEY_ALIAS)?.publicKey
-        val public = existing ?: KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
-            initialize(KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
-                .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                .setDigests(KeyProperties.DIGEST_SHA256)
-                .build())
-            generateKeyPair().public
-        }
+        val public = keyStore().getCertificate(KEY_ALIAS)?.publicKey
+            ?: KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").run {
+                initialize(
+                    KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                        .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                        .setDigests(KeyProperties.DIGEST_SHA256)
+                        .build(),
+                )
+                generateKeyPair().public
+            }
         GroupIdentity.encode(public.encoded)
     }
 
-    fun sign(message: ByteArray): ByteArray = Signature.getInstance("SHA256withECDSA").run {
-        val key = keyStore().getKey(KEY_ALIAS, null) as? PrivateKey ?: throw IOException("Device key unavailable")
-        initSign(key)
-        update(message)
-        sign()
-    }
-
-    fun load(ctx: Context): Stored? = synchronized(lock) {
-        SecureStore(ctx).loadGroup()?.let { bytes ->
-            runCatching { libraryJson.decodeFromString(Stored.serializer(), bytes.toString(Charsets.UTF_8)) }.getOrNull()
-        }
-    }
-
-    fun join(ctx: Context, pin: String, key: String, reply: LanPairReply): Boolean = synchronized(lock) {
-        val record = reply.member ?: return false
-        val own = GroupIdentity.id(GroupIdentity.decode(key))
-        if (record.id != own) throw IOException("Invalid device enrollment")
-        val group = DeviceGroup(load(ctx)?.records.orEmpty())
-        if (!group.join(pin, own, reply.members.filterNot { it.id == own } + record)) {
-            throw IOException("Invalid device list")
-        }
-        save(ctx, Stored(own, group.snapshot()))
-        true
-    }
-
-    fun merge(ctx: Context, sender: String, list: List<DeviceMember>, expectedOwn: String) = synchronized(lock) {
-        val state = load(ctx)?.takeIf { it.own == expectedOwn } ?: return@synchronized
-        val group = DeviceGroup(state.records)
-        if (group.merge(sender, list)) {
-            if (group[state.own]?.active != true) throw LanRevoked()
-            save(ctx, state.copy(records = group.snapshot()))
-        }
-    }
-
-    fun updateLocal(ctx: Context): Stored? = synchronized(lock) {
-        val state = load(ctx) ?: return null
-        val group = DeviceGroup(state.records)
-        val own = group[state.own] ?: return null
-        val push = SlipstreamPush.desiredRegistration(ctx)
-        val name = Settings(ctx).effectiveDeviceName()
-        if (own.push == push && own.name.v == name) return state
-        val stamp = nextStamp(state)
-        group.updateSelf(own.copy(name = Field(name, stamp), push = push))
-        state.copy(records = group.snapshot()).also { save(ctx, it) }
-    }
-
-    fun markRemoved(ctx: Context, id: String): Stored? = synchronized(lock) {
-        val state = load(ctx) ?: return null
-        val group = DeviceGroup(state.records)
-        if (!group.remove(id, state.own, nextStamp(state))) return null
-        state.copy(records = group.snapshot()).also { save(ctx, it) }
-    }
-
-    fun exchange(ctx: Context, client: LanClient, digest: String? = null) {
-        val computer = client.computerId ?: return
-        val state = updateLocal(ctx) ?: return
-        if (digest != null && DeviceGroup(state.records).digest() == digest) return
-        val incoming = client.exchangeMembers(state.records)
-        merge(ctx, computer, incoming, state.own)
-    }
-
-    fun clear(ctx: Context) = synchronized(lock) { SecureStore(ctx).clear() }
-
-    private fun nextStamp(state: Stored): String {
-        val now = System.currentTimeMillis()
-        return LibraryClock(state.own).run {
-            state.records.forEach { observe(it.newest, now) }
-            next(now)
-        }
-    }
-
-    private fun save(ctx: Context, state: Stored) {
-        val bytes = libraryJson.encodeToString(Stored.serializer(), state).toByteArray()
-        if (!SecureStore(ctx).saveGroup(bytes)) throw IOException("Could not save your devices")
-        DataChangeBus.notifyShelfChanged()
+    fun sign(text: String): String {
+        val key = keyStore().getKey(KEY_ALIAS, null) as? PrivateKey ?: throw IOException("The key of this phone is unavailable")
+        return GroupIdentity.encode(
+            Signature.getInstance("SHA256withECDSA").run {
+                initSign(key)
+                update(text.toByteArray())
+                sign()
+            },
+        )
     }
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+    // ==================== Joining ====================
+
+    /**
+     * Takes the list from a computer whose certificate was verified against [pin]. Doing it again
+     * with the same reply changes nothing, so a lost reply or a crash cannot leave the phone between
+     * two states. False when the computer only has the older protocol.
+     */
+    fun join(ctx: Context, pin: String, key: String, reply: LanPairReply): Boolean {
+        val record = reply.member ?: return false
+        val own = GroupIdentity.id(GroupIdentity.decode(key))
+        if (record.id != own) throw IOException("Invalid device enrollment")
+        synchronized(lock) {
+            val before = current(ctx)?.takeIf { it.own == own }
+            val group = DeviceGroup(before?.records.orEmpty(), before?.clock ?: ClockState())
+            val offered = reply.members.filterNot { it.id == own } + record
+            if (!group.join(pin.lowercase(), own, offered, System.currentTimeMillis())) throw IOException("Invalid device list")
+            save(ctx, DeviceList(own, group.snapshot(), group.clock))
+        }
+        finishJoining(ctx)
+        return true
+    }
+
+    /**
+     * Moves the collections of an earlier single-computer pairing into the shared ones, then forgets
+     * that pairing. Runs again after an interruption, because each step can be repeated.
+     */
+    fun finishJoining(ctx: Context) = synchronized(joining) {
+        val state = current(ctx) ?: return@synchronized
+        val secure = SecureStore(ctx)
+        val settings = Settings(ctx)
+        val db = ShelfDb(ctx)
+        val earlier = secure.loadPairing()?.lanFingerprint?.lowercase() ?: settings.earlierComputer
+        if (!db.library.active || earlier != null) {
+            db.joinLibrary(state.own, earlier)
+            earlier?.let { OutboxStore(ctx).assignOwner(it) }
+            SlipstreamPush.onJoined(ctx, state.own)
+            settings.earlierComputer = null
+            secure.clearLegacyPairing()
+        }
+        db.library.mirrorSource?.let { if (state.computer(it) == null) db.library.mirrorSourceGone() }
+    }
+
+    // ==================== The list ====================
+
+    /** Merges what [sender] has. Throws when that shows that this phone was removed. */
+    private fun merge(ctx: Context, sender: String, incoming: List<DeviceMember>) {
+        change(ctx) { it.merge(sender, incoming, System.currentTimeMillis()) }
+    }
+
+    /** Puts the current name and push registration into the own record. */
+    fun refreshOwn(ctx: Context): DeviceList? {
+        val state = current(ctx) ?: return null
+        val own = state.ownRecord ?: return state
+        val push = SlipstreamPush.memberPush(ctx, own.push)
+        val name = Settings(ctx).effectiveDeviceName()
+        change(ctx) { it.updateOwn(state.own, name, push, System.currentTimeMillis(), ::sign) }
+        return current(ctx)
+    }
+
+    /** Removes a device for all of them, or this phone itself. The others learn it from the signed record. */
+    fun remove(ctx: Context, id: String): DeviceList? {
+        var removed: DeviceList? = null
+        synchronized(lock) {
+            val state = current(ctx) ?: return null
+            val group = DeviceGroup(state.records, state.clock)
+            if (!group.remove(id, state.own, System.currentTimeMillis(), ::sign)) return null
+            removed = DeviceList(state.own, group.snapshot(), group.clock)
+            // Leaving is not stored: until the others are told, only the records of this call know it.
+            if (id != state.own) save(ctx, removed!!)
+        }
+        if (id != removed!!.own) forget(ctx, setOf(id))
+        return removed
+    }
+
+    /** Compares the lists with one computer, unless both are known to be the same. */
+    fun exchange(ctx: Context, client: LanClient) {
+        val id = client.computerId ?: return
+        val state = refreshOwn(ctx) ?: return
+        val remote = told[id] ?: client.remoteMembers
+        if (remote != state.digest) merge(ctx, id, client.exchangeMembers(state.records))
+        told[id] = current(ctx)?.digest ?: return
+        SlipstreamPush.onDevicesTold(ctx, current(ctx)?.ownRecord?.push)
+    }
+
+    fun isTold(id: String, state: DeviceList) = told[id] == state.digest
+    fun forgetTold(id: String) { told.remove(id) }
+
+    /** Ends the membership on this phone. Everything the user has here stays. */
+    fun clear(ctx: Context) {
+        synchronized(lock) {
+            known = null
+            told.clear()
+            SecureStore(ctx).clear()
+        }
+        DataChangeBus.notifyDevicesChanged()
+    }
+
+    private fun change(ctx: Context, edit: (DeviceGroup) -> Boolean) {
+        val (before, after) = synchronized(lock) {
+            val state = current(ctx) ?: return
+            val group = DeviceGroup(state.records, state.clock)
+            if (!edit(group)) return
+            if (group[state.own]?.live != true) throw LanRevoked(removed = true)
+            val next = DeviceList(state.own, group.snapshot(), group.clock)
+            save(ctx, next)
+            state to next
+        }
+        forget(ctx, before.computers.mapTo(HashSet()) { it.id } - after.computers.mapTo(HashSet()) { it.id })
+    }
+
+    /** These computers are no longer among the devices. */
+    private fun forget(ctx: Context, ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val library = ShelfDb(ctx).library
+        for (id in ids) {
+            told.remove(id)
+            DeviceLinks.drop(id)
+            OutboxStore(ctx).forgetOwner(ctx, id)
+            if (library.mirrorSource == id) library.mirrorSourceGone()
+            library.forgetPeer(id)
+        }
+    }
+
+    private fun save(ctx: Context, state: DeviceList) {
+        if (!SecureStore(ctx).saveGroup(state.encode())) {
+            throw IOException("Couldn't save your devices")
+        }
+        known = state
+        Settings(ctx).apply {
+            pcName = state.computers.let { if (it.size == 1) it.single().name.v else if (it.isEmpty()) null else SEVERAL }
+            pcMultiCategory = true
+            revokedByPc = false
+            revokedPcName = null
+        }
+        DataChangeBus.notifyDevicesChanged()
+    }
+
+    /** Stands where texts otherwise name the paired computer. */
+    const val SEVERAL = "your computers"
 }

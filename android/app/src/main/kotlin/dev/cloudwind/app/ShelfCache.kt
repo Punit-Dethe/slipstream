@@ -75,8 +75,8 @@ object ShelfCache {
             if (library.active) return sharedThumb(ctx, library, itemId)
             val lan = LanSession.obtain(ctx) ?: return null
             return (lan.fetchShelfThumb(itemId) as? ShelfThumbFetch.Found)?.let { saveThumb(ctx, itemId, it.bytes) }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return null
         } catch (_: IOException) {
             return null
@@ -149,7 +149,8 @@ object ShelfCache {
     fun adoptOriginal(ctx: Context, original: LocalOriginal) {
         val source = File(original.path)
         val item = ShelfDb(ctx).library.item(original.uid)
-        val name = ReceivedNaming.sanitize(if (item == null || ShelfSync.isTextual(item.kind)) TEXT_NAME else item.name ?: original.uid)
+        val isFile = item?.kind == ShelfSync.KIND_FILE || item?.kind == ShelfSync.KIND_IMAGE
+        val name = ReceivedNaming.sanitize(if (isFile) item?.name ?: original.uid else TEXT_NAME)
         val target = File(fileDir(ctx), "${original.sha256}-$name")
         if (original.size > FILE_MAX_BYTES || !source.renameTo(target)) source.delete()
         else {
@@ -258,8 +259,8 @@ object ShelfCache {
             } else {
                 res = LanSession.obtain(ctx)?.let(::from)
             }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return ShelfFileResult.Failed(if (shared) "This phone is no longer one of your devices" else "This phone was unpaired from the PC")
         } catch (_: IOException) {
             res = null

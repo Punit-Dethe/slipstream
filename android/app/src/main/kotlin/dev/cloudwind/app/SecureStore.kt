@@ -78,6 +78,7 @@ class SecureStore(context: Context) {
             .remove("device_id").remove("pc_name").remove("lan_addrs").commit()
     }
 
+    /** The pairing with one computer that has the older protocol. */
     fun loadPairing(): Pairing? = readStoredPairing(::get)
 
     fun migrateLegacyLanToken() {

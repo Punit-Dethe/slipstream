@@ -3,6 +3,7 @@ package dev.cloudwind.app
 import android.content.Context
 import android.net.Network
 import android.util.Log
+import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanDiscovery
 import dev.cloudwind.core.LanDiscoveryRateLimiter
@@ -12,6 +13,7 @@ import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.LanSubnetScanner
 import dev.cloudwind.core.MdnsDiscovery
 import dev.cloudwind.core.Pairing
+import dev.cloudwind.core.upgradeGroup
 import java.io.IOException
 import java.net.Socket
 import java.util.Collections
@@ -69,18 +71,23 @@ object LanSession {
         val multiCategory: Boolean? = null,
     )
 
-    /**
-     * Best-effort immediate per-device enrollment right when a QR code is scanned on home Wi-Fi.
-     * Returns the updated [Pairing] (with `deviceId` + `lanToken` and `pairToken = null`) if the
-     * PC was reachable, or the original [pairing] (keeping `pairToken` for deferred enrollment on
-     * first LAN contact) if the PC was unreachable.
-     */
-    fun tryEnrollAtPair(ctx: Context, pairing: Pairing, deviceName: String): Pairing {
+    internal sealed interface Enrollment {
+        /** The phone is now one of the user's devices; everything else is done. */
+        data object Joined : Enrollment
+        /** The computer only has the older protocol and gave this phone a token of its own. */
+        data class Single(val pairing: Pairing) : Enrollment
+        /** The same, but this phone already has shared collections, which such a computer cannot take part in. */
+        data object TooOld : Enrollment
+        data object Unreachable : Enrollment
+    }
+
+    /** Best-effort immediate enrollment right when a QR code is scanned on home Wi-Fi. */
+    internal fun tryEnrollAtPair(ctx: Context, pairing: Pairing, deviceName: String): Enrollment {
         val app = ctx.applicationContext
-        val fp = pairing.lanFingerprint ?: return pairing
-        val port = pairing.lanPort ?: return pairing
-        val pairToken = pairing.pairToken ?: return pairing
-        val localNet = Device.localNetwork(app) ?: return pairing
+        val fp = pairing.lanFingerprint ?: return Enrollment.Unreachable
+        val port = pairing.lanPort ?: return Enrollment.Unreachable
+        val pairToken = pairing.pairToken ?: return Enrollment.Single(pairing)
+        val localNet = Device.localNetwork(app) ?: return Enrollment.Unreachable
         val boundSocket: () -> Socket = { localNet.socketFactory.createSocket() }
         val subnet = Device.localIpv4Subnet(app, localNet)
         val candidates = LanDiscovery.orderKnownCandidates(
@@ -99,15 +106,20 @@ object LanSession {
                 pinSha256Hex = fp,
                 token = "",
                 deviceName = deviceName,
-                onPcName = { settings.pcName = it },
                 openSocket = boundSocket,
                 sslFactory = sslFactory,
             )
             try {
                 val push = SlipstreamPush.desiredRegistration(app)
                 val reply = enroll(app, probe, fp, pairToken, deviceName, push)
-                SlipstreamPush.onPaired(app, reply.device_id, reply.push_wake, push, reply.push_registered)
                 probe.close()
+                if (reply.member != null) {
+                    settings.pcOnNetwork = true
+                    onComputerFound(app)
+                    return Enrollment.Joined
+                }
+                if (YourDevices.current(app) != null || ShelfDb(app).library.active) return Enrollment.TooOld
+                SlipstreamPush.onPaired(app, reply.device_id, reply.push_wake, push, reply.push_registered)
                 val resolvedPcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName
                 settings.replaceLanHosts(host, reply.addrs)
                 outboxStore.lastPort = port
@@ -115,11 +127,8 @@ object LanSession {
                 if (resolvedPcName != null) settings.pcName = resolvedPcName
                 discoveryRateLimiter.onConnected()
                 settings.saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
-                return pairing.copy(
-                    pairToken = null,
-                    deviceId = reply.device_id.ifBlank { reply.member?.id },
-                    lanToken = reply.lan_token.takeIf { it.isNotBlank() },
-                    pcName = resolvedPcName,
+                return Enrollment.Single(
+                    pairing.copy(pairToken = null, deviceId = reply.device_id, lanToken = reply.lan_token, pcName = resolvedPcName),
                 )
             } catch (e: LanInvalidPairToken) {
                 probe.close()
@@ -131,7 +140,50 @@ object LanSession {
                 probe.close()
             }
         }
-        return pairing
+        return Enrollment.Unreachable
+    }
+
+    /** Looks through the network for one of [computers], at most as often as for a single PC. */
+    internal fun scanForComputer(
+        ctx: Context,
+        network: Network,
+        computers: Collection<DeviceMember>,
+        force: Boolean,
+        shouldStop: () -> Boolean,
+    ): Pair<String, LanEndpoint>? {
+        val subnet = Device.localIpv4Subnet(ctx, network) ?: return null
+        val settings = Settings(ctx)
+        if (rateLimiterLoaded.compareAndSet(false, true)) discoveryRateLimiter.restore(settings.loadDiscoveryRateLimit())
+        val key = Device.networkDiscoveryKey(network, subnet)
+        if (!discoveryRateLimiter.tryAcquire(key, force)) return null
+        var finished = false
+        try {
+            val factory = LanClient.pinnedSslSocketFactory(computers.mapTo(HashSet()) { it.id })
+            val last = computers.flatMap { it.addrs }.mapNotNull(LanDiscovery::parseIpv4).map { it and 0xFF }.distinct()
+            val hosts = subnet.scanCandidates(preferredLastOctets = last, exclude = emptySet()).map(LanDiscovery::formatIpv4)
+            for (port in computers.map { it.port }.filter { it in 1..65535 }.distinct().take(2)) {
+                val match = LanSubnetScanner.scan(hosts, openSocket = { network.socketFactory.createSocket() }, shouldStop = shouldStop) { host, socket ->
+                    LanClient.identify(
+                        host, port, factory, socket, LanDiscovery.DEFAULT_SCAN_CONNECT_TIMEOUT_MS, LanDiscovery.DEFAULT_SCAN_READ_TIMEOUT_MS,
+                    ) to LanEndpoint(host, port)
+                }
+                if (match != null || shouldStop()) return match
+            }
+            finished = true
+        } finally {
+            if (finished) {
+                discoveryRateLimiter.finish(key, found = false)
+                settings.saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
+            } else {
+                discoveryRateLimiter.abort()
+            }
+        }
+        return null
+    }
+
+    internal fun onComputerFound(ctx: Context) {
+        discoveryRateLimiter.onConnected()
+        Settings(ctx).saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
     }
 
     /**
@@ -154,7 +206,7 @@ object LanSession {
         val app = ctx.applicationContext
         val secure = SecureStore(app)
         if (!secure.hasPairing()) return null
-        if (secure.hasGroup()) return DeviceLinks.first(app, shouldStop = shouldStop)
+        if (secure.hasGroup()) return DeviceLinks.first(app, force = forceDiscovery, shouldStop = shouldStop)
         val localNet = network ?: Device.localNetwork(app)
         if (localNet == null && openSocket == null) return null
 
@@ -556,7 +608,8 @@ object LanSession {
         sslFactory: SSLSocketFactory,
         shouldCache: Boolean,
         network: Network?,
-    ): LanClient {
+    ): LanClient? {
+        if (SecureStore(ctx).hasGroup()) return DeviceLinks.first(ctx)
         settings.recordLanHost(match.host, match.advertisedAddrs)
         outboxStore.lastPort = match.port
         settings.pcOnNetwork = true
@@ -632,17 +685,20 @@ object LanSession {
                     // Re-check in case another concurrent probe already redeemed the single-use offer.
                     val latest = secure.loadPairing()
                     if (secure.hasGroup() || latest != null && !latest.lanToken.isNullOrEmpty()) return null
-                    enroll(ctx, probe, fp, pendingOffer, deviceName, push)
+                    enroll(ctx, probe, fp, pendingOffer, deviceName, push).also { reply ->
+                        if (reply.member == null) {
+                            val updated = pairing.copy(
+                                pairToken = null,
+                                deviceId = reply.device_id,
+                                lanToken = reply.lan_token,
+                                pcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName,
+                            )
+                            secure.savePairing(updated)
+                            updated.pcName?.let { settings.pcName = it }
+                            SlipstreamPush.onPaired(ctx, reply.device_id, reply.push_wake, push, reply.push_registered)
+                        }
+                    }
                 }
-                SlipstreamPush.onPaired(ctx, reply.device_id, reply.push_wake, push, reply.push_registered)
-                val updated = pairing.copy(
-                    pairToken = null,
-                    deviceId = reply.device_id.ifBlank { reply.member?.id },
-                    lanToken = reply.lan_token.takeIf { it.isNotBlank() },
-                    pcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName,
-                )
-                secure.savePairing(updated)
-                updated.pcName?.let { settings.pcName = it }
                 outboxStore.lastPort = port
                 ProbeMatch(
                     host = host,
@@ -759,7 +815,7 @@ object LanSession {
     private fun enroll(ctx: Context, client: LanClient, pin: String, offer: String, name: String,
         push: dev.cloudwind.core.LanPushRegistration?): dev.cloudwind.core.LanPairReply {
         val key = YourDevices.publicKey()
-        val reply = client.pair(offer, name, push, key, YourDevices.load(ctx)?.records)
+        val reply = client.pair(offer, name, push, key, YourDevices.current(ctx)?.records)
         YourDevices.join(ctx, pin, key, reply)
         return reply
     }
@@ -768,15 +824,17 @@ object LanSession {
         if (pin == null || SecureStore(ctx).hasGroup()) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (upgradeChecks[pin]?.let { now - it < 60_000 } == true) return
+        upgradeChecks[pin] = now
         try {
             val key = YourDevices.publicKey()
             val reply = client.upgradeGroup(key, name)
             if (reply != null) YourDevices.join(ctx, pin, key, reply)
-            upgradeChecks[pin] = now
         } catch (e: LanRevoked) {
             throw e
         } catch (_: IOException) {
             // Keep the legacy token. A retry uses the same persistent device key.
+        } catch (_: java.security.GeneralSecurityException) {
+            // The key is unavailable at the moment: the same.
         }
     }
 }

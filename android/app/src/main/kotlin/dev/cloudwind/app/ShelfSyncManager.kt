@@ -2,13 +2,17 @@ package dev.cloudwind.app
 
 import android.content.Context
 import android.util.Log
+import dev.cloudwind.core.CollectionsOff
 import dev.cloudwind.core.LanClient
+import dev.cloudwind.core.LanLibraryRemote
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.LanUnavailable
+import dev.cloudwind.core.LibrarySync
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import dev.cloudwind.core.ShelfSyncUnsupported
+import dev.cloudwind.core.UploadInterrupted
 import dev.cloudwind.core.addShelfFileItem
 import dev.cloudwind.core.addShelfTextItem
 import dev.cloudwind.core.createShelfCategory
@@ -46,6 +50,8 @@ class ShelfSyncManager(context: Context) {
         /** PC returned 404 on `/lan/v1/shelf/changes` (or pairing has no LAN fingerprint). */
         data object Unsupported : Outcome
         data object Busy : Outcome
+        /** The reachable computers do not share collections with this phone. */
+        data object CollectionsOff : Outcome
         data class Synced(
             val pages: Int,
             val changed: Boolean,
@@ -56,6 +62,8 @@ class ShelfSyncManager(context: Context) {
 
     /** Replays any queued local edits right now over the shared LAN link. */
     fun replayPendingNow(shouldStop: () -> Boolean = { false }): ReplaySummary {
+        // Changes to shared collections are sent by the standing links as soon as they are made.
+        if (secure.hasGroup()) return ReplaySummary()
         if (!secure.hasPairing() || !Device.onLocalNetwork(ctx)) {
             return ReplaySummary(remaining = db.pendingCount())
         }
@@ -64,8 +72,8 @@ class ShelfSyncManager(context: Context) {
             if (db.pendingCount() == 0) return ReplaySummary()
             val lan = try {
                 LanSession.obtain(ctx) ?: return ReplaySummary(remaining = db.pendingCount(), stoppedByNetwork = true)
-            } catch (_: LanRevoked) {
-                RevocationHandler.handleRevoked(ctx)
+            } catch (e: LanRevoked) {
+                RevocationHandler.handleRevoked(ctx, e)
                 return ReplaySummary(remaining = db.pendingCount(), revoked = true)
             }
             val summary = ShelfOpReplayer.replayAll(db, LanTransport(lan, shouldStop), shouldStop)
@@ -100,6 +108,7 @@ class ShelfSyncManager(context: Context) {
      * genuinely running right now.
      */
     fun syncNow(shouldStop: () -> Boolean = { false }): Outcome {
+        if (secure.hasGroup()) return syncDevices(shouldStop, force = true)
         interruptLongPoll()
         val acquired = try {
             syncLock.tryLock(MANUAL_SYNC_WAIT_MS, TimeUnit.MILLISECONDS)
@@ -122,37 +131,74 @@ class ShelfSyncManager(context: Context) {
     fun syncOnce(
         waitSecs: Int,
         shouldStop: () -> Boolean = { false },
-        connection: LanClient? = null,
     ): Outcome {
+        if (secure.hasGroup()) return syncDevices(shouldStop, force = false)
         if (!syncLock.tryLock()) return Outcome.Busy
         return try {
-            syncOnceLocked(waitSecs, shouldStop, connection)
+            syncOnceLocked(waitSecs, shouldStop)
         } finally {
             syncLock.unlock()
         }
     }
 
+    /** Reads from and tells every computer that answers. Each is as good as any other. */
+    private fun syncDevices(shouldStop: () -> Boolean, force: Boolean): Outcome {
+        if (!Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
+        var reached = 0
+        var pulled = 0
+        var pushed = 0
+        var refused: Outcome? = null
+        try {
+            DeviceLinks.eachReachable(ctx, shouldStop, force) { lan ->
+                try {
+                    YourDevices.exchange(ctx, lan)
+                    val result = SharedCollections.sync(ctx, lan, pull = true, shouldStop)
+                    reached++
+                    pulled += result.pulled
+                    pushed = maxOf(pushed, result.pushed)
+                } catch (e: LanRevoked) {
+                    throw e
+                } catch (_: CollectionsOff) {
+                    refused = Outcome.CollectionsOff
+                } catch (_: ShelfSyncUnsupported) {
+                    refused = refused ?: Outcome.Unsupported
+                } catch (_: UploadInterrupted) {
+                    return@eachReachable false
+                } catch (e: IOException) {
+                    Log.d(TAG, "collections not exchanged: ${e.javaClass.simpleName}")
+                    LanSession.invalidate(lan)
+                }
+                true
+            }
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
+            return Outcome.Revoked
+        }
+        if (reached == 0) return refused ?: Outcome.PcNotFound
+        return Outcome.Synced(pages = reached, changed = pulled > 0, replayed = pushed, pendingRemaining = db.unsentCount)
+    }
+
     private fun syncOnceLocked(
         waitSecs: Int,
         shouldStop: () -> Boolean,
-        connection: LanClient? = null,
         forceDiscovery: Boolean = false,
     ): Outcome {
         try {
             if (!secure.hasPairing()) return Outcome.Unpaired
-            if (connection == null && !Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
+            if (!Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
             if (!LanSession.hasLanPairing(ctx)) {
                 db.pcUnsupported = true
                 return Outcome.Unsupported
             }
-            var lan = connection ?: LanSession.obtain(ctx, forceDiscovery = forceDiscovery, shouldStop = shouldStop) ?: return Outcome.PcNotFound
+            var lan = LanSession.obtain(ctx, forceDiscovery = forceDiscovery, shouldStop = shouldStop) ?: return Outcome.PcNotFound
+            // The computer was updated and has just taken this phone among the user's devices.
+            if (secure.hasGroup()) return syncDevices(shouldStop, forceDiscovery)
             val replayed = replayLocked(lan, shouldStop)
             if (replayed.revoked) {
                 RevocationHandler.handleRevoked(ctx)
                 return Outcome.Revoked
             }
             if (replayed.stoppedByNetwork && replayed.transientStatus == null) {
-                if (connection != null) return Outcome.PcNotFound
                 LanSession.invalidate(lan)
                 lan = LanSession.obtain(ctx) ?: return Outcome.PcNotFound
             }
@@ -173,13 +219,6 @@ class ShelfSyncManager(context: Context) {
                     if (currentWait > 0 && longPollInterrupted.getAndSet(false)) {
                         // Interrupted intentionally by manual Sync now: yield syncLock cleanly without dropping LanSession.
                         return Outcome.Busy
-                    }
-                    if (connection != null) {
-                        return if (pages > 0) {
-                            Outcome.Synced(pages, changed, replayed.applied, db.pendingCount())
-                        } else {
-                            Outcome.PcNotFound
-                        }
                     }
                     LanSession.invalidate(lan)
                     if (pages > 0) {
@@ -240,18 +279,16 @@ class ShelfSyncManager(context: Context) {
                 replayed = replayed.applied + tailReplayed,
                 pendingRemaining = db.pendingCount(),
             )
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return Outcome.Revoked
         } catch (e: LanUnavailable) {
-            if (connection == null) {
-                LanSession.invalidate()
-                settings.pcOnNetwork = false
-            }
+            LanSession.invalidate()
+            settings.pcOnNetwork = false
             Log.d(TAG, "shelf sync unavailable: ${e.javaClass.simpleName}")
             return Outcome.PcNotFound
         } catch (e: RuntimeException) {
-            if (connection == null) LanSession.invalidate()
+            LanSession.invalidate()
             Log.w(TAG, "shelf sync error: ${e.javaClass.simpleName}")
             return Outcome.PcNotFound
         }
@@ -340,6 +377,27 @@ class ShelfSyncManager(context: Context) {
     }
 }
 
+/** The exchange of the shared collections with one computer, for the links, workers and "Sync now" alike. */
+internal object SharedCollections {
+    @Volatile private var exchange: LibrarySync? = null
+
+    private fun exchange(ctx: Context): LibrarySync = exchange ?: synchronized(this) {
+        exchange ?: LibrarySync(ShelfDb(ctx).library) { ShelfCache.adoptOriginal(ctx, it) }.also { exchange = it }
+    }
+
+    fun sync(ctx: Context, lan: LanClient, pull: Boolean, shouldStop: () -> Boolean): LibrarySync.Result {
+        val app = ctx.applicationContext
+        val db = ShelfDb(app)
+        // Joining was interrupted after the list was stored.
+        if (!db.library.active) YourDevices.finishJoining(app)
+        val remote = LanLibraryRemote(lan, lan.computerId!!) { File(it.path).inputStream() }
+        return exchange(app).sync(remote, pull, shouldStop).also {
+            if (pull) db.lastSyncedAtMs = System.currentTimeMillis()
+            db.library.takeAbandonedOriginals().forEach { File(it.path).delete() }
+        }
+    }
+}
+
 /** User-facing status text for manual "Sync now" actions (pure, JVM-tested). */
 object SyncNowStatus {
     fun messageFor(outcome: ShelfSyncManager.Outcome, pcName: String): String {
@@ -351,6 +409,7 @@ object SyncNowStatus {
                 else -> "Up to date with $pc"
             }
             ShelfSyncManager.Outcome.Busy -> "Already syncing"
+            ShelfSyncManager.Outcome.CollectionsOff -> "Collections are turned off for this phone on $pc"
             ShelfSyncManager.Outcome.OffNetwork -> "Connect to Wi-Fi to sync"
             // Only reported while on Wi-Fi, so the likely causes are a sleeping PC, another network,
             // or Windows Firewall (Public profile) / router client isolation blocking the port.
@@ -373,7 +432,7 @@ object ShelfPolling {
         }
         ShelfSyncManager.Outcome.PcNotFound -> (prevMs * 2).coerceIn(10 * SEC, 2 * 60 * SEC)
         ShelfSyncManager.Outcome.OffNetwork -> 15 * SEC
-        ShelfSyncManager.Outcome.Unsupported -> 10 * 60 * SEC
+        ShelfSyncManager.Outcome.Unsupported, ShelfSyncManager.Outcome.CollectionsOff -> 10 * 60 * SEC
         ShelfSyncManager.Outcome.Busy -> 3 * SEC
         ShelfSyncManager.Outcome.Unpaired -> 10 * SEC
         ShelfSyncManager.Outcome.Revoked -> 0L

@@ -28,6 +28,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -97,6 +98,11 @@ class InstantReceiveService : Service() {
         var pendingMdnsHints: List<LanEndpoint> = emptyList()
 
         while (scope.isActive && settings.instantReceiveEnabled && secure.hasPairing()) {
+            if (secure.hasGroup()) {
+                holdDevices(ctx)
+                if (secure.hasGroup()) delay(5_000)
+                continue
+            }
             if (!Device.onLocalNetwork(ctx)) {
                 updateNotification(connected = false)
                 waitForNetworkOrDelay(OFF_NETWORK_WAIT_MS)
@@ -118,8 +124,8 @@ class InstantReceiveService : Service() {
                     mdnsHints = hints,
                     shouldStop = { !scope.isActive },
                 )
-            } catch (_: LanRevoked) {
-                RevocationHandler.handleRevoked(ctx)
+            } catch (e: LanRevoked) {
+                RevocationHandler.handleRevoked(ctx, e)
                 return
             }
 
@@ -133,6 +139,12 @@ class InstantReceiveService : Service() {
                 } else {
                     backoffAttempt++
                 }
+                continue
+            }
+
+            if (lan.computerId != null) {
+                // The computer was updated and has just taken this phone among the user's devices.
+                lan.close()
                 continue
             }
 
@@ -161,8 +173,8 @@ class InstantReceiveService : Service() {
                         shelfSync.syncOnce(waitSecs = 0, shouldStop = { !scope.isActive })
                     }
                 }
-            } catch (_: LanRevoked) {
-                RevocationHandler.handleRevoked(ctx)
+            } catch (e: LanRevoked) {
+                RevocationHandler.handleRevoked(ctx, e)
                 return
             } catch (_: OutboxUnsupported) {
                 Log.i(TAG, "PC does not support /events; stopping Instant Receive")
@@ -188,6 +200,13 @@ class InstantReceiveService : Service() {
             }
         }
         stopCleanly()
+    }
+
+    /** Keeps the links to all of the user's computers until this phone is no longer one of the devices. */
+    private suspend fun holdDevices(ctx: Context) = coroutineScope {
+        val status = launch { DeviceLinks.online.collect { updateNotification(connected = it.isNotEmpty()) } }
+        DeviceLinks.hold(ctx, onScreen = false)
+        status.cancel()
     }
 
     private data class ReconnectWake(
@@ -298,7 +317,8 @@ class InstantReceiveService : Service() {
 
         private fun buildNotification(context: Context, connected: Boolean): Notification {
             ensureChannel(context)
-            val pc = Settings(context).pcName ?: "your PC"
+            val linked = YourDevices.current(context)?.computers?.filter { it.id in DeviceLinks.online.value }.orEmpty()
+            val pc = linked.joinToString(", ") { it.name.v }.ifEmpty { Settings(context).pcName ?: "your PC" }
             val open = PendingIntent.getActivity(
                 context,
                 NOTIFICATION_ID,
