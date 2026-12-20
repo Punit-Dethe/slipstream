@@ -760,6 +760,7 @@ fn project_category(
     conn: &Connection,
     uid: &str,
     fields: &Fields,
+    remember_owner: bool,
     events: &mut Vec<ShelfEvent>,
 ) -> Result<()> {
     let id = local_id(conn, CATEGORY, uid)?;
@@ -786,6 +787,7 @@ fn project_category(
         let id = format!("cat-{}", sync::random_hex(conn, 8).db()?);
         conn.execute("INSERT INTO categories(id, sync_uid, name, color, position) VALUES (?1, ?2, ?3, ?4, ?5)",
                      params![id, uid, name.v, color, order]).db()?;
+        if remember_owner {
         conn.execute(
             "INSERT INTO library_fields(kind, uid, field, value, stamp)
              SELECT 0, ?1, 'owner:' || replica, json_quote(?1), '' FROM library_state WHERE true
@@ -793,6 +795,7 @@ fn project_category(
             [uid],
         )
         .db()?;
+        }
         queue_category(conn, uid)?;
         1
     };
@@ -1767,9 +1770,9 @@ impl SqliteStore {
         let conn = self.lock();
         let row: Option<(String, bool)> = conn
             .query_row(
-                "SELECT uid, COALESCE((SELECT substr(stamp, 19) = library_state.device
-                FROM library_fields, library_state WHERE kind = ?1 AND uid = o.uid
-                AND stamp != '' ORDER BY stamp DESC LIMIT 1), 0)
+                "SELECT uid, COALESCE((SELECT substr(f.stamp, 19) = library_state.device
+                FROM library_fields f, library_state WHERE f.kind = ?1 AND f.uid = o.uid
+                AND f.stamp != '' ORDER BY f.stamp DESC LIMIT 1), 0)
              FROM library_objects o WHERE kind = ?1 AND uid > ?2 ORDER BY uid LIMIT 1",
                 params![kind, after],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1799,6 +1802,18 @@ impl SqliteStore {
             size,
             kind: c.kind,
             name: c.name,
+        }))
+    }
+
+    pub fn cloud_file_here(&self, pending: &LibraryPending) -> Result<bool> {
+        let conn = self.lock();
+        let uid = canonical(&conn, ITEM, &pending.uid)?;
+        let path: Option<String> = conn.query_row(
+            "SELECT file_path FROM items WHERE sync_uid = ?1 AND (sha256 = ?2 OR sha256 IS NULL)
+               AND secret_concealed = 0", params![uid, pending.sha256], |r| r.get(0),
+        ).optional().db()?.flatten();
+        Ok(path.is_some_and(|path| {
+            std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == pending.size)
         }))
     }
 
@@ -1870,7 +1885,7 @@ impl SqliteStore {
             };
             if merge_fields(&tx, CATEGORY, &uid, &incoming)? || identity {
                 let merged = fields(&tx, CATEGORY, &uid)?;
-                project_category(&tx, &uid, &merged, &mut events)?;
+                project_category(&tx, &uid, &merged, !by_uid, &mut events)?;
                 mark_revision(&tx, CATEGORY, &uid, deleted_collection(&merged))?;
             }
         }

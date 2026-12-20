@@ -21,7 +21,7 @@ path = "src/bin/cloudwind-app.rs"
 default = []
 # Shelf backend and native desktop hosts (docs/CROSS_OS.md).
 shelf = [
-    "dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails",
+    "dep:flate2", "dep:cloudwind-shelf-core", "cloudwind-shelf-core/sqlite", "cloudwind-shelf-core/thumbnails",
     "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui",
     "dep:rand", "dep:objc2", "dep:objc2-app-kit", "dep:image", "dep:raw-window-handle", "dep:async-channel",
     "dep:futures-lite", "dep:zbus", "dep:softbuffer",
@@ -45,6 +45,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 httparse = "1"
 sha2 = "0.10"
+flate2 = { version = "1", optional = true }
 tempfile = "3"
 rcgen = "0.14.10"
 if-addrs = "0.15.0"

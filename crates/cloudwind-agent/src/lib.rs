@@ -1,6 +1,8 @@
 #[cfg(all(windows, feature = "exp-alloc-trace"))]
 pub mod alloc_trace;
 mod autostart;
+#[cfg(feature = "shelf")]
+pub mod cloud;
 mod desktop_launch;
 mod drops;
 mod files;

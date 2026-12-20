@@ -13,7 +13,7 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX cloud_writes_bucket ON cloud_writes(bucket);
          CREATE TABLE cloud_coverage (
-             kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT, own INTEGER NOT NULL DEFAULT 0,
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT, own_digest TEXT, own INTEGER NOT NULL DEFAULT 0,
              rescue INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, uid)
          ) WITHOUT ROWID;
          CREATE TABLE cloud_refs (hash TEXT PRIMARY KEY) WITHOUT ROWID;
@@ -224,46 +224,35 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_mark_owner(&self, kind: i64, uid: &str, own: bool) -> Result<()> {
+    pub fn cloud_mark_owner(&self, kind: i64, uid: &str, own_digest: Option<&str>) -> Result<()> {
         self.lock()
             .execute(
-                "INSERT INTO cloud_coverage(kind, uid, own, rescue) VALUES (?1, ?2, ?3, NOT ?3)
+                "INSERT INTO cloud_coverage(kind, uid, own_digest, own, rescue)
+                 VALUES (?1, ?2, ?3, ?3 IS NOT NULL, ?3 IS NULL)
              ON CONFLICT(kind, uid) DO UPDATE SET own = max(own, excluded.own),
-                                                  rescue = max(rescue, excluded.rescue)",
-                params![kind, uid, own],
-            )
-            .db()?;
+                 own_digest = coalesce(excluded.own_digest, own_digest), rescue = max(rescue, excluded.rescue)",
+            params![kind, uid, own_digest],
+        ).db()?;
         Ok(())
     }
 
     pub fn cloud_clear_rescue(&self) -> Result<()> {
-        self.lock()
-            .execute("UPDATE cloud_coverage SET rescue = 0 WHERE rescue = 1", [])
-            .db()?;
+        self.lock().execute("UPDATE cloud_coverage SET rescue = 0 WHERE rescue = 1", []).db()?;
         Ok(())
     }
 
     pub fn cloud_reference(&self, hash: &str) -> Result<()> {
-        self.lock()
-            .execute("INSERT OR IGNORE INTO cloud_refs VALUES (?1)", [hash])
-            .db()?;
+        self.lock().execute("INSERT OR IGNORE INTO cloud_refs VALUES (?1)", [hash]).db()?;
         Ok(())
     }
 
     pub fn cloud_reset_scan(&self) -> Result<()> {
-        self.lock()
-            .execute("UPDATE cloud_rows SET present = 0 WHERE present = 1", [])
-            .db()?;
+        self.lock().execute("UPDATE cloud_rows SET present = 0 WHERE present = 1", []).db()?;
         Ok(())
     }
 
     pub fn cloud_track(
-        &self,
-        kind: i64,
-        row: &CloudSelection,
-        bucket: u8,
-        now: i64,
-        local: bool,
+        &self, kind: i64, row: &CloudSelection, bucket: u8, now: i64, local: bool,
         file: Option<(&str, u64)>,
     ) -> Result<()> {
         let (hash, size) = file.unzip();
@@ -307,6 +296,22 @@ impl SqliteStore {
               WHERE r.present AND NOT r.local AND r.last <= ?1 - 300
                 AND (c.uid IS NULL OR (NOT (c.own OR c.rescue) AND c.digest IS NOT r.digest)))",
             [now], |r| r.get(0),
+        ).db()
+    }
+
+    pub fn cloud_bucket_waiting(&self, bucket: u8, now: i64) -> Result<bool> {
+        self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM cloud_rows r JOIN cloud_coverage c USING(kind, uid)
+                 WHERE r.bucket = ?1 AND c.own AND c.own_digest IS NOT r.digest
+                   AND r.last > ?2 - 10 AND r.first > ?2 - 60)",
+            params![bucket, now], |r| r.get(0),
+        ).db()
+    }
+
+    pub fn cloud_selected(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
+        self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM cloud_rows WHERE (kind, uid, digest) = (?1, ?2, ?3) AND selected)",
+            params![kind, uid, digest], |r| r.get(0),
         ).db()
     }
 
