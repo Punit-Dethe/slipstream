@@ -744,3 +744,328 @@ fn collections_kept_side_by_side_never_automatically_merge() {
         assert_eq!(device.sync_changes(None, 500).unwrap().items.len(), 3);
     }
 }
+
+#[test]
+fn objects_stamped_by_a_broken_clock_stay_editable_and_deletable() {
+    let dir = tempfile::tempdir().unwrap();
+    let (broken, a, b) = (
+        make(dir.path(), 1),
+        make(dir.path(), 2),
+        make(dir.path(), 3),
+    );
+    let years = 10 * 365 * 24 * 60 * 60 * 1000;
+    moment(&broken, years);
+    let slot = cat(&broken, "Ideas");
+    for body in ["edited", "deleted"] {
+        text(&broken, &slot, body);
+    }
+    transfer(&broken, &a, "broken", 500);
+    transfer(&broken, &b, "broken", 500);
+
+    let find = |s: &SqliteStore, body: &str| {
+        s.sync_changes(None, 500)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.item)
+            .find(|i| i.payload == Payload::Text(body.into()))
+    };
+    a.update_item(
+        &find(&a, "edited").unwrap().id,
+        None,
+        Some(Some("new".into())),
+    )
+    .unwrap();
+    a.delete(&find(&a, "deleted").unwrap().id).unwrap();
+    let category = a.sync_categories()[0].id.clone();
+    a.update_category(&category, Some("Renamed"), None).unwrap();
+    for (from, to, name) in [(&a, &b, "a"), (&b, &broken, "b"), (&broken, &a, "broken")] {
+        transfer(from, to, name, 500);
+    }
+    for s in [&broken, &a, &b] {
+        assert_eq!(
+            find(s, "edited").unwrap().custom_title.as_deref(),
+            Some("new")
+        );
+        assert!(find(s, "deleted").is_none());
+        assert_eq!(s.sync_categories()[0].name, "Renamed");
+    }
+    // One broken clock must not move the clocks of the others.
+    let clock: i64 = a
+        .lock()
+        .query_row("SELECT millis FROM library_state", [], |r| r.get(0))
+        .unwrap();
+    assert!(clock < now_ms_db() + CLOCK_SKEW);
+    a.delete_category(&category).unwrap();
+    transfer(&a, &b, "a", 500);
+    assert!(b.sync_categories().is_empty());
+}
+
+/// What every device must show if all of them had been online and all actions had happened in
+/// the order of their times. Any action on a deleted object brings it back.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+struct TimelineItem {
+    text: String,
+    title: Option<String>,
+    favorite: bool,
+    deleted: bool,
+    within: BTreeMap<String, bool>,
+}
+
+#[derive(Default)]
+struct Timeline {
+    collections: BTreeMap<String, (String, bool)>,
+    items: BTreeMap<String, TimelineItem>,
+}
+
+type Shown = (
+    BTreeMap<String, String>,
+    BTreeMap<String, (String, Option<String>, bool, BTreeSet<String>)>,
+);
+
+impl Timeline {
+    fn shown(&self) -> Shown {
+        let live: BTreeMap<_, _> = self
+            .collections
+            .iter()
+            .filter(|(_, (_, deleted))| !deleted)
+            .map(|(uid, (name, _))| (uid.clone(), name.clone()))
+            .collect();
+        let items = self
+            .items
+            .iter()
+            .filter(|(_, i)| !i.deleted)
+            .map(|(uid, i)| {
+                let within: BTreeSet<_> = i
+                    .within
+                    .iter()
+                    .filter(|(cat, present)| **present && live.contains_key(*cat))
+                    .map(|(cat, _)| cat.clone())
+                    .collect();
+                (
+                    uid.clone(),
+                    (i.text.clone(), i.title.clone(), i.favorite, within),
+                )
+            })
+            .filter(|(_, (.., within))| !within.is_empty())
+            .collect();
+        (live, items)
+    }
+}
+
+fn uid_of(s: &SqliteStore, table: &str, id: &str) -> String {
+    s.lock()
+        .query_row(
+            &format!("SELECT sync_uid FROM {table} WHERE id = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn shown(s: &SqliteStore) -> Shown {
+    let conn = s.lock();
+    let mut q = conn
+        .prepare("SELECT sync_uid, name FROM categories WHERE shared = 1")
+        .unwrap();
+    let live = q
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut q = conn
+        .prepare(
+            "SELECT i.sync_uid, i.text, i.custom_title, i.favorite, c.sync_uid FROM items i
+             JOIN item_categories ic ON ic.item_id = i.id JOIN categories c ON c.id = ic.category_id",
+        )
+        .unwrap();
+    let mut items = BTreeMap::new();
+    let mut rows = q.query([]).unwrap();
+    while let Some(r) = rows.next().unwrap() {
+        items
+            .entry(r.get(0).unwrap())
+            .or_insert_with(|| {
+                (
+                    r.get(1).unwrap(),
+                    r.get(2).unwrap(),
+                    r.get(3).unwrap(),
+                    BTreeSet::new(),
+                )
+            })
+            .3
+            .insert(r.get(4).unwrap());
+    }
+    (live, items)
+}
+
+fn local(s: &SqliteStore, table: &str, uid: &str) -> String {
+    s.lock()
+        .query_row(
+            &format!("SELECT id FROM {table} WHERE sync_uid = ?1"),
+            [uid],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+struct Dice(u64);
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 16) as usize % sides
+    }
+    fn pick<T: Clone>(&mut self, all: impl IntoIterator<Item = T>) -> Option<T> {
+        let all: Vec<T> = all.into_iter().collect();
+        (!all.is_empty()).then(|| all[self.roll(all.len())].clone())
+    }
+}
+
+/// One user action on one device, at the next moment of the shared timeline.
+fn act(s: &SqliteStore, ideal: &mut Timeline, dice: &mut Dice, step: usize) {
+    let (collections, items) = shown(s);
+    let choice = dice.roll(16);
+    if collections.is_empty() || choice == 0 {
+        let name = format!("collection {step}");
+        let id = cat(s, &name);
+        ideal
+            .collections
+            .insert(uid_of(s, "categories", &id.0), (name, false));
+        return;
+    }
+    let collection = dice.pick(collections.keys().cloned()).unwrap();
+    let cat_id = CategoryId(local(s, "categories", &collection));
+    if items.is_empty() || choice < 4 {
+        let body = format!("text {step}");
+        let item = text(s, &cat_id, &body);
+        ideal.items.insert(
+            uid_of(s, "items", &item.id.0),
+            TimelineItem {
+                text: body,
+                within: BTreeMap::from([(collection, true)]),
+                ..TimelineItem::default()
+            },
+        );
+        return;
+    }
+    if choice == 4 {
+        s.delete_category(&cat_id).unwrap();
+        ideal.collections.get_mut(&collection).unwrap().1 = true;
+        return;
+    }
+    if choice == 5 {
+        let name = format!("renamed {step}");
+        s.update_category(&cat_id, Some(&name), None).unwrap();
+        ideal.collections.insert(collection, (name, false));
+        return;
+    }
+    let uid = dice.pick(items.keys().cloned()).unwrap();
+    let id = ItemId(local(s, "items", &uid));
+    let (_, _, favorite, within) = &items[&uid];
+    let target = ideal.items.get_mut(&uid).unwrap();
+    target.deleted = false;
+    match choice {
+        6 | 7 => {
+            s.delete(&id).unwrap();
+            target.deleted = true;
+        }
+        8 | 9 => {
+            let title = format!("title {step}");
+            s.update_item(&id, None, Some(Some(title.clone()))).unwrap();
+            target.title = Some(title);
+        }
+        10 | 11 => {
+            let body = format!("changed {step}");
+            s.update_item(&id, Some(body.clone()), None).unwrap();
+            target.text = body;
+        }
+        12 | 13 => {
+            s.set_favorite(&id, !favorite).unwrap();
+            target.favorite = !favorite;
+        }
+        _ => {
+            let present = !within.contains(&collection);
+            if present {
+                s.add_category(&id, &cat_id).unwrap();
+            } else {
+                s.remove_category(&id, &cat_id).unwrap();
+            }
+            target.within.insert(collection, present);
+        }
+    }
+}
+
+#[test]
+fn offline_devices_end_up_as_if_all_had_been_online_on_one_timeline() {
+    for seed in 1..=10_u64 {
+        let dir = tempfile::tempdir().unwrap();
+        let devices: Vec<_> = (0..4).map(|n| make(dir.path(), n)).collect();
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut ideal = Timeline::default();
+        let mut late: Vec<(String, LibraryPage)> = Vec::new();
+        let start = now_ms_db() + 60 * 60 * 1000;
+        for step in 0..160 {
+            let who = dice.roll(devices.len());
+            devices[who]
+                .lock()
+                .execute(
+                    "UPDATE library_state SET millis = ?1, counter = 0",
+                    [start + step as i64 * 1000],
+                )
+                .unwrap();
+            act(&devices[who], &mut ideal, &mut dice, step);
+            // Some devices meet; most stay apart for a while.
+            if dice.roll(3) == 0 {
+                let (from, to) = (dice.roll(devices.len()), dice.roll(devices.len()));
+                if from != to {
+                    let limit = [1, 3, 500][dice.roll(3)];
+                    transfer(&devices[from], &devices[to], &format!("d{from}"), limit);
+                }
+            }
+            match dice.roll(12) {
+                // A page that is delivered much later, possibly twice.
+                0 => late.push((
+                    format!("d{who}"),
+                    devices[who].library_changes(None, 500).unwrap(),
+                )),
+                1 if !late.is_empty() => {
+                    let (from, page) = &late[dice.roll(late.len())];
+                    devices[who].apply_library_push(from, page).unwrap();
+                }
+                2 => begin_session(&mut devices[who].lock()).unwrap(),
+                _ => {}
+            }
+        }
+        let exchange = || {
+            for (from, source) in devices.iter().enumerate() {
+                for (to, target) in devices.iter().enumerate() {
+                    if from != to {
+                        transfer(source, target, &format!("d{from}"), 500);
+                    }
+                }
+            }
+        };
+        let tips = || -> Vec<_> { devices.iter().map(|d| d.library_tip().unwrap()).collect() };
+        let expected = ideal.shown();
+        let settled = || {
+            for _ in 0..3 {
+                exchange();
+            }
+            for (n, device) in devices.iter().enumerate() {
+                assert_eq!(shown(device), expected, "seed {seed}, device {n}");
+            }
+            let before = tips();
+            exchange();
+            assert_eq!(before, tips(), "seed {seed}: traffic did not stop");
+        };
+        settled();
+        // Every old page arriving once more, on every device, changes nothing.
+        for target in &devices {
+            for (name, page) in &late {
+                target.apply_library_push(name, page).unwrap();
+            }
+        }
+        settled();
+    }
+}

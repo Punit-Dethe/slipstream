@@ -1301,8 +1301,10 @@ fn read_item(conn: &Connection, uid: String) -> Result<Option<LibraryItem>> {
     if !any_shared && !any_removed && !redacted {
         return Ok(None);
     }
+    // An item that is only in History tells the others no more than where it was removed.
+    let hidden = redacted || !any_shared;
     let mut content = None;
-    if !redacted && any_shared {
+    if !hidden {
         if let Some(mut s) = get::<LibraryContent>(&f, "content")? {
             if matches!(s.v.kind.as_str(), "file" | "image") && s.v.sha256.is_none() {
                 // A file originally stored by reference may never have had a digest. Only
@@ -1338,27 +1340,27 @@ fn read_item(conn: &Connection, uid: String) -> Result<Option<LibraryItem>> {
     };
     Ok(Some(LibraryItem {
         content,
-        title: if redacted { None } else { get(&f, "title")? },
-        favorite: if redacted { None } else { get(&f, "favorite")? },
+        title: if hidden { None } else { get(&f, "title")? },
+        favorite: if hidden { None } else { get(&f, "favorite")? },
         memberships,
         deleted: get(&f, "deleted")?,
         withdrawn: get(&f, "withdrawn")?,
-        origin: if redacted {
+        origin: if hidden {
             None
         } else {
             get::<String>(&f, "origin")?.map(|s| s.v)
         },
-        app: if redacted {
+        app: if hidden {
             None
         } else {
             get::<Option<String>>(&f, "app")?.and_then(|s| s.v)
         },
-        created: if redacted {
+        created: if hidden {
             None
         } else {
             get::<u64>(&f, "created")?.map(|s| s.v)
         },
-        meta_t: if redacted {
+        meta_t: if hidden {
             None
         } else {
             f.get("origin").map(|s| s.t.clone())

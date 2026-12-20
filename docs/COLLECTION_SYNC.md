@@ -37,6 +37,13 @@ clean-room rule applies: do not read CrossPaste's source.
 
 - A change is stamped with a hybrid logical clock `<ms, 12 hex>-<counter, 4 hex>-<first 16 hex of device id>`, which compares as text.
   Receiving a stamp advances the local clock. Stamps more than 24 h ahead of local time are applied but don't advance it.
+- A local change is stamped with the clock, but at least one counter step after the newest stamp the same object already has in any
+  field. So a user's action always beats what that device had already seen, and a device whose clock ran years ahead cannot leave
+  things that nobody can edit or delete. This does not move the clock itself.
+- Only a user's action stamps a field, with the time of that action, and only the fields it changed. Adding an item to another
+  collection stamps that membership and nothing else; stamping the rest again would let an outdated copy beat a newer edit made elsewhere.
+- Edits to an item that has left all shared collections are still recorded with their time, but are sent only once it is in a
+  shared collection again. Until then a page carries only its memberships and delete fields.
 - Newest stamp wins **per field**, so renaming on one computer and recoloring on another keeps both:
   - collection: `name`, `color`, `order`, `deleted`
   - item: `content` (kind, text, formats, file hash, name, size, mime), `title`, `favorite`, `deleted`, and one per membership
