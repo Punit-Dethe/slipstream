@@ -14,10 +14,14 @@ use std::{
     collections::BTreeSet,
     fs::File,
     io::{self, BufWriter, Read, Seek, Write},
-    sync::Arc,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
 };
 
-use cloudwind_shelf_core::sqlite::{CloudSelection, CloudWrite, SqliteStore};
+use cloudwind_shelf_core::sqlite::{CloudRecord, CloudSelection, CloudWrite, SqliteStore};
 use rand::random;
 use sha2::{Digest, Sha256};
 
@@ -26,6 +30,7 @@ use wire::*;
 const SILENT: i64 = 180 * 24 * 60 * 60;
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
+const STATE_READERS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -362,6 +367,17 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let mut next_writer = writer.to_owned();
         self.takeover.clear();
         let mut inventory = self.shelf.cloud_inventory_marks()?;
+        self.prefetch_states(
+            inventory
+                .iter()
+                .filter(|row| row.health == 0)
+                .map(|row| Object {
+                    key: row.key.clone(),
+                    bytes: row.bytes,
+                    modified: row.modified,
+                })
+                .collect(),
+        );
         for row in &mut inventory {
             if row.health != 0 {
                 continue;
@@ -494,9 +510,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             let mut has_aliases = false;
             let mut after = String::new();
             while let Some(row) = aggregate.cloud_next_record(0, &after)? {
-                if let Some(cloudwind_shelf_core::sqlite::CloudRecord::Collection(collection)) =
-                    row.record
-                {
+                if let Some(CloudRecord::Collection(collection)) = row.record {
                     if !collection.aliases.is_empty() {
                         has_aliases = true;
                         serde_json::to_writer(
@@ -539,12 +553,14 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 after = row.uid;
             }
             after.clear();
+            let mut batch = Batch::new(&self.shelf, false);
             while let Some(row) = aggregate.cloud_next_record(kind, &after)? {
                 if let Some(record) = row.record {
-                    self.shelf.cloud_apply(record, false)?;
+                    batch.push(record)?;
                 }
                 after = row.uid;
             }
+            batch.flush()?;
         }
         if let Some(digest) = collection_alias_digest {
             self.shelf.cloud_set_collection_alias_digest(&digest)?;
@@ -560,12 +576,13 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     ) -> anyhow::Result<()> {
         self.shelf.cloud_reset_coverage(bucket)?;
         let mut after = String::new();
+        let mut batch = Batch::new(aggregate, true);
         while let Some(object) = self.shelf.cloud_bucket_objects(bucket, &after)? {
             let key = StateKey::parse(&object.key).ok_or_else(invalid)?;
             let path = self.cached_state(&object)?;
             read_state(&key, File::open(path)?, |mut record| {
                 if reuse_collection_aliases {
-                    if let cloudwind_shelf_core::sqlite::CloudRecord::Item(item) = &mut record {
+                    if let CloudRecord::Item(item) = &mut record {
                         let mut members = std::collections::BTreeMap::new();
                         for (uid, member) in std::mem::take(&mut item.memberships) {
                             let uid = self.shelf.cloud_collection_uid(&uid)?;
@@ -577,41 +594,43 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         item.memberships = members;
                     }
                 }
-                aggregate.cloud_apply(record, true)?;
-                Ok(())
+                batch.push(record)
             })?;
             after = object.key;
         }
-        Ok(())
+        batch.flush()
     }
 
-    fn cache_path(&self, key: &str) -> std::path::PathBuf {
-        self.cache
-            .path()
-            .join(format!("{:x}", Sha256::digest(key.as_bytes())))
+    fn cache_path(&self, key: &str) -> PathBuf {
+        cache_path(self.cache.path(), key)
     }
 
-    fn cached_state(&self, object: &Object) -> anyhow::Result<std::path::PathBuf> {
-        let path = self.cache_path(&object.key);
-        if object.bytes > STATE_BYTES + 1024 * 1024 {
-            return Err(invalid().into());
+    fn cached_state(&self, object: &Object) -> anyhow::Result<PathBuf> {
+        cached_state(self.store.as_ref(), self.cache.path(), object)
+    }
+
+    /// A first sign-in reads a small file per shard and device. Reading them one at a time would
+    /// spend most of the restore waiting for round trips. Failures surface in the caller's read.
+    fn prefetch_states(&self, mut wanted: Vec<Object>) {
+        wanted.retain(|object| !self.cache_path(&object.key).is_file());
+        if wanted.len() < 2 {
+            return;
         }
-        if !path.is_file() {
-            let mut target = tempfile::NamedTempFile::new_in(self.cache.path())?;
-            let source = self.store.get(&object.key, 0)?;
-            if io::copy(
-                &mut source.take(object.bytes.saturating_add(1)),
-                &mut target,
-            )? != object.bytes
-            {
-                // An incomplete transport read says nothing about the stored bytes.
-                // Leave the inventory entry unverified so the next poll retries it.
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        let (store, cache) = (self.store.as_ref(), self.cache.path());
+        let next = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..wanted.len().min(STATE_READERS) {
+                scope.spawn(|| {
+                    while let Some(object) = wanted.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        if cached_state(store, cache, object)
+                            .is_err_and(|err| files::network_down(&err))
+                        {
+                            next.store(wanted.len(), Ordering::Relaxed);
+                        }
+                    }
+                });
             }
-
-            target.persist(&path)?;
-        }
-        Ok(path)
+        });
     }
 
     fn drop_cached(&self, key: &str) -> io::Result<()> {
@@ -925,6 +944,79 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         }
         Ok(())
     }
+}
+
+/// Groups merges into bounded transactions.
+struct Batch<'a> {
+    shelf: &'a SqliteStore,
+    aggregate: bool,
+    records: Vec<CloudRecord>,
+    bytes: usize,
+}
+
+impl<'a> Batch<'a> {
+    fn new(shelf: &'a SqliteStore, aggregate: bool) -> Self {
+        Self {
+            shelf,
+            aggregate,
+            records: Vec::new(),
+            bytes: 0,
+        }
+    }
+
+    fn push(&mut self, record: CloudRecord) -> anyhow::Result<()> {
+        if let CloudRecord::Item(item) = &record {
+            self.bytes += item
+                .content
+                .as_ref()
+                .and_then(|content| content.v.text.as_ref())
+                .map_or(0, String::len);
+        }
+        self.records.push(record);
+        if self.records.len() >= 128 || self.bytes >= 256 * 1024 {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> anyhow::Result<()> {
+        if !self.records.is_empty() {
+            self.bytes = 0;
+            self.shelf
+                .cloud_apply(self.records.drain(..), self.aggregate)?;
+        }
+        Ok(())
+    }
+}
+
+fn cache_path(cache: &Path, key: &str) -> PathBuf {
+    cache.join(format!("{:x}", Sha256::digest(key.as_bytes())))
+}
+
+fn cached_state(
+    store: &impl ObjectStore,
+    cache: &Path,
+    object: &Object,
+) -> anyhow::Result<PathBuf> {
+    let path = cache_path(cache, &object.key);
+    if object.bytes > STATE_BYTES + 1024 * 1024 {
+        return Err(invalid().into());
+    }
+    if !path.is_file() {
+        let mut target = tempfile::NamedTempFile::new_in(cache)?;
+        let source = store.get(&object.key, 0)?;
+        if io::copy(
+            &mut source.take(object.bytes.saturating_add(1)),
+            &mut target,
+        )? != object.bytes
+        {
+            // An incomplete transport read says nothing about the stored bytes.
+            // Leave the inventory entry unverified so the next poll retries it.
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        target.persist(&path)?;
+    }
+    Ok(path)
 }
 
 struct DigestReader<R> {

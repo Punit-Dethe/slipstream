@@ -457,6 +457,16 @@ impl<S: ObjectStore> FileHandle<S> {
                             {
                                 let added = blob.size.saturating_sub(cloud_size.unwrap_or(0));
                                 if self.upload_room(limits, &mut available, &mut bytes, added)? {
+                                    if cloud_size.is_some() {
+                                        // This verified copy replaces a damaged one. Forget the
+                                        // old object so a paused upload resumes next time.
+                                        match self.inner.store.delete(&key) {
+                                            Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                                                return Err(err.into())
+                                            }
+                                            _ => shelf.cloud_object_drop(&key)?,
+                                        }
+                                    }
                                     let mut reader = ChunkReader {
                                         source: blob.body,
                                         allowed: &allowed,
@@ -773,6 +783,7 @@ fn corrupt(error: &anyhow::Error) -> bool {
     io_kind(error) == Some(io::ErrorKind::InvalidData)
 }
 
+/// Offline, signed out or rate limited: trying the next object now would fail as well.
 pub(super) fn network_down(error: &anyhow::Error) -> bool {
     matches!(
         io_kind(error),
@@ -782,6 +793,7 @@ pub(super) fn network_down(error: &anyhow::Error) -> bool {
                 | io::ErrorKind::NetworkUnreachable
                 | io::ErrorKind::HostUnreachable
                 | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ResourceBusy
         )
     )
 }

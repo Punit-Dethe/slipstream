@@ -826,16 +826,7 @@ fn corrupt_cloud_file_is_never_installed_and_missing_file_is_reuploaded() {
         .into_iter()
         .find(|key| key.starts_with(BLOB))
         .unwrap();
-    let mut bad = Cursor::new(b"corrupt  file");
-    cloud
-        .put(
-            &key,
-            Upload {
-                bytes: 13,
-                reader: &mut bad,
-            },
-        )
-        .unwrap();
+    cloud.damage(&key, b"corrupt  file");
 
     let mut cb = computer(b.clone(), &cloud, 2);
     cb.set_limits(Limits {
@@ -1157,15 +1148,7 @@ fn replacement_keeps_a_damaged_previous_object_even_when_listing_lags() {
         .into_iter()
         .find(|key| StateKey::parse(key).is_some_and(|key| key.bucket == shard))
         .unwrap();
-    cloud
-        .put(
-            &prior,
-            Upload {
-                bytes: 5,
-                reader: &mut Cursor::new(b"trash"),
-            },
-        )
-        .unwrap();
+    cloud.damage(&prior, b"trash");
     cloud.disorder(1, false, false);
     shelf
         .update_item(&item.id, Some("new title".into()), None)
@@ -1189,6 +1172,8 @@ fn a_truncated_state_read_retries_without_a_store_change() {
         .into_iter()
         .find(|key| StateKey::parse(key).is_some_and(|key| key.bucket != COLLECTIONS))
         .unwrap();
+    // The parallel read ahead and the read that needs the file both break off.
+    cloud.file_fault(&key, false, Fault::Cut(12));
     cloud.file_fault(&key, false, Fault::Cut(12));
 
     let b = shelf(&dir.path().join("b"), 2);
@@ -1362,15 +1347,7 @@ fn a_network_down_error_ends_the_file_pass_and_the_owner_repairs_bad_bytes() {
     cloud.advance(5);
     assert!(!flush(&mut ca).error);
     assert!(cloud.keys().contains(&second));
-    cloud
-        .put(
-            &first,
-            Upload {
-                bytes: 8,
-                reader: &mut Cursor::new(b"bad bytes"[..8].to_vec()),
-            },
-        )
-        .unwrap();
+    cloud.damage(&first, b"bad byte");
     flush(&mut ca);
     let mut good = Vec::new();
     cloud

@@ -1773,15 +1773,22 @@ impl SqliteStore {
         self.merge_library_page(peer, page, Some(false))
     }
 
-    pub fn cloud_apply(&self, record: CloudRecord, aggregate: bool) -> Result<()> {
+    /// Merges records in one transaction. Collections apply before the items in the same call.
+    pub fn cloud_apply(
+        &self,
+        records: impl IntoIterator<Item = CloudRecord>,
+        aggregate: bool,
+    ) -> Result<()> {
         let mut page = LibraryPage {
             v: 1,
             cursor: "0000000000000000.0".into(),
             ..LibraryPage::default()
         };
-        match record {
-            CloudRecord::Collection(record) => page.collections.push(*record),
-            CloudRecord::Item(record) => page.items.push(*record),
+        for record in records {
+            match record {
+                CloudRecord::Collection(record) => page.collections.push(*record),
+                CloudRecord::Item(record) => page.items.push(*record),
+            }
         }
         self.merge_library_page(if aggregate { "" } else { CLOUD_PENDING }, &page, None)?;
         Ok(())

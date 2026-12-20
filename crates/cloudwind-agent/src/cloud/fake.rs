@@ -27,8 +27,8 @@ struct Data {
     operations: usize,
     fault: Option<(usize, Fault)>,
     put_fault: Option<Fault>,
-    put_faults: BTreeMap<String, Fault>,
-    get_faults: BTreeMap<String, Fault>,
+    put_faults: BTreeMap<String, Vec<Fault>>,
+    get_faults: BTreeMap<String, Vec<Fault>>,
     duplicate: bool,
     reverse: bool,
     delay: usize,
@@ -81,7 +81,22 @@ impl Fake {
         } else {
             &mut data.get_faults
         }
-        .insert(key.to_owned(), fault);
+        .entry(key.to_owned())
+        .or_default()
+        .push(fault);
+    }
+
+    /// Replaces stored bytes behind the engine's back, as disk damage or a person could.
+    pub fn damage(&self, key: &str, bytes: &[u8]) {
+        self.0.lock().unwrap().objects.remove(key).unwrap();
+        self.put(
+            key,
+            Upload {
+                bytes: bytes.len() as u64,
+                reader: &mut Cursor::new(bytes),
+            },
+        )
+        .unwrap();
     }
 
     pub fn quota(&self, limit: Option<u64>) {
@@ -135,7 +150,8 @@ impl ObjectStore for Fake {
         let (mut data, fault) = self.begin()?;
         let fault = data
             .put_faults
-            .remove(key)
+            .get_mut(key)
+            .and_then(Vec::pop)
             .or_else(|| data.put_fault.take())
             .or(fault);
         if matches!(fault, Some(Fault::CrashBefore)) {
@@ -147,6 +163,14 @@ impl ObjectStore for Fake {
         }
         if matches!(fault, Some(Fault::NetworkDown)) {
             return Err(io::Error::from(io::ErrorKind::NetworkDown));
+        }
+        // Like Drive, an existing object is kept. Replacing it takes a delete first.
+        if let Some((object, _)) = data.objects.get(key) {
+            return if object.bytes == stream.bytes {
+                Ok(object.clone())
+            } else {
+                Err(io::Error::from(io::ErrorKind::AlreadyExists))
+            };
         }
         let mut body = data.partial.remove(key).unwrap_or_default();
         let resumed = body.len() as u64;
@@ -198,7 +222,7 @@ impl ObjectStore for Fake {
 
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         let (mut data, fault) = self.begin()?;
-        let fault = data.get_faults.remove(key).or(fault);
+        let fault = data.get_faults.get_mut(key).and_then(Vec::pop).or(fault);
         if matches!(fault, Some(Fault::NetworkDown)) {
             return Err(io::Error::from(io::ErrorKind::NetworkDown));
         }
