@@ -11,6 +11,9 @@ pub(super) const ITEM: i64 = 1;
 const TABLES: &str = "
 ALTER TABLE categories ADD COLUMN sync_uid TEXT;
 CREATE UNIQUE INDEX categories_sync_uid ON categories(sync_uid);
+CREATE INDEX categories_library_name ON categories(lower(trim(name))) WHERE shared = 1;
+CREATE INDEX categories_library_unicode ON categories(name, sync_uid)
+    WHERE shared = 1 AND name GLOB '*[^ -~]*';
 CREATE TABLE library_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     epoch TEXT NOT NULL,
@@ -18,10 +21,18 @@ CREATE TABLE library_state (
     millis INTEGER NOT NULL DEFAULT 0,
     counter INTEGER NOT NULL DEFAULT 0,
     device TEXT NOT NULL,
+    replica TEXT NOT NULL,
     applying INTEGER NOT NULL DEFAULT 0
 );
-INSERT INTO library_state(id, epoch, device)
-VALUES (1, lower(hex(randomblob(8))), lower(hex(randomblob(8))));
+INSERT INTO library_state(id, epoch, device, replica)
+VALUES (1, lower(hex(randomblob(8))), lower(hex(randomblob(8))), lower(hex(randomblob(16))));
+CREATE TABLE library_sessions (
+    epoch TEXT PRIMARY KEY,
+    started_rev INTEGER NOT NULL,
+    ended_rev INTEGER,
+    ended_at INTEGER
+) WITHOUT ROWID;
+INSERT INTO library_sessions(epoch, started_rev) SELECT epoch, rev FROM library_state;
 CREATE VIEW library_stamp AS
 SELECT printf('%012x-%04x-%s', millis, counter, device) AS stamp FROM library_state;
 CREATE TABLE library_objects (
@@ -63,6 +74,10 @@ CREATE TABLE library_source (
     peer TEXT PRIMARY KEY,
     cursor TEXT NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE library_sent (
+    peer TEXT PRIMARY KEY,
+    cursor TEXT NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE library_pending (
     peer TEXT NOT NULL,
     uid TEXT NOT NULL,
@@ -72,14 +87,18 @@ CREATE INDEX library_pending_uid ON library_pending(uid);
 ";
 
 fn tick() -> String {
-    format!("UPDATE library_state SET rev = rev + 1,
+    format!(
+        "UPDATE library_state SET rev = rev + 1,
           millis = MAX({NOW}, millis + (counter = 65535)),
-          counter = CASE WHEN {NOW} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;")
+          counter = CASE WHEN {NOW} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;"
+    )
 }
 
 fn touch(kind: i64, uid: &str) -> String {
-    format!("INSERT INTO library_objects(kind, uid, rev) VALUES ({kind}, {uid}, {REV})
-             ON CONFLICT(kind, uid) DO UPDATE SET rev = excluded.rev;")
+    format!(
+        "INSERT INTO library_objects(kind, uid, rev) VALUES ({kind}, {uid}, {REV})
+             ON CONFLICT(kind, uid) DO UPDATE SET rev = excluded.rev;"
+    )
 }
 
 fn field(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
@@ -88,14 +107,10 @@ fn field(kind: i64, uid: &str, name: &str, value: &str, when: &str) -> String {
              ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp;")
 }
 
-fn key(kind: i64, uid: &str, value: &str) -> String {
-    format!("INSERT OR IGNORE INTO library_keys(kind, key, uid)
-             SELECT {kind}, {value}, {uid} WHERE {value} IS NOT NULL ON CONFLICT DO NOTHING;")
-}
-
 const CAT_UID: &str = "(SELECT sync_uid FROM categories WHERE id = new.id)";
 const ITEM_UID: &str = "(SELECT sync_uid FROM items WHERE id = new.item_id)";
-const SHARED: &str = "EXISTS (SELECT 1 FROM item_categories ic JOIN categories c ON c.id = ic.category_id
+const SHARED: &str =
+    "EXISTS (SELECT 1 FROM item_categories ic JOIN categories c ON c.id = ic.category_id
                              WHERE ic.item_id = new.id AND c.shared = 1)";
 const LOCAL: &str = "(SELECT applying = 0 FROM library_state)";
 const CATEGORY_VALUES: [(&str, &str); 3] = [
@@ -105,18 +120,34 @@ const CATEGORY_VALUES: [(&str, &str); 3] = [
 ];
 
 fn category_fields(initial: bool) -> String {
-    CATEGORY_VALUES.into_iter().map(|(name, value)| {
-        let when = if initial { "1".to_owned() } else {
-            format!("old.shared = 0 OR old.{} IS NOT {value}", value.trim_start_matches("new."))
-        };
-        field(CATEGORY, CAT_UID, &format!("'{name}'"), &format!("json_quote({value})"), &when)
-    }).collect()
+    CATEGORY_VALUES
+        .into_iter()
+        .map(|(name, value)| {
+            let when = if initial {
+                "1".to_owned()
+            } else {
+                format!(
+                    "old.shared = 0 OR old.{} IS NOT {value}",
+                    value.trim_start_matches("new.")
+                )
+            };
+            field(
+                CATEGORY,
+                CAT_UID,
+                &format!("'{name}'"),
+                &format!("json_quote({value})"),
+                &when,
+            )
+        })
+        .collect()
 }
 
 fn content(row: &str, formats: &str) -> String {
-    format!("json_object('kind', CASE {row}.kind WHEN 'video' THEN 'file' ELSE {row}.kind END,
+    format!(
+        "json_object('kind', CASE {row}.kind WHEN 'video' THEN 'file' ELSE {row}.kind END,
              'text', {row}.text, 'name', {row}.file_name, 'size', {row}.file_size,
-             'mime', {row}.mime, 'sha256', {row}.sha256, 'formats', json({formats}))")
+             'mime', {row}.mime, 'sha256', {row}.sha256, 'formats', json({formats}))"
+    )
 }
 
 fn formats(id: &str) -> String {
@@ -131,7 +162,10 @@ fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
     for (name, expr) in [
         ("content", content("i", &formats("i.id"))),
         ("title", "json_quote(i.custom_title)".into()),
-        ("favorite", "CASE i.favorite WHEN 1 THEN 'true' ELSE 'false' END".into()),
+        (
+            "favorite",
+            "CASE i.favorite WHEN 1 THEN 'true' ELSE 'false' END".into(),
+        ),
         ("origin", "json_quote(i.origin_device)".into()),
         ("app", "json_quote(i.app_name)".into()),
         ("created", "json_quote(i.created_at * 1000)".into()),
@@ -141,8 +175,10 @@ fn capture_member(uid: &str, item: &str, cat: &str, added: &str) -> String {
         let when = if only_first {
             format!("AND NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 1 AND uid = {uid} AND field = '{name}')")
         } else {
-            format!("AND ({first} OR (SELECT value FROM library_fields WHERE kind = 1 AND uid = {uid}
-                                       AND field = '{name}') IS NOT {expr})")
+            format!(
+                "AND ({first} OR (SELECT value FROM library_fields WHERE kind = 1 AND uid = {uid}
+                                       AND field = '{name}') IS NOT {expr})"
+            )
         };
         sql.push_str(&format!("INSERT INTO library_fields(kind, uid, field, value, stamp)
             SELECT 1, {uid}, '{name}', {expr}, {STAMP} FROM items i WHERE i.id = {item} {when}
@@ -164,36 +200,88 @@ fn triggers() -> String {
     let cat_touch = touch(CATEGORY, CAT_UID);
     let cat_init = category_fields(true);
     let cat_edit = category_fields(false);
-    let cat_key = key(CATEGORY, CAT_UID, "lower(trim(new.name))");
+    let cat_owner = field(
+        CATEGORY,
+        CAT_UID,
+        "'owner:' || (SELECT replica FROM library_state)",
+        &format!("json_quote({CAT_UID})"),
+        "1",
+    );
     let cat_live = field(CATEGORY, CAT_UID, "'deleted'", "'false'",
         &format!("NOT EXISTS (SELECT 1 FROM library_fields WHERE kind = 0 AND uid = {CAT_UID} AND field = 'deleted')"));
     let new_cat = "(SELECT sync_uid FROM categories WHERE id = new.category_id)";
     let make_member = capture_member(ITEM_UID, "new.item_id", new_cat, "1");
     let new_content = content("new", &formats("new.id"));
     let content_columns = "kind, ptype, text, file_name, file_size, mime, sha256";
-    let content_changed = content_columns.split(", ")
+    let content_changed = content_columns
+        .split(", ")
         .map(|col| format!("old.{col} IS NOT new.{col}"))
-        .collect::<Vec<_>>().join(" OR ");
+        .collect::<Vec<_>>()
+        .join(" OR ");
     let item_touch = touch(ITEM, "new.sync_uid");
-    let item_content = field(ITEM, "new.sync_uid", "'content'", &new_content,
-        &format!("old.secret_concealed != 0 OR {content_changed}"));
-    let title = field(ITEM, "new.sync_uid", "'title'", "json_quote(new.custom_title)",
-        "old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title");
-    let favorite = field(ITEM, "new.sync_uid", "'favorite'", "CASE new.favorite WHEN 1 THEN 'true' ELSE 'false' END",
-        "old.secret_concealed != 0 OR old.favorite IS NOT new.favorite");
-    let unprotect = field(ITEM, "new.sync_uid", "'withdrawn'", "'false'", "old.secret_concealed != 0");
+    let item_content = field(
+        ITEM,
+        "new.sync_uid",
+        "'content'",
+        &new_content,
+        &format!("old.secret_concealed != 0 OR {content_changed}"),
+    );
+    let title = field(
+        ITEM,
+        "new.sync_uid",
+        "'title'",
+        "json_quote(new.custom_title)",
+        "old.secret_concealed != 0 OR old.custom_title IS NOT new.custom_title",
+    );
+    let favorite = field(
+        ITEM,
+        "new.sync_uid",
+        "'favorite'",
+        "CASE new.favorite WHEN 1 THEN 'true' ELSE 'false' END",
+        "old.secret_concealed != 0 OR old.favorite IS NOT new.favorite",
+    );
+    let unprotect = field(
+        ITEM,
+        "new.sync_uid",
+        "'withdrawn'",
+        "'false'",
+        "old.secret_concealed != 0",
+    );
     let withdraw = field(ITEM, "new.sync_uid", "'withdrawn'", "'true'", "1");
-    let remove_member = field(ITEM, "(SELECT sync_uid FROM items WHERE id = old.item_id)",
-        "(SELECT sync_uid FROM categories WHERE id = old.category_id)", "'false'", "1");
+    let remove_member = field(
+        ITEM,
+        "(SELECT sync_uid FROM items WHERE id = old.item_id)",
+        "(SELECT sync_uid FROM categories WHERE id = old.category_id)",
+        "'false'",
+        "1",
+    );
     let cat_delete = field(CATEGORY, "old.sync_uid", "'deleted'", "'true'", "1");
     let item_delete = field(ITEM, "old.sync_uid", "'deleted'", "'true'", "1");
-    let restore_origin = field(ITEM, "new.sync_uid", "'origin'", "json_quote(new.origin_device)", "old.secret_concealed != 0");
-    let restore_app = field(ITEM, "new.sync_uid", "'app'", "json_quote(new.app_name)", "old.secret_concealed != 0");
-    let restore_created = field(ITEM, "new.sync_uid", "'created'", "json_quote(new.created_at * 1000)", "old.secret_concealed != 0");
+    let restore_origin = field(
+        ITEM,
+        "new.sync_uid",
+        "'origin'",
+        "json_quote(new.origin_device)",
+        "old.secret_concealed != 0",
+    );
+    let restore_app = field(
+        ITEM,
+        "new.sync_uid",
+        "'app'",
+        "json_quote(new.app_name)",
+        "old.secret_concealed != 0",
+    );
+    let restore_created = field(
+        ITEM,
+        "new.sync_uid",
+        "'created'",
+        "json_quote(new.created_at * 1000)",
+        "old.secret_concealed != 0",
+    );
     let mut sql = format!("
 CREATE TRIGGER library_cat_ai AFTER INSERT ON categories WHEN {LOCAL} BEGIN
     UPDATE categories SET sync_uid = lower(hex(randomblob(16))) WHERE id = new.id AND sync_uid IS NULL;
-    {tick} {cat_touch} {cat_init} {cat_key} {cat_live}
+    {tick} {cat_touch} {cat_init} {cat_owner} {cat_live}
 END;
 CREATE TRIGGER library_cat_au AFTER UPDATE OF name, color, position, shared ON categories
 WHEN {LOCAL} AND new.shared = 1 AND (old.shared = 0 OR old.name IS NOT new.name
@@ -246,7 +334,8 @@ BEGIN
     {remove_member}
 END;");
     for (suffix, operation) in [("ai", "INSERT"), ("au", "UPDATE OF added_at")] {
-        sql.push_str(&format!("
+        sql.push_str(&format!(
+            "
 CREATE TRIGGER library_member_{suffix} AFTER {operation} ON item_categories
 WHEN {LOCAL} AND EXISTS (SELECT 1 FROM categories WHERE id = new.category_id AND shared = 1)
 AND EXISTS (SELECT 1 FROM items WHERE id = new.item_id AND secret_concealed = 0)
@@ -254,9 +343,15 @@ BEGIN
     {tick}
     {}
     {make_member}
-END;", touch(ITEM, ITEM_UID)));
+END;",
+            touch(ITEM, ITEM_UID)
+        ));
     }
-    for (suffix, operation, row) in [("ai", "INSERT", "new"), ("ad", "DELETE", "old"), ("au", "UPDATE OF data", "new")] {
+    for (suffix, operation, row) in [
+        ("ai", "INSERT", "new"),
+        ("ad", "DELETE", "old"),
+        ("au", "UPDATE OF data", "new"),
+    ] {
         let id = format!("{row}.item_id");
         let uid = format!("(SELECT sync_uid FROM items WHERE id = {id})");
         let content = content("i", &formats("i.id"));
@@ -282,15 +377,17 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
     // Use the same triggers for migration and normal operation. Seed each collection once,
     // then backfill every membership including secondary ones.
     tx.execute_batch(&triggers()).db()?;
-    tx.execute_batch("UPDATE categories SET sync_uid = lower(hex(randomblob(16)));").db()?;
+    tx.execute_batch("UPDATE categories SET sync_uid = lower(hex(randomblob(16)));")
+        .db()?;
     tx.execute_batch(&format!(
         "{} INSERT INTO library_objects(kind, uid, rev) SELECT 0, sync_uid, {REV} FROM categories;
-         INSERT INTO library_keys(kind, key, uid) SELECT 0, lower(trim(name)), sync_uid FROM categories;
          INSERT INTO library_fields(kind, uid, field, value, stamp)
              SELECT 0, sync_uid, 'name', json_quote(name), {STAMP} FROM categories
              UNION ALL SELECT 0, sync_uid, 'order', json_quote(position), {STAMP} FROM categories
              UNION ALL SELECT 0, sync_uid, 'color', json_quote(color), {STAMP} FROM categories
-             UNION ALL SELECT 0, sync_uid, 'deleted', 'false', {STAMP} FROM categories;
+             UNION ALL SELECT 0, sync_uid, 'deleted', 'false', {STAMP} FROM categories
+             UNION ALL SELECT 0, sync_uid, 'owner:' || (SELECT replica FROM library_state), json_quote(sync_uid), {STAMP}
+                 FROM categories;
          UPDATE item_categories SET added_at = added_at;",
         tick()
     )).db()?;
@@ -298,16 +395,26 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
 }
 
 pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {
-    // Physical membership removal is projection of the category delete, not independent edits.
-    tx.execute_batch(&tick()).db()?;
-    tx.execute("INSERT INTO library_fields(kind, uid, field, value, stamp)
+    let shared = tx
+        .query_row("SELECT shared FROM categories WHERE id = ?1", [id], |r| {
+            r.get::<_, bool>(0)
+        })
+        .db()?;
+    if shared {
+        // Physical membership removal is projection of the category delete, not independent edits.
+        tx.execute_batch(&tick()).db()?;
+        tx.execute(
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
                 SELECT 0, sync_uid, 'deleted', 'true', (SELECT stamp FROM library_stamp)
                 FROM categories WHERE id = ?1 AND shared = 1
                 ON CONFLICT(kind, uid, field) DO UPDATE SET value = 'true', stamp = excluded.stamp",
-               [id]).db()?;
-    tx.execute("UPDATE library_objects SET rev = (SELECT rev FROM library_state), removed_at = ?2
+            [id],
+        )
+        .db()?;
+        tx.execute("UPDATE library_objects SET rev = (SELECT rev FROM library_state), removed_at = ?2
                 WHERE kind = 0 AND uid = (SELECT sync_uid FROM categories WHERE id = ?1 AND shared = 1)",
                rusqlite::params![id, now_ms_db()]).db()?;
-    tx.execute_batch("UPDATE library_state SET applying = 1;").db()
+    }
+    tx.execute_batch("UPDATE library_state SET applying = 1;")
+        .db()
 }
-

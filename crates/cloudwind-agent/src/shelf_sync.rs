@@ -951,25 +951,10 @@ impl ShelfSync {
             (Ok(add), Ok(remove)) => (add, remove),
             (Err(reply), _) | (_, Err(reply)) => return reply,
         };
-        if let Some(c) = category {
-            if let Err(e) = self.api.set_category(&item_id, Some(c)) {
-                return store_error(e);
-            }
-        }
-        if let Some(c) = add {
-            if let Err(e) = self.api.add_category(&item_id, &c) {
-                return store_error(e);
-            }
-        }
-        if let Some(c) = remove {
-            if let Err(e) = self.api.remove_category(&item_id, &c) {
-                return store_error(e);
-            }
-        }
-        if let Some(f) = favorite {
-            if let Err(e) = self.api.set_favorite(&item_id, f) {
-                return store_error(e);
-            }
+        if let Err(e) = self.store.sync_update_item(
+            &item_id, category.as_ref(), add.as_ref(), remove.as_ref(), favorite,
+        ) {
+            return store_error(e);
         }
         match self.store.sync_item(&item_id) {
             Some(s) if !s.item.secret_concealed => SyncReply::json(&WireItem::new(s)),

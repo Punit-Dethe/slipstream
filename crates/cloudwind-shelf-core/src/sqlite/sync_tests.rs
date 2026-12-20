@@ -127,7 +127,7 @@ fn reordered_collection_positions_persist_and_sync() {
     let db = dir.path().join("shelf.db");
     let payloads = dir.path().join("payloads");
     let store = SqliteStore::open(&db, &payloads).unwrap();
-    for (id, name, position) in [("a", "A", 1), ("b", "B", 2), ("c", "C", 9)] {
+    for (id, name, position) in [("a", "A", 0), ("b", "B", 2), ("c", "C", 9)] {
         store.upsert_category(cat(id, name, position)).unwrap();
     }
     let cursor = store.sync_cursor();

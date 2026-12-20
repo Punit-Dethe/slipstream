@@ -120,7 +120,7 @@ fn scenario(s: &dyn ItemStore) -> Vec<String> {
 
     s.upsert_category(cat("p", "Prompts", 1)).unwrap();
     s.upsert_category(cat("c", "Colors", 0)).unwrap();
-    s.upsert_category(cat("a", "Assets", 1)).unwrap();
+    s.upsert_category(cat("a", "Assets", 2)).unwrap();
     log!(
         "upsert empty: {:?}",
         s.upsert_category(cat("x", "  ", 0))

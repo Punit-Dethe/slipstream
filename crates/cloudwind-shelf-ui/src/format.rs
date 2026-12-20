@@ -208,10 +208,9 @@ pub fn file_extension_badge(name: &str) -> String {
     }
 }
 
-/// Whether `origin` is an item synced from another computer. Those always carry a source app;
-/// phone items never do.
+/// Whether `origin` is an item synced from another computer (not a phone).
 pub fn is_computer_origin(origin: &Origin) -> bool {
-    origin.device != Origin::THIS_PC && origin.app.is_some()
+    origin.desktop_peer
 }
 
 /// Whether `origin` is a local PC item with no attributed application: `app: None`, an empty
@@ -490,9 +489,7 @@ pub fn file_family(ext: &str) -> &'static str {
 /// Glyph that stands in for the source app when there is no app icon: `"clipboard"` for the
 /// neutral PC clipboard, `"phone"` for a paired device, `""` for an app shown as a monogram.
 pub fn source_glyph(origin: &Origin) -> &'static str {
-    if origin.desktop_peer {
-        ""
-    } else if is_computer_origin(origin) {
+    if is_computer_origin(origin) {
         source_glyph(&Origin::pc(origin.app.clone()))
     } else if origin.device != Origin::THIS_PC {
         "phone"
@@ -642,6 +639,7 @@ mod card_format_tests {
         };
         assert_eq!(source_glyph(&phone), "phone");
         let computer = |name: &str| Origin {
+            desktop_peer: true,
             app: Some(cloudwind_shelf_core::SourceApp {
                 name: name.into(),
                 key: None,

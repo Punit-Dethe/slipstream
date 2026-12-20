@@ -646,7 +646,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL").db()?;
         let fts = schema::migrate(&mut conn)?;
         sync::ensure_triggers(&mut conn).db()?;
-    conn.execute("UPDATE library_state SET epoch = lower(hex(randomblob(8)))", []).db()?;
+    library_sync::begin_session(&mut conn)?;
         schema::ensure_shelf_indexes(&conn)?;
         let store = Self {
             conn: Mutex::new(conn),
@@ -2202,7 +2202,7 @@ fn try_open_file(
     conn.pragma_update(None, "synchronous", "NORMAL").db()?;
     let fts = schema::migrate(&mut conn)?;
     sync::ensure_triggers(&mut conn).db()?;
-    conn.execute("UPDATE library_state SET epoch = lower(hex(randomblob(8)))", []).db()?;
+    library_sync::begin_session(&mut conn)?;
     schema::ensure_shelf_indexes(&conn)?;
     // Secrets never auto-expire: clear any legacy expiry timers on existing concealed rows.
     // Check with a read query first so opening an already-migrated or read-only database
@@ -2796,6 +2796,20 @@ impl ItemStore for SqliteStore {
             let Some(prev_has_rich) = prev else {
                 return Err(ShelfError::ItemNotFound(id.0.clone()));
             };
+            let mut changed = false;
+            for (format, new) in [("html", html), ("rtf", rtf)] {
+                let current: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT data FROM item_formats WHERE item_id = ?1 AND format = ?2",
+                        params![id.0, format],
+                        |r| r.get(0),
+                    )
+                    .optional().db()?;
+                changed |= current.as_deref() != new;
+            }
+            if !changed && prev_has_rich == has_rich {
+                return Ok(());
+            }
             tx.execute("DELETE FROM item_formats WHERE item_id = ?1", [&id.0])
                 .db()?;
             if let Some(bytes) = html {
@@ -2812,17 +2826,15 @@ impl ItemStore for SqliteStore {
                 )
                 .db()?;
             }
-            if prev_has_rich != has_rich {
-                tx.execute(
-                    "UPDATE items SET has_rich = ?1 WHERE id = ?2",
-                    params![has_rich, id.0],
-                )
-                .db()?;
-            }
+            tx.execute(
+                "UPDATE items SET has_rich = ?1, sync_touch = sync_touch + (secret_concealed = 0 AND (
+                     COALESCE(category IN (SELECT id FROM categories WHERE shared = 1), 0)
+                     OR EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+                                WHERE item_id = ?2 AND categories.shared = 1))) WHERE id = ?2",
+                params![has_rich, id.0],
+            ).db()?;
             tx.commit().db()?;
-            if prev_has_rich != has_rich {
-                self.emit([ShelfEvent::Changed(id.clone())]);
-            }
+            self.emit([ShelfEvent::Changed(id.clone())]);
             Ok(())
         })();
         self.observe(res, true)

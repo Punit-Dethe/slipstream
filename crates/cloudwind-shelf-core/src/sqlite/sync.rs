@@ -742,6 +742,79 @@ impl SqliteStore {
         Ok(true)
     }
 
+    /// Apply a legacy phone's edit atomically. The phone owns only its visible memberships;
+    /// a move or a membership removal cannot alter a private collection on this computer.
+    pub fn sync_update_item(
+        &self,
+        id: &ItemId,
+        category: Option<&CategoryId>,
+        add: Option<&CategoryId>,
+        remove: Option<&CategoryId>,
+        favorite: Option<bool>,
+    ) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let visible = phone_categories("items");
+        if !tx.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1 AND secret_concealed = 0 AND EXISTS ({visible}))"),
+            [&id.0], |r| r.get::<_, bool>(0),
+        ).db()? {
+            return Err(ShelfError::ItemNotFound(id.0.clone()));
+        }
+        for target in [category, add, remove].into_iter().flatten() {
+            if !tx.query_row("SELECT shared FROM categories WHERE id = ?1", [&target.0], |r| r.get::<_, bool>(0))
+                .optional().db()?.unwrap_or(false) {
+                return Err(ShelfError::CategoryNotFound(target.0.clone()));
+            }
+        }
+        let mut changed = false;
+        if let Some(target) = category {
+            changed |= tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id != ?2 AND
+                 category_id IN (SELECT id FROM categories WHERE shared = 1)",
+                params![id.0, target.0],
+            ).db()? != 0;
+        }
+        for target in [category, add].into_iter().flatten() {
+            changed |= tx.execute(
+                "INSERT OR IGNORE INTO item_categories(item_id, category_id, added_at)
+                 VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
+                params![id.0, target.0, super::now_ms_db()],
+            ).db()? != 0;
+        }
+        if let Some(target) = remove {
+            changed |= tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
+                params![id.0, target.0],
+            ).db()? != 0;
+        }
+        let primary = category.filter(|target| Some(*target) != remove).map(CategoryId::as_str);
+        changed |= tx.execute(
+            "UPDATE items SET category = COALESCE(?2, (SELECT min(category_id) FROM item_categories WHERE item_id = ?1)),
+                 hidden_from_history = CASE WHEN EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1)
+                                            THEN hidden_from_history ELSE 0 END
+             WHERE id = ?1 AND ((?2 IS NOT NULL AND category IS NOT ?2)
+                 OR (category IS NULL AND EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1))
+                 OR (category IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM item_categories WHERE item_id = ?1 AND category_id = items.category))
+                 OR (hidden_from_history = 1 AND NOT EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1)))",
+            params![id.0, primary],
+        ).db()? != 0;
+        if let Some(favorite) = favorite {
+            changed |= tx.execute(
+                "UPDATE items SET favorite = ?2,
+                 starred_at = CASE WHEN ?2 THEN MAX(COALESCE((SELECT MAX(starred_at) FROM items WHERE favorite = 1), 0) + 1, ?3) END
+                 WHERE id = ?1 AND favorite != ?2",
+                params![id.0, favorite, super::now_ms_db()],
+            ).db()? != 0;
+        }
+        tx.commit().db()?;
+        if changed {
+            self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+        }
+        Ok(())
+    }
+
     /// The item with its last-visible-change time (Unix ms; 0 if never visible to the phone).
     pub fn sync_item(&self, id: &ItemId) -> Option<SyncItem> {
         let conn = self.lock();
