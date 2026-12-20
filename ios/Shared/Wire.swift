@@ -108,6 +108,7 @@ struct Pairing: Codable, Equatable {
     var pcName: String?
     var addresses: [String]
     var storageID = UUID()
+    var group: Bool? = nil
 
     var bearer: String? {
         if let token, !token.isEmpty { return token }
@@ -194,6 +195,7 @@ struct OutboxItem: Codable, Identifiable {
     var size, created: Int64
     var batch_total: Int?
     var batch_bytes: Int64?
+    var computer: String? = nil
 
     var valid: Bool {
         matches(id, #"^[0-9a-fA-F]{32}$"#) && size >= 0 &&
@@ -216,7 +218,7 @@ struct OutboxItem: Codable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, kind, name, mime, text, sha256, batch_id, size, created, batch_total, batch_bytes
+        case id, kind, name, mime, text, sha256, batch_id, size, created, batch_total, batch_bytes, computer
     }
 }
 
@@ -234,6 +236,7 @@ extension OutboxItem {
         created = values.contains(.created) ? try values.decode(Int64.self, forKey: .created) : 0
         batch_total = try values.decodeIfPresent(Int.self, forKey: .batch_total)
         batch_bytes = try values.decodeIfPresent(Int64.self, forKey: .batch_bytes)
+        computer = try values.decodeIfPresent(String.self, forKey: .computer)
     }
 }
 

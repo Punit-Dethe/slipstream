@@ -36,6 +36,11 @@ private struct ShareScreen: View {
     @State private var result: String?
     @State private var task: Task<Void, Never>?
 
+    private var localPairing: Pairing? {
+        if let pairing { return pairing }
+        return SharedConfig.retainedLibrary.map { Pairing(fingerprint: "", port: 0, addresses: [], storageID: $0, group: true) }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -44,11 +49,13 @@ private struct ShareScreen: View {
                     Button("Done", action: done)
                 } else if busy {
                     ProgressView("Preparing share…")
-                } else if pairing == nil {
-                    Text("Open Slipstream to pair this iPhone with a PC.").foregroundStyle(.secondary)
+                } else if localPairing == nil {
+                    Text("Open Slipstream to join your devices.").foregroundStyle(.secondary)
                 } else {
-                    Section {
-                        Button { send() } label: { Label("Quick Send", systemImage: "paperplane") }
+                    if pairing != nil {
+                        Section {
+                            Button { send() } label: { Label("Quick Send", systemImage: "paperplane") }
+                        }
                     }
                     Section("Add to a Category") {
                         ForEach(categories) { category in
@@ -66,8 +73,13 @@ private struct ShareScreen: View {
                 }
             }
             .onAppear {
-                if let pairing, let disk = try? Disk(pairing: pairing) {
-                    categories = disk.load(Shelf.self, "shelf.json", fallback: Shelf()).ordered
+                if let local = localPairing, let disk = try? Disk(pairing: local) {
+                    if local.group == true, let identity = try? PhoneIdentity.load() {
+                        let store = LibraryStore(disk: disk, writer: identity.id)
+                        categories = (try? store.shelf().ordered) ?? []
+                    } else {
+                        categories = disk.load(Shelf.self, "shelf.json", fallback: Shelf()).ordered
+                    }
                 }
             }
             .alert("New Category", isPresented: $newCategory) {
@@ -89,20 +101,47 @@ private struct ShareScreen: View {
     }
 
     private func send(category: String? = nil, newName: String? = nil) {
-        guard let pairing, !busy else { return }
+        guard let local = localPairing, !busy, pairing != nil || category != nil || newName != nil else { return }
+        let now = Date()
         busy = true
         task = Task {
             defer { busy = false }
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: temporary) }
             do {
-                let disk = try Disk(pairing: pairing)
+                let disk = try Disk(pairing: local)
                 try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
                 var input: [Incoming] = []
                 for provider in providers {
                     try Task.checkCancellation()
                     input.append(try await importItem(provider, into: temporary))
                 }
+                let paired = PairingStore.load()
+                let useGroup = local.group == true || (paired?.storageID == local.storageID && paired?.group == true)
+                if useGroup, category != nil || newName != nil {
+                    let library = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
+                    let items = input
+                    _ = try await Task.detached(priority: .userInitiated) {
+                        try library.migrate()
+                        return try library.add(items, category: category, newName: newName, now: now)
+                    }.value
+                    if let paired, paired.storageID == local.storageID, paired.group == true {
+                        do {
+                            let lan = try await GroupSync.firstComputer(paired)
+                            try await lan.exchangeDevices(GroupStore(disk: disk))
+                            _ = try await GroupSync.sync(library, with: lan)
+                        } catch let failure as LANError where failure.code == "removed" {
+                            SharedConfig.retainedLibrary = local.storageID
+                            try PairingStore.clear()
+                            try GroupStore(disk: disk).clear()
+                            try library.resetLinks()
+                            pairing = nil
+                        } catch { try Task.checkCancellation() }
+                    }
+                    result = "Added to your shelf."
+                    return
+                }
+                guard let paired, paired.storageID == local.storageID else { throw LANError(status: 0, code: "offline") }
                 var mutation: Mutation?
                 if let newName {
                     let data = try JSONSerialization.data(withJSONObject: ["client_id": UUID().uuidString, "name": newName])
@@ -113,11 +152,19 @@ private struct ShareScreen: View {
                 }.value
                 try Task.checkCancellation()
                 do {
-                    let (lan, _) = try await Discovery().connect(pairing, name: SharedConfig.deviceName)
+                    let lan = try await GroupSync.firstComputer(paired)
+                    if paired.group == true { SharedConfig.lastComputer = lan.pairing.fingerprint }
                     let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
-                        PairingStore.load()?.storageID == pairing.storageID
+                        PairingStore.load()?.storageID == paired.storageID
                     })
                     if let failure = failures.first { error = failure }
+                } catch let failure as LANError where failure.code == "removed" {
+                    SharedConfig.retainedLibrary = local.storageID
+                    try PairingStore.clear()
+                    try GroupStore(disk: disk).clear()
+                    try LibraryStore(disk: disk, writer: try PhoneIdentity.load().id).resetLinks()
+                    pairing = nil
+                    error = failure.localizedDescription
                 } catch {
                     try Task.checkCancellation()
                 }

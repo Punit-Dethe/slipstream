@@ -1,0 +1,213 @@
+import CryptoKit
+import Foundation
+import XCTest
+@testable import Slipstream
+
+final class DeviceGroupTests: XCTestCase {
+    func testSharedLibraryMergeFixtures() throws {
+        struct Fixture: Decodable {
+            struct Case: Decodable {
+                struct Expected: Decodable {
+                    let clock: LibraryClock
+                    let collections: [LibraryCollection]
+                    let items: [LibraryItem]
+                    let collection_count, visible_item_count, history_item_count: Int
+                }
+                let name: String
+                let starting: LibraryPage
+                let pages: [LibraryPage]
+                let expected: Expected
+            }
+            let cases: [Case]
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "collection_merge", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        for scenario in fixture.cases {
+            var state = LibraryState(replica: "01234567890123456789012345678901")
+            for page in [scenario.starting] + scenario.pages {
+                state.apply(page, now: 1_713_691_951_104)
+            }
+            let expected = scenario.expected
+            XCTAssertEqual(state.clock, expected.clock, scenario.name)
+            XCTAssertEqual(state.collections.values.sorted { $0.uid < $1.uid }, expected.collections, scenario.name)
+            XCTAssertEqual(state.items.values.map(\.wire).sorted { $0.uid < $1.uid }, expected.items, scenario.name)
+            let shelf = state.shelf()
+            XCTAssertEqual(shelf.categories.count, expected.collection_count, scenario.name)
+            XCTAssertEqual(shelf.items.values.filter { !$0.effectiveCategories.isEmpty }.count, expected.visible_item_count, scenario.name)
+            XCTAssertEqual(shelf.items.values.filter { $0.effectiveCategories.isEmpty }.count, expected.history_item_count, scenario.name)
+        }
+    }
+
+    func testRandomizedOfflineConvergence() throws {
+        struct Random {
+            var seed: UInt64
+            mutating func next(_ limit: Int) -> Int {
+                seed = seed &* 2_862_933_555_777_941_757 &+ 3_037_000_493
+                return Int((seed >> 32) % UInt64(limit))
+            }
+        }
+        let wall: Int64 = 1_713_691_951_104
+        let category = String(repeating: "a", count: 32)
+        let item = String(repeating: "b", count: 32)
+        let start = LibraryClock.at(wall, 0, "0000000000000000")
+        let base = LibraryPage(cursor: "", full: true, more: false,
+            collections: [LibraryCollection(uid: category, name: Field(v: "Ideas", t: start))],
+            items: [LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "Note"), t: start),
+                                membership: [category: Field(v: true, t: start)])])
+        for seed in 1...30 {
+            var random = Random(seed: UInt64(seed))
+            var devices = (1...4).map { index -> LibraryState in
+                var device = LibraryState(replica: String(format: "%032x", index))
+                device.apply(base, now: wall)
+                return device
+            }
+            var sent: [LibraryPage] = []
+            for step in 1...100 {
+                let actor = random.next(devices.count)
+                let time = wall + Int64(step * 1_000 + random.next(100) - 50)
+                let writer = String(format: "%016x", actor + 1)
+                let stamp = devices[actor].clock.stamp(writer: writer, now: time)
+                var edit = LibraryItem(uid: item)
+                switch random.next(4) {
+                case 0: edit.title = Field(v: "Title \(step)", t: stamp)
+                case 1: edit.favorite = Field(v: random.next(2) == 0, t: stamp)
+                case 2: edit.deleted = Field(v: true, t: stamp)
+                default: edit.membership = [category: Field(v: random.next(2) == 0, t: stamp)]
+                }
+                let page = LibraryPage(cursor: "", full: false, more: false, collections: [], items: [edit])
+                sent.append(page)
+                devices[actor].apply(page, now: time)
+                for receiver in devices.indices where receiver % 2 == actor % 2 && random.next(2) == 0 {
+                    devices[receiver].apply(sent[random.next(sent.count)], now: time)
+                }
+            }
+            for index in devices.indices {
+                var reordered = sent
+                while !reordered.isEmpty {
+                    let page = reordered.remove(at: random.next(reordered.count))
+                    devices[index].apply(page, now: wall)
+                    devices[index].apply(page, now: wall)
+                }
+                XCTAssertEqual(devices[index].items, devices[0].items)
+            }
+        }
+    }
+
+    func testPairingSignaturesAndRemoval() throws {
+        let root = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let joining = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let time = LibraryClock.wallTime()
+        let stamp = LibraryClock.at(time, 0, root.id)
+        func record(_ identity: PhoneIdentity, kind: String, signer: PhoneIdentity) throws -> DeviceMember {
+            var record = DeviceMember(id: identity.id, kind: kind, os: kind == "phone" ? "ios" : "macos",
+                key: identity.publicKey.base64EncodedString(), name: Field(v: "Device", t: stamp),
+                addrs: [], port: 47615, added: .init(by: signer.id, t: stamp, sig: ""))
+            record.added.sig = try signer.sign(record.additionMessage)
+            return record
+        }
+        let server = try record(root, kind: "computer", signer: root)
+        let own = try record(phone, kind: "phone", signer: root)
+        var list = DeviceList()
+        try list.acceptPairing([server], selfRecord: own, serverID: server.id, phoneID: phone.id)
+        let previous = list.digest
+        let phoneAdded = try record(joining, kind: "phone", signer: phone)
+        list.merge([phoneAdded], sender: phone.id)
+        XCTAssertNil(list.records[joining.id])
+        var tampered = try record(joining, kind: "phone", signer: root)
+        tampered.added.sig = own.added.sig
+        list.merge([tampered], sender: root.id)
+        XCTAssertNil(list.records[joining.id])
+        XCTAssertEqual(previous, list.digest)
+
+        let valid = try record(joining, kind: "phone", signer: root)
+        list.merge([valid], sender: joining.id)
+        XCTAssertNil(list.records[joining.id])
+        list.merge([valid], sender: root.id)
+        XCTAssertEqual(list.records[joining.id], valid)
+        list.remove(joining.id, writer: own.id)
+        XCTAssertEqual(list.records[joining.id]?.live, false)
+        list.merge([valid], sender: root.id)
+        XCTAssertEqual(list.records[joining.id]?.live, false)
+        var forwarded = DeviceList(records: [root.id: server])
+        forwarded.merge(list.wire, sender: root.id)
+        XCTAssertEqual(forwarded.digest, list.digest)
+    }
+
+    func testSessionRenewalAndRemoval() async throws {
+        let session = ComputerSession()
+        let now = Date(timeIntervalSince1970: 100)
+        let first = try await session.credentials(now: now) {
+            SessionReply(token: "first", expires_in: 120, members: "")
+        }
+        let cached = try await session.credentials(now: now.addingTimeInterval(59)) {
+            XCTFail("Renewed while the session was still valid")
+            return SessionReply(token: "unexpected", expires_in: 120, members: "")
+        }
+        XCTAssertEqual(first.token, cached.token)
+        let renewed = try await session.credentials(now: now.addingTimeInterval(60)) {
+            SessionReply(token: "renewed", expires_in: 120, members: "")
+        }
+        XCTAssertEqual(renewed.token, "renewed")
+        do {
+            _ = try await session.credentials(failedToken: renewed.token, now: now.addingTimeInterval(61)) {
+                throw LANError(status: 401, code: "removed")
+            }
+            XCTFail("Expected removal")
+        } catch let error as LANError { XCTAssertEqual(error.code, "removed") }
+    }
+
+    func testMigrationWithPendingOfflineEdits() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        var mirror = Shelf()
+        mirror.categories["cat-ideas"] = Category(id: "cat-ideas", name: "Ideas", order: 1, updated: 1_000)
+        let item = "it-000000000001-123456789abc"
+        mirror.items[item] = Clip(id: item, kind: "text", category: "cat-ideas", text: "Old note",
+            size: 8, created: 1_000, updated: 1_000, favorite: false, has_file: false, has_thumb: false)
+        try disk.save(mirror, "shelf.json")
+        let body = try JSONSerialization.data(withJSONObject: ["favorite": true])
+        try disk.enqueue([], mutation: Mutation(path: "shelf/items/\(item)/update", body: body),
+                         created: Date(timeIntervalSince1970: 2))
+        try disk.enqueue([.text("Offline note")], category: "cat-ideas", created: Date(timeIntervalSince1970: 3))
+        let store = LibraryStore(disk: disk, writer: String(repeating: "a", count: 64))
+        try store.migrate()
+        try store.migrate()
+        let shelf = try store.shelf()
+        XCTAssertEqual(shelf.items.count, 2)
+        XCTAssertEqual(shelf.items[item]?.favorite, true)
+        XCTAssertTrue(try disk.queued().isEmpty)
+        let (_, _, rows) = try store.outgoing(after: 0)
+        XCTAssertEqual(stampMillis(rows.first(where: { $0.uid == item })?.favorite?.t), 2_000)
+        XCTAssertTrue(rows.contains { $0.content?.v.text == "Offline note" && stampMillis($0.content?.t) == 3_000 })
+    }
+
+    func testAppAndExtensionTransactionsShareOneLibrary() async throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let app = LibraryStore(disk: disk, writer: writer)
+        let sharedDisk = try Disk(root: disk.root)
+        let share = LibraryStore(disk: sharedDisk, writer: writer)
+        try app.migrate()
+        let body = try JSONSerialization.data(withJSONObject: ["name": "Ideas"])
+        let initial = try app.edit(Mutation(path: "shelf/categories", body: body))
+        let id = try XCTUnwrap(initial.ordered.first?.id)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<30 {
+                group.addTask {
+                    let store = index.isMultiple(of: 2) ? app : share
+                    _ = try store.add([.text("Note \(index)")], category: id)
+                }
+            }
+            try await group.waitForAll()
+        }
+        XCTAssertEqual(try app.shelf().items.count, 30)
+        XCTAssertEqual(try share.shelf().items.count, 30)
+        XCTAssertTrue(try disk.queued().isEmpty)
+    }
+
+    private func makeDisk() throws -> Disk {
+        try Disk(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    }
+}

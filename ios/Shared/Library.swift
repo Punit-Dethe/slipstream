@@ -1,0 +1,372 @@
+import CryptoKit
+import Foundation
+
+struct Field<Value: Codable & Equatable>: Codable, Equatable {
+    var v: Value
+    var t: String
+
+    mutating func take(_ other: Self) {
+        if t < other.t { self = other }
+    }
+}
+
+func newest<Value>(_ current: Field<Value>?, _ incoming: Field<Value>?) -> Field<Value>? {
+    guard let incoming, current == nil || current!.t < incoming.t else { return current }
+    return incoming
+}
+
+struct LibraryClock: Codable, Equatable {
+    var millis: Int64 = 0
+    var counter: Int = 0
+
+    static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+
+    mutating func observe(_ stamp: String, now: Int64) {
+        let parts = stamp.split(separator: "-")
+        guard parts.count == 3, parts[0].count == 12, parts[1].count == 4, parts[2].count == 16,
+              let time = Int64(parts[0], radix: 16), let tick = Int(parts[1], radix: 16),
+              time <= now + 86_400_000 else { return }
+        if (millis, counter) < (time, tick) { (millis, counter) = (time, tick) }
+    }
+
+    mutating func stamp(writer: String, now: Int64 = wallTime()) -> String {
+        if now > millis { (millis, counter) = (now, 0) }
+        else if counter == 0xffff { (millis, counter) = (millis + 1, 0) }
+        else { counter += 1 }
+        return Self.at(millis, counter, writer)
+    }
+
+    static func at(_ millis: Int64, _ counter: Int, _ writer: String) -> String {
+        String(format: "%012llx-%04x-", max(0, millis), counter) + writer.prefix(16)
+    }
+}
+
+enum JSONValue: Codable, Equatable {
+    case null, bool(Bool), integer(Int64), number(Double), string(String), array([Self]), object([String: Self])
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() { self = .null }
+        else if let bool = try? value.decode(Bool.self) { self = .bool(bool) }
+        else if let integer = try? value.decode(Int64.self) { self = .integer(integer) }
+        else if let number = try? value.decode(Double.self) { self = .number(number) }
+        else if let string = try? value.decode(String.self) { self = .string(string) }
+        else if let array = try? value.decode([Self].self) { self = .array(array) }
+        else { self = .object(try value.decode([String: Self].self)) }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .null: try value.encodeNil()
+        case .bool(let bool): try value.encode(bool)
+        case .integer(let integer): try value.encode(integer)
+        case .number(let number): try value.encode(number)
+        case .string(let string): try value.encode(string)
+        case .array(let array): try value.encode(array)
+        case .object(let object): try value.encode(object)
+        }
+    }
+}
+
+struct LibraryCollection: Codable, Equatable {
+    var uid: String
+    var name: Field<String>?
+    var color: Field<String?>?
+    var order: Field<Int>?
+    var deleted: Field<Bool>?
+    var aliases: [String]?
+    var keys: [String]?
+    var sources: [String: String]?
+
+    var visible: Bool {
+        guard name != nil else { return false }
+        guard let deleted, deleted.v else { return true }
+        return max(name?.t ?? "", color?.t ?? "") > deleted.t
+    }
+
+    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t].compactMap { $0 } }
+
+    mutating func merge(_ other: Self) {
+        name = newest(name, other.name)
+        color = newest(color, other.color)
+        order = newest(order, other.order)
+        deleted = newest(deleted, other.deleted)
+        aliases = joined(aliases, other.aliases, excluding: uid)
+        if let otherSources = other.sources {
+            sources = (sources ?? [:]).merging(otherSources) { current, _ in current }
+        }
+    }
+}
+
+struct LibraryContent: Codable, Equatable {
+    var kind: String
+    var text: String?
+    var formats: JSONValue?
+    var name, mime: String?
+    var size: Int64?
+    var sha256: String?
+
+    var hash: String? {
+        guard let sha256, matches(sha256, #"^[0-9a-f]{64}$"#) else { return nil }
+        return sha256
+    }
+
+    var identity: String? {
+        if let text { return "\(kind)/text:\(hex(SHA256.hash(data: Data(text.utf8))))" }
+        if let hash { return "\(kind)/blob:\(hash)" }
+        return nil
+    }
+}
+
+struct LibraryItem: Codable, Equatable {
+    var uid: String
+    var content: Field<LibraryContent>?
+    var title: Field<String?>?
+    var favorite, deleted, withdrawn: Field<Bool>?
+    var membership: [String: Field<Bool>]?
+    var aliases, keys: [String]?
+    var origin, app, meta_t: String?
+    var created: Int64?
+
+    private enum CodingKeys: String, CodingKey {
+        case uid, content, title, favorite, deleted, withdrawn, aliases, keys, origin, app, meta_t, created
+        case membership = "in"
+    }
+
+    var suppressed: Bool {
+        if withdrawn?.v == true { return true }
+        guard let deleted, deleted.v else { return false }
+        let edits = [content?.t, title?.t, favorite?.t].compactMap { $0 } + (membership ?? [:]).values.map(\.t)
+        return (edits.max() ?? "") <= deleted.t
+    }
+
+    var stamps: [String] {
+        [content?.t, title?.t, favorite?.t, deleted?.t, withdrawn?.t, meta_t].compactMap { $0 }
+            + (membership ?? [:]).values.map(\.t)
+    }
+
+    var wire: Self {
+        guard suppressed else { return self }
+        var record = self
+        record.content = nil
+        record.title = nil
+        record.favorite = nil
+        record.origin = nil
+        record.app = nil
+        record.created = nil
+        record.meta_t = nil
+        record.keys = nil
+        return record
+    }
+
+    mutating func merge(_ other: Self) {
+        content = newest(content, other.content)
+        title = newest(title, other.title)
+        favorite = newest(favorite, other.favorite)
+        deleted = newest(deleted, other.deleted)
+        withdrawn = newest(withdrawn, other.withdrawn)
+        for (category, field) in other.membership ?? [:] {
+            if membership == nil { membership = [:] }
+            membership?[category] = newest(membership?[category], field)
+        }
+        keys = joined(keys, other.keys)
+        aliases = joined(aliases, other.aliases, excluding: uid)
+        let otherTime = other.meta_t ?? other.content?.t
+        if let otherTime, meta_t == nil || meta_t! < otherTime {
+            origin = other.origin
+            app = other.app
+            created = other.created
+            meta_t = otherTime
+        }
+    }
+}
+
+private func joined(_ a: [String]?, _ b: [String]?, excluding: String? = nil) -> [String]? {
+    let values = Set((a ?? []) + (b ?? [])).filter { $0 != excluding }.sorted()
+    return values.isEmpty ? nil : values
+}
+
+struct LibraryPage: Codable {
+    var v = 1
+    var cursor: String
+    var full, more: Bool
+    var collections: [LibraryCollection]
+    var items: [LibraryItem]
+}
+
+struct LibraryIndex {
+    private(set) var aliases: [String: String] = [:]
+    private var keys: [String: Set<String>] = [:]
+
+    func resolve(_ uid: String) -> String { aliases[uid] ?? uid }
+
+    mutating func insert(_ uid: String, aliases values: [String]?, keys identities: [String]?) {
+        for alias in values ?? [] { aliases[alias] = uid }
+        for key in identities ?? [] { keys[key, default: []].insert(uid) }
+    }
+
+    mutating func remove(_ uid: String, aliases values: [String]?, keys identities: [String]?) {
+        for alias in values ?? [] where aliases[alias] == uid { aliases[alias] = nil }
+        for key in identities ?? [] { keys[key]?.remove(uid) }
+    }
+
+    func candidates(_ uid: String, aliases: [String]?, keys identities: [String]?) -> Set<String> {
+        var result = Set(([uid] + (aliases ?? [])).map(resolve))
+        for key in identities ?? [] { result.formUnion(keys[key] ?? []) }
+        return result
+    }
+}
+
+struct LibraryState {
+    var replica: String
+    var clock = LibraryClock()
+    var collections: [String: LibraryCollection] = [:]
+    var items: [String: LibraryItem] = [:]
+    private(set) var collectionIndex = LibraryIndex()
+    private(set) var itemIndex = LibraryIndex()
+
+    static func nameKey(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    mutating func index() {
+        collectionIndex = LibraryIndex()
+        itemIndex = LibraryIndex()
+        for row in collections.values {
+            collectionIndex.insert(row.uid, aliases: row.aliases, keys: row.visible ? row.keys : nil)
+        }
+        for row in items.values {
+            itemIndex.insert(row.uid, aliases: row.aliases, keys: row.suppressed ? nil : row.keys)
+        }
+    }
+
+    mutating func apply(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime()) {
+        var remap = false
+        let incomingNames = Dictionary(grouping: page.collections.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
+        for row in page.collections {
+            for stamp in row.stamps { clock.observe(stamp, now: now) }
+            let previous = collectionIndex.resolve(row.uid)
+            let known = collections[previous]
+            let key = row.name.map { Self.nameKey($0.v) }
+            var matches = collectionIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
+            func compatible(_ left: LibraryCollection, _ right: LibraryCollection) -> Bool {
+                !(left.sources ?? [:]).contains { replica, uid in
+                    right.sources?[replica].map { $0 != uid } ?? false
+                }
+            }
+            if matches.compactMap({ collections[$0] }).contains(where: { !compatible($0, row) }) {
+                matches = [previous]
+            }
+            if matches.count == 1, known == nil, row.visible, let key,
+               incomingNames[key]?.count == 1 {
+                let candidates = collections.values.filter { $0.visible && $0.name.map { Self.nameKey($0.v) } == key }
+                if candidates.count == 1, let other = candidates.first, compatible(other, row) {
+                    matches.insert(other.uid)
+                }
+            }
+            var incoming = row
+            incoming.aliases = nil
+            let rows = matches.compactMap { collections[$0] }.sorted { $0.uid < $1.uid }
+            if rows.indices.contains(where: { index in rows[..<index].contains { !compatible($0, rows[index]) } }) {
+                matches = [previous]
+            }
+            let uid = min(matches.min() ?? row.uid, row.uid)
+            var result = LibraryCollection(uid: uid)
+            for id in matches {
+                if let old = collections.removeValue(forKey: id) {
+                    collectionIndex.remove(id, aliases: old.aliases, keys: old.keys)
+                    result.merge(old)
+                }
+            }
+            result.merge(incoming)
+            result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
+            if result.sources?[replica] == nil {
+                if result.sources == nil { result.sources = [:] }
+                result.sources?[replica] = uid
+            }
+            collections[uid] = result
+            collectionIndex.insert(uid, aliases: result.aliases, keys: result.visible ? result.keys : nil)
+            remap = remap || matches.contains { $0 != uid }
+        }
+        if !page.collections.isEmpty {
+            let names = Dictionary(grouping: collections.values.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
+            for id in Array(collections.keys) {
+                guard var row = collections[id] else { continue }
+                let key = row.name.map { Self.nameKey($0.v) }
+                row.keys = row.visible && key.flatMap({ names[$0]?.count }) == 1 ? key.map { [$0] } : nil
+                collections[id] = row
+            }
+        }
+        if remap {
+            let previous = items
+            items.removeAll(keepingCapacity: true)
+            itemIndex = LibraryIndex()
+            for row in previous.values.sorted(by: { $0.uid < $1.uid }) { mergeItem(row, remapping: true) }
+        }
+        for row in page.items {
+            for stamp in row.stamps { clock.observe(stamp, now: now) }
+            mergeItem(row)
+        }
+    }
+
+    private mutating func mergeItem(_ row: LibraryItem, remapping: Bool = false) {
+        let known = items[itemIndex.resolve(row.uid)]
+        var incoming = row
+        if let fields = row.membership {
+            var canonical: [String: Field<Bool>] = [:]
+            for (id, value) in fields {
+                let category = collectionIndex.resolve(id)
+                canonical[category] = newest(canonical[category], value)
+            }
+            incoming.membership = canonical
+        }
+        if let keys = incoming.keys {
+            incoming.keys = unique(keys.map { key in
+                guard let slash = key.firstIndex(of: "/") else { return key }
+                return collectionIndex.resolve(String(key[..<slash])) + key[slash...]
+            }).sorted()
+        } else if known?.keys == nil, let identity = incoming.content?.v.identity {
+            let keys = (incoming.membership ?? [:]).filter { $0.value.v }.keys.map { "\($0)/\(identity)" }.sorted()
+            if !keys.isEmpty { incoming.keys = keys }
+        }
+        let matches = itemIndex.candidates(row.uid, aliases: row.aliases,
+            keys: !incoming.suppressed && (known == nil || remapping) ? incoming.keys : nil)
+        let uid = matches.min() ?? row.uid
+        var result = LibraryItem(uid: uid)
+        for id in matches {
+            if let old = items.removeValue(forKey: id) {
+                itemIndex.remove(id, aliases: old.aliases, keys: old.keys)
+                result.merge(old)
+            }
+        }
+        result.merge(incoming)
+        result.aliases = joined(result.aliases, Array(matches) + [row.uid], excluding: uid)
+        items[uid] = result
+        itemIndex.insert(uid, aliases: result.aliases, keys: result.suppressed ? nil : result.keys)
+    }
+
+    func shelf() -> Shelf {
+        var view = Shelf()
+        for row in collections.values where row.visible {
+            guard let name = row.name else { continue }
+            view.categories[row.uid] = Category(id: row.uid, name: name.v, color: row.color?.v,
+                order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()))
+        }
+        for row in items.values where !row.suppressed {
+            guard let content = row.content?.v else { continue }
+            let categories = (row.membership ?? [:]).filter { $0.value.v && view.categories[$0.key] != nil }.keys.sorted()
+            let size = max(0, content.size ?? Int64(content.text?.utf8.count ?? 0))
+            view.items[row.uid] = Clip(id: row.uid, kind: content.kind, category: categories.first,
+                text: content.text, custom_title: row.title?.v, url: content.kind == "link" ? content.text : nil,
+                color: content.kind == "color" ? content.text : nil, name: content.name, mime: content.mime,
+                source: row.origin ?? row.app, size: size, created: row.created ?? 0,
+                updated: stampMillis(row.content?.t), favorite: row.favorite?.v ?? false,
+                has_file: content.hash != nil || ["file", "image"].contains(content.kind),
+                has_thumb: false, categories: categories, blobHash: content.hash)
+        }
+        return view
+    }
+}
+
+func stampMillis(_ stamp: String?) -> Int64 { stamp.flatMap { Int64($0.prefix(12), radix: 16) } ?? 0 }

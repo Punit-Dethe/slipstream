@@ -23,6 +23,7 @@ struct Clip: Codable, Identifiable {
     var favorite, has_file, has_thumb: Bool
     var has_rich: Bool?
     var categories: [String]? = nil
+    var blobHash: String? = nil
 
     var effectiveCategories: [String] {
         let multi = unique((categories ?? [])
@@ -65,7 +66,7 @@ struct Shelf: Codable {
     var categories: [String: Category] = [:]
     var items: [String: Clip] = [:]
     var ordered: [Category] {
-        categories.values.sorted { ($0.order, $0.name, $0.id) < ($1.order, $1.name, $1.id) }
+        categories.values.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
     }
 
     /// Applies one `/shelf/changes` page and returns the IDs of items truly removed from the mirror
@@ -145,11 +146,13 @@ struct Inbox: Codable {
         approved.remove(entry.id)
     }
 
-    mutating func reconcile(_ listing: [OutboxItem]) {
+    mutating func reconcile(_ listing: [OutboxItem], computer: String? = nil, originalComputer: String? = nil) {
         let listed = Set(listing.map(\.id))
         if listing.count < 100 {
-            pending.removeAll { !listed.contains($0.id) }
-            approved.formIntersection(listed)
+            let removed = pending.filter { ($0.computer ?? originalComputer) == (computer ?? originalComputer) && !listed.contains($0.id) }
+            let ids = Set(removed.map(\.id))
+            pending.removeAll { ids.contains($0.id) }
+            approved.subtract(ids)
         }
         for item in listing where item.isLarge && delivered[item.id] == nil {
             pending.removeAll { $0.id == item.id }
@@ -186,14 +189,24 @@ enum SharedConfig {
             defaults.set(value.isEmpty ? "iPhone" : String(value.prefix(64)), forKey: "phoneName")
         }
     }
+
+    static var retainedLibrary: UUID? {
+        get { defaults.string(forKey: "localLibrary").flatMap(UUID.init(uuidString:)) }
+        set { defaults.set(newValue?.uuidString, forKey: "localLibrary") }
+    }
+
+    static var lastComputer: String? {
+        get { defaults.string(forKey: "lastComputer") }
+        set { defaults.set(newValue, forKey: "lastComputer") }
+    }
 }
 
 enum PairingStore {
-    private static var query: [String: Any] {
+    static func query(account: String = "paired-pc") -> [String: Any] {
         var result: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "app.slipstream.ios.pairing",
-            kSecAttrAccount as String: "paired-pc"
+            kSecAttrAccount as String: account
         ]
         if let group = SharedConfig.keychainGroup, !group.isEmpty {
             result[kSecAttrAccessGroup as String] = group
@@ -202,7 +215,7 @@ enum PairingStore {
     }
 
     static func load() -> Pairing? {
-        var q = query
+        var q = query()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
@@ -212,6 +225,7 @@ enum PairingStore {
     }
 
     static func save(_ pairing: Pairing) throws {
+        let query = query()
         let data = try JSONEncoder().encode(pairing)
         let update = [kSecValueData as String: data]
         var status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
@@ -224,7 +238,7 @@ enum PairingStore {
     }
 
     static func clear() throws {
-        let status = SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query() as CFDictionary)
         guard [errSecSuccess, errSecItemNotFound].contains(status) else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
         }
@@ -265,6 +279,7 @@ struct Job: Codable {
     var category: String?
     var items: [JobItem] = []
     var mutation: Mutation?
+    var computer: String?
     var batch: Batch? {
         guard category == nil, items.count > 1 else { return nil }
         return Batch(id: id, total_items: items.count, total_bytes: items.reduce(0) { $0 + $1.size })
@@ -309,11 +324,12 @@ struct Disk {
     func jobDirectory(_ id: String) -> URL { root.appendingPathComponent("jobs").appendingPathComponent(id) }
 
     @discardableResult
-    func enqueue(_ input: [Incoming], category: String? = nil, mutation: Mutation? = nil) throws -> Job {
+    func enqueue(_ input: [Incoming], category: String? = nil, mutation: Mutation? = nil,
+                 computer: String? = nil, created: Date = Date()) throws -> Job {
         if category != nil, input.contains(where: { $0.size > Self.categoryLimit }) {
             throw LANError(status: 413, code: "too_large")
         }
-        var job = Job(category: category, mutation: mutation)
+        var job = Job(created: created, category: category, mutation: mutation, computer: computer)
         let staging = root.appendingPathComponent(".staging-\(job.id)")
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: staging) }
@@ -353,7 +369,10 @@ struct Disk {
 
     func queued() throws -> [Job] {
         try FileManager.default.contentsOfDirectory(at: root.appendingPathComponent("jobs"), includingPropertiesForKeys: nil)
-            .map { try JSONDecoder().decode(Job.self, from: Data(contentsOf: $0.appendingPathComponent("job.json"))) }
+            .compactMap { entry -> Job? in
+                do { return try JSONDecoder().decode(Job.self, from: Data(contentsOf: entry.appendingPathComponent("job.json"))) }
+                catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+            }
             .sorted { ($0.created, $0.id) < ($1.created, $1.id) }
     }
 

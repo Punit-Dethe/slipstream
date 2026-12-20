@@ -50,6 +50,8 @@ targets:
       - Tests
       - path: ../android/core/src/test/resources/rust.cwnd
         buildPhase: resources
+      - path: ../docs/fixtures/collection_merge.json
+        buildPhase: resources
     dependencies:
       - target: Slipstream
     settings:
