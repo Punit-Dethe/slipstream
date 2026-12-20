@@ -58,20 +58,26 @@ fun lanAuthToken(key: ByteArray): String {
 )
 @Serializable data class LanPairReply(
     val v: Int = 1,
-    val device_id: String,
-    val lan_token: String,
+    val device_id: String = "",
+    val lan_token: String = "",
     val pc_name: String? = null,
     val addrs: List<String> = emptyList(),
     /** Slipstream push wake version the PC accepts; 0 on older PCs. */
     val push_wake: Int = 0,
     /** True when the PC stored the `push` registration sent with this pairing. */
     val push_registered: Boolean = false,
+    val member: DeviceMember? = null,
+    val members: List<DeviceMember> = emptyList(),
 )
 @Serializable private data class LanPairRequest(
     val pair_token: String,
     val device_name: String? = null,
     /** Optional push-wake registration; older PCs ignore it. */
     val push: LanPushRegistration? = null,
+    val key: String? = null,
+    val kind: String? = null,
+    val os: String? = null,
+    val members: List<DeviceMember>? = null,
 )
 @Serializable data class LanEvent(
     val v: Int = 1,
@@ -80,6 +86,7 @@ fun lanAuthToken(key: ByteArray): String {
     val kinds: List<String> = emptyList(),
     val outbox_generation: String? = null,
     val shelf_cursor: String? = null,
+    val library: String? = null,
 ) {
     /** True when the PC replied with the legacy outbox-only schema (no `outbox_generation` and no `kind`). */
     val isLegacy: Boolean get() = outbox_generation == null && kind == null && kinds.isEmpty()
@@ -160,11 +167,13 @@ class LanClient(
     private val onPcName: ((String) -> Unit)? = null,
     openSocket: () -> java.net.Socket = { java.net.Socket() },
     sslFactory: SSLSocketFactory? = null,
+    val computerId: String? = null,
+    private val session: GroupSession? = null,
 ) : java.io.Closeable {
     private val json = Json { ignoreUnknownKeys = true }
     internal val http = LanHttp(host, port, sslFactory ?: pinnedSslSocketFactory(pinSha256Hex), connectTimeoutMs, readTimeoutMs, openSocket)
-    internal val auth: List<Pair<String, String>> = buildList {
-        add("Authorization" to "Bearer $token")
+    internal val auth: List<Pair<String, String>> get() = buildList {
+        add("Authorization" to "Bearer ${session?.token() ?: token}")
         deviceName?.let { ShelfSync.encodeDeviceName(it) }?.takeIf { it.isNotEmpty() }?.let {
             add(ShelfSync.HEADER_DEVICE_NAME to it)
         }
@@ -199,11 +208,12 @@ class LanClient(
         try { json.decodeFromString(LanErrorBody.serializer(), body).error?.trim()?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
 
     internal fun isRevokedBody(code: Int, body: String): Boolean =
-        code == 401 && parseErrorCode(body) == "device_revoked"
+        code == 401 && parseErrorCode(body) in setOf("device_revoked", "removed")
 
     internal fun throwAuthError(code: Int, body: String): Nothing {
         val err = parseErrorCode(body)
-        if (code == 401 && err == "device_revoked") throw LanRevoked()
+        if (code == 401 && err in setOf("device_revoked", "removed")) throw LanRevoked()
+        if (code == 401 && err == "session_expired") session?.expire()
         if (code == 401 && err == "invalid_pair_token") throw LanInvalidPairToken()
         throw LanUnauthorized(err ?: "unauthorized")
     }
@@ -227,6 +237,7 @@ class LanClient(
             }
             401 -> {
                 if (isRevokedBody(r.code, text)) throw LanRevoked()
+                if (parseErrorCode(text) == "session_expired") session?.expire()
                 null
             }
             else -> null
@@ -244,11 +255,15 @@ class LanClient(
      * Redeems a single-use pairing token from the QR code (`POST /lan/v1/pair`) over pinned TLS,
      * obtaining this phone's dedicated `device_id` and `lan_token`.
      */
-    fun pair(pairToken: String, name: String? = deviceName, push: LanPushRegistration? = null): LanPairReply {
+    fun pair(
+        pairToken: String, name: String? = deviceName, push: LanPushRegistration? = null,
+        key: String? = null, members: List<DeviceMember>? = null,
+    ): LanPairReply {
         val cleanName = name?.trim()?.take(64)?.takeIf { it.isNotEmpty() }
         val payload = json.encodeToString(
             LanPairRequest.serializer(),
-            LanPairRequest(pair_token = pairToken, device_name = cleanName, push = push),
+            LanPairRequest(pair_token = pairToken, device_name = cleanName, push = push,
+                key = key, kind = key?.let { "phone" }, os = key?.let { "android" }, members = members),
         ).toByteArray(Charsets.UTF_8)
         val headers = buildList {
             add("Content-Type" to "application/json")
@@ -426,6 +441,8 @@ class LanClient(
         sinceShelf: String? = null,
         after: String? = null,
         waitSecs: Int = DEFAULT_EVENT_WAIT_SECS,
+        sinceLibrary: String? = null,
+        onSocket: ((java.net.Socket) -> Unit)? = null,
     ): LanEvent {
         val w = waitSecs.coerceIn(0, MAX_EVENT_WAIT_SECS)
         val params = buildList {
@@ -437,13 +454,14 @@ class LanClient(
             if (!sinceShelf.isNullOrBlank()) {
                 add("since_shelf=${ShelfSync.urlEncode(sinceShelf)}")
             }
+            if (!sinceLibrary.isNullOrBlank()) add("since_library=${ShelfSync.urlEncode(sinceLibrary)}")
             add("wait=$w")
         }
         val query = "?" + params.joinToString("&")
         val timeoutMs = maxOf(readTimeoutMs, (w + 15) * 1000)
 
         if (!useLegacyEventsPath) {
-            val r = http.exchange("GET", "/lan/v1/events$query", auth, readTimeoutMs = timeoutMs)
+            val r = http.exchange("GET", "/lan/v1/events$query", auth, readTimeoutMs = timeoutMs, onSocket = onSocket)
             val body = r.text()
             if (r.code != 404) return parseEventResponse(r, body)
             if (parseErrorCode(body) == "outbox_unavailable") throw OutboxUnsupported()

@@ -46,6 +46,7 @@ object LanSession {
 
     private val lock = Any()
     private val enrollLock = Any()
+    private val upgradeChecks = ConcurrentHashMap<String, Long>()
     private val discoveryRateLimiter = LanDiscoveryRateLimiter()
     private val rateLimiterLoaded = AtomicBoolean(false)
 
@@ -104,7 +105,7 @@ object LanSession {
             )
             try {
                 val push = SlipstreamPush.desiredRegistration(app)
-                val reply = probe.pair(pairToken, deviceName, push)
+                val reply = enroll(app, probe, fp, pairToken, deviceName, push)
                 SlipstreamPush.onPaired(app, reply.device_id, reply.push_wake, push, reply.push_registered)
                 probe.close()
                 val resolvedPcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName
@@ -116,8 +117,8 @@ object LanSession {
                 settings.saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
                 return pairing.copy(
                     pairToken = null,
-                    deviceId = reply.device_id,
-                    lanToken = reply.lan_token,
+                    deviceId = reply.device_id.ifBlank { reply.member?.id },
+                    lanToken = reply.lan_token.takeIf { it.isNotBlank() },
                     pcName = resolvedPcName,
                 )
             } catch (e: LanInvalidPairToken) {
@@ -153,6 +154,7 @@ object LanSession {
         val app = ctx.applicationContext
         val secure = SecureStore(app)
         if (!secure.hasPairing()) return null
+        if (secure.hasGroup()) return DeviceLinks.first(app, shouldStop = shouldStop)
         val localNet = network ?: Device.localNetwork(app)
         if (localNet == null && openSocket == null) return null
 
@@ -181,6 +183,8 @@ object LanSession {
             }
         } else null
         if (reusable != null) {
+            tryUpgrade(app, reusable, secure.loadPairing()?.lanFingerprint, wantedName)
+            if (secure.hasGroup()) return DeviceLinks.first(app, shouldStop = shouldStop)
             // Throttled: at most one cheap check a minute on a reused connection (outside [lock]).
             SlipstreamPush.syncIfNeeded(app, reusable)
             return reusable
@@ -571,6 +575,11 @@ object LanSession {
             sslFactory = sslFactory,
         )
         // New or rotated FCM token / ticket goes to the PC on this LAN contact.
+        tryUpgrade(ctx, client, fp, deviceName)
+        if (SecureStore(ctx).hasGroup()) {
+            client.close()
+            return DeviceLinks.first(ctx)
+        }
         SlipstreamPush.syncIfNeeded(
             ctx,
             client,
@@ -622,14 +631,14 @@ object LanSession {
                 val reply = synchronized(enrollLock) {
                     // Re-check in case another concurrent probe already redeemed the single-use offer.
                     val latest = secure.loadPairing()
-                    if (latest != null && !latest.lanToken.isNullOrEmpty()) return null
-                    probe.pair(pendingOffer, deviceName, push)
+                    if (secure.hasGroup() || latest != null && !latest.lanToken.isNullOrEmpty()) return null
+                    enroll(ctx, probe, fp, pendingOffer, deviceName, push)
                 }
                 SlipstreamPush.onPaired(ctx, reply.device_id, reply.push_wake, push, reply.push_registered)
                 val updated = pairing.copy(
                     pairToken = null,
-                    deviceId = reply.device_id,
-                    lanToken = reply.lan_token,
+                    deviceId = reply.device_id.ifBlank { reply.member?.id },
+                    lanToken = reply.lan_token.takeIf { it.isNotBlank() },
                     pcName = reply.pc_name?.trim()?.takeIf { it.isNotEmpty() } ?: pairing.pcName,
                 )
                 secure.savePairing(updated)
@@ -697,12 +706,14 @@ object LanSession {
 
     /** True if the paired PC advertises direct LAN support (fingerprint present). */
     fun hasLanPairing(ctx: Context): Boolean {
+        if (SecureStore(ctx.applicationContext).hasGroup()) return true
         val p = SecureStore(ctx.applicationContext).loadPairing() ?: return false
         return p.lanFingerprint != null
     }
 
     /** Called by [LocalNetworkMonitor] on Wi-Fi/Ethernet changes: drops cache and re-arms discovery. */
     fun onNetworkChanged() {
+        DeviceLinks.reset()
         invalidate()
         rateLimiterLoaded.set(true)
         discoveryRateLimiter.onNetworkChanged()
@@ -710,6 +721,7 @@ object LanSession {
 
     /** Drops the cached client after an IO error or device-name change. */
     fun invalidate(expected: LanClient? = null) {
+        if (expected?.computerId != null) { DeviceLinks.invalidate(expected); return }
         synchronized(lock) {
             if (expected == null || cached === expected) {
                 cached?.close()
@@ -722,6 +734,8 @@ object LanSession {
 
     /** Full reset (after unpairing or pairing a new PC). */
     fun reset() {
+        DeviceLinks.reset()
+        upgradeChecks.clear()
         synchronized(lock) {
             cached?.close()
             cached = null
@@ -739,6 +753,30 @@ object LanSession {
             cachedDeviceName = deviceName
             cachedNetwork = network
             return client
+        }
+    }
+
+    private fun enroll(ctx: Context, client: LanClient, pin: String, offer: String, name: String,
+        push: dev.cloudwind.core.LanPushRegistration?): dev.cloudwind.core.LanPairReply {
+        val key = YourDevices.publicKey()
+        val reply = client.pair(offer, name, push, key, YourDevices.load(ctx)?.records)
+        YourDevices.join(ctx, pin, key, reply)
+        return reply
+    }
+
+    private fun tryUpgrade(ctx: Context, client: LanClient, pin: String?, name: String) {
+        if (pin == null || SecureStore(ctx).hasGroup()) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (upgradeChecks[pin]?.let { now - it < 60_000 } == true) return
+        try {
+            val key = YourDevices.publicKey()
+            val reply = client.upgradeGroup(key, name)
+            if (reply != null) YourDevices.join(ctx, pin, key, reply)
+            upgradeChecks[pin] = now
+        } catch (e: LanRevoked) {
+            throw e
+        } catch (_: IOException) {
+            // Keep the legacy token. A retry uses the same persistent device key.
         }
     }
 }
