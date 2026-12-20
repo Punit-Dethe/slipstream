@@ -24,6 +24,8 @@ pub(crate) struct Peer {
     pub allow_send: bool,
     /// This computer takes clips from the peer.
     pub allow_receive: bool,
+    /// Shared collections are kept the same on both computers.
+    pub sync_collections: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +54,7 @@ pub(crate) enum PeerState {
 pub(crate) struct RemoteStatus {
     pub accepts: bool,
     pub sends: bool,
+    pub collections: bool,
     /// How far the peer has received from this computer.
     pub feed_cursor: Option<String>,
 }
@@ -120,7 +123,7 @@ pub(crate) trait PeerFeed: Send + Sync {
     /// stops; with nothing to receive it returns `Ok` at once and the link keeps a 60 s hello.
     fn run(&self, conn: Arc<dyn PeerConn>) -> Result<(), PeerError>;
 
-    /// Serves `/lan/v1/peer/feed` and `/lan/v1/peer/blob/*` for an authenticated peer. `route` is
+    /// Serves `/lan/v1/peer/feed`, `/lan/v1/peer/library` and `/lan/v1/peer/blob/*` for an authenticated peer. `route` is
     /// the path after `/lan/v1/peer/`. Returns `false` for a route it does not know.
     fn handle(&self, peer: &Peer, route: &str, req: &mut Request<'_>) -> bool;
 

@@ -12,10 +12,10 @@ implementing, and never copy or translate it.** The wire protocol is our own and
 | Synced PC ↔ PC | Never synced |
 | --- | --- |
 | New clipboard captures: text, rich text (HTML/RTF), links, colors, images, files | Secrets and concealed items, protected items, anything from an excluded app or while capture is paused |
-| Quick Send to a chosen computer | Items received from another device (no relay) |
-| | Existing collections, favorites, edits and deletes (deleting here never deletes there) |
+| Quick Send to a chosen computer | Clips received from another device are not passed on |
+| Shared collections and their items ([COLLECTION_SYNC.md](COLLECTION_SYNC.md)) | History edits and deletes, private collections |
 
-Unchanged: shelf, collections shared with phones ([SHELF_SYNC.md](SHELF_SYNC.md)), phone Quick Send
+Unchanged: shelf, phone collections ([SHELF_SYNC.md](SHELF_SYNC.md)), phone Quick Send
 ([LAN_PROTOCOL.md](LAN_PROTOCOL.md)), Paste Stack, Grain. Phones do not capture or receive the live clipboard.
 
 Priorities, in order: correctness, runtime memory (an unpaired install must cost almost nothing), latency, binary size.
@@ -57,7 +57,7 @@ All calls are I → A over TLS pinned to A's id (for a typed address: the id pre
 - Codes and key material are zeroized when the session ends.
 
 Peers are stored in `<state_dir>/peers.json`, with the same file protection as the LAN private key:
-`id, name, os, addresses (last good first, at most 8), port, inbound token hash, outbound token, allow_send, allow_receive,
+`id, name, os, addresses (last good first, at most 8), port, inbound token hash, outbound token, allow_send, allow_receive, sync_collections,
 paired_at, last_seen`. Phone and peer tokens are separate: a phone token never works on `/peer/*`, and a peer token never
 works on phone routes unless a route below says so. Pairing again with a known id replaces the record.
 
@@ -65,7 +65,7 @@ works on phone routes unless a route below says so. Pairing again with a known i
 
 Every request after pairing uses `Authorization: Bearer <token>`, and the peer must also be the one that token belongs to.
 
-- `POST /lan/v1/peer/hello` `{"v":1,"name","os","port","addrs":[…],"accepts":bool,"sends":bool,"feed_cursor":"…"|null}`
+- `POST /lan/v1/peer/hello` `{"v":1,"name","os","port","addrs":[…],"accepts":bool,"sends":bool,"collections":bool,"feed_cursor":"…"|null}`
   → the same object for the answering side. `accepts`/`sends` are the caller's current permissions towards the callee,
   including the master switch. `feed_cursor` is how far the caller has received from the callee.
 - One link thread per peer, only while sync is on. States: `connecting`, `connected`, `offline`, `needs_pairing`
@@ -94,7 +94,7 @@ per database, `seq` only grows. A receiver stores one cursor per source.
 ### Entry
 
 ```json
-{"seq":42,"group":"<32 hex>","group_size":2,"group_index":0,"age_ms":120,"kind":"text|link|color|image|file",
+{"seq":42,"uid":"<item sync_uid>","group":"<32 hex>","group_size":2,"group_index":0,"age_ms":120,"kind":"text|link|color|image|file",
  "text":"…","formats":{"html":"<base64>","rtf":"<base64>"},"app":"Firefox",
  "name":"a.png","mime":"image/png","size":12345,"sha256":"<64 hex>"}
 ```
@@ -142,7 +142,7 @@ Target: text copied on one computer is on the other's clipboard within 150 ms on
 ## Settings
 
 `shelf.device_sync` in the agent config: `enabled` (true), `write_clipboard` (true), `text`, `links`, `images`, `files` (all true;
-`text` includes rich text and colors), `max_file_mb` (512, range 1–4096). The type switches and size limit apply both when sending
+`text` includes rich text and colors), `collections` (true), `max_file_mb` (512, range 1–4096). The type switches and size limit apply both when sending
 and when receiving. Changes apply without a restart.
 
 ## Local API (desktop app → agent)
@@ -154,7 +154,7 @@ Same loopback and Origin checks as the other local endpoints.
   {"this":{"id","name","os"},"discovery":"on|unavailable","settings":{…device_sync…},
    "nearby":[{"id","name","os"}],
    "peers":[{"id","name","os","state":"connected","last_seen":1764849000,"allow_send":true,"allow_receive":true,
-             "peer_accepts":true,"peer_sends":true}],
+             "sync_collections":true,"peer_accepts":true,"peer_sends":true,"peer_collections":true}],
    "incoming_pair":{"session","name","os","code":"482193","expires_in":97}}
   ```
   `nearby` excludes paired computers. `incoming_pair` is `null` when none. Polling this endpoint keeps browsing on for 15 s.
@@ -162,7 +162,7 @@ Same loopback and Origin checks as the other local endpoints.
   errors `unreachable`, `pairing_busy`, `pairing_locked`, `incompatible`, `self`.
 - `POST /api/peers/pair/<session>/code` `{"code"}` → `{"peer":{…}}`; errors `wrong_code` (with `attempts_left`), `expired`, `unreachable`.
 - `POST /api/peers/pair/<session>/cancel` → `204` (either role).
-- `POST /api/peers/<id>` `{"allow_send"?,"allow_receive"?}` → the peer. `POST /api/peers/<id>/unpair` → the `GET` payload.
+- `POST /api/peers/<id>` `{"allow_send"?,"allow_receive"?,"sync_collections"?}` → the peer. `POST /api/peers/<id>/unpair` → the `GET` payload.
 - `POST /api/peers/settings` with any subset of the settings → the settings.
 
 The agent also shows the incoming pairing code itself (shelf notch), because the desktop app may be closed.
