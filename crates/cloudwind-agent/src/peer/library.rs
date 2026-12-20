@@ -1,9 +1,14 @@
 //! Shared collection transport. The feed owns link scheduling and its parked long polls.
 use std::{
+    collections::BTreeMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
-    path::PathBuf,
-    sync::{mpsc::Receiver, Arc, Mutex},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::Receiver,
+        Arc, Mutex,
+    },
     time::Duration,
 };
 
@@ -14,7 +19,7 @@ use cloudwind_shelf_core::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    feed::LibraryFeed,
+    feed::{lock, LibraryFeed, ReadFn},
     receive::{receive_blob_part, BlobPart},
     Peer, PeerBody, PeerConn, PeerError,
 };
@@ -30,9 +35,33 @@ pub(crate) struct LibrarySync {
     max_bytes: Box<Permission>,
     wake: Arc<Mutex<Option<Hook>>>,
     _events: Mutex<Receiver<ShelfEvent>>,
-    // A peer has one pull driver. Serialize partial-file publication and removal, including
-    // revocation, without holding a lock across network reads.
-    transfers: Mutex<()>,
+    transfers: Mutex<BTreeMap<PathBuf, Arc<AtomicBool>>>,
+}
+
+struct Transfer<'a> {
+    sync: &'a LibrarySync,
+    path: &'a Path,
+    revoked: Arc<AtomicBool>,
+}
+
+impl Transfer<'_> {
+    fn active(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Transfer<'_> {
+    fn drop(&mut self) {
+        let mut transfers = lock(&self.sync.transfers);
+        transfers.remove(self.path);
+        if !self.active() {
+            let _ = fs::remove_file(self.path);
+            let parts = self.path.parent().unwrap();
+            if !transfers.keys().any(|path| path.parent() == Some(parts)) {
+                let _ = fs::remove_dir(parts);
+            }
+        }
+    }
 }
 
 fn protocol() -> PeerError {
@@ -89,7 +118,7 @@ impl LibrarySync {
             max_bytes: Box::new(max_bytes),
             wake,
             _events: Mutex::new(events),
-            transfers: Mutex::new(()),
+            transfers: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -161,11 +190,17 @@ impl LibrarySync {
                         if body.seek(SeekFrom::Start(offset)).is_err() {
                             req.respond_json(404, r#"{"error":"not_found"}"#);
                         } else {
+                            let mut checked = |buf: &mut [u8]| {
+                                if self.permitted(peer).is_none_or(|max| blob.size > max) {
+                                    return Err(io::ErrorKind::PermissionDenied.into());
+                                }
+                                body.read(buf)
+                            };
                             req.respond_stream(
                                 if ranged { 206 } else { 200 },
                                 &headers,
                                 blob.size - offset,
-                                &mut body,
+                                &mut ReadFn(&mut checked),
                             );
                         }
                     }
@@ -336,7 +371,7 @@ impl LibrarySync {
                 }
             }
         }
-        let _guard = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = lock(&self.transfers);
         if !conn.stopped() && self.permitted(&conn.peer()).is_some() {
             self.store
                 .library_acknowledge_push(&peer.id, &page.cursor)
@@ -368,12 +403,22 @@ impl LibrarySync {
                 .seek(SeekFrom::Start(offset))
                 .map_err(PeerError::Offline)?;
             let path = format!("peer/blob/{hash}?size={}&offset={offset}", blob.size);
+            let mut checked = |buf: &mut [u8]| {
+                if conn.stopped()
+                    || self
+                        .permitted(&conn.peer())
+                        .is_none_or(|max| blob.size > max)
+                {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                blob.body.read(buf)
+            };
             let response = conn.request(
                 "PUT",
                 &path,
                 PeerBody::Stream {
                     len: blob.size - offset,
-                    reader: &mut blob.body,
+                    reader: &mut ReadFn(&mut checked),
                 },
                 IDLE,
             )?;
@@ -398,18 +443,34 @@ impl LibrarySync {
         self.store.shelf_dir().join("library-parts").join(key)
     }
 
+    fn begin_transfer<'a>(&'a self, path: &'a Path) -> Result<Option<Transfer<'a>>, PeerError> {
+        let mut transfers = lock(&self.transfers);
+        if transfers.contains_key(path) {
+            return Ok(None);
+        }
+        fs::create_dir_all(path.parent().unwrap()).map_err(PeerError::Offline)?;
+        let revoked = Arc::new(AtomicBool::new(false));
+        transfers.insert(path.to_owned(), revoked.clone());
+        Ok(Some(Transfer {
+            sync: self,
+            path,
+            revoked,
+        }))
+    }
+
     fn download(
         &self,
         conn: &dyn PeerConn,
         peer: &Peer,
         item: &LibraryPending,
     ) -> Result<(), PeerError> {
-        let parts = self.parts(&peer.id);
-        let path = parts.join(format!("{}.part", item.sha256));
+        let path = self.parts(&peer.id).join(format!("{}.part", item.sha256));
         if conn.stopped() || self.permitted(&conn.peer()).is_none() {
             return Ok(());
         }
-        fs::create_dir_all(&parts).map_err(PeerError::Offline)?;
+        let Some(transfer) = self.begin_transfer(&path)? else {
+            return Ok(());
+        };
         let mut offset = path.metadata().map_or(0, |m| m.len());
         if offset > item.size {
             fs::remove_file(&path).map_err(PeerError::Offline)?;
@@ -442,7 +503,8 @@ impl LibrarySync {
             response.body
         };
         let allowed = || {
-            !conn.stopped()
+            transfer.active()
+                && !conn.stopped()
                 && self
                     .permitted(&conn.peer())
                     .is_some_and(|max| item.size <= max)
@@ -457,13 +519,13 @@ impl LibrarySync {
             |_| {},
         )? {
             BlobPart::Complete(mut blob) => {
-                let _guard = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = lock(&self.transfers);
                 if allowed() {
                     self.store
                         .library_complete(item, &mut blob)
                         .map_err(storage)?;
                     drop(blob);
-                    fs::remove_file(path).map_err(PeerError::Offline)?;
+                    fs::remove_file(&path).map_err(PeerError::Offline)?;
                 }
                 Ok(())
             }
@@ -504,10 +566,15 @@ impl LibrarySync {
     }
 
     pub(crate) fn forget(&self, peer: &str) {
-        let _guard = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
+        let transfers = lock(&self.transfers);
+        let parts = self.parts(peer);
+        for (path, revoked) in transfers.iter() {
+            if path.parent() == Some(parts.as_path()) {
+                revoked.store(true, Ordering::Release);
+            }
+        }
         let _ = self.store.library_forget(peer);
         // Only this peer's flat, digest-named transfer directory belongs to us.
-        let parts = self.parts(peer);
         if let Ok(entries) = fs::read_dir(&parts) {
             for entry in entries.flatten() {
                 let _ = fs::remove_file(entry.path());
@@ -555,14 +622,25 @@ impl LibraryFeed for LibrarySync {
             }
             Ok(_) => {}
         }
-        let parts = self.parts(&peer.id);
-        let path = parts.join(format!("{hash}-push.part"));
+        let path = self.parts(&peer.id).join(format!("{hash}-push.part"));
         let result: Result<u16, PeerError> = (|| {
-            let _guard = self.transfers.lock().unwrap_or_else(|e| e.into_inner());
-            fs::create_dir_all(&parts).map_err(PeerError::Offline)?;
-            let allowed = || self.permitted(peer).is_some_and(|max| size <= max);
+            let Some(transfer) = self.begin_transfer(&path)? else {
+                req.close_after();
+                return Ok(423);
+            };
+            let allowed =
+                || transfer.active() && self.permitted(peer).is_some_and(|max| size <= max);
+            if !allowed() {
+                req.close_after();
+                return Ok(403);
+            }
             let result = receive_blob_part(&path, offset, size, hash, req, allowed, |_| {})?;
             if let BlobPart::Complete(mut file) = result {
+                let _guard = lock(&self.transfers);
+                if !allowed() {
+                    req.close_after();
+                    return Ok(403);
+                }
                 let applied = self.accept_blob(peer, hash, size, &mut file)?;
                 drop(file);
                 fs::remove_file(&path).map_err(PeerError::Offline)?;
@@ -578,7 +656,10 @@ impl LibraryFeed for LibrarySync {
                     Ok(0)
                 }
                 BlobPart::Corrupt => Ok(422),
-                BlobPart::Paused => Ok(403),
+                BlobPart::Paused => {
+                    req.close_after();
+                    Ok(403)
+                }
                 BlobPart::Complete(_) => unreachable!(),
             }
         })();

@@ -2472,7 +2472,18 @@ impl Lan {
                             headers.push(("Content-Range", content_range.as_str()));
                         }
                         let status = if range.is_some() { 206 } else { 200 };
-                        req.respond_stream(status, &headers, size - offset, &mut body);
+                        let mut checked = |buf: &mut [u8]| {
+                            if !self.is_device_active(device_id) {
+                                return Err(io::ErrorKind::PermissionDenied.into());
+                            }
+                            body.read(buf)
+                        };
+                        req.respond_stream(
+                            status,
+                            &headers,
+                            size - offset,
+                            &mut crate::peer::feed::ReadFn(&mut checked),
+                        );
                     }
                     Ok(Download::Missing) => req.respond_json(404, NOT_FOUND),
                     Ok(Download::Unsatisfiable(size)) => {

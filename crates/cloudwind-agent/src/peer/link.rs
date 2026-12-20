@@ -350,10 +350,10 @@ impl PeerManager {
             return None;
         }
         // Phones are members too. They only take part in collections, never in the clipboard.
-        let record = self
-            .store
-            .get(id)
-            .or_else(|| self.group_phone(id).map(|phone| Record::for_member(&phone)))?;
+        let record = match self.members.live_kind(id)? {
+            Kind::Computer => self.store.get(id)?,
+            Kind::Phone => Record::for_member(&self.group_phone(id)?),
+        };
         let settings = self.settings();
         let mut peer = record.peer(settings.enabled);
         peer.sync_collections &= settings.collections;
@@ -361,13 +361,10 @@ impl PeerManager {
     }
 
     pub(crate) fn quick_target(&self, target: &str) -> bool {
-        target
-            .strip_prefix("peer:")
-            .is_some_and(|id| self.store.get(id).is_some())
-            || self
-                .members
-                .get(target)
-                .is_some_and(|member| member.kind == Kind::Phone && member.live())
+        match target.strip_prefix("peer:") {
+            Some(id) => self.members.live_kind(id) == Some(Kind::Computer),
+            None => self.members.live_kind(target) == Some(Kind::Phone),
+        }
     }
 
     pub(crate) fn set_outbox(&self, outbox: &Arc<crate::outbox::Outbox>) {
