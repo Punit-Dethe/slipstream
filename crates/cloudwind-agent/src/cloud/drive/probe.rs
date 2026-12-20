@@ -259,12 +259,15 @@ fn clean_layout(drive: &Drive) -> io::Result<()> {
         }
         if key == FOLDER_KEY {
             let mut occupied = false;
-            drive.walk_files(&format!("'{}' in parents", row.id), |files| {
-                for file in files {
-                    occupied |= drive.metadata(&file.id)?.is_some();
-                }
-                Ok(())
-            })?;
+            drive.walk_files(
+                &format!("'{}' in parents and trashed = false", row.id),
+                |files| {
+                    for file in files {
+                        occupied |= drive.metadata(&file.id)?.is_some_and(|f| !f.trashed);
+                    }
+                    Ok(())
+                },
+            )?;
             if occupied {
                 return Err(io::Error::other(
                     "The probe folder still has files. It was left on Drive.",

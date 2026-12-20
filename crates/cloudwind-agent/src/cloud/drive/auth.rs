@@ -38,14 +38,7 @@ impl Credentials {
     }
 
     pub fn configured() -> Option<Self> {
-        Self::new(
-            std::env::var("SLIPSTREAM_GOOGLE_CLIENT_ID")
-                .ok()
-                .or_else(|| CLIENT_ID.map(str::to_owned))?,
-            std::env::var("SLIPSTREAM_GOOGLE_CLIENT_SECRET")
-                .ok()
-                .or_else(|| CLIENT_SECRET.map(str::to_owned))?,
-        )
+        Self::new(CLIENT_ID?.to_owned(), CLIENT_SECRET?.to_owned())
     }
 }
 
@@ -513,6 +506,13 @@ impl SignIn {
             .unwrap_or(Path::new("."));
         fs::create_dir_all(parent).map_err(|_| storage_error())?;
         let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| storage_error())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(|_| storage_error())?;
+        }
         temp.write_all(&sealed).map_err(|_| storage_error())?;
         temp.as_file().sync_all().map_err(|_| storage_error())?;
         temp.persist(path).map_err(|_| storage_error())?;
@@ -617,61 +617,86 @@ impl Loopback {
 
     fn receive(&mut self, deadline: Instant, stop: &Shutdown) -> io::Result<Zeroizing<String>> {
         let listener = self.listener.take().unwrap();
-        let mut stream = loop {
-            stop.check()?;
-            let remaining = time_left(deadline)?;
-            match listener.accept() {
-                Ok((stream, _)) => break stream,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    stop.wait(remaining.min(Duration::from_millis(50)))?;
+        loop {
+            let mut stream = loop {
+                stop.check()?;
+                let remaining = time_left(deadline)?;
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        stop.wait(remaining.min(Duration::from_millis(50)))?;
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
-            }
-        };
-        drop(listener);
-        stream.set_nonblocking(false)?;
-        stream.set_write_timeout(Some(Duration::from_millis(250)))?;
-        let deadline = deadline.min(Instant::now() + Duration::from_secs(5));
-        let mut raw = Zeroizing::new([0u8; 8192]);
-        let mut len = 0;
-        let result = loop {
-            stop.check()?;
-            stream.set_read_timeout(Some(time_left(deadline)?.min(Duration::from_millis(100))))?;
-            match stream.read(&mut raw[len..]) {
-                Ok(0) => break Err(http::invalid("Incomplete Google sign-in callback")),
-                Ok(n) => len += n,
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
-                    ) =>
-                {
-                    continue
+            };
+            stream.set_nonblocking(false)?;
+            stream.set_write_timeout(Some(Duration::from_millis(250)))?;
+            let read_deadline = deadline.min(Instant::now() + Duration::from_secs(5));
+            let mut raw = Zeroizing::new([0u8; 8192]);
+            let mut len = 0;
+            let parsed = loop {
+                stop.check()?;
+                let Some(left) = read_deadline
+                    .checked_duration_since(Instant::now())
+                    .filter(|d| !d.is_zero())
+                else {
+                    time_left(deadline)?;
+                    break None;
+                };
+                stream.set_read_timeout(Some(left.min(Duration::from_millis(100))))?;
+                match stream.read(&mut raw[len..]) {
+                    Ok(0) if len == 0 => break None,
+                    Ok(0) => break Some(Err(http::invalid("Incomplete Google sign-in callback"))),
+                    Ok(n) => len += n,
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                        ) =>
+                    {
+                        continue
+                    }
+                    Err(e) => return Err(e),
                 }
-                Err(e) => return Err(e),
-            }
-            let mut headers = [httparse::EMPTY_HEADER; 48];
-            let mut request = httparse::Request::new(&mut headers);
-            match request.parse(&raw[..len]) {
-                Ok(httparse::Status::Complete(_)) => {
-                    break if let (Some("GET"), Some(target)) = (request.method, request.path) {
-                        callback(target, &self.state)
-                    } else {
-                        Err(http::invalid("Invalid Google sign-in callback"))
-                    };
+                let mut headers = [httparse::EMPTY_HEADER; 48];
+                let mut request = httparse::Request::new(&mut headers);
+                match request.parse(&raw[..len]) {
+                    Ok(httparse::Status::Complete(_)) => {
+                        if matches!(
+                            (request.method, request.path),
+                            (Some("GET"), Some("/favicon.ico"))
+                        ) {
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            break None;
+                        }
+                        break Some(
+                            if let (Some("GET"), Some(target)) = (request.method, request.path) {
+                                callback(target, &self.state)
+                            } else {
+                                Err(http::invalid("Invalid Google sign-in callback"))
+                            },
+                        );
+                    }
+                    Ok(httparse::Status::Partial) if len < raw.len() => {}
+                    _ => break Some(Err(http::invalid("Invalid Google sign-in callback"))),
                 }
-                Ok(httparse::Status::Partial) if len < raw.len() => {}
-                _ => break Err(http::invalid("Invalid Google sign-in callback")),
-            }
-        };
-        let body = "<!doctype html><meta charset=utf-8><title>Slipstream</title>You can close this window and return to Slipstream.";
-        let status = if result.is_ok() {
-            "200 OK"
-        } else {
-            "400 Bad Request"
-        };
-        let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
-        result
+            };
+            let Some(result) = parsed else {
+                continue;
+            };
+            drop(listener);
+            let body = "<!doctype html><meta charset=utf-8><title>Slipstream</title>You can close this window and return to Slipstream.";
+            let status = if result.is_ok() {
+                "200 OK"
+            } else {
+                "400 Bad Request"
+            };
+            let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+            return result;
+        }
     }
 }
 
