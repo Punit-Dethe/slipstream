@@ -929,7 +929,7 @@ impl Drop for Listener<'_> {
     }
 }
 
-pub(super) struct ReadFn<'a>(pub &'a mut dyn FnMut(&mut [u8]) -> io::Result<usize>);
+pub(crate) struct ReadFn<'a>(pub &'a mut dyn FnMut(&mut [u8]) -> io::Result<usize>);
 impl Read for ReadFn<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         (self.0)(buf)

@@ -14,7 +14,7 @@ use cloudwind_shelf_core::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    feed::LibraryFeed,
+    feed::{LibraryFeed, ReadFn},
     receive::{receive_blob_part, BlobPart},
     Peer, PeerBody, PeerConn, PeerError,
 };
@@ -161,11 +161,17 @@ impl LibrarySync {
                         if body.seek(SeekFrom::Start(offset)).is_err() {
                             req.respond_json(404, r#"{"error":"not_found"}"#);
                         } else {
+                            let mut checked = |buf: &mut [u8]| {
+                                if self.permitted(peer).is_none_or(|max| blob.size > max) {
+                                    return Err(io::ErrorKind::PermissionDenied.into());
+                                }
+                                body.read(buf)
+                            };
                             req.respond_stream(
                                 if ranged { 206 } else { 200 },
                                 &headers,
                                 blob.size - offset,
-                                &mut body,
+                                &mut ReadFn(&mut checked),
                             );
                         }
                     }
@@ -368,12 +374,22 @@ impl LibrarySync {
                 .seek(SeekFrom::Start(offset))
                 .map_err(PeerError::Offline)?;
             let path = format!("peer/blob/{hash}?size={}&offset={offset}", blob.size);
+            let mut checked = |buf: &mut [u8]| {
+                if conn.stopped()
+                    || self
+                        .permitted(&conn.peer())
+                        .is_none_or(|max| blob.size > max)
+                {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                blob.body.read(buf)
+            };
             let response = conn.request(
                 "PUT",
                 &path,
                 PeerBody::Stream {
                     len: blob.size - offset,
-                    reader: &mut blob.body,
+                    reader: &mut ReadFn(&mut checked),
                 },
                 IDLE,
             )?;
@@ -578,7 +594,10 @@ impl LibraryFeed for LibrarySync {
                     Ok(0)
                 }
                 BlobPart::Corrupt => Ok(422),
-                BlobPart::Paused => Ok(403),
+                BlobPart::Paused => {
+                    req.close_after();
+                    Ok(403)
+                }
                 BlobPart::Complete(_) => unreachable!(),
             }
         })();

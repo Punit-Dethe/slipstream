@@ -608,6 +608,12 @@ impl Members {
         self.data.lock().unwrap().records.get(id).cloned()
     }
 
+    pub fn live_kind(&self, id: &str) -> Option<Kind> {
+        let data = self.data.lock().unwrap();
+        let member = data.records.get(id)?;
+        (member.live() && data.records[&self.key.id].live()).then_some(member.kind)
+    }
+
     pub fn list(&self) -> Vec<Member> {
         self.data
             .lock()

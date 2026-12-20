@@ -1022,6 +1022,9 @@ pub(crate) fn receive_blob_part(
             .len()
             .min((size - have).try_into().unwrap_or(usize::MAX));
         let n = body.read(&mut buffer[..cap]).map_err(local_error)?;
+        if !allowed() {
+            return Ok(BlobPart::Paused);
+        }
         if n == 0 {
             break;
         }
