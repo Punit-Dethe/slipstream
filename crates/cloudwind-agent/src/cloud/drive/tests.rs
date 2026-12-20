@@ -1,6 +1,6 @@
 use std::{
     net::TcpStream,
-    sync::mpsc,
+    sync::{mpsc, Condvar},
     thread,
     time::{Duration, Instant},
 };
@@ -53,6 +53,14 @@ struct Data {
     retry_after_responses: VecDeque<(u16, &'static str, Option<Shutdown>)>,
     unlimited: bool,
     extra_error_secret: Option<String>,
+    requests: usize,
+    generate_id_calls: usize,
+    enforce_parents: bool,
+    stall_session_chunk: Option<(mpsc::Sender<()>, Arc<(Mutex<bool>, Condvar)>)>,
+    slow_download: Option<(usize, Duration)>,
+    stall_download: bool,
+    stall_multipart_response: Option<Duration>,
+    delay_about: Option<Duration>,
 }
 
 struct Entry {
@@ -141,6 +149,14 @@ impl Mock {
             retry_after_responses: VecDeque::new(),
             unlimited: false,
             extra_error_secret: None,
+            requests: 0,
+            generate_id_calls: 0,
+            enforce_parents: false,
+            stall_session_chunk: None,
+            slow_download: None,
+            stall_download: false,
+            stall_multipart_response: None,
+            delay_about: None,
         }));
         let worker = {
             let server = server.clone();
@@ -148,7 +164,9 @@ impl Mock {
             let origin = origin.clone();
             thread::spawn(move || {
                 while let Some(request) = server.recv().ok().filter(|r| r.url() != "/stop") {
-                    serve(request, &origin, &mut data.lock().unwrap());
+                    let origin = origin.clone();
+                    let data = data.clone();
+                    thread::spawn(move || serve(request, &origin, &data));
                 }
             })
         };
@@ -161,6 +179,10 @@ impl Mock {
     }
 
     fn auth(&self, vault: Option<std::path::PathBuf>) -> Arc<SignIn> {
+        self.auth_with_http(Http::new(Duration::from_millis(1)), vault)
+    }
+
+    fn auth_with_http(&self, http: Http, vault: Option<std::path::PathBuf>) -> Arc<SignIn> {
         let url = |path| self.origin.join(path).unwrap();
         SignIn::with_config(
             Credentials::new("local-client".into(), auth::random_string().unwrap()).unwrap(),
@@ -171,7 +193,7 @@ impl Mock {
                 token: url("token"),
                 revoke: url("revoke"),
             },
-            Http::new(Duration::from_millis(1)),
+            http,
             vault,
         )
         .unwrap()
@@ -235,11 +257,14 @@ fn answer(request: LocalRequest, status: u16, json: Value) {
     );
 }
 
-fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
+fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
     let url = origin.join(request.url()).unwrap();
     let query = url.query_pairs().collect::<BTreeMap<_, _>>();
     let mut body = Vec::new();
-    request.as_reader().read_to_end(&mut body).unwrap();
+    if request.as_reader().read_to_end(&mut body).is_err() {
+        return;
+    }
+    let mut data = data_lock.lock().unwrap();
     match url.path() {
         "/token" => {
             let form = url::form_urlencoded::parse(&body).collect::<BTreeMap<_, _>>();
@@ -296,6 +321,8 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
         return;
     }
 
+    data.requests += 1;
+
     match (request.method(), url.path()) {
         (&Method::Get, "/drive/v3/about") => {
             if query["fields"].starts_with("user") {
@@ -303,6 +330,14 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                     request,
                     200,
                     json!({"user": {"emailAddress": "dev@example.invalid", "permissionId": "local-account"}}),
+                );
+            } else if let Some(delay) = data.delay_about {
+                drop(data);
+                thread::sleep(delay);
+                answer(
+                    request,
+                    200,
+                    json!({"storageQuota": {"usage": "20", "limit": "1000"}}),
                 );
             } else if let Some((status, retry_after, stop)) = data.retry_after_responses.pop_front()
             {
@@ -334,6 +369,7 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
             }
         }
         (&Method::Get, "/drive/v3/files/generateIds") => {
+            data.generate_id_calls += 1;
             let count: usize = query.get("count").map_or(1, |value| value.parse().unwrap());
             let mut ids = Vec::with_capacity(count);
             for _ in 0..count {
@@ -370,9 +406,15 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
         }
         (&Method::Post, "/drive/v3/files") => {
             let meta = serde_json::from_slice(&body).unwrap();
-            create(request, data, meta, Vec::new());
+            create(request, &mut data, meta, Vec::new());
         }
         (&Method::Post, "/upload/drive/v3/files") if query["uploadType"] == "multipart" => {
+            if let Some(delay) = data.stall_multipart_response {
+                drop(data);
+                thread::sleep(delay);
+                send(request, 503, &[], vec![]);
+                return;
+            }
             let content_type = header(&request, "Content-Type").unwrap();
             let boundary = content_type.split_once("boundary=").unwrap().1;
             let body = body
@@ -395,7 +437,7 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                 .strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes())
                 .unwrap()
                 .to_vec();
-            create(request, data, metadata, content);
+            create(request, &mut data, metadata, content);
         }
         (&Method::Post, "/upload/drive/v3/files") => {
             assert!(query["uploadType"] == "resumable");
@@ -432,6 +474,17 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                 .split_once('/')
                 .unwrap();
             let total: usize = total.parse().unwrap();
+            if span != "*" {
+                if let Some((entered, gate)) = data.stall_session_chunk.take() {
+                    drop(data);
+                    let _ = entered.send(());
+                    let (lock, cvar) = &*gate;
+                    let _guard = cvar
+                        .wait_while(lock.lock().unwrap(), |released| !*released)
+                        .unwrap();
+                    data = data_lock.lock().unwrap();
+                }
+            }
             if span == "*" {
                 data.probes += 1;
                 if std::mem::take(&mut data.expire_next_session_probe) {
@@ -440,6 +493,7 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                     return;
                 }
             }
+            let data = &mut *data;
             let Some(entry) = data.uploads.get_mut(id) else {
                 send(request, 410, &[], vec![]);
                 return;
@@ -520,22 +574,49 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                         send(request, 204, &[], vec![]);
                     }
                     Method::Get if query.get("alt").is_some_and(|value| value == "media") => {
-                        if let Some(range) = header(&request, "Range") {
+                        let slow = data.slow_download;
+                        let stall = data.stall_download;
+                        let range = header(&request, "Range");
+                        let bytes = entry.bytes.clone();
+                        drop(data);
+                        if let Some(range) = range {
                             let pos: usize = range
                                 .strip_prefix("bytes=")
                                 .unwrap()
                                 .trim_end_matches('-')
                                 .parse()
                                 .unwrap();
-                            let len = entry.bytes.len();
+                            let len = bytes.len();
                             send(
                                 request,
                                 206,
                                 &[("Content-Range", &format!("bytes {pos}-{}/{len}", len - 1))],
-                                entry.bytes[pos..].to_vec(),
+                                bytes[pos..].to_vec(),
                             );
+                        } else if stall {
+                            let len = bytes.len();
+                            let reader = DripReader {
+                                bytes,
+                                pos: 0,
+                                chunk: 128 * 1024,
+                                delay: Duration::from_secs(3),
+                            };
+                            let response =
+                                LocalResponse::new(200.into(), vec![], reader, Some(len), None);
+                            let _ = request.respond(response);
+                        } else if let Some((chunk, delay)) = slow {
+                            let len = bytes.len();
+                            let reader = DripReader {
+                                bytes,
+                                pos: 0,
+                                chunk,
+                                delay,
+                            };
+                            let response =
+                                LocalResponse::new(200.into(), vec![], reader, Some(len), None);
+                            let _ = request.respond(response);
                         } else {
-                            send(request, 200, &[], entry.bytes.clone());
+                            send(request, 200, &[], bytes);
                         }
                     }
                     Method::Get => answer(request, 200, entry.metadata.clone()),
@@ -550,6 +631,22 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
 }
 
 fn create(request: LocalRequest, data: &mut Data, metadata: Value, bytes: Vec<u8>) {
+    if data.enforce_parents {
+        if let Some(parent) = metadata["parents"]
+            .as_array()
+            .and_then(|parents| parents.first())
+            .and_then(Value::as_str)
+        {
+            if data
+                .files
+                .get(parent)
+                .is_none_or(|folder| folder.metadata["trashed"] == true)
+            {
+                answer(request, 404, json!({}));
+                return;
+            }
+        }
+    }
     let id = metadata["id"].as_str().unwrap();
     if data.files.contains_key(id) {
         data.conflicts += 1;
@@ -1525,4 +1622,344 @@ fn unreadable_sealed_vault_needs_sign_in_again_without_deleting_file() {
         assert!(matches!(auth.state(), SignInState::SignedIn { .. }));
         assert_ne!(std::fs::read(&vault).unwrap(), bad_json);
     }
+}
+
+struct DripReader {
+    bytes: Vec<u8>,
+    pos: usize,
+    chunk: usize,
+    delay: Duration,
+}
+
+impl Read for DripReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.bytes.len() {
+            return Ok(0);
+        }
+        if self.pos > 0 && self.pos % self.chunk == 0 {
+            thread::sleep(self.delay);
+        }
+        let until_boundary = self.chunk - (self.pos % self.chunk);
+        let n = (self.bytes.len() - self.pos)
+            .min(until_boundary)
+            .min(buf.len());
+        buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+struct SlowUploadReader {
+    bytes: Vec<u8>,
+    pos: usize,
+    chunk: usize,
+    delay: Duration,
+}
+
+impl Read for SlowUploadReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.bytes.len() {
+            return Ok(0);
+        }
+        thread::sleep(self.delay);
+        let n = (self.bytes.len() - self.pos).min(self.chunk).min(buf.len());
+        buf[..n].copy_from_slice(&self.bytes[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+impl Seek for SlowUploadReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(offset) => offset as i64,
+            SeekFrom::Current(delta) => self.pos as i64 + delta,
+            SeekFrom::End(delta) => self.bytes.len() as i64 + delta,
+        };
+        if next < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.pos = next as usize;
+        Ok(self.pos as u64)
+    }
+}
+
+#[test]
+fn concurrent_puts_and_delete_do_not_block_on_large_upload_or_duplicate_folder() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Arc::new(Drive::new(auth, shelf).unwrap());
+
+    // Warm up folder and create a key to delete while a large upload is stalled.
+    put(&drive, "state/to-delete", b"delete me");
+
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    server.data.lock().unwrap().stall_session_chunk = Some((entered_tx, gate.clone()));
+
+    let large_drive = drive.clone();
+    let large_worker = thread::spawn(move || {
+        let size = 10 * 1024 * 1024;
+        let mut reader = tempfile::tempfile().unwrap();
+        io::copy(&mut io::repeat(0x7a).take(size), &mut reader).unwrap();
+        large_drive
+            .put(
+                "blob/stalled-large",
+                Upload {
+                    bytes: size,
+                    reader: &mut reader,
+                },
+            )
+            .unwrap()
+    });
+
+    // Wait until the large upload is stalled inside the mock server.
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+    // While the large upload is stalled, a small put and a delete both finish cleanly.
+    assert_eq!(put(&drive, "state/fast-small", b"fast").bytes, 4);
+    drive.delete("state/to-delete").unwrap();
+    assert!(!server
+        .data
+        .lock()
+        .unwrap()
+        .files
+        .values()
+        .any(|f| f.metadata["appProperties"]["k"] == "state/to-delete"));
+
+    // Concurrent puts of the SAME key serialize cleanly and leave a single file.
+    let same_a = drive.clone();
+    let same_b = drive.clone();
+    let t1 = thread::spawn(move || put(&same_a, "state/same-key", b"same"));
+    let t2 = thread::spawn(move || put(&same_b, "state/same-key", b"same"));
+    assert_eq!(t1.join().unwrap().bytes, 4);
+    assert_eq!(t2.join().unwrap().bytes, 4);
+    assert_eq!(
+        server
+            .data
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .filter(|f| f.metadata["appProperties"]["k"] == "state/same-key")
+            .count(),
+        1
+    );
+
+    // Release the stalled large upload and verify it completes.
+    {
+        let (lock, cvar) = &*gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+    assert_eq!(large_worker.join().unwrap().bytes, 10 * 1024 * 1024);
+
+    // Trash the cached folder and run 3 concurrent puts: folder must be recreated ONCE.
+    {
+        let mut data = server.data.lock().unwrap();
+        data.enforce_parents = true;
+        let folder_ids: Vec<String> = data
+            .files
+            .iter()
+            .filter(|(_, f)| f.metadata["appProperties"]["k"] == FOLDER_KEY)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in folder_ids {
+            data.trash(&id);
+        }
+    }
+    let handles: Vec<_> = ["state/r1", "state/r2", "state/r3"]
+        .into_iter()
+        .map(|key| {
+            let d = drive.clone();
+            thread::spawn(move || put(&d, key, b"after-recreate"))
+        })
+        .collect();
+    for handle in handles {
+        assert_eq!(handle.join().unwrap().bytes, 14);
+    }
+    let live_folders = server
+        .data
+        .lock()
+        .unwrap()
+        .files
+        .values()
+        .filter(|f| f.metadata["appProperties"]["k"] == FOLDER_KEY && f.metadata["trashed"] != true)
+        .count();
+    assert_eq!(live_folders, 1);
+}
+
+#[test]
+fn transfers_use_progress_timeouts_not_overall_deadline() {
+    let server = Mock::new();
+    let short = Duration::from_millis(250);
+    let progress = Duration::from_millis(550);
+    let auth = server.auth_with_http(
+        Http::with_timeouts(
+            Duration::from_millis(1),
+            Duration::from_secs(2),
+            short,
+            progress,
+        ),
+        None,
+    );
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+
+    // Seed an object larger than tiny_http's write buffer so chunks flush incrementally.
+    let payload = vec![0x5a; 10 * 32 * 1024];
+    put(&drive, "blob/slow-dl", &payload);
+
+    // 1. Slow but steady download lasting > both short and progress limits succeeds.
+    server.data.lock().unwrap().slow_download = Some((32 * 1024, Duration::from_millis(80)));
+    let started = Instant::now();
+    let mut actual = Vec::new();
+    drive
+        .get("blob/slow-dl", 0)
+        .unwrap()
+        .read_to_end(&mut actual)
+        .unwrap();
+    assert!(started.elapsed() > progress);
+    assert_eq!(actual, payload);
+    server.data.lock().unwrap().slow_download = None;
+
+    // 2. Slow but steady upload lasting > both short and progress limits succeeds.
+    let upload_data = vec![0x6b; 10 * 4096];
+    let mut slow_reader = SlowUploadReader {
+        bytes: upload_data.clone(),
+        pos: 0,
+        chunk: 4096,
+        delay: Duration::from_millis(80),
+    };
+    let started = Instant::now();
+    let obj = drive
+        .put(
+            "blob/slow-ul",
+            Upload {
+                bytes: upload_data.len() as u64,
+                reader: &mut slow_reader,
+            },
+        )
+        .unwrap();
+    assert!(started.elapsed() > progress);
+    assert_eq!(obj.bytes, upload_data.len() as u64);
+
+    // 3. Short JSON call still respects the overall short limit.
+    server.data.lock().unwrap().delay_about = Some(Duration::from_millis(400));
+    assert!(drive.usage().is_err());
+    server.data.lock().unwrap().delay_about = None;
+
+    // 4. Stalled download fails at the progress timeout.
+    server.data.lock().unwrap().stall_download = true;
+    let started = Instant::now();
+    let mut reader = drive.get("blob/slow-dl", 0).unwrap();
+    let mut buf = Vec::new();
+    let err = reader.read_to_end(&mut buf).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    server.data.lock().unwrap().stall_download = false;
+
+    // 5. Stalled upload stops promptly on shutdown without retrying 4 times.
+    let drive_stop = Drive::new(auth, shelf).unwrap();
+    server.data.lock().unwrap().stall_multipart_response = Some(Duration::from_secs(3));
+    let stop = drive_stop.shutdown_handle();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        stop.stop();
+    });
+    let started = Instant::now();
+    let err = drive_stop
+        .put(
+            "blob/stalled-ul",
+            Upload {
+                bytes: 5,
+                reader: &mut Cursor::new(b"stall"),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn indexed_get_uses_single_request_and_falls_back_on_404() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, shelf).unwrap();
+
+    {
+        let mut data = server.data.lock().unwrap();
+        data.add("a-smallest", "blob/photo", b"photo-bytes-a");
+        data.add("b-fallback", "blob/photo", b"photo-bytes-fallback-b");
+    }
+    let _ = checkpoint(&drive, None);
+
+    // Indexed full download: exactly 1 request (straight to alt=media, no files.list).
+    server.data.lock().unwrap().requests = 0;
+    let mut full = Vec::new();
+    drive
+        .get("blob/photo", 0)
+        .unwrap()
+        .read_to_end(&mut full)
+        .unwrap();
+    assert_eq!(full, b"photo-bytes-a");
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+
+    // Indexed ranged download: also exactly 1 request.
+    server.data.lock().unwrap().requests = 0;
+    let mut ranged = Vec::new();
+    drive
+        .get("blob/photo", 6)
+        .unwrap()
+        .read_to_end(&mut ranged)
+        .unwrap();
+    assert_eq!(ranged, b"bytes-a");
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+
+    // When the indexed ID disappears on Drive (404), get falls back to winner().
+    server.data.lock().unwrap().remove("a-smallest");
+    let mut fallback = Vec::new();
+    drive
+        .get("blob/photo", 0)
+        .unwrap()
+        .read_to_end(&mut fallback)
+        .unwrap();
+    assert_eq!(fallback, b"photo-bytes-fallback-b");
+}
+
+#[test]
+fn fresh_small_put_uses_two_requests_with_batched_ids() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, shelf).unwrap();
+
+    // Warm up folder + initial 100-ID batch.
+    put(&drive, "state/warmup", b"warm");
+    assert_eq!(server.data.lock().unwrap().generate_id_calls, 1);
+
+    // Fresh small puts with a filled ID queue take exactly 2 requests each:
+    // 1 pre-upload files.list search + 1 multipart upload.
+    {
+        let mut data = server.data.lock().unwrap();
+        data.requests = 0;
+        data.generate_id_calls = 0;
+    }
+    assert_eq!(put(&drive, "state/fresh-1", b"one").bytes, 3);
+    assert_eq!(server.data.lock().unwrap().requests, 2);
+    assert_eq!(server.data.lock().unwrap().generate_id_calls, 0);
+
+    assert_eq!(put(&drive, "state/fresh-2", b"two").bytes, 3);
+    assert_eq!(server.data.lock().unwrap().requests, 4);
+    assert_eq!(server.data.lock().unwrap().generate_id_calls, 0);
 }
