@@ -190,6 +190,58 @@ fn legacy_upgrade_and_profile_attestation_do_not_readmit_a_phone() {
 }
 
 #[test]
+fn removing_and_rejoining_beat_skewed_membership_stamps() {
+    let (_a, a) = computer("A");
+    let (_b, b) = computer("B");
+    connect(&a, &b);
+    let future = now_ms() + 2 * MAX_FUTURE_MS;
+    {
+        let mut data = b.data.lock().unwrap();
+        data.clock_ms = future;
+        data.clock_counter = u16::MAX - 2;
+    }
+    let (_, public) = phone();
+    let phone = b
+        .join_phone(
+            public.clone(),
+            "ios".into(),
+            "Phone".into(),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+    assert_eq!(phone.newest().clock(), future);
+    a.merge(&b.key.id, &b.list()).unwrap();
+
+    assert!(a.remove(&phone.id).unwrap());
+    let removed = a.get(&phone.id).unwrap();
+    let tombstone = removed.removed.as_ref().unwrap();
+    assert!(!removed.live());
+    assert_eq!(tombstone.t.clock(), future + 1);
+    let joined = a
+        .join_phone(public, "ios".into(), "Phone".into(), None, &[], None)
+        .unwrap();
+    assert!(joined.added.t > tombstone.t);
+    b.merge(&a.key.id, &a.list()).unwrap();
+    assert!(b.get(&phone.id).unwrap().live());
+
+    b.join_computer(&a.own(), &[], Ipv4Addr::LOCALHOST, 47615)
+        .unwrap();
+    a.merge(&b.key.id, &b.list()).unwrap();
+    let before_leave = a.own();
+    assert!(a.remove(&a.key.id).unwrap());
+    let left = a.own();
+    assert!(!left.live());
+    assert!(left.removed.unwrap().t > *before_leave.newest());
+    a.clear_departed().unwrap();
+    connect(&a, &b);
+    assert!(a.own().live());
+    assert!(b.get(&a.key.id).unwrap().live());
+    assert!(a.data.lock().unwrap().clock_ms <= now_ms() + MAX_FUTURE_MS);
+}
+
+#[test]
 fn fixture_records_digests_and_session_signatures() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/device_group.json");
     if std::env::var_os("SLIPSTREAM_WRITE_DEVICE_GROUP_FIXTURES").is_some() {

@@ -43,6 +43,8 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
   device had added, using the original admission stamps. A removed device gets `401 {"error":"removed"}`, forgets the group and
   its credentials, and keeps its own copy of the items. Only an explicit code or QR join can supersede the removal.
 - **Leaving** is removing yourself.
+- Stamp a removal (including leaving) or an explicit re-join with the local clock, at least one counter step after the newest stamp
+  already on the target record, including grants. Bumping the record stamp for this rule does not advance the local clock.
 
 ## Joining
 

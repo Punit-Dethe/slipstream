@@ -79,6 +79,13 @@ impl Stamp {
             .and_then(|ms| u64::from_str_radix(ms, 16).ok())
             .unwrap_or_default()
     }
+
+    fn counter(&self) -> u16 {
+        self.0
+            .get(13..17)
+            .and_then(|counter| u16::from_str_radix(counter, 16).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +143,12 @@ impl Member {
             .unwrap()
     }
 
+    fn membership_floor(&self) -> &Stamp {
+        self.grants
+            .iter()
+            .fold(self.newest(), |latest, grant| latest.max(&grant.t))
+    }
+
     fn valid(&self) -> bool {
         let os = match self.kind {
             Kind::Computer => matches!(self.os.as_str(), "windows" | "macos" | "linux"),
@@ -162,6 +175,26 @@ impl Member {
                 addition_input(&self.id, self.kind, &grant.t).as_bytes(),
                 &grant.sig,
             )
+    }
+
+    fn signed_removal(&self, removal: &Attestation, signer: &Self) -> bool {
+        removal.t.valid(&removal.by)
+            && signer.verify(removal_input(&self.id, &removal.t).as_bytes(), &removal.sig)
+    }
+
+    fn pairing_removal(&self, records: &BTreeMap<String, Member>) -> Option<Attestation> {
+        self.removed
+            .as_ref()
+            .filter(|removal| {
+                if removal.by == self.id {
+                    self.signed_removal(removal, self)
+                } else {
+                    records.get(&removal.by).is_some_and(|signer| {
+                        signer.active_at(&removal.t) && self.signed_removal(removal, signer)
+                    })
+                }
+            })
+            .cloned()
     }
 
     fn admissions(&self) -> impl Iterator<Item = &Attestation> {
@@ -387,15 +420,24 @@ impl Data {
         if ms > now.saturating_add(MAX_FUTURE_MS) {
             return;
         }
-        let counter = stamp
-            .0
-            .get(13..17)
-            .and_then(|counter| u16::from_str_radix(counter, 16).ok())
-            .unwrap_or_default();
+        let counter = stamp.counter();
         if (ms, counter) > (self.clock_ms, self.clock_counter) {
             self.clock_ms = ms;
             self.clock_counter = counter;
         }
+    }
+
+    fn stamp_after(&mut self, id: &str, now: u64, floor: Option<&Stamp>) -> Result<Stamp> {
+        let local = self.stamp(id, now);
+        let Some(floor) = floor
+            .filter(|floor| (floor.clock(), floor.counter()) >= (local.clock(), local.counter()))
+        else {
+            return Ok(local);
+        };
+        let (counter, carry) = floor.counter().overflowing_add(1);
+        let ms = floor.clock() + u64::from(carry);
+        ensure!(ms < 1 << 48, "membership stamp exceeds wire range");
+        Ok(Stamp(format!("{ms:012x}-{counter:04x}-{}", &id[..16])))
     }
 }
 
@@ -469,13 +511,8 @@ fn merge_records(data: &mut Data, batch: &[Member], now: u64) -> BTreeSet<String
         };
         let removal = member.removed.as_ref().filter(|removal| {
             current.removed.as_ref().is_none_or(|old| old.t < removal.t)
-                && removal.t.valid(&removal.by)
                 && data.records.get(&removal.by).is_some_and(|signer| {
-                    signer.active_at(&removal.t)
-                        && signer.verify(
-                            removal_input(&member.id, &removal.t).as_bytes(),
-                            &removal.sig,
-                        )
+                    signer.active_at(&removal.t) && member.signed_removal(removal, signer)
                 })
         });
         let profile = member.profile.as_ref().filter(|profile| {
@@ -544,6 +581,7 @@ impl Members {
                 name,
                 addr,
                 port,
+                None,
                 None,
             )?;
             next.records.insert(key.id.clone(), own);
@@ -682,6 +720,7 @@ impl Members {
             // the local member may have been removed before this new, explicitly approved join.
             restore_self(data, key, now)?;
             import_joined(data, key, now, records, &remote.id)?;
+            let removal = remote.pairing_removal(&data.records);
             let admitted = grant(
                 data,
                 key,
@@ -693,6 +732,7 @@ impl Members {
                 vec![address],
                 port,
                 None,
+                removal,
             )?;
             data.records.insert(admitted.id.clone(), admitted);
             Ok(((), true))
@@ -731,6 +771,18 @@ impl Members {
             }
             restore_self(data, signer, now)?;
             import_joined(data, signer, now, records, &id)?;
+            let removal = legacy_id
+                .is_none()
+                .then(|| {
+                    records
+                        .iter()
+                        .filter(|member| {
+                            member.id == id && member.kind == Kind::Phone && member.key == key
+                        })
+                        .filter_map(|member| member.pairing_removal(&data.records))
+                        .max_by(|a, b| a.t.cmp(&b.t))
+                })
+                .flatten();
             let member = grant(
                 data,
                 signer,
@@ -742,6 +794,7 @@ impl Members {
                 Vec::new(),
                 0,
                 push,
+                removal,
             )?;
             data.records.insert(id.clone(), member.clone());
             if let Some(legacy_id) = legacy_id {
@@ -770,8 +823,7 @@ impl Members {
             let Some(mut removed) = data.records.get(id).filter(|m| m.live()).cloned() else {
                 return Ok((false, false));
             };
-            data.observe(removed.newest(), now);
-            let t = data.stamp(&key.id, now);
+            let t = data.stamp_after(&key.id, now, Some(removed.membership_floor()))?;
             let sig = key.sign(removal_input(id, &t).as_bytes())?;
             removed.removed = Some(Attestation {
                 by: key.id.clone(),
@@ -806,17 +858,10 @@ fn persist(path: &Path, data: &Data) -> Result<()> {
 fn restore_self(data: &mut Data, key: &LocalKey, now: u64) -> Result<()> {
     let mut own = data.records[&key.id].clone();
     if !own.live() {
-        data.observe(own.newest(), now);
-        sign_add(data, key, now, &mut own)?;
-        ensure!(own.live(), "local removal stamp is ahead of the clock");
+        let t = data.stamp_after(&key.id, now, Some(own.membership_floor()))?;
+        own.keep_grant(sign_admission(key, &own, t)?);
         data.records.insert(key.id.clone(), own);
     }
-    Ok(())
-}
-
-fn sign_add(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
-    let t = data.stamp(&key.id, now);
-    member.keep_grant(sign_admission(key, member, t)?);
     Ok(())
 }
 
@@ -852,24 +897,29 @@ fn grant(
     addrs: Vec<Ipv4Addr>,
     port: u16,
     push: Option<PushRegistration>,
+    offered_removal: Option<Attestation>,
 ) -> Result<Member> {
     let id = key_id(kind, &key).ok_or_else(|| anyhow::anyhow!("invalid member key"))?;
     ensure!(
         data.records.len() < LIMIT || data.records.contains_key(&id),
         "device group is full"
     );
-    let removed = data
-        .records
-        .get(&id)
-        .and_then(|current| current.removed.clone());
-    if let Some(removed) = &removed {
-        data.observe(&removed.t, now);
-    }
-    let grants = data
-        .records
-        .get(&id)
+    let previous = data.records.get(&id);
+    let removed = previous
+        .and_then(|current| current.removed.clone())
+        .into_iter()
+        .chain(offered_removal)
+        .max_by(|a, b| a.t.cmp(&b.t));
+    let grants = previous
         .map(|previous| previous.admissions().cloned().collect())
         .unwrap_or_default();
+    let floor = previous
+        .map(Member::membership_floor)
+        .into_iter()
+        .chain(removed.iter().map(|removal| &removal.t))
+        .max()
+        .cloned();
+    let t = data.stamp_after(&signer.id, now, floor.as_ref())?;
     let mut member = Member {
         id,
         kind,
@@ -891,9 +941,8 @@ fn grant(
         profile: None,
         grants,
     };
-    sign_add(data, signer, now, &mut member)?;
+    member.keep_grant(sign_admission(signer, &member, t)?);
     sign_profile(data, signer, now, &mut member)?;
-    ensure!(member.live(), "removal stamp is ahead of the clock");
     Ok(member)
 }
 
