@@ -25,6 +25,7 @@ struct Data {
     access: String,
     refresh: String,
     code: String,
+    granted_scope: Option<String>,
     challenge: Option<String>,
     files: BTreeMap<String, Entry>,
     journal: Vec<Value>,
@@ -112,6 +113,7 @@ impl Mock {
             access: auth::random_string().unwrap(),
             refresh: auth::random_string().unwrap(),
             code: auth::random_string().unwrap(),
+            granted_scope: Some("https://www.googleapis.com/auth/drive.file".into()),
             challenge: None,
             files: BTreeMap::new(),
             journal: Vec::new(),
@@ -247,11 +249,15 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                     URL_SAFE_NO_PAD.encode(Sha256::digest(form["code_verifier"].as_bytes()));
                 assert!(data.challenge.as_deref() == Some(actual.as_str()));
                 assert!(form["redirect_uri"].starts_with("http://127.0.0.1:"));
-                answer(
-                    request,
-                    200,
-                    json!({"access_token": data.access, "refresh_token": data.refresh, "expires_in": 3600}),
-                );
+                let mut payload = json!({
+                    "access_token": data.access,
+                    "refresh_token": data.refresh,
+                    "expires_in": 3600
+                });
+                if let Some(scope) = &data.granted_scope {
+                    payload["scope"] = json!(scope);
+                }
+                answer(request, 200, payload);
             } else {
                 assert!(form["refresh_token"] == data.refresh);
                 data.refreshes += 1;
@@ -1441,4 +1447,81 @@ fn windows_resumable_session_resumes_across_restart_and_revocation_persists() {
     drop(auth);
     let reloaded = server.auth(Some(vault));
     assert_eq!(reloaded.state(), SignInState::NeedsSignInAgain);
+}
+
+#[test]
+fn missing_drive_scope_fails_sign_in_without_storing_anything() {
+    let server = Mock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("google-drive.sealed");
+    let sign_in = server.auth(Some(vault.clone()));
+
+    for granted in [None, Some("openid email".to_owned())] {
+        server.data.lock().unwrap().granted_scope = granted;
+        let (worker, url) = open_callback(&sign_in);
+        let fields = url.query_pairs().collect::<BTreeMap<_, _>>();
+        let code = {
+            let mut state = server.data.lock().unwrap();
+            state.challenge = Some(fields["code_challenge"].to_string());
+            state.code.clone()
+        };
+        let reply = callback(&fields["redirect_uri"], &fields["state"], &code);
+        assert!(reply.starts_with("HTTP/1.1 200"));
+        let err = worker.join().unwrap().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            err.to_string(),
+            "Slipstream needs permission for its own Drive files"
+        );
+        assert_eq!(sign_in.state(), SignInState::SignedOut);
+        assert!(!vault.exists());
+    }
+}
+
+#[test]
+fn unreadable_sealed_vault_needs_sign_in_again_without_deleting_file() {
+    let server = Mock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("google-drive.sealed");
+    let damaged = b"corrupted-or-foreign-machine-ciphertext";
+    std::fs::write(&vault, damaged).unwrap();
+
+    // Unseal failure opens cleanly in NeedsSignInAgain and leaves the old file intact.
+    let auth = server.auth(Some(vault.clone()));
+    assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
+    assert_eq!(std::fs::read(&vault).unwrap(), damaged);
+
+    // Real open/read error (e.g. a directory where the file should be) still fails.
+    let bad_dir = dir.path().join("not-a-file");
+    std::fs::create_dir(&bad_dir).unwrap();
+    let url = |path| server.origin.join(path).unwrap();
+    let open_err = SignIn::with_config(
+        Credentials::new("local-client".into(), auth::random_string().unwrap()).unwrap(),
+        Endpoints {
+            api: url("drive/v3/"),
+            upload: url("upload/drive/v3/"),
+            authorize: url("authorize"),
+            token: url("token"),
+            revoke: url("revoke"),
+        },
+        Http::new(Duration::from_millis(1)),
+        Some(bad_dir),
+    )
+    .err()
+    .unwrap();
+    assert_ne!(open_err.kind(), io::ErrorKind::NotFound);
+
+    // On Windows, also verify sealed-but-unparseable JSON and replacement on new sign-in.
+    #[cfg(windows)]
+    {
+        let bad_json = cloudwind_platform::seal_secret(b"{not valid json").unwrap();
+        std::fs::write(&vault, &bad_json).unwrap();
+        let auth = server.auth(Some(vault.clone()));
+        assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
+        assert_eq!(std::fs::read(&vault).unwrap(), bad_json);
+
+        server.login(&auth);
+        assert!(matches!(auth.state(), SignInState::SignedIn { .. }));
+        assert_ne!(std::fs::read(&vault).unwrap(), bad_json);
+    }
 }

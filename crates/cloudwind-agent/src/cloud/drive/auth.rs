@@ -150,26 +150,25 @@ impl SignIn {
         http: Http,
         vault: Option<PathBuf>,
     ) -> io::Result<Arc<Self>> {
-        let saved = vault.as_deref().map(load).transpose()?.flatten();
         let mut state = State {
             generation: 0,
             needs_sign_in: false,
             waiting: None,
             session: None,
         };
-        match saved
-            .filter(|saved| saved.client_id == credentials.id)
-            .map(|saved| saved.state)
-        {
-            Some(SavedState::SignedIn { account, refresh }) => {
-                state.session = Some(Session {
-                    account,
-                    refresh,
-                    access: None,
-                });
-            }
-            Some(SavedState::NeedsSignInAgain) => state.needs_sign_in = true,
-            None => {}
+        match vault.as_deref().map(load).transpose()? {
+            Some(Loaded::Saved(saved)) if saved.client_id == credentials.id => match saved.state {
+                SavedState::SignedIn { account, refresh } => {
+                    state.session = Some(Session {
+                        account,
+                        refresh,
+                        access: None,
+                    });
+                }
+                SavedState::NeedsSignInAgain => state.needs_sign_in = true,
+            },
+            Some(Loaded::Unreadable) => state.needs_sign_in = true,
+            Some(Loaded::Saved(_)) | Some(Loaded::Missing) | None => {}
         }
         Ok(Arc::new(Self {
             credentials,
@@ -432,6 +431,12 @@ impl SignIn {
                 ("code_verifier", flow.verifier.as_str()),
             ],
         )?;
+        if !has_drive_scope(tokens.scope.as_deref()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Slipstream needs permission for its own Drive files",
+            ));
+        }
         let mut refresh = tokens.refresh_token.take().ok_or_else(|| {
             http::invalid("Google did not return an offline credential. Sign in again.")
         })?;
@@ -544,6 +549,12 @@ struct Tokens {
     #[serde(default)]
     refresh_token: Option<Zeroizing<String>>,
     expires_in: u64,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+fn has_drive_scope(scope: Option<&str>) -> bool {
+    scope.is_some_and(|scopes| scopes.split_whitespace().any(|s| s == SCOPE))
 }
 
 fn storage_error() -> io::Error {
@@ -558,24 +569,43 @@ fn unseal(bytes: &[u8]) -> io::Result<Vec<u8>> {
     cloudwind_platform::unseal_secret(bytes).map_err(|_| storage_error())
 }
 
-fn load(path: &Path) -> io::Result<Option<Saved>> {
+enum Loaded {
+    Missing,
+    Unreadable,
+    Saved(Saved),
+}
+
+fn load(path: &Path) -> io::Result<Loaded> {
     let mut file = match fs::File::open(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(storage_error()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Loaded::Missing),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                "Could not read protected Google Drive credential storage",
+            ));
+        }
     };
     let mut data = Vec::new();
     Read::by_ref(&mut file)
         .take(64 * 1024 + 1)
         .read_to_end(&mut data)
-        .map_err(|_| storage_error())?;
+        .map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                "Could not read protected Google Drive credential storage",
+            )
+        })?;
     if data.len() > 64 * 1024 {
-        return Err(storage_error());
+        return Ok(Loaded::Unreadable);
     }
-    let plaintext = Zeroizing::new(unseal(&data)?);
-    serde_json::from_slice(&plaintext)
-        .map(Some)
-        .map_err(|_| storage_error())
+    let Ok(plaintext) = unseal(&data).map(Zeroizing::new) else {
+        return Ok(Loaded::Unreadable);
+    };
+    match serde_json::from_slice(&plaintext) {
+        Ok(saved) => Ok(Loaded::Saved(saved)),
+        Err(_) => Ok(Loaded::Unreadable),
+    }
 }
 
 struct Loopback {

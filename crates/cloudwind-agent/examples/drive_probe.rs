@@ -1,4 +1,4 @@
-﻿//! Real-Google smoke check for the Drive store and cross-client `drive.file` visibility.
+//! Real-Google smoke check for the Drive store and cross-client `drive.file` visibility.
 //!
 //! Prerequisites:
 //! - A Google Cloud project with the Google Drive API enabled and a Desktop OAuth client.
