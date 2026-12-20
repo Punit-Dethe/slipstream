@@ -334,12 +334,13 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
             }
         }
         (&Method::Get, "/drive/v3/files/generateIds") => {
-            data.next_id += 1;
-            answer(
-                request,
-                200,
-                json!({"ids": [format!("generated-{:05}", data.next_id)]}),
-            );
+            let count: usize = query.get("count").map_or(1, |value| value.parse().unwrap());
+            let mut ids = Vec::with_capacity(count);
+            for _ in 0..count {
+                data.next_id += 1;
+                ids.push(format!("generated-{:05}", data.next_id));
+            }
+            answer(request, 200, json!({"ids": ids}));
         }
         (&Method::Get, "/drive/v3/files") => {
             let q = query["q"].as_ref();

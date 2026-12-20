@@ -65,6 +65,19 @@ impl Index {
             .db()
     }
 
+    pub fn first_object(&self, key: &str) -> Result<Option<(String, u64)>> {
+        self.shelf
+            .lock()
+            .query_row(
+                "SELECT id, bytes FROM drive_objects
+                 WHERE account = ?1 AND key = ?2 ORDER BY id LIMIT 1",
+                params![self.account, key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .db()
+    }
+
     pub fn ids(&self, key: &str, after: &str) -> Result<Vec<String>> {
         let conn = self.shelf.lock();
         let mut stmt = conn

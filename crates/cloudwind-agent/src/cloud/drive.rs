@@ -10,9 +10,9 @@ pub use http::Shutdown;
 pub use probe::run as run_probe;
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom, Write},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
 };
 
 use cloudwind_shelf_core::sqlite::{
@@ -37,8 +37,41 @@ const README: &[u8] =
     b"Slipstream stores cloud backups and sync data here. Please do not edit these files.\n";
 const SMALL_UPLOAD: u64 = 5 * 1024 * 1024;
 const PAGE_LIMIT: u64 = 1024 * 1024;
+const ID_BATCH: usize = 100;
 const FOLDER_KEY: &str = "@folder";
 const README_KEY: &str = "@readme";
+
+#[derive(Default)]
+struct KeyLocks {
+    held: Mutex<BTreeSet<String>>,
+    wake: Condvar,
+}
+
+struct KeyGuard<'a> {
+    locks: &'a KeyLocks,
+    key: String,
+}
+
+impl KeyLocks {
+    fn lock(&self, key: &str) -> KeyGuard<'_> {
+        let mut held = self.held.lock().unwrap();
+        while held.contains(key) {
+            held = self.wake.wait(held).unwrap();
+        }
+        held.insert(key.to_owned());
+        KeyGuard {
+            locks: self,
+            key: key.to_owned(),
+        }
+    }
+}
+
+impl Drop for KeyGuard<'_> {
+    fn drop(&mut self) {
+        self.locks.held.lock().unwrap().remove(&self.key);
+        self.locks.wake.notify_all();
+    }
+}
 
 pub struct Drive {
     auth: Arc<SignIn>,
@@ -47,6 +80,8 @@ pub struct Drive {
     namespace: String,
     stop: Shutdown,
     folder: Mutex<Option<String>>,
+    keys: KeyLocks,
+    ids: Mutex<VecDeque<String>>,
 }
 
 impl Drive {
@@ -69,6 +104,8 @@ impl Drive {
             namespace,
             stop: Shutdown::default(),
             folder: Mutex::new(None),
+            keys: KeyLocks::default(),
+            ids: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -213,19 +250,48 @@ impl Drive {
     }
 
     fn winner(&self, key: &str) -> io::Result<Option<File>> {
+        self.find_existing(key, false)
+    }
+
+    fn find_existing(&self, key: &str, prune_duplicates: bool) -> io::Result<Option<File>> {
         let mut winner: Option<File> = None;
+        let mut extras = Vec::new();
         self.walk_files(&self.query(Some(key), false), |files| {
             for file in files {
-                if !file.trashed
-                    && self.matches(&file, key)
-                    && winner.as_ref().is_none_or(|winner| file.id < winner.id)
-                {
-                    winner = Some(file);
+                if !file.trashed && self.matches(&file, key) {
+                    match &mut winner {
+                        Some(current) if file.id < current.id => {
+                            let displaced = std::mem::replace(current, file);
+                            if prune_duplicates {
+                                extras.push(displaced);
+                            }
+                        }
+                        Some(_) => {
+                            if prune_duplicates {
+                                extras.push(file);
+                            }
+                        }
+                        None => winner = Some(file),
+                    }
                 }
             }
             Ok(())
         })?;
         if let Some(winner) = winner {
+            if prune_duplicates && !extras.is_empty() && winner.owned_by_me {
+                if let Some(hash) = &winner.sha256_checksum {
+                    for duplicate in extras {
+                        if duplicate.id > winner.id
+                            && duplicate.owned_by_me
+                            && !duplicate.trashed
+                            && duplicate.size == winner.size
+                            && duplicate.sha256_checksum.as_ref() == Some(hash)
+                        {
+                            self.purge_id(&duplicate.id)?;
+                        }
+                    }
+                }
+            }
             return Ok(Some(winner));
         }
         if let Some(row) = self.index.reservation(key).map_err(db)? {
@@ -252,29 +318,77 @@ impl Drive {
         }
     }
 
-    fn reserve(&self, key: &str) -> io::Result<Reservation> {
+    fn next_id(&self) -> io::Result<String> {
+        if let Some(id) = self.ids.lock().unwrap().pop_front() {
+            return Ok(id);
+        }
         #[derive(Deserialize)]
         struct Ids {
             ids: Vec<String>,
         }
+        let count = ID_BATCH.to_string();
         let mut url = self.api("files/generateIds");
         url.query_pairs_mut()
-            .extend_pairs([("count", "1"), ("space", "drive")]);
-        let id = self
-            .json::<Ids>(&url)?
-            .ids
-            .into_iter()
+            .extend_pairs([("count", count.as_str()), ("space", "drive")]);
+        let batch = self.json::<Ids>(&url)?.ids;
+        let mut valid = Vec::with_capacity(batch.len());
+        for id in batch {
+            validate_id(&id)?;
+            valid.push(id);
+        }
+        let mut iter = valid.into_iter();
+        let first = iter
             .next()
             .ok_or_else(|| invalid("Google Drive did not reserve a file ID"))?;
-        validate_id(&id)?;
-        self.index.reserve(key, &id).map_err(db)
+        let mut pool = self.ids.lock().unwrap();
+        for id in iter {
+            if pool.len() >= ID_BATCH {
+                break;
+            }
+            pool.push_back(id);
+        }
+        Ok(first)
+    }
+
+    fn reserve(&self, key: &str) -> io::Result<Reservation> {
+        let id = self.next_id()?;
+        let row = self.index.reserve(key, &id).map_err(db)?;
+        if row.id != id {
+            let mut pool = self.ids.lock().unwrap();
+            if pool.len() < ID_BATCH {
+                pool.push_front(id);
+            }
+        }
+        Ok(row)
     }
 
     fn properties(&self, key: &str) -> Value {
         json!({ "s": self.namespace, "k": key })
     }
 
-    fn ensure_folder(&self, cached: &mut Option<String>) -> io::Result<String> {
+    fn ensure_folder(&self) -> io::Result<String> {
+        let mut cached = self.folder.lock().unwrap();
+        self.ensure_folder_locked(&mut cached)
+    }
+
+    fn recreate_folder(&self, stale: &str) -> io::Result<Option<String>> {
+        let mut cached = self.folder.lock().unwrap();
+        if let Some(current) = cached.as_deref() {
+            if current != stale {
+                return Ok(Some(current.to_owned()));
+            }
+        }
+        if !self.metadata(stale)?.is_none_or(|folder| folder.trashed) {
+            return Ok(None);
+        }
+        if let Some(row) = self.index.reservation(FOLDER_KEY).map_err(db)? {
+            self.index.forget_upload(FOLDER_KEY, &row.id).map_err(db)?;
+        }
+        *cached = None;
+        self.ensure_folder_locked(&mut cached).map(Some)
+    }
+
+    fn ensure_folder_locked(&self, cached: &mut Option<String>) -> io::Result<String> {
         if let Some(folder) = cached {
             return Ok(folder.clone());
         }
@@ -328,7 +442,7 @@ impl Drive {
         let mut reservation = self.index.reservation(key).map_err(db)?;
         if reservation.as_ref().is_some_and(|row| row.complete) {
             let id = &reservation.as_ref().unwrap().id;
-            if let Some(file) = self.winner(key)? {
+            if let Some(file) = self.find_existing(key, valid_key(key))? {
                 verify_size(&file, data.bytes)?;
                 return Ok(file);
             }
@@ -338,7 +452,7 @@ impl Drive {
         let reservation = match reservation {
             Some(row) => row,
             None => {
-                if let Some(file) = self.winner(key)? {
+                if let Some(file) = self.find_existing(key, valid_key(key))? {
                     verify_size(&file, data.bytes)?;
                     return Ok(file);
                 }
@@ -678,60 +792,8 @@ impl Drive {
             ),
         }))
     }
-}
-
-impl ObjectStore for Drive {
-    fn put(&self, key: &str, mut stream: Upload<'_>) -> io::Result<Object> {
-        check_key(key)?;
-        let mut cached = self.folder.lock().unwrap();
-        let name = key
-            .rsplit('/')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or("Backup data");
-        let folder = self.ensure_folder(&mut cached)?;
-        let mut file = match self.create(key, name, BINARY, &folder, &mut stream) {
-            Err(error)
-                if error.kind() == io::ErrorKind::NotFound
-                    && self.metadata(&folder)?.is_none_or(|folder| folder.trashed) =>
-            {
-                if let Some(row) = self.index.reservation(FOLDER_KEY).map_err(db)? {
-                    self.index.forget_upload(FOLDER_KEY, &row.id).map_err(db)?;
-                }
-                *cached = None;
-                let folder = self.ensure_folder(&mut cached)?;
-                self.create(key, name, BINARY, &folder, &mut stream)?
-            }
-            result => result?,
-        };
-        if let Some(winner) = self.winner(key)? {
-            if winner.id < file.id {
-                verify_size(&winner, stream.bytes)?;
-                file = winner;
-            }
-        }
-        if let Some(hash) = &file.sha256_checksum {
-            if file.owned_by_me {
-                self.purge_matching(key, |duplicate| {
-                    duplicate.id > file.id
-                        && duplicate.owned_by_me
-                        && !duplicate.trashed
-                        && duplicate.size == file.size
-                        && duplicate.sha256_checksum.as_ref() == Some(hash)
-                })?;
-            }
-        }
-        file.object(key)
-    }
-
-    fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
-        check_key(key)?;
-        let file = self.winner(key)?.ok_or(io::ErrorKind::NotFound)?;
-        let length = file.bytes()?;
-        if offset >= length {
-            return Ok(Box::new(io::empty()));
-        }
-        let mut url = self.file_url(&file.id)?;
+    fn download(&self, id: &str, length: u64, offset: u64) -> http::Result<Box<dyn Read + Send>> {
+        let mut url = self.file_url(id)?;
         url.query_pairs_mut().append_pair("alt", "media");
         let range = format!("bytes={offset}-");
         let result = self.transfer_request("GET", &url, |r| {
@@ -742,20 +804,69 @@ impl ObjectStore for Drive {
                 r.set("Range", &range).call()
             })
         })?;
-        let expected = format!("bytes {offset}-{}/{length}", length - 1);
-        if (offset == 0 && result.status() != 200)
-            || (offset != 0
-                && (result.status() != 206 || result.header("Content-Range") != Some(&expected)))
-        {
-            return Err(invalid(
-                "Google Drive returned an unexpected download range",
-            ));
+        if offset == 0 {
+            let expected_len = length.to_string();
+            if result.status() != 200
+                || result
+                    .header("Content-Length")
+                    .is_some_and(|len| len != expected_len)
+            {
+                return Err(invalid("Google Drive returned an unexpected download range").into());
+            }
+        } else {
+            let expected = format!("bytes {offset}-{}/{length}", length - 1);
+            if result.status() != 206 || result.header("Content-Range") != Some(&expected) {
+                return Err(invalid("Google Drive returned an unexpected download range").into());
+            }
         }
         Ok(Box::new(CheckedRead::new(
             result.into_reader(),
             length - offset,
             self.stop.clone(),
         )))
+    }
+}
+
+impl ObjectStore for Drive {
+    fn put(&self, key: &str, mut stream: Upload<'_>) -> io::Result<Object> {
+        check_key(key)?;
+        let _key_guard = self.keys.lock(key);
+        let name = key
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or("Backup data");
+        let folder = self.ensure_folder()?;
+        let file = match self.create(key, name, BINARY, &folder, &mut stream) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(folder) = self.recreate_folder(&folder)? else {
+                    return Err(error);
+                };
+                self.create(key, name, BINARY, &folder, &mut stream)?
+            }
+            result => result?,
+        };
+        file.object(key)
+    }
+
+    fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+        check_key(key)?;
+        if let Some((id, length)) = self.index.first_object(key).map_err(db)? {
+            if offset > 0 && offset >= length {
+                return Ok(Box::new(io::empty()));
+            }
+            match self.download(&id, length, offset) {
+                Ok(reader) => return Ok(reader),
+                Err(error) if error.status(404) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let file = self.winner(key)?.ok_or(io::ErrorKind::NotFound)?;
+        let length = file.bytes()?;
+        if offset > 0 && offset >= length {
+            return Ok(Box::new(io::empty()));
+        }
+        Ok(self.download(&file.id, length, offset)?)
     }
 
     fn list(&self, prefix: &str) -> io::Result<Listing<'_, Object>> {
@@ -793,7 +904,7 @@ impl ObjectStore for Drive {
 
     fn delete(&self, key: &str) -> io::Result<()> {
         check_key(key)?;
-        let _guard = self.folder.lock().unwrap();
+        let _key_guard = self.keys.lock(key);
         self.purge_matching(key, |_| true)?;
         if let Some(row) = self.index.reservation(key).map_err(db)? {
             if self
