@@ -76,8 +76,8 @@ impl Http {
         Self {
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
-                .max_idle_connections(2)
-                .max_idle_connections_per_host(1)
+                .max_idle_connections(8)
+                .max_idle_connections_per_host(4)
                 .timeout_connect(connect)
                 .timeout(short)
                 .build(),
@@ -189,9 +189,10 @@ impl From<Error> for io::Error {
                 (io::ErrorKind::NotFound, "Google Drive file is missing")
             }
             Error::Status(409, _, _) => (io::ErrorKind::AlreadyExists, "Google Drive ID is in use"),
-            Error::Status(403, Reason::RateLimit, _) | Error::Status(429, _, _) => {
-                (io::ErrorKind::WouldBlock, "Google Drive rate limit reached")
-            }
+            Error::Status(403, Reason::RateLimit, _) | Error::Status(429, _, _) => (
+                io::ErrorKind::ResourceBusy,
+                "Google Drive rate limit reached",
+            ),
             Error::Status(403, _, _) => (
                 io::ErrorKind::PermissionDenied,
                 "Google Drive access denied",
@@ -205,10 +206,7 @@ impl From<Error> for io::Error {
 }
 
 pub(super) fn sign_in_again() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::PermissionDenied,
-        "Sign in to Google Drive again",
-    )
+    io::Error::new(io::ErrorKind::NotConnected, "Sign in to Google Drive again")
 }
 
 pub(super) fn invalid(message: &'static str) -> io::Error {
