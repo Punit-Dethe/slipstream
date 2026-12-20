@@ -788,6 +788,7 @@ dependencies = [
  "cloudwind-platform",
  "cloudwind-shelf-core",
  "cloudwind-shelf-ui",
+ "flate2",
  "flume",
  "futures-lite",
  "hmac",

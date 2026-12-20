@@ -29,8 +29,10 @@
 
 mod grain;
 mod library;
+mod cloud_sync;
 mod library_sync;
 mod library_sync_schema;
+pub use cloud_sync::*;
 pub use library_sync::*;
 mod maintenance;
 pub mod peer_feed;
