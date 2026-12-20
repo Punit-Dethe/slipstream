@@ -97,6 +97,27 @@ impl Drive {
             .set("Authorization", &format!("Bearer {token}"))
     }
 
+    fn authorized_transfer(&self, method: &str, url: &Url, token: &str) -> Request {
+        self.auth
+            .http
+            .transfer
+            .request(method, url.as_str())
+            .set("Authorization", &format!("Bearer {token}"))
+    }
+
+    fn transfer_request(
+        &self,
+        method: &str,
+        url: &Url,
+        mut send: impl FnMut(Request) -> http::Result<Response>,
+    ) -> http::Result<Response> {
+        self.auth.request(self.generation, &self.stop, |token| {
+            self.auth.http.retry(&self.stop, || {
+                send(self.authorized_transfer(method, url, token))
+            })
+        })
+    }
+
     fn json<T: serde::de::DeserializeOwned>(&self, url: &Url) -> http::Result<T> {
         let response = self.request("GET", url, |request| http::response(request.call()))?;
         Ok(http::json(response, PAGE_LIMIT)?)
@@ -373,7 +394,7 @@ impl Drive {
         let end = format!("\r\n--{boundary}--\r\n");
         let len = start.len() as u64 + data.bytes + end.len() as u64;
         let url = self.upload_url("multipart");
-        self.request("POST", &url, |r| {
+        self.transfer_request("POST", &url, |r| {
             data.reader.seek(SeekFrom::Start(0))?;
             let body = start
                 .as_bytes()
@@ -478,7 +499,7 @@ impl Drive {
                     data.reader.seek(SeekFrom::Start(offset))?;
                     let body = CheckedRead::new(&mut *data.reader, count, self.stop.clone());
                     http::response(
-                        self.authorized("PUT", uri, token)
+                        self.authorized_transfer("PUT", uri, token)
                             .set("Content-Length", &count.to_string())
                             .set("Content-Range", &header)
                             .send(body),
@@ -713,7 +734,7 @@ impl ObjectStore for Drive {
         let mut url = self.file_url(&file.id)?;
         url.query_pairs_mut().append_pair("alt", "media");
         let range = format!("bytes={offset}-");
-        let result = self.request("GET", &url, |r| {
+        let result = self.transfer_request("GET", &url, |r| {
             let r = r.set("Accept-Encoding", "identity");
             http::response(if offset == 0 {
                 r.call()
@@ -1030,10 +1051,13 @@ impl<R: Read> Read for CheckedRead<R> {
         let len = buf
             .len()
             .min(self.remaining.try_into().unwrap_or(usize::MAX));
-        let bytes = self
-            .reader
-            .read(&mut buf[..len])
-            .map_err(|error| io::Error::from(error.kind()))?;
+        let bytes = self.reader.read(&mut buf[..len]).map_err(|error| {
+            if self.stop.check().is_err() {
+                io::Error::new(io::ErrorKind::ConnectionAborted, "Google Drive I/O stopped")
+            } else {
+                io::Error::from(error.kind())
+            }
+        })?;
         if bytes == 0 {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }

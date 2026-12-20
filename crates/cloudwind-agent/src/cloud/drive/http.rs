@@ -43,6 +43,7 @@ impl Shutdown {
 
 pub(super) struct Http {
     pub agent: ureq::Agent,
+    pub transfer: ureq::Agent,
     delay: Duration,
 }
 
@@ -54,15 +55,38 @@ impl Default for Http {
 
 impl Http {
     pub fn new(delay: Duration) -> Self {
+        Self::with_timeouts(
+            delay,
+            Duration::from_secs(10),
+            Duration::from_secs(45),
+            Duration::from_secs(30),
+        )
+    }
+
+    /// `short` is an overall deadline for JSON/control calls.
+    /// `progress` is a per-read/per-write stall limit for transfers (no overall limit).
+    /// Transfers disable connection pooling because ureq 2's `Stream::reset` clears
+    /// socket read/write timeouts when returning a socket to the pool without restoring them.
+    pub fn with_timeouts(
+        delay: Duration,
+        connect: Duration,
+        short: Duration,
+        progress: Duration,
+    ) -> Self {
         Self {
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
                 .max_idle_connections(2)
                 .max_idle_connections_per_host(1)
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(15))
-                .timeout_write(Duration::from_secs(15))
-                .timeout(Duration::from_secs(45))
+                .timeout_connect(connect)
+                .timeout(short)
+                .build(),
+            transfer: ureq::AgentBuilder::new()
+                .redirects(0)
+                .max_idle_connections(0)
+                .timeout_connect(connect)
+                .timeout_read(progress)
+                .timeout_write(progress)
                 .build(),
             delay,
         }
