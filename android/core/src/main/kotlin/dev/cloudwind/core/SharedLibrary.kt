@@ -292,6 +292,13 @@ class SharedLibrary(
     /** Moves whenever there may be something another device does not know. */
     val revision: Long get() = db.first("SELECT rev FROM library_state") { it.long(0) } ?: 0
 
+    /** Items and collections changed here, or files added here, that no other device has yet. */
+    val unsent: Int get() = db.first(
+        """SELECT count(*) FROM (
+               SELECT uid FROM library_objects WHERE rev > coalesce((SELECT max(sent_rev) FROM library_peers), 0) AND src IS NULL AND base = 0
+               UNION SELECT uid FROM library_files)""",
+    ) { it.long(0).toInt() } ?: 0
+
     // ==================== Joining ====================
 
     /**

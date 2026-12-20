@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Lightweight in-process change notifications so the foreground UI reacts immediately to mutations
@@ -28,9 +29,19 @@ object DataChangeBus {
 
     private val _shelfVersion = MutableStateFlow(0L)
     private val _outboxVersion = MutableStateFlow(0L)
+    private val _localEdits = MutableStateFlow(0L)
+    private val _devicesVersion = MutableStateFlow(0L)
 
     val shelfVersion: StateFlow<Long> = _shelfVersion.asStateFlow()
     val outboxVersion: StateFlow<Long> = _outboxVersion.asStateFlow()
+
+    /** Moves when this phone has something to tell the user's other devices. */
+    val localEdits: StateFlow<Long> = _localEdits.asStateFlow()
+    /** Moves when a device joined, left, changed its name, or became reachable or unreachable. */
+    val devicesVersion: StateFlow<Long> = _devicesVersion.asStateFlow()
+
+    fun notifyLocalEdit() = _localEdits.update { it + 1 }
+    fun notifyDevicesChanged() = _devicesVersion.update { it + 1 }
 
     fun notifyShelfChanged() {
         _shelfVersion.value = shelfSeq.incrementAndGet()

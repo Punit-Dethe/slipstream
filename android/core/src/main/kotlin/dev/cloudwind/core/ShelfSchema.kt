@@ -119,6 +119,18 @@ object ShelfSchema {
         }
     }
 
+    /** Empties everything, as after a first start. The next library is a new participant. */
+    fun clear(db: SqlDb) {
+        for (table in CONTENTS) db.run("DELETE FROM $table")
+        db.run("UPDATE library_state SET active = 0, view_rev = view_rev + 1, millis = 0, counter = 0, device = '', replica = '', mirror_of = NULL")
+    }
+
+    private val CONTENTS = listOf(
+        "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",
+        "library_objects", "library_fields", "library_aliases", "library_keys", "library_peers", "library_files",
+        "library_previews", "library_mirror_names", "library_mirror_edits",
+    )
+
     internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||
         coalesce(title || ' ', '') || coalesce(url || ' ', '') || coalesce(name || ' ', '') ||
         coalesce(source || ' ', '') || coalesce(color, '')"""

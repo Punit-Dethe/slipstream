@@ -3,153 +3,71 @@ package dev.cloudwind.app
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.sqlite.SQLiteCursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.database.sqlite.SQLiteProgram
+import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfChanges
 import dev.cloudwind.core.ShelfItem
+import dev.cloudwind.core.ShelfSchema
+import dev.cloudwind.core.ShelfSync
+import dev.cloudwind.core.SqlDb
+import dev.cloudwind.core.SqlRow
 import java.io.File
+import java.io.IOException
 import java.util.UUID
 
 /**
- * Local SQLite mirror of the PC's shared shelf categories & items, FTS4 search index,
- * offline pending-operations queue, and recently-picked categories for the Share sheet.
+ * The phone's collections and clips, their search index and the recently used collections.
+ *
+ * While this phone belongs to the user's devices, [library] owns everything and the display tables
+ * only show it. With a computer that has the older protocol the same tables mirror that one
+ * computer, and edits wait in `pending_ops`.
+ *
+ * One instance per process: the service, workers and UI share its connections and statements.
  */
-class ShelfDb(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "shelf.db", null, 5),
-    ShelfOpStore {
+class ShelfDb private constructor(private val appCtx: Context) :
+    SQLiteOpenHelper(appCtx, "shelf.db", null, ShelfSchema.VERSION),
+    ShelfOpStore, SqlDb {
 
-    private val appCtx = context.applicationContext
+    init { setWriteAheadLoggingEnabled(true) }
 
-    override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """CREATE TABLE sync_meta (
-                key TEXT PRIMARY KEY,
-                value TEXT
-            )""",
-        )
-        db.execSQL(
-            """CREATE TABLE categories (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                color TEXT,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                updated INTEGER NOT NULL DEFAULT 0,
-                exclude_from_all INTEGER NOT NULL DEFAULT 0
-            )""",
-        )
-        db.execSQL(
-            """CREATE TABLE items (
-                id TEXT PRIMARY KEY,
-                category TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                text TEXT,
-                title TEXT,
-                custom_title TEXT,
-                url TEXT,
-                color TEXT,
-                name TEXT,
-                mime TEXT,
-                size INTEGER NOT NULL DEFAULT 0,
-                favorite INTEGER NOT NULL DEFAULT 0,
-                source TEXT,
-                created INTEGER NOT NULL DEFAULT 0,
-                updated INTEGER NOT NULL DEFAULT 0,
-                has_file INTEGER NOT NULL DEFAULT 0,
-                has_thumb INTEGER NOT NULL DEFAULT 0,
-                has_rich INTEGER NOT NULL DEFAULT 0,
-                rich_html TEXT,
-                sha256 TEXT
-            )""",
-        )
-        db.execSQL("CREATE INDEX items_category ON items(category)")
-        db.execSQL("CREATE INDEX items_kind ON items(kind)")
-        db.execSQL("CREATE INDEX items_fav ON items(favorite)")
-        db.execSQL("CREATE INDEX items_created ON items(created DESC)")
+    private val sql = AndroidSqlDb { writableDatabase }
+    private val files = ShelfFiles(appCtx)
 
-        db.execSQL(
-            """CREATE TABLE item_categories (
-                item_id TEXT NOT NULL,
-                category_id TEXT NOT NULL,
-                sort_idx INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (item_id, category_id)
-            )""",
-        )
-        db.execSQL("CREATE INDEX item_categories_cat ON item_categories(category_id)")
-
-        db.execSQL(
-            """CREATE VIRTUAL TABLE items_fts USING fts4(
-                item_id,
-                content,
-                tokenize=unicode61
-            )""",
-        )
-
-        db.execSQL(
-            """CREATE TABLE pending_ops (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                op_type TEXT NOT NULL,
-                client_id TEXT,
-                target_id TEXT,
-                category_id TEXT,
-                add_category_id TEXT,
-                remove_category_id TEXT,
-                kind TEXT,
-                text TEXT,
-                name TEXT,
-                mime TEXT,
-                size INTEGER NOT NULL DEFAULT 0,
-                color TEXT,
-                favorite INTEGER,
-                staged_path TEXT,
-                created_at INTEGER NOT NULL,
-                state TEXT NOT NULL DEFAULT 'pending',
-                quarantine_reason TEXT,
-                error_message TEXT,
-                retry_count INTEGER NOT NULL DEFAULT 0
-            )""",
-        )
-        db.execSQL(
-            """CREATE TABLE recent_categories (
-                category_id TEXT PRIMARY KEY,
-                used_at INTEGER NOT NULL
-            )""",
-        )
+    val library = SharedLibrary(this, files) { shown, local ->
+        if (shown) DataChangeBus.notifyShelfChanged()
+        if (local) DataChangeBus.notifyLocalEdit()
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN state TEXT NOT NULL DEFAULT 'pending'")
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN quarantine_reason TEXT")
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN error_message TEXT")
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0")
+    override fun onConfigure(db: SQLiteDatabase) = db.setMaxSqlCacheSize(SQLiteDatabase.MAX_SQL_CACHE_SIZE)
+    override fun onCreate(db: SQLiteDatabase) = ShelfSchema.create(AndroidSqlDb { db })
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
+        ShelfSchema.upgrade(AndroidSqlDb { db }, oldVersion)
+
+    override fun run(sql: String, vararg args: Any?): Int = this.sql.run(sql, *args)
+    override fun <T> query(sql: String, vararg args: Any?, read: (SqlRow) -> T): List<T> = this.sql.query(sql, *args, read = read)
+    override fun <T> transaction(block: () -> T): T = sql.transaction(block)
+
+    /** An edit goes into the shared library, or into the queue for a computer with the older protocol. */
+    private fun <T> edit(queue: () -> T, share: SharedLibrary.() -> T): T {
+        if (!library.active) {
+            // Decided in one transaction, so joining the devices meanwhile cannot leave an edit behind.
+            val queued = transaction { if (library.active) null else listOf(queue()) }
+            if (queued != null) {
+                DataChangeBus.notifyShelfChanged()
+                return queued.single()
+            }
         }
-        if (oldVersion < 3) {
-            db.execSQL("ALTER TABLE items ADD COLUMN sha256 TEXT")
-        }
-        if (oldVersion < 4) {
-            db.execSQL("ALTER TABLE categories ADD COLUMN exclude_from_all INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE items ADD COLUMN custom_title TEXT")
-            db.execSQL("ALTER TABLE items ADD COLUMN has_rich INTEGER NOT NULL DEFAULT 0")
-            db.execSQL("ALTER TABLE items ADD COLUMN rich_html TEXT")
-        }
-        if (oldVersion < 5) {
-            db.execSQL(
-                """CREATE TABLE IF NOT EXISTS item_categories (
-                    item_id TEXT NOT NULL,
-                    category_id TEXT NOT NULL,
-                    sort_idx INTEGER NOT NULL DEFAULT 0,
-                    PRIMARY KEY (item_id, category_id)
-                )""",
-            )
-            db.execSQL("CREATE INDEX IF NOT EXISTS item_categories_cat ON item_categories(category_id)")
-            db.execSQL(
-                """INSERT OR IGNORE INTO item_categories(item_id, category_id, sort_idx)
-                   SELECT id, category, 0 FROM items WHERE category IS NOT NULL AND category != ''""",
-            )
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN add_category_id TEXT")
-            db.execSQL("ALTER TABLE pending_ops ADD COLUMN remove_category_id TEXT")
-        }
+        return library.share()
+    }
+
+    /** The mirror of one computer is never written once the library has taken over. */
+    private fun mirror(block: () -> Unit) {
+        val written = transaction { if (library.active) false else { block(); true } }
+        if (written) DataChangeBus.notifyShelfChanged()
     }
 
     // ==================== Sync Metadata ====================
@@ -192,55 +110,28 @@ class ShelfDb(context: Context) :
     // ==================== Mirror Read / Write ====================
 
     fun applyChanges(changes: ShelfChanges, syncedAtMs: Long = System.currentTimeMillis()) {
-        val db = writableDatabase
         val removedItems = LinkedHashSet<String>()
-        db.beginTransaction()
-        try {
+        mirror {
             if (changes.full) {
-                db.delete("categories", null, null)
-                db.delete("items", null, null)
-                db.delete("item_categories", null, null)
-                db.delete("items_fts", null, null)
+                for (table in arrayOf("categories", "items", "item_categories", "items_fts")) run("DELETE FROM $table")
             }
             for (catId in changes.deleted.categories) {
-                deleteCategoryLocked(db, catId, if (changes.full) null else removedItems)
+                deleteCategoryLocked(catId, if (changes.full) null else removedItems)
             }
             for (itemId in changes.deleted.items) {
-                deleteItemLocked(db, itemId)
+                deleteItemLocked(itemId)
                 if (!changes.full) removedItems.add(itemId)
             }
-            for (cat in changes.categories) {
-                upsertCategoryLocked(db, cat)
-            }
+            for (cat in changes.categories) upsertCategoryLocked(cat)
             for (item in changes.items) {
-                upsertItemLocked(db, item)
+                upsertItemLocked(item)
                 removedItems.remove(item.id)
             }
-            if (changes.cursor.isNotBlank()) {
-                val cv = ContentValues().apply {
-                    put("key", KEY_CURSOR)
-                    put("value", changes.cursor)
-                }
-                db.insertWithOnConflict("sync_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-            }
-            val syncCv = ContentValues().apply {
-                put("key", KEY_LAST_SYNCED)
-                put("value", syncedAtMs.toString())
-            }
-            db.insertWithOnConflict("sync_meta", null, syncCv, SQLiteDatabase.CONFLICT_REPLACE)
-            val supCv = ContentValues().apply {
-                put("key", KEY_UNSUPPORTED)
-                put("value", "0")
-            }
-            db.insertWithOnConflict("sync_meta", null, supCv, SQLiteDatabase.CONFLICT_REPLACE)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            if (changes.cursor.isNotBlank()) setMeta(KEY_CURSOR, changes.cursor)
+            setMeta(KEY_LAST_SYNCED, syncedAtMs.toString())
+            setMeta(KEY_UNSUPPORTED, "0")
         }
-        for (itemId in removedItems) {
-            ShelfCache.deleteItemFiles(appCtx, itemId)
-        }
-        DataChangeBus.notifyShelfChanged()
+        for (itemId in removedItems) ShelfCache.deleteItemFiles(appCtx, itemId)
     }
 
     fun readMirror(): ShelfMirrorState {
@@ -289,14 +180,14 @@ class ShelfDb(context: Context) :
 
     /** Returns the mirror with optimistic pending operations layered on top for immediate UI display. */
     fun readEffectiveMirror(): ShelfMirrorState =
-        ShelfMirrorEngine.withOptimisticOps(readMirror(), listPendingOps())
+        if (library.active) readMirror() else ShelfMirrorEngine.withOptimisticOps(readMirror(), listPendingOps())
 
     /** Fast FTS4 search over synced item ids, returning null if query is empty. */
     fun searchItemIds(query: String): Set<String>? {
         val expr = ShelfMirrorEngine.ftsQuery(query) ?: return null
         return try {
             readableDatabase.rawQuery(
-                "SELECT item_id FROM items_fts WHERE items_fts MATCH ?",
+                "SELECT i.id FROM items_fts f JOIN items i ON i.rowid = f.docid WHERE items_fts MATCH ?",
                 arrayOf(expr),
             ).use { c ->
                 buildSet { while (c.moveToNext()) add(c.getString(0)) }
@@ -306,151 +197,70 @@ class ShelfDb(context: Context) :
         }
     }
 
-    override fun upsertCategory(cat: ShelfCategory) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            upsertCategoryLocked(db, cat)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-        DataChangeBus.notifyShelfChanged()
-    }
+    override fun upsertCategory(cat: ShelfCategory) = mirror { upsertCategoryLocked(cat) }
 
-    override fun upsertItem(item: ShelfItem) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            upsertItemLocked(db, item)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-        DataChangeBus.notifyShelfChanged()
-    }
+    override fun upsertItem(item: ShelfItem) = mirror { upsertItemLocked(item) }
 
     override fun deleteItemLocal(id: String) {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            deleteItemLocked(db, id)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        mirror { deleteItemLocked(id) }
         ShelfCache.deleteItemFiles(appCtx, id)
-        DataChangeBus.notifyShelfChanged()
     }
 
     override fun deleteCategoryLocal(id: String) {
-        val db = writableDatabase
         val removedItems = LinkedHashSet<String>()
-        db.beginTransaction()
-        try {
-            deleteCategoryLocked(db, id, removedItems)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
-        for (itemId in removedItems) {
-            ShelfCache.deleteItemFiles(appCtx, itemId)
-        }
-        DataChangeBus.notifyShelfChanged()
+        mirror { deleteCategoryLocked(id, removedItems) }
+        for (itemId in removedItems) ShelfCache.deleteItemFiles(appCtx, itemId)
     }
 
-    private fun upsertCategoryLocked(db: SQLiteDatabase, cat: ShelfCategory) {
-        val cv = ContentValues().apply {
-            put("id", cat.id)
-            put("name", cat.name)
-            if (cat.color != null) put("color", cat.color) else putNull("color")
-            put("sort_order", cat.order)
-            put("updated", cat.updated)
-            put("exclude_from_all", if (cat.exclude_from_all) 1 else 0)
-        }
-        db.insertWithOnConflict("categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    private fun upsertCategoryLocked(cat: ShelfCategory) {
+        run(
+            """INSERT OR REPLACE INTO categories(id, name, color, sort_order, updated, exclude_from_all)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            cat.id, cat.name, cat.color, cat.order, cat.updated, if (cat.exclude_from_all) 1 else 0,
+        )
     }
 
-    private fun upsertItemLocked(db: SQLiteDatabase, item: ShelfItem) {
+    private fun upsertItemLocked(item: ShelfItem) {
         val memberships = item.effectiveCategories
-        val primaryCategory = memberships.firstOrNull() ?: item.category
-        val cv = ContentValues().apply {
-            put("id", item.id)
-            put("category", primaryCategory)
-            put("kind", item.kind)
-            if (item.text != null) put("text", item.text) else putNull("text")
-            if (item.title != null) put("title", item.title) else putNull("title")
-            if (item.custom_title != null) put("custom_title", item.custom_title) else putNull("custom_title")
-            if (item.url != null) put("url", item.url) else putNull("url")
-            if (item.color != null) put("color", item.color) else putNull("color")
-            if (item.name != null) put("name", item.name) else putNull("name")
-            if (item.mime != null) put("mime", item.mime) else putNull("mime")
-            put("size", item.size)
-            put("favorite", if (item.favorite) 1 else 0)
-            if (item.source != null) put("source", item.source) else putNull("source")
-            put("created", item.created)
-            put("updated", item.updated)
-            put("has_file", if (item.has_file) 1 else 0)
-            put("has_thumb", if (item.has_thumb) 1 else 0)
-            put("has_rich", if (item.has_rich) 1 else 0)
-            if (item.rich_html != null) put("rich_html", item.rich_html) else putNull("rich_html")
-            if (item.sha256 != null) put("sha256", item.sha256) else putNull("sha256")
-        }
-        db.insertWithOnConflict("items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-
-        db.delete("item_categories", "item_id=?", arrayOf(item.id))
+        // The search entry is found by the row of the item, which a replacement changes.
+        ShelfSchema.unindex(this, item.id)
+        run(
+            """INSERT OR REPLACE INTO items(id, category, kind, text, title, custom_title, url, color, name, mime, size,
+               favorite, source, created, updated, has_file, has_thumb, has_rich, rich_html, sha256)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            item.id, memberships.firstOrNull() ?: item.category, item.kind, item.text, item.title, item.custom_title,
+            item.url, item.color, item.name, item.mime, item.size, if (item.favorite) 1 else 0, item.source,
+            item.created, item.updated, if (item.has_file) 1 else 0, if (item.has_thumb) 1 else 0,
+            if (item.has_rich) 1 else 0, item.rich_html, item.sha256,
+        )
+        run("DELETE FROM item_categories WHERE item_id = ?", item.id)
         memberships.forEachIndexed { idx, catId ->
-            val mcv = ContentValues().apply {
-                put("item_id", item.id)
-                put("category_id", catId)
-                put("sort_idx", idx)
-            }
-            db.insertWithOnConflict("item_categories", null, mcv, SQLiteDatabase.CONFLICT_REPLACE)
+            run("INSERT OR REPLACE INTO item_categories(item_id, category_id, sort_idx) VALUES (?, ?, ?)", item.id, catId, idx)
         }
-
-        db.delete("items_fts", "item_id=?", arrayOf(item.id))
-        val searchable = listOfNotNull(item.custom_title, item.text, item.title, item.url, item.name, item.source, item.color)
-            .joinToString(" ")
-        val fts = ContentValues().apply {
-            put("item_id", item.id)
-            put("content", searchable)
-        }
-        db.insert("items_fts", null, fts)
+        ShelfSchema.index(this, item.id)
     }
 
-    private fun deleteItemLocked(db: SQLiteDatabase, id: String) {
-        db.delete("items", "id=?", arrayOf(id))
-        db.delete("item_categories", "item_id=?", arrayOf(id))
-        db.delete("items_fts", "item_id=?", arrayOf(id))
+    private fun deleteItemLocked(id: String) {
+        ShelfSchema.unindex(this, id)
+        run("DELETE FROM items WHERE id = ?", id)
+        run("DELETE FROM item_categories WHERE item_id = ?", id)
     }
 
-    private fun deleteCategoryLocked(
-        db: SQLiteDatabase,
-        categoryId: String,
-        removedItemsOut: MutableSet<String>? = null,
-    ) {
-        db.delete("categories", "id=?", arrayOf(categoryId))
+    private fun deleteCategoryLocked(categoryId: String, removedItemsOut: MutableSet<String>? = null) {
+        run("DELETE FROM categories WHERE id = ?", categoryId)
         val affectedIds = LinkedHashSet<String>()
-        db.rawQuery("SELECT item_id FROM item_categories WHERE category_id=?", arrayOf(categoryId)).use { c ->
-            while (c.moveToNext()) affectedIds.add(c.getString(0))
-        }
-        db.rawQuery("SELECT id FROM items WHERE category=?", arrayOf(categoryId)).use { c ->
-            while (c.moveToNext()) affectedIds.add(c.getString(0))
-        }
-        db.delete("item_categories", "category_id=?", arrayOf(categoryId))
+        affectedIds += query("SELECT item_id FROM item_categories WHERE category_id = ?", categoryId) { it.string(0) }
+        affectedIds += query("SELECT id FROM items WHERE category = ?", categoryId) { it.string(0) }
+        run("DELETE FROM item_categories WHERE category_id = ?", categoryId)
         for (id in affectedIds) {
-            val nextPrimary = db.rawQuery(
-                "SELECT category_id FROM item_categories WHERE item_id=? ORDER BY sort_idx ASC LIMIT 1",
-                arrayOf(id),
-            ).use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
+            val nextPrimary = query(
+                "SELECT category_id FROM item_categories WHERE item_id = ? ORDER BY sort_idx ASC LIMIT 1", id,
+            ) { it.string(0) }.firstOrNull()
             if (nextPrimary == null) {
-                deleteItemLocked(db, id)
+                deleteItemLocked(id)
                 removedItemsOut?.add(id)
             } else {
-                val cv = ContentValues().apply { put("category", nextPrimary) }
-                db.update("items", cv, "id=?", arrayOf(id))
+                run("UPDATE items SET category = ? WHERE id = ?", nextPrimary, id)
             }
         }
     }
@@ -486,20 +296,29 @@ class ShelfDb(context: Context) :
 
     // ==================== Pending Operations Queue ====================
 
-    fun enqueueAddTextItem(categoryId: String, kind: String, text: String, clientId: String = UUID.randomUUID().toString()): String {
+    private fun queueOp(type: String, values: ContentValues.() -> Unit) {
         val cv = ContentValues().apply {
-            put("op_type", OP_ADD_TEXT)
-            put("client_id", clientId)
-            put("category_id", categoryId)
-            put("kind", kind)
-            put("text", text)
+            put("op_type", type)
             put("created_at", System.currentTimeMillis())
+            values()
         }
-        writableDatabase.insert("pending_ops", null, cv)
-        recordRecentCategory(categoryId)
-        DataChangeBus.notifyShelfChanged()
-        return clientId
+        writableDatabase.insertOrThrow("pending_ops", null, cv)
     }
+
+    private val origin: String get() = Settings(appCtx).effectiveDeviceName()
+
+    fun enqueueAddTextItem(categoryId: String, kind: String, text: String, clientId: String = UUID.randomUUID().toString()): String = edit(
+        queue = {
+            queueOp(OP_ADD_TEXT) {
+                put("client_id", clientId)
+                put("category_id", categoryId)
+                put("kind", kind)
+                put("text", text)
+            }
+            clientId
+        },
+        share = { addText(categoryId, kind, text, origin) },
+    ).also { recordRecentCategory(categoryId) }
 
     fun enqueueAddFileItem(
         categoryId: String,
@@ -509,23 +328,24 @@ class ShelfDb(context: Context) :
         size: Long,
         stagedPath: String,
         clientId: String = UUID.randomUUID().toString(),
-    ): String {
-        val cv = ContentValues().apply {
-            put("op_type", OP_ADD_FILE)
-            put("client_id", clientId)
-            put("category_id", categoryId)
-            put("kind", kind)
-            put("name", name)
-            put("mime", mime)
-            put("size", size)
-            put("staged_path", stagedPath)
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
-        recordRecentCategory(categoryId)
-        DataChangeBus.notifyShelfChanged()
-        return clientId
-    }
+    ): String = edit(
+        queue = {
+            queueOp(OP_ADD_FILE) {
+                put("client_id", clientId)
+                put("category_id", categoryId)
+                put("kind", kind)
+                put("name", name)
+                put("mime", mime)
+                put("size", size)
+                put("staged_path", stagedPath)
+            }
+            clientId
+        },
+        share = {
+            val staged = files.inspect(stagedPath) ?: throw IOException("Couldn't read the selected file")
+            addFile(categoryId, kind == ShelfSync.KIND_IMAGE, name, mime, stagedPath, staged, origin)
+        },
+    ).also { recordRecentCategory(categoryId) }
 
     fun enqueueUpdateItem(
         itemId: String,
@@ -534,67 +354,72 @@ class ShelfDb(context: Context) :
         addCategoryId: String? = null,
         removeCategoryId: String? = null,
     ) {
-        val cv = ContentValues().apply {
-            put("op_type", OP_UPDATE_ITEM)
-            put("target_id", itemId)
-            if (favorite != null) put("favorite", if (favorite) 1 else 0) else putNull("favorite")
-            if (categoryId != null) put("category_id", categoryId) else putNull("category_id")
-            if (addCategoryId != null) put("add_category_id", addCategoryId) else putNull("add_category_id")
-            if (removeCategoryId != null) put("remove_category_id", removeCategoryId) else putNull("remove_category_id")
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
+        edit(
+            queue = {
+                queueOp(OP_UPDATE_ITEM) {
+                    put("target_id", itemId)
+                    if (favorite != null) put("favorite", if (favorite) 1 else 0)
+                    put("category_id", categoryId)
+                    put("add_category_id", addCategoryId)
+                    put("remove_category_id", removeCategoryId)
+                }
+            },
+            share = {
+                favorite?.let { setFavorite(itemId, it) }
+                categoryId?.let { moveItem(itemId, it) }
+                addCategoryId?.let { addToCollection(itemId, it) }
+                removeCategoryId?.let { removeFromCollection(itemId, it) }
+            },
+        )
         if (categoryId != null) recordRecentCategory(categoryId)
         if (addCategoryId != null) recordRecentCategory(addCategoryId)
-        DataChangeBus.notifyShelfChanged()
     }
 
-    fun enqueueDeleteItem(itemId: String) {
-        val cv = ContentValues().apply {
-            put("op_type", OP_DELETE_ITEM)
-            put("target_id", itemId)
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
-        DataChangeBus.notifyShelfChanged()
+    fun enqueueDeleteItem(itemId: String) = edit(
+        queue = { queueOp(OP_DELETE_ITEM) { put("target_id", itemId) } },
+        share = { deleteItem(itemId) },
+    )
+
+    /** Returns the id of the new collection. */
+    fun enqueueCreateCategory(name: String, color: String? = null, clientId: String = UUID.randomUUID().toString()): String = edit(
+        queue = {
+            queueOp(OP_CREATE_CAT) {
+                put("client_id", clientId)
+                put("name", name.trim())
+                put("color", color?.takeIf(String::isNotBlank))
+            }
+            PendingShelfOp.pendingId(clientId)
+        },
+        share = { createCollection(name, color) },
+    ).also { recordRecentCategory(it) }
+
+    fun enqueueUpdateCategory(categoryId: String, name: String? = null, color: String? = null) = edit(
+        queue = {
+            queueOp(OP_UPDATE_CAT) {
+                put("target_id", categoryId)
+                put("name", name?.trim())
+                put("color", color)
+            }
+        },
+        share = { updateCollection(categoryId, name, color) },
+    )
+
+    fun enqueueDeleteCategory(categoryId: String) = edit(
+        queue = { queueOp(OP_DELETE_CAT) { put("target_id", categoryId) } },
+        share = { deleteCollection(categoryId) },
+    )
+
+    /** Moves this phone's data into the shared library. Repeating it changes nothing. */
+    fun joinLibrary(device: String, mirrorOf: String?) {
+        if (library.active) return library.activate(device, origin, null)
+        // Hashing files can take a while, so it happens before the transaction.
+        val staged = query("SELECT staged_path FROM pending_ops WHERE staged_path IS NOT NULL") { it.string(0) }
+            .mapNotNull { path -> files.inspect(path)?.let { path to it } }.toMap()
+        library.activate(device, origin, mirrorOf, staged)
     }
 
-    fun enqueueCreateCategory(name: String, color: String? = null, clientId: String = UUID.randomUUID().toString()): String {
-        val cv = ContentValues().apply {
-            put("op_type", OP_CREATE_CAT)
-            put("client_id", clientId)
-            put("name", name.trim())
-            if (!color.isNullOrBlank()) put("color", color) else putNull("color")
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
-        val tempId = PendingShelfOp.pendingId(clientId)
-        recordRecentCategory(tempId)
-        DataChangeBus.notifyShelfChanged()
-        return tempId
-    }
-
-    fun enqueueUpdateCategory(categoryId: String, name: String? = null, color: String? = null) {
-        val cv = ContentValues().apply {
-            put("op_type", OP_UPDATE_CAT)
-            put("target_id", categoryId)
-            if (name != null) put("name", name.trim()) else putNull("name")
-            if (color != null) put("color", color) else putNull("color")
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
-        DataChangeBus.notifyShelfChanged()
-    }
-
-    fun enqueueDeleteCategory(categoryId: String) {
-        val cv = ContentValues().apply {
-            put("op_type", OP_DELETE_CAT)
-            put("target_id", categoryId)
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insert("pending_ops", null, cv)
-        DataChangeBus.notifyShelfChanged()
-    }
+    /** Changes no other device has yet. */
+    val unsentCount: Int get() = if (library.active) library.unsent else pendingCount()
 
     private fun readPendingOp(c: Cursor): PendingShelfOp? {
         val opId = c.getLong(0)
@@ -798,6 +623,14 @@ class ShelfDb(context: Context) :
 
     /** Moves a quarantined add op to another category and returns it to the pending queue. */
     fun requeueQuarantinedOpToCategory(opId: Long, newCategoryId: String) {
+        if (library.active) {
+            when (val op = listQuarantinedOps().firstOrNull { it.opId == opId }?.op ?: return) {
+                is PendingShelfOp.AddTextItem -> enqueueAddTextItem(newCategoryId, op.kind, op.text)
+                is PendingShelfOp.AddFileItem -> enqueueAddFileItem(newCategoryId, op.kind, op.name, op.mime, op.size, op.stagedPath)
+                else -> Unit
+            }
+            return deleteQuarantinedOp(opId, deleteStagedFile = false)
+        }
         val cv = ContentValues().apply {
             put("category_id", newCategoryId)
             put("state", STATE_PENDING)
@@ -869,7 +702,7 @@ class ShelfDb(context: Context) :
 
     fun recordRecentCategory(categoryId: String, nowMs: Long = System.currentTimeMillis()) {
         val cv = ContentValues().apply {
-            put("category_id", categoryId)
+            put("category_id", library.canonicalCollection(categoryId))
             put("used_at", nowMs)
         }
         writableDatabase.insertWithOnConflict("recent_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -878,35 +711,32 @@ class ShelfDb(context: Context) :
     fun recentCategoryOrder(): Map<String, Long> =
         readableDatabase.rawQuery("SELECT category_id, used_at FROM recent_categories", null).use { c ->
             buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
+        }.let { used ->
+            // Collections found to be the same one since then share their place.
+            if (!library.active) used else buildMap { used.entries.sortedBy { it.value }.forEach { put(library.canonicalCollection(it.key), it.value) } }
         }
 
-    /** Drops all unsent pending/quarantined edits and staged upload files while keeping synced mirror data. */
+    /** Drops edits queued for a computer with the older protocol. The shared library keeps everything. */
     fun clearPendingOps() {
+        if (library.active) return
         writableDatabase.delete("pending_ops", null, null)
         File(appCtx.filesDir, "shelf_queue").deleteRecursively()
         DataChangeBus.notifyShelfChanged()
     }
 
     fun clearAll() {
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
-            db.delete("sync_meta", null, null)
-            db.delete("categories", null, null)
-            db.delete("items", null, null)
-            db.delete("item_categories", null, null)
-            db.delete("items_fts", null, null)
-            db.delete("pending_ops", null, null)
-            db.delete("recent_categories", null, null)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-        }
+        transaction { ShelfSchema.clear(this) }
         File(appCtx.filesDir, "shelf_queue").deleteRecursively()
         DataChangeBus.notifyShelfChanged()
     }
 
     companion object {
+        @Volatile private var instance: ShelfDb? = null
+
+        operator fun invoke(context: Context): ShelfDb = instance ?: synchronized(this) {
+            instance ?: ShelfDb(context.applicationContext).also { instance = it }
+        }
+
         private const val KEY_CURSOR = "cursor"
         private const val KEY_LAST_SYNCED = "last_synced_at"
         private const val KEY_UNSUPPORTED = "pc_unsupported"
@@ -921,5 +751,45 @@ class ShelfDb(context: Context) :
 
         private const val STATE_PENDING = "pending"
         private const val STATE_QUARANTINED = "quarantined"
+    }
+}
+
+/** [SqlDb] on the platform's SQLite. Values keep their type, which `rawQuery` would turn into text. */
+internal class AndroidSqlDb(private val db: () -> SQLiteDatabase) : SqlDb {
+    private fun SQLiteProgram.bindValues(args: Array<out Any?>) = args.forEachIndexed { index, value ->
+        when (value) {
+            null -> bindNull(index + 1)
+            is String -> bindString(index + 1, value)
+            is Long -> bindLong(index + 1, value)
+            is Int -> bindLong(index + 1, value.toLong())
+            else -> throw IllegalArgumentException("Unsupported value")
+        }
+    }
+
+    override fun run(sql: String, vararg args: Any?): Int = db().compileStatement(sql).use { statement ->
+        statement.bindValues(args)
+        statement.executeUpdateDelete()
+    }
+
+    override fun <T> query(sql: String, vararg args: Any?, read: (SqlRow) -> T): List<T> =
+        db().rawQueryWithFactory({ _, driver, table, query ->
+            query.bindValues(args)
+            SQLiteCursor(driver, table, query)
+        }, sql, null, "").use { cursor ->
+            val row = object : SqlRow {
+                override fun text(column: Int): String? = cursor.getString(column)
+                override fun long(column: Int): Long = cursor.getLong(column)
+            }
+            buildList { while (cursor.moveToNext()) add(read(row)) }
+        }
+
+    override fun <T> transaction(block: () -> T): T {
+        val database = db()
+        database.beginTransactionNonExclusive()
+        try {
+            return block().also { database.setTransactionSuccessful() }
+        } finally {
+            database.endTransaction()
+        }
     }
 }
