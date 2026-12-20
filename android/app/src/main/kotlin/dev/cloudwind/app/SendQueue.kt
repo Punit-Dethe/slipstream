@@ -77,6 +77,8 @@ data class SendJob(
     val clientId: String = id,
     /** Inline text/link/color Quick Send item vs binary file upload (defaults to FILE for older manifest rows). */
     val kind: SendKind = SendKind.FILE,
+    /** The computer the user chose; null = the first that answers. */
+    val target: String? = null,
 )
 
 /** Pure filename resolution and manifest encoding helpers (JVM-testable). */
@@ -169,6 +171,7 @@ object SendNaming {
             j.sha256 ?: "", // older versions ignore extra columns
             j.clientId, // persisted idempotency key; older rows fall back to id
             j.kind.wire, // inline text/link/color vs file; older rows default to file
+            j.target.orEmpty(),
         ).joinToString("\t")
     }
 
@@ -196,6 +199,7 @@ object SendNaming {
                     sha256 = p.getOrNull(7)?.takeIf { it.length == 64 },
                     clientId = clientId,
                     kind = SendKind.fromWire(p.getOrNull(9)),
+                    target = p.getOrNull(10)?.takeIf { it.length == 64 },
                 )
             } catch (_: Exception) {
                 null
@@ -235,6 +239,7 @@ class SendQueue(private val dir: File) {
         sha256: String? = null,
         nowSecs: Long = System.currentTimeMillis() / 1000,
         kind: SendKind = SendKind.FILE,
+        target: String? = null,
     ): SendJob = synchronized(LOCK) {
         val incomingSize = stagedFile.length()
         val current = pruneExpiredLocked(nowSecs).first
@@ -257,6 +262,7 @@ class SendQueue(private val dir: File) {
             sha256 = sha256,
             clientId = clientId,
             kind = kind,
+            target = target,
         )
         val all = current.toMutableList().apply { add(job) }
         saveLocked(all)
@@ -326,7 +332,7 @@ class SendQueue(private val dir: File) {
         deleted
     }
 
-    fun stageUri(context: Context, uri: Uri, mimeHint: String?, delivery: SendDelivery): SendJob {
+    fun stageUri(context: Context, uri: Uri, mimeHint: String?, delivery: SendDelivery, target: String? = null): SendJob {
         val resolver = context.contentResolver
         var displayName: String? = null
         var knownSize = -1L
@@ -367,14 +373,19 @@ class SendQueue(private val dir: File) {
                     }
                 }
             }
-            return enqueueStagedFile(name, tmp, delivery, Crypto.hex(md.digest()))
+            return enqueueStagedFile(name, tmp, delivery, Crypto.hex(md.digest()), target = target)
         } catch (e: Exception) {
             tmp.delete()
             throw e
         }
     }
 
-    fun stageText(text: String, delivery: SendDelivery, nowSecs: Long = System.currentTimeMillis() / 1000): SendJob {
+    fun stageText(
+        text: String,
+        delivery: SendDelivery,
+        nowSecs: Long = System.currentTimeMillis() / 1000,
+        target: String? = null,
+    ): SendJob {
         val (payloadText, jobKind) = if (delivery == SendDelivery.QUICK) {
             val (shelfKind, normalized) = ShelfSync.normalizeSharedText(text)
             val normBytes = normalized.toByteArray(Charsets.UTF_8)
@@ -400,6 +411,7 @@ class SendQueue(private val dir: File) {
                 sha256 = Crypto.hex(MessageDigest.getInstance("SHA-256").digest(bytes)),
                 nowSecs = nowSecs,
                 kind = jobKind,
+                target = target,
             )
         } catch (e: Exception) {
             tmp.delete()
@@ -502,8 +514,16 @@ class SendQueue(private val dir: File) {
 internal fun waitingForPc(settings: Settings): String =
     "Waiting for ${settings.pcName ?: "your PC"} on your Wi-Fi"
 
-/** Sends staged shares over pinned LAN TLS. Unfinished jobs stay on disk for WorkManager to retry. */
-internal class SendRunner(private val queue: SendQueue, private val findLan: () -> LanClient?) {
+/**
+ * Sends staged shares over pinned LAN TLS. Unfinished jobs stay on disk for WorkManager to retry.
+ * [findLan] gets the computer a share is for, or null when any will do.
+ */
+internal class SendRunner(
+    private val queue: SendQueue,
+    private val nameOf: (LanClient) -> String? = { null },
+    private val onLost: (LanClient) -> Unit = {},
+    private val findLan: (String?) -> LanClient?,
+) {
     data class Outcome(
         val sent: Int,
         val retry: Boolean,
@@ -514,7 +534,7 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         nowSecs: Long = System.currentTimeMillis() / 1000,
         pcName: String? = null,
         onExpired: (List<SendJob>) -> Unit = {},
-        onTransferStart: () -> Unit = {},
+        onTransferStart: (String?) -> Unit = {},
         onTransferProgress: ((TransferProgress) -> Boolean)? = null,
         onBatchNotification: (BatchNotificationModel) -> Unit = {},
         shouldStop: () -> Boolean,
@@ -524,8 +544,35 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
         if (expired.isNotEmpty()) onExpired(expired)
         val jobs = queue.list()
         if (jobs.isEmpty()) return Outcome(0, false, expired.size)
-        val lan = findLan() ?: return Outcome(0, true, expired.size)
+        var sent = 0
+        var failure: IOException? = null
+        for ((target, own) in jobs.groupBy { it.target }) {
+            if (shouldStop()) break
+            val lan = findLan(target) ?: continue
+            try {
+                sent += sendTo(lan, own, nameOf(lan) ?: pcName, onTransferStart, onTransferProgress, onBatchNotification, shouldStop)
+            } catch (e: LanRevoked) {
+                throw e
+            } catch (e: IOException) {
+                // One computer that has gone does not hold back what is for another.
+                if (e !is UploadInterrupted) onLost(lan)
+                failure = failure ?: e
+            }
+        }
+        failure?.let { throw it }
+        return Outcome(sent, queue.list().isNotEmpty(), expired.size)
+    }
 
+    /** Returns how many of [jobs] have arrived. */
+    private fun sendTo(
+        lan: LanClient,
+        jobs: List<SendJob>,
+        pcName: String?,
+        onTransferStart: (String?) -> Unit,
+        onTransferProgress: ((TransferProgress) -> Boolean)?,
+        onBatchNotification: (BatchNotificationModel) -> Unit,
+        shouldStop: () -> Boolean,
+    ): Int {
         val ready = jobs.mapNotNull { job ->
             if (shouldStop()) return@mapNotNull null
             val file = queue.fileFor(job)
@@ -536,9 +583,9 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
             }
             Ready(job, file, sha, file.length())
         }
-        if (ready.isEmpty() || shouldStop()) return Outcome(0, true, expired.size)
+        if (ready.isEmpty() || shouldStop()) return 0
 
-        onTransferStart()
+        onTransferStart(pcName)
         val emitBatch: (BatchNotificationModel) -> Unit = { model ->
             if (!model.isComplete && onTransferProgress?.invoke(
                     TransferProgress(
@@ -599,11 +646,10 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
             }
 
             if (fileJobs.isEmpty() || shouldStop()) {
-                val hasMore = queue.list().isNotEmpty()
                 if (tracker != null && !tracker.isFinished()) {
                     emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
                 }
-                return Outcome(inlineDelivered, hasMore, expired.size)
+                return inlineDelivered
             }
 
             val plan = try {
@@ -651,15 +697,10 @@ internal class SendRunner(private val queue: SendQueue, private val findLan: () 
             } else {
                 0
             }
-            val hasMore = queue.list().isNotEmpty()
             if (tracker != null && !tracker.isFinished()) {
                 emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
             }
-            return Outcome(
-                sent = inlineDelivered + alreadyDelivered + uploaded,
-                retry = hasMore,
-                expired = expired.size,
-            )
+            return inlineDelivered + alreadyDelivered + uploaded
         } catch (e: Exception) {
             if (tracker != null && !tracker.isFinished()) {
                 emitBatch(tracker.finish(interruptedRemainingAsFailed = true))
@@ -911,19 +952,30 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
         val budget = FgBudget(ctx)
         var fgStart = 0L
-        var lan: LanClient? = null
         var emittedBatch = false
+        val queue = SendQueue(ctx)
+        fun waiting(): String {
+            val devices = YourDevices.current(ctx)
+            val names = queue.list().map { devices?.computer(it.target)?.name?.v }.distinct()
+            return names.singleOrNull()?.let(::waitingForPcMessage) ?: waitingForPc(settings)
+        }
         try {
-            val runner = SendRunner(SendQueue(ctx)) {
-                LanSession.obtain(ctx).also { lan = it }
+            val runner = SendRunner(
+                queue,
+                nameOf = { YourDevices.current(ctx)?.computer(it.computerId)?.name?.v },
+                onLost = LanSession::invalidate,
+            ) { target ->
+                val devices = YourDevices.current(ctx)
+                // A computer that has been removed meanwhile is replaced by the first that answers.
+                if (devices == null) LanSession.obtain(ctx) else DeviceLinks.first(ctx, devices.computer(target)?.id, shouldStop = { isStopped })
             }
             val outcome = runner.sendJobs(
                 pcName = settings.pcName,
                 shouldStop = { isStopped },
-                onTransferStart = {
+                onTransferStart = { name ->
                     if (fgStart == 0L && budget.remainingMs() > 0L) {
                         try {
-                            val pc = settings.pcName ?: "your PC"
+                            val pc = name ?: "your PC"
                             setForegroundAsync(
                                 Notifications.foregroundProgress(
                                     ctx,
@@ -965,7 +1017,7 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             when {
                 outcome.retry -> {
                     if (!emittedBatch && !isStopped && runAttemptCount == 0) {
-                        Notifications.showSendResult(ctx, "Quick Send queued", waitingForPc(settings))
+                        Notifications.showSendResult(ctx, "Quick Send queued", waiting())
                     }
                     Result.retry()
                 }
@@ -983,9 +1035,8 @@ class SendWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             RevocationHandler.handleRevoked(ctx, e)
             Result.failure()
         } catch (_: IOException) {
-            lan?.let { LanSession.invalidate(it) }
             if (!emittedBatch && !isStopped && runAttemptCount == 0) {
-                Notifications.showSendResult(ctx, "Quick Send queued", waitingForPc(settings))
+                Notifications.showSendResult(ctx, "Quick Send queued", waiting())
             }
             Result.retry()
         } finally {

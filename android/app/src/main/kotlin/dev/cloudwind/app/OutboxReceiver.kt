@@ -496,7 +496,7 @@ class OutboxReceiver(context: Context) {
                         created = item.created,
                         approved = false,
                     )
-                    if (!store.isLargePrompted(item.id) && FromPcNotifications.showLargeFilePrompt(ctx, item)) {
+                    if (!store.isLargePrompted(item.id) && FromPcNotifications.showLargeFilePrompt(ctx, item, sender)) {
                         store.markLargePrompted(item.id)
                     }
                     continue
@@ -556,7 +556,7 @@ class OutboxReceiver(context: Context) {
                     if (tracker != null) {
                         emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
                     } else {
-                        FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true)
+                        FromPcNotifications.showFailure(ctx, noSpace = false, integrityError = true, from = sender)
                     }
                     Log.w(TAG, "outbox integrity failed for ${item.id}: ${e.message}")
                     null
@@ -565,7 +565,7 @@ class OutboxReceiver(context: Context) {
                     if (tracker != null) {
                         emitBatchProgress(tracker.onItemFailed(item.id, System.currentTimeMillis()), onTransferProgress)
                     } else if (e is NoSpace || store.shouldAnnounceFailure(item.id)) {
-                        FromPcNotifications.showFailure(ctx, noSpace = e is NoSpace)
+                        FromPcNotifications.showFailure(ctx, noSpace = e is NoSpace, from = sender)
                     }
                     if (e is dev.cloudwind.core.LanUnavailable) {
                         interrupted = true
@@ -579,7 +579,7 @@ class OutboxReceiver(context: Context) {
                 if (tracker != null) {
                     emitBatchProgress(tracker.onItemDone(item.id, item.size, System.currentTimeMillis()), onTransferProgress)
                 } else {
-                    FromPcNotifications.show(ctx, entry, alert = shownSingle.isEmpty())
+                    FromPcNotifications.show(ctx, entry, alert = shownSingle.isEmpty(), from = sender)
                     shownSingle += entry
                 }
                 if (ack(lan, item.id)) acknowledged++

@@ -245,20 +245,25 @@ internal object SendPipeline {
         uris: List<Uri>,
         mimeHint: String? = null,
         sharedText: String? = null,
+        target: SendTarget? = null,
     ): QuickSendOutcome {
         val appCtx = ctx.applicationContext
         val queue = SendQueue(appCtx)
+        target?.let { SendTargets.used(appCtx, it.id) }
         return enqueueQuickSendItems(
             items = uris,
             hasPairing = SecureStore(appCtx).hasPairing(),
             onLocalNetwork = Device.onLocalNetwork(appCtx),
-            pcName = Settings(appCtx).pcName,
+            pcName = target?.name ?: Settings(appCtx).pcName,
             sharedText = sharedText,
-            stageItem = { uri -> queue.stageUri(appCtx, uri, mimeHint, SendDelivery.QUICK) },
-            stageText = { text -> queue.stageText(text, SendDelivery.QUICK) },
+            stageItem = { uri -> queue.stageUri(appCtx, uri, mimeHint, SendDelivery.QUICK, target?.id) },
+            stageText = { text -> queue.stageText(text, SendDelivery.QUICK, target = target?.id) },
             onScheduleBackground = { SendScheduler.enqueueBackground(appCtx) },
         )
     }
+
+    /** Shared collections stay usable on this phone, also after it has left the user's devices. */
+    fun hasCollections(ctx: Context): Boolean = ShelfDb(ctx).library.active || SecureStore(ctx).loadPairing() != null
 
     fun addUrisToCategory(
         ctx: Context,
@@ -271,7 +276,7 @@ internal object SendPipeline {
         val db = ShelfDb(appCtx)
         return enqueueCategoryItems(
             items = uris,
-            hasPairing = SecureStore(appCtx).loadPairing() != null,
+            hasPairing = hasCollections(appCtx),
             resolveCategory = { resolveCategory(db) },
             sharedText = sharedText,
             stageItem = { uri -> stageUriForShelf(appCtx, uri, mimeHint) },

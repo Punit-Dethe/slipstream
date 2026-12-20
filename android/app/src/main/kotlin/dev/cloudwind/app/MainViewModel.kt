@@ -79,6 +79,8 @@ data class UiState(
     val revokedPcName: String = "",
     /** The user's devices, this phone first. Empty with a computer that has the older protocol. */
     val devices: List<DeviceRow> = emptyList(),
+    /** The collections are the user's own here, not the mirror of one paired PC. */
+    val sharedCollections: Boolean = false,
 ) {
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
     val connectionState: ConnectionState
@@ -95,7 +97,15 @@ data class UiState(
 }
 
 /** One line of "Your devices". */
-data class DeviceRow(val id: String, val name: String, val kind: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean)
+data class DeviceRow(val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean) {
+    /** Phones only ever connect to computers, so nothing is known about another phone's state. */
+    val stateText: String get() = when {
+        thisPhone -> "This phone"
+        !computer -> "Phone"
+        connected -> "Connected"
+        else -> "Offline"
+    }
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SecureStore(app)
@@ -152,7 +162,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             combine(DataChangeBus.devicesVersion, DeviceLinks.online) { _, online -> online }.collect { online ->
                 val list = YourDevices.current(app)
                 val rows = list?.devices.orEmpty()
-                    .map { DeviceRow(it.id, it.name.v, it.os, it.id == list?.own, it.id in online, it.isComputer) }
+                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in online, it.isComputer) }
                     .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
                 _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
             }
@@ -286,6 +296,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 shelfCategories = cats,
                 shelfItems = items,
+                sharedCollections = shelfDb.library.active,
                 shelfPendingCount = pending,
                 quarantinedOps = quarantined,
                 shelfLastSyncedAtMs = syncedAt,
@@ -841,12 +852,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The computers to choose from before a Quick Send; empty when there is nothing to choose. */
+    internal fun sendChoices(): List<SendTarget> = SendTargets.choices(getApplication(), DeviceLinks.online.value)
+
     /** Sends picked files through the same Quick Send pipeline as the system Share sheet. */
-    fun quickSendPickedFiles(uris: List<Uri>, onResult: (String) -> Unit = {}) {
+    fun quickSendPickedFiles(uris: List<Uri>, target: SendTarget? = null, onResult: (String) -> Unit = {}) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                SendPipeline.quickSendUris(getApplication(), uris)
+                SendPipeline.quickSendUris(getApplication(), uris, target = target)
             }
             if (outcome != QuickSendOutcome.Empty) {
                 onResult(outcome.toastMessage())

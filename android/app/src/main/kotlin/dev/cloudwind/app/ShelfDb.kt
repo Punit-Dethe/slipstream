@@ -134,7 +134,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         for (itemId in removedItems) ShelfCache.deleteItemFiles(appCtx, itemId)
     }
 
-    fun readMirror(): ShelfMirrorState {
+    private fun readCategories(): LinkedHashMap<String, ShelfCategory> {
         val db = readableDatabase
         val cats = LinkedHashMap<String, ShelfCategory>()
         db.rawQuery(
@@ -153,6 +153,22 @@ class ShelfDb private constructor(private val appCtx: Context) :
                 cats[cat.id] = cat
             }
         }
+        return cats
+    }
+
+    /** The collections and how many clips each has, for choosing one. */
+    fun collectionSizes(): Pair<Collection<ShelfCategory>, Map<String, Int>> {
+        if (library.active) {
+            val sizes = query("SELECT category, COUNT(*) FROM items GROUP BY category") { it.string(0) to it.long(1).toInt() }
+            return readCategories().values to sizes.toMap()
+        }
+        val mirror = readEffectiveMirror()
+        return mirror.categories.values to mirror.items.values.groupingBy { it.category }.eachCount()
+    }
+
+    fun readMirror(): ShelfMirrorState {
+        val db = readableDatabase
+        val cats = readCategories()
         val memberships = HashMap<String, MutableList<String>>()
         db.rawQuery(
             "SELECT item_id, category_id FROM item_categories ORDER BY item_id ASC, sort_idx ASC",
@@ -416,6 +432,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
         val staged = query("SELECT staged_path FROM pending_ops WHERE staged_path IS NOT NULL") { it.string(0) }
             .mapNotNull { path -> files.inspect(path)?.let { path to it } }.toMap()
         library.activate(device, origin, mirrorOf, staged)
+        pcUnsupported = false
     }
 
     /** Changes no other device has yet. */

@@ -137,7 +137,9 @@ fun connectionPopoverModel(
     val isConnecting = state == ConnectionState.CONNECTING
     val cleanPcName = ui.pcName.trim()
     val hasPcName = cleanPcName.isNotEmpty()
+    val computers = ui.devices.filter { it.computer }
     val title = when {
+        computers.size > 1 -> "Your computers"
         hasPcName -> cleanPcName
         isConnected -> "Connected"
         isConnecting -> "Connecting…"
@@ -149,6 +151,8 @@ fun connectionPopoverModel(
             if (hasPcName) "Update Slipstream on $cleanPcName" else "Update Slipstream on your PC"
             )
         isConnected && ui.shelfPendingCount > 0 -> ConnectionTone.SYNCING to "Syncing ${ui.shelfPendingCount} $editWord…"
+        isConnected && computers.size > 1 ->
+            ConnectionTone.CONNECTED to "Connected to ${computers.count { it.connected }} of ${computers.size}"
         isConnected -> ConnectionTone.CONNECTED to (if (hasPcName) "Connected on home Wi-Fi" else "On home Wi-Fi")
         isConnecting -> ConnectionTone.SYNCING to (if (hasPcName) "Connecting to $cleanPcName…" else "Connecting…")
         ui.shelfPendingCount > 0 -> ConnectionTone.WARNING to "Not connected · ${ui.shelfPendingCount} pending"
