@@ -802,8 +802,8 @@ impl PeerFeed for SyncFeed {
 
     fn handle(&self, peer: &Peer, route: &str, req: &mut Request<'_>) -> bool {
         let id = &peer.id;
-        if route == "library" || (route.starts_with("blob/") && query(&req.query, "item").is_some())
-        {
+        let names_item = req.method != "PUT" && query(&req.query, "item").is_some();
+        if route == "library" || (route.starts_with("blob/") && names_item) {
             if let Some((library, peer)) = self.library.as_ref().zip(self.library_peer(id)) {
                 return library.handle(&peer, route, req);
             }

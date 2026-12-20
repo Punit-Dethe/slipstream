@@ -489,6 +489,16 @@ fn compatible(a: &BTreeMap<String, String>, b: &BTreeMap<String, String>) -> boo
         .all(|(device, uid)| b.get(device).is_none_or(|other| uid == other))
 }
 
+/// The greater uid wins, so that every device ends up with the same evidence in any order.
+fn add_owners(evidence: &mut BTreeMap<String, String>, more: &BTreeMap<String, String>) {
+    for (device, uid) in more {
+        let known = evidence.entry(device.clone()).or_default();
+        if *known < *uid {
+            known.clone_from(uid);
+        }
+    }
+}
+
 fn category_matches(conn: &Connection, name: &str) -> Result<Vec<String>> {
     let key = normalize_key(name);
     let mut q = conn
@@ -538,9 +548,7 @@ fn join_identity(
         BTreeMap::new()
     };
     if let Some(collection) = category {
-        if compatible(&evidence, &collection.sources) {
-            evidence.extend(collection.sources.clone());
-        }
+        add_owners(&mut evidence, &collection.sources);
     }
     let mut group = BTreeSet::from([original.clone()]);
     for alias in old_uids {
@@ -549,11 +557,9 @@ fn join_identity(
             if private(conn, &uid)? {
                 return Ok(None);
             }
-            let other = owners(conn, &uid)?;
-            if !compatible(&evidence, &other) {
-                continue;
-            }
-            evidence.extend(other);
+            // Another device has joined these. Refusing that here would leave the devices apart
+            // for good, so only a match by name looks at what was kept side by side.
+            add_owners(&mut evidence, &owners(conn, &uid)?);
         }
         group.insert(uid);
     }
@@ -655,11 +661,16 @@ fn join_identity(
         changed = true;
     }
     if kind == CATEGORY {
+        if group.len() > 1 {
+            // Items that came before their collection are shown once it is a local one.
+            queue_category(conn, &uid)?;
+        }
         for (device, member) in evidence {
             changed |= conn
                 .execute(
                     "INSERT INTO library_fields(kind, uid, field, value, stamp)
-                 VALUES (0, ?1, 'owner:' || ?2, ?3, '') ON CONFLICT DO NOTHING",
+                 VALUES (0, ?1, 'owner:' || ?2, ?3, '') ON CONFLICT DO UPDATE
+                     SET value = excluded.value WHERE value < excluded.value",
                     params![uid, device, json(&member)?],
                 )
                 .db()?
@@ -1777,8 +1788,20 @@ impl SqliteStore {
                 )
                 .optional()
                 .db()?;
-            let Some(uid) = uid else { break };
-            let merged = fields(&tx, ITEM, &uid)?;
+            let Some(queued) = uid else { break };
+            let mut uid = queued.clone();
+            let mut merged = fields(&tx, ITEM, &uid)?;
+            if !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
+                // The same content in two collections that became one is one item.
+                let same = keys(&tx, ITEM, &uid)?;
+                if let Some((joined, true)) =
+                    join_identity(&tx, ITEM, &uid, &[], &same, None, &mut events)?
+                {
+                    uid = joined;
+                    merged = fields(&tx, ITEM, &uid)?;
+                    mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
+                }
+            }
             if project_item(&tx, &uid, &merged, None, &mut events, &mut removed)? {
                 tx.execute(
                     "INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)",
@@ -1786,8 +1809,11 @@ impl SqliteStore {
                 )
                 .db()?;
             }
-            tx.execute("DELETE FROM temp.library_project WHERE uid = ?1", [&uid])
-                .db()?;
+            tx.execute(
+                "DELETE FROM temp.library_project WHERE uid IN (?1, ?2)",
+                [&queued, &uid],
+            )
+            .db()?;
         }
         tx.execute_batch("UPDATE library_state SET applying = 0;")
             .db()?;

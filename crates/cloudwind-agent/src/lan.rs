@@ -1412,10 +1412,7 @@ impl Lan {
                             let body = serde_json::to_string(&reply).unwrap_or_else(|_| "{}".into());
                             req.respond_json(200, &body);
                         }
-                        _ => {
-                            req.close_after();
-                            req.respond_json(401, r#"{"error":"device_revoked"}"#);
-                        }
+                        _ => self.refuse(req),
                     },
                     Some(None) => {
                         req.close_after();
@@ -1620,6 +1617,17 @@ impl Lan {
             req.close_after();
         }
         req.respond_json(error.status, &serde_json::to_string(&error).unwrap());
+    }
+
+    /// Access ended while a request was waiting. A device of the group must be able to tell an
+    /// expired session, which it renews, from its own removal.
+    #[cfg(feature = "shelf")]
+    fn refuse(&self, req: &mut crate::lan_http::Request<'_>) {
+        if let Some(Err(error)) = self.peer_manager().and_then(|peers| peers.mesh_session(req)) {
+            return self.mesh_error(req, error);
+        }
+        req.close_after();
+        req.respond_json(401, r#"{"error":"device_revoked"}"#);
     }
 
     #[cfg(feature = "shelf")]
@@ -2439,8 +2447,7 @@ impl Lan {
                 }) {
                     Ok(list) => {
                         if !self.is_device_active(device_id) {
-                            req.close_after();
-                            req.respond_json(401, r#"{"error":"device_revoked"}"#);
+                            self.refuse(req);
                             return;
                         }
                         let body = serde_json::to_string(&list).unwrap();

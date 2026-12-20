@@ -286,7 +286,14 @@ impl PeerManager {
                 return;
             }
         };
-        let collection_blob = req.query.split('&').any(|pair| pair.starts_with("item="));
+        // A file of a collection names its item, or answers the `want` of a library push. Clip
+        // feed files always carry their `seq`.
+        let has = |name: &str| req.query.split('&').any(|pair| pair.starts_with(name));
+        let collection_blob = if req.method == "PUT" {
+            !has("seq=")
+        } else {
+            has("item=")
+        };
         if member.kind == Kind::Phone
             && !(route == "library" || route.starts_with("blob/") && collection_blob)
         {
