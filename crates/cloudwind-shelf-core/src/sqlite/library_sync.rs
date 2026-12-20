@@ -113,6 +113,48 @@ pub struct LibraryPending {
     pub name: Option<String>,
 }
 
+pub const CLOUD_PENDING: &str = "cloud";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudRecord {
+    Collection(LibraryCollection),
+    Item(LibraryItem),
+}
+
+impl CloudRecord {
+    pub fn uid(&self) -> &str {
+        match self {
+            Self::Collection(record) => &record.uid,
+            Self::Item(record) => &record.uid,
+        }
+    }
+}
+
+pub struct CloudRow {
+    pub uid: String,
+    pub record: Option<CloudRecord>,
+    pub local: bool,
+}
+
+fn cloud_wire_record(conn: &Connection, kind: i64, uid: String) -> Result<Option<CloudRecord>> {
+    if !conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = ?1 AND uid = ?2)",
+            params![kind, uid],
+            |row| row.get::<_, bool>(0),
+        )
+        .db()?
+    {
+        return Ok(None);
+    }
+    if kind == CATEGORY {
+        Ok(read_category(conn, uid)?.map(CloudRecord::Collection))
+    } else {
+        Ok(read_item(conn, uid, true)?.map(CloudRecord::Item))
+    }
+}
+
 pub trait LibraryBlobReader: Read + Seek + Send {}
 impl<T: Read + Seek + Send> LibraryBlobReader for T {}
 
@@ -789,12 +831,12 @@ fn stored_content(content: &LibraryContent) -> Result<LibraryContent> {
     Ok(c)
 }
 
-fn output_content(mut c: LibraryContent) -> Result<LibraryContent> {
+fn output_content(mut c: LibraryContent, cloud: bool) -> Result<LibraryContent> {
     for value in c.formats.values_mut() {
         *value = STANDARD.encode(hex_bytes(value)?);
     }
     if let Some(text) = &c.text {
-        if text.len() > LIBRARY_INLINE_LIMIT {
+        if !cloud && text.len() > LIBRARY_INLINE_LIMIT {
             c.size = Some(text.len() as u64);
             c.sha256 = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
             c.text = None;
@@ -807,11 +849,12 @@ fn content_kind(s: &str) -> bool {
     matches!(s, "text" | "link" | "color" | "image" | "file")
 }
 
-fn validate_content(c: &LibraryContent) -> Result<()> {
+fn validate_content(c: &LibraryContent, cloud: bool) -> Result<()> {
     if !content_kind(&c.kind)
-        || c.text
-            .as_ref()
-            .is_some_and(|s| s.len() > LIBRARY_INLINE_LIMIT)
+        || !cloud
+            && c.text
+                .as_ref()
+                .is_some_and(|s| s.len() > LIBRARY_INLINE_LIMIT)
         || c.sha256.as_ref().is_some_and(|h| !hex(h, 64))
         || c.name.as_ref().is_some_and(|s| s.len() > 4096)
         || c.mime.as_ref().is_some_and(|s| s.len() > 255)
@@ -862,7 +905,11 @@ fn membership_key(kind: &str, text: Option<&str>, hash: Option<&str>) -> Option<
     }
 }
 
-fn item_fields(conn: &Connection, item: &LibraryItem) -> Result<(Fields, Vec<String>)> {
+fn item_fields(
+    conn: &Connection,
+    item: &LibraryItem,
+    cloud: bool,
+) -> Result<(Fields, Vec<String>)> {
     if !item_uid(&item.uid)
         || item.aliases.iter().any(|a| !item_uid(a))
         || item
@@ -910,7 +957,7 @@ fn item_fields(conn: &Connection, item: &LibraryItem) -> Result<(Fields, Vec<Str
         }
     }
     if let Some(c) = &item.content {
-        validate_content(&c.v)?;
+        validate_content(&c.v, cloud)?;
         let content = Stamped {
             v: stored_content(&c.v)?,
             t: c.t.clone(),
@@ -1303,8 +1350,20 @@ fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollect
     }))
 }
 
-fn read_item(conn: &Connection, uid: String) -> Result<Option<LibraryItem>> {
+fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<LibraryItem>> {
     let f = fields(conn, ITEM, &uid)?;
+    if cloud
+        && !withdrawn(&f)
+        && conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM items WHERE sync_uid = ?1 AND secret_concealed = 1)",
+                [&uid],
+                |row| row.get::<_, bool>(0),
+            )
+            .db()?
+    {
+        return Ok(None);
+    }
     let mut memberships = BTreeMap::new();
     let mut any_shared = false;
     let mut any_removed = false;
@@ -1348,11 +1407,11 @@ fn read_item(conn: &Connection, uid: String) -> Result<Option<LibraryItem>> {
                     return Ok(None);
                 }
             }
-            s.v = output_content(s.v)?;
+            s.v = output_content(s.v, cloud)?;
             content = Some(s);
         }
     }
-    let keys = if redacted {
+    let keys = if redacted || (cloud && hidden) {
         Vec::new()
     } else {
         keys(conn, ITEM, &uid)?
@@ -1597,7 +1656,7 @@ impl SqliteStore {
                         }
                         page.collections.push(category);
                     }
-                } else if let Some(item) = read_item(&tx, uid.clone())? {
+                } else if let Some(item) = read_item(&tx, uid.clone(), false)? {
                     bytes += json(&item)?.len();
                     if bytes > 4 * 1024 * 1024 && count > 0 {
                         page.more = true;
@@ -1675,20 +1734,96 @@ impl SqliteStore {
     }
 
     pub fn apply_library_page(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
-        self.merge_library_page(peer, page, true)
+        self.merge_library_page(peer, page, Some(true))
     }
 
     /// A dial-only member owns push progress. Reordered POSTs merge normally and do not
     /// replace the independent pull cursor for that member.
     pub fn apply_library_push(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
-        self.merge_library_page(peer, page, false)
+        self.merge_library_page(peer, page, Some(false))
+    }
+
+    pub fn cloud_apply(&self, record: CloudRecord, aggregate: bool) -> Result<()> {
+        let mut page = LibraryPage {
+            v: 1,
+            cursor: "0000000000000000.0".into(),
+            ..LibraryPage::default()
+        };
+        match record {
+            CloudRecord::Collection(record) => page.collections.push(record),
+            CloudRecord::Item(record) => page.items.push(record),
+        }
+        self.merge_library_page(if aggregate { "" } else { CLOUD_PENDING }, &page, None)?;
+        Ok(())
+    }
+
+    pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
+        let conn = self.lock();
+        let uid = canonical(&conn, kind, uid)?;
+        cloud_wire_record(&conn, kind, uid)
+    }
+
+    pub fn cloud_next_record(&self, kind: i64, after: &str) -> Result<Option<CloudRow>> {
+        let conn = self.lock();
+        let row: Option<(String, bool)> = conn
+            .query_row(
+                "SELECT uid, COALESCE((SELECT substr(stamp, 19) = library_state.device
+                FROM library_fields, library_state WHERE kind = ?1 AND uid = o.uid
+                AND stamp != '' ORDER BY stamp DESC LIMIT 1), 0)
+             FROM library_objects o WHERE kind = ?1 AND uid > ?2 ORDER BY uid LIMIT 1",
+                params![kind, after],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .db()?;
+        row.map(|(uid, local)| {
+            let record = cloud_wire_record(&conn, kind, uid.clone())?;
+            Ok(CloudRow { uid, record, local })
+        })
+        .transpose()
+    }
+
+    pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
+        let Some(CloudRecord::Item(item)) = self.cloud_record(1, uid)? else {
+            return Ok(None);
+        };
+        let Some(c) = item.content.map(|c| c.v) else {
+            return Ok(None);
+        };
+        let (Some(sha256), Some(size)) = (c.sha256, c.size) else {
+            return Ok(None);
+        };
+        Ok(Some(LibraryPending {
+            uid: item.uid,
+            sha256,
+            size,
+            kind: c.kind,
+            name: c.name,
+        }))
+    }
+
+    pub fn cloud_thumbnail(
+        &self,
+        uid: &str,
+        hash: &str,
+    ) -> Result<Option<(ItemId, Option<PathBuf>)>> {
+        let conn = self.lock();
+        let uid = canonical(&conn, ITEM, uid)?;
+        conn.query_row(
+            "SELECT id, thumb FROM items WHERE sync_uid = ?1 AND sha256 = ?2
+               AND secret_concealed = 0 AND kind IN ('image', 'video', 'file') AND (
+                   kind IN ('image', 'video') OR mime = 'application/pdf')
+               AND EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+                          WHERE item_id = items.id AND shared = 1)",
+            params![uid, hash], |row| Ok((ItemId(row.get(0)?), row.get::<_, Option<String>>(1)?.map(PathBuf::from))),
+        ).optional().db()
     }
 
     fn merge_library_page(
         &self,
         peer: &str,
         page: &LibraryPage,
-        remember_cursor: bool,
+        lan: Option<bool>,
     ) -> Result<Vec<String>> {
         if page.v != 1
             || !cursor_token(&page.cursor)
@@ -1696,6 +1831,7 @@ impl SqliteStore {
         {
             return Err(bad_page());
         }
+        let by_uid = lan.is_none() && peer.is_empty();
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
         tx.execute_batch(
@@ -1710,13 +1846,23 @@ impl SqliteStore {
         for c in &page.collections {
             let incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
+            let uid_only;
+            let matchable = if by_uid {
+                uid_only = LibraryCollection {
+                    name: None,
+                    ..c.clone()
+                };
+                &uid_only
+            } else {
+                c
+            };
             let Some((uid, identity)) = join_identity(
                 &tx,
                 CATEGORY,
                 &c.uid,
                 &c.aliases,
                 (&[], None),
-                Some(c),
+                Some(matchable),
                 &mut events,
             )?
             else {
@@ -1730,7 +1876,7 @@ impl SqliteStore {
         }
         let mut want = BTreeSet::new();
         for item in &page.items {
-            let (mut incoming, mut keys) = item_fields(&tx, item)?;
+            let (mut incoming, mut keys) = item_fields(&tx, item, lan.is_none())?;
             advance_clock(&tx, &incoming, now)?;
             let old_uid = canonical(&tx, ITEM, &item.uid)?;
             let previous = fields(&tx, ITEM, &old_uid)?;
@@ -1762,7 +1908,7 @@ impl SqliteStore {
                 ITEM,
                 &item.uid,
                 &item.aliases,
-                (&keys, content.as_deref()),
+                (&keys, if by_uid { None } else { content.as_deref() }),
                 None,
                 &mut events,
             )?
@@ -1785,7 +1931,8 @@ impl SqliteStore {
             if changed {
                 mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
             }
-            let pending = project_item(&tx, &uid, &merged, None, &mut events, &mut removed)?;
+            let pending =
+                !by_uid && project_item(&tx, &uid, &merged, None, &mut events, &mut removed)?;
             if pending {
                 tx.execute(
                     "INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)",
@@ -1816,7 +1963,7 @@ impl SqliteStore {
             let Some(queued) = uid else { break };
             let mut uid = queued.clone();
             let mut merged = fields(&tx, ITEM, &uid)?;
-            if !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
+            if !by_uid && !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
                 // The same content in two collections that became one is one item.
                 let same = keys(&tx, ITEM, &uid)?;
                 let content = content_key(&merged)?;
@@ -1829,7 +1976,7 @@ impl SqliteStore {
                     mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
                 }
             }
-            if project_item(&tx, &uid, &merged, None, &mut events, &mut removed)? {
+            if !by_uid && project_item(&tx, &uid, &merged, None, &mut events, &mut removed)? {
                 tx.execute(
                     "INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)",
                     params![peer, uid],
@@ -1844,7 +1991,7 @@ impl SqliteStore {
         }
         tx.execute_batch("UPDATE library_state SET applying = 0;")
             .db()?;
-        if remember_cursor {
+        if lan == Some(true) {
             tx.execute(
                 "INSERT INTO library_source(peer, cursor) VALUES (?1, ?2)
                     ON CONFLICT(peer) DO UPDATE SET cursor = excluded.cursor",
