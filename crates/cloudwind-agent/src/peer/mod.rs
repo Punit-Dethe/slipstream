@@ -3,7 +3,19 @@
 //! Two halves meet here. The *connection* half (identity, discovery, pairing, links) owns peers and
 //! implements [`PeerConn`]. The *feed* half (what is sent and how it is received) implements
 //! [`PeerFeed`] and knows nothing about addresses, pairing or retries.
-#![allow(dead_code)] // Until both halves are wired up in `lib.rs`.
+#![allow(dead_code)] // The feed and desktop hooks are wired by the integration work.
+
+mod client;
+mod discovery;
+mod link;
+mod pairing;
+mod routes;
+mod store;
+
+pub(crate) use link::{NoopFeed, PeerManager};
+#[allow(unused_imports)] // Imported by the incoming pairing UI.
+pub(crate) use pairing::IncomingPair;
+pub(crate) use routes::{handle_local, DeviceSyncPatch};
 
 use std::{io::Read, sync::Arc, time::Duration};
 
@@ -12,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::lan_http::Request;
 
 pub(crate) const PROTOCOL: u32 = 1;
+pub(crate) const PARKED_POLLS: usize = 8;
 
 /// A paired computer, as the feed sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +124,18 @@ pub(crate) trait PeerConn: Send + Sync {
         body: PeerBody<'_>,
         idle: Duration,
     ) -> Result<PeerResponse, PeerError>;
+    /// Fetch a blob starting at `offset`, using the same authenticated transport.
+    fn request_range(
+        &self,
+        path: &str,
+        offset: u64,
+        idle: Duration,
+    ) -> Result<PeerResponse, PeerError> {
+        if offset == 0 {
+            return self.request("GET", path, PeerBody::Empty, idle);
+        }
+        Err(PeerError::Offline(std::io::ErrorKind::Unsupported.into()))
+    }
     fn stopped(&self) -> bool;
     /// Sleep that returns early (`true`) when the link stops.
     fn wait_stopped(&self, dur: Duration) -> bool;

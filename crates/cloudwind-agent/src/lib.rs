@@ -800,6 +800,18 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     let paired_devices = Arc::new(paired_devices::PairedDevices::load(&state_dir, legacy_phone_name)?);
     rt.set_paired_devices(paired_devices.clone());
     #[cfg(feature = "shelf")]
+    {
+        let feed = Arc::new(peer::NoopFeed);
+        let peers = peer::PeerManager::start(
+            &state_dir, identity.fingerprint.clone(), rt.device_name(), addr,
+            rt.with_shelf_settings(|settings| settings.device_sync.clone()), feed,
+        )?;
+        if let Some(outbox) = rt.outbox.get() {
+            peers.set_outbox(outbox);
+        }
+        let _ = rt.peers.set(peers);
+    }
+    #[cfg(feature = "shelf")]
     if let Some(outbox) = rt.outbox.get() {
         let paired_ids: Vec<String> = paired_devices.list().into_iter().map(|d| d.id).collect();
         if let Err(err) = outbox.migrate_legacy_items(&paired_ids) {
@@ -877,6 +889,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                     last_wall_s = now_s;
                     #[cfg(feature = "shelf")]
                     {
+                        if let Some(peers) = rt_maintenance.peers.get() {
+                            peers.maintenance();
+                        }
                         if let Some(outbox) = rt_maintenance.outbox.get() {
                             let _ = outbox.sweep(now_s);
                         }
@@ -936,6 +951,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     drop_store.close_exports();
     #[cfg(feature = "shelf")]
     {
+        if let Some(peers) = rt.peers.get() {
+            peers.shutdown();
+        }
         if let Some(outbox) = rt.outbox.get() {
             outbox.shutdown();
         }

@@ -175,6 +175,7 @@ impl SettingsPatch {
 #[cfg(feature = "shelf")]
 #[derive(Deserialize, Default)]
 pub struct ShelfSettingsPatch {
+    device_sync: Option<crate::peer::DeviceSyncPatch>,
     enabled: Option<bool>,
     hotkey: Option<String>,
     position: Option<ShelfEdge>,
@@ -234,7 +235,14 @@ struct ClipboardRetentionPatch {
 
 #[cfg(feature = "shelf")]
 impl ShelfSettingsPatch {
+    pub(crate) fn for_device_sync(device_sync: crate::peer::DeviceSyncPatch) -> Self {
+        Self { device_sync: Some(device_sync), ..Self::default() }
+    }
+
     fn apply(self, s: &mut ShelfSettings) -> Result<()> {
+        if let Some(device_sync) = self.device_sync {
+            device_sync.apply(&mut s.device_sync)?;
+        }
         if let Some(hotkey) = self.hotkey {
             cloudwind_platform::parse_hotkey(&hotkey)?;
             s.hotkey = hotkey.trim().to_owned();
@@ -423,6 +431,8 @@ pub struct Runtime {
     idle_release: Mutex<IdleReleaseState>,
     shutdown: AtomicBool,
     pub(crate) paired_devices: OnceLock<Arc<crate::paired_devices::PairedDevices>>,
+    #[cfg(feature = "shelf")]
+    pub(crate) peers: OnceLock<Arc<crate::peer::PeerManager>>,
     pairing_source: OnceLock<PairingSource>,
     #[cfg(feature = "shelf")]
     settings_lock: Mutex<()>,
@@ -536,6 +546,8 @@ impl Runtime {
             idle_release: Mutex::new(IdleReleaseState::default()),
             shutdown: AtomicBool::new(false),
             paired_devices: OnceLock::new(),
+            #[cfg(feature = "shelf")]
+            peers: OnceLock::new(),
             pairing_source: OnceLock::new(),
             #[cfg(feature = "shelf")]
             settings_lock: Mutex::new(()),
@@ -981,6 +993,10 @@ impl Runtime {
 
         #[cfg(feature = "shelf")]
         self.notify_settings_changed();
+        #[cfg(feature = "shelf")]
+        if let Some(peers) = self.peers.get() {
+            peers.preferences(self.device_name(), self.with_shelf_settings(|s| s.device_sync.clone()));
+        }
         Ok(self.settings_snapshot())
     }
 
