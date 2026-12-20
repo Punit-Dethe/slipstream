@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import SQLite3
@@ -33,6 +34,15 @@ private final class LibraryDatabase {
         }
     }
 
+    func dataVersion() throws -> Int64 {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "PRAGMA data_version", -1, &statement, nil) == SQLITE_OK,
+              let statement else { throw LANError(status: 0, code: "storage") }
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else { throw LANError(status: 0, code: "storage") }
+        return sqlite3_column_int64(statement, 0)
+    }
+
     func transaction<T>(writing: Bool = true, _ block: () throws -> T) throws -> T {
         try exec(writing ? "BEGIN IMMEDIATE" : "BEGIN")
         do {
@@ -43,6 +53,21 @@ private final class LibraryDatabase {
             try? exec("ROLLBACK")
             throw error
         }
+    }
+
+    func row(_ kind: Int32, id: String) throws -> Data? {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT body FROM records WHERE kind=? AND id=?", -1, &statement, nil) == SQLITE_OK,
+              let statement else { throw LANError(status: 0, code: "storage") }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, kind)
+        sqlite3_bind_text(statement, 2, id, -1, transient)
+        let status = sqlite3_step(statement)
+        if status == SQLITE_DONE { return nil }
+        guard status == SQLITE_ROW, let bytes = sqlite3_column_blob(statement, 0) else {
+            throw LANError(status: 0, code: "storage")
+        }
+        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
     }
 
     func rows(_ kind: Int32, after revision: Int64 = -1) throws -> [Data] {
@@ -97,7 +122,7 @@ struct LibraryStore {
         var wants: Set<String> = []
     }
 
-    private struct Metadata: Codable, Equatable {
+    fileprivate struct Metadata: Codable, Equatable {
         var clock = LibraryClock()
         var revision: Int64 = 0
         var migrated = false
@@ -107,82 +132,205 @@ struct LibraryStore {
         var hiddenHistory: Set<String>? = nil
     }
 
+    private final class Engine {
+        let lock = NSLock()
+        let url: URL
+        let replica: String
+        var db: LibraryDatabase?
+        var dataVersion: Int64 = -1
+        var state: LibraryState?
+        var meta: Metadata?
+        var shelf: Shelf?
+
+        init(url: URL, replica: String) {
+            self.url = url
+            self.replica = replica
+        }
+
+        func database() throws -> LibraryDatabase {
+            if let db { return db }
+            let opened = try LibraryDatabase(url)
+            db = opened
+            return opened
+        }
+
+        func invalidate() {
+            dataVersion = -1
+            state = nil
+            meta = nil
+            shelf = nil
+        }
+
+        func ensureLoaded(db: LibraryDatabase) throws {
+            let version = try db.dataVersion()
+            if state != nil, meta != nil, shelf != nil, dataVersion == version { return }
+            let decoder = JSONDecoder()
+            let loadedMeta = try db.row(LibraryStore.metadata, id: "local")
+                .map { try decoder.decode(Metadata.self, from: $0) } ?? Metadata()
+            let collections = try db.rows(LibraryStore.collection).map { try decoder.decode(LibraryCollection.self, from: $0) }
+            let items = try db.rows(LibraryStore.item).map { try decoder.decode(LibraryItem.self, from: $0) }
+            var loadedState = LibraryState(replica: replica, clock: loadedMeta.clock,
+                collections: Dictionary(uniqueKeysWithValues: collections.map { ($0.uid, $0) }),
+                items: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }))
+            loadedState.index()
+            meta = loadedMeta
+            state = loadedState
+            shelf = LibraryStore.project(loadedState, meta: loadedMeta)
+            dataVersion = version
+        }
+    }
+
     let disk: Disk
     let writer: String
-    var replica: String { String(disk.root.lastPathComponent.lowercased().filter { $0 != "-" }) }
-    private var url: URL { disk.root.appendingPathComponent("library.sqlite") }
+    let replica: String
+    private let engine: Engine
     private static let collection: Int32 = 1
     private static let item: Int32 = 2
     private static let metadata: Int32 = 3
     private static let progress: Int32 = 4
 
+    init(disk: Disk, writer: String) {
+        self.disk = disk
+        self.writer = writer
+        let raw = String(disk.root.lastPathComponent.lowercased().filter { $0 != "-" })
+        let replicaID = matches(raw, #"^[0-9a-f]{32}$"#)
+            ? raw
+            : String(hex(SHA256.hash(data: Data(disk.root.path.utf8))).prefix(32))
+        self.replica = replicaID
+        self.engine = Engine(url: disk.root.appendingPathComponent("library.sqlite"), replica: replicaID)
+    }
+
     private func metadata(_ db: LibraryDatabase) throws -> Metadata {
-        try db.rows(Self.metadata).first.map { try JSONDecoder().decode(Metadata.self, from: $0) } ?? Metadata()
+        try db.row(Self.metadata, id: "local").map { try JSONDecoder().decode(Metadata.self, from: $0) } ?? Metadata()
     }
 
-    private func state(_ db: LibraryDatabase, metadata: Metadata) throws -> LibraryState {
-        let decoder = JSONDecoder()
-        let collections = try db.rows(Self.collection).map { try decoder.decode(LibraryCollection.self, from: $0) }
-        let items = try db.rows(Self.item).map { try decoder.decode(LibraryItem.self, from: $0) }
-        var result = LibraryState(replica: replica, clock: metadata.clock,
-            collections: Dictionary(uniqueKeysWithValues: collections.map { ($0.uid, $0) }),
-            items: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }))
-        result.index()
-        return result
-    }
+    private func update<T>(_ change: (inout LibraryState, inout Metadata, LibraryDatabase) throws -> (T, LibraryDelta)) throws -> T {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        do {
+            return try db.transaction {
+                try engine.ensureLoaded(db: db)
+                var nextState = engine.state!
+                var nextMeta = engine.meta!
+                var nextShelf = engine.shelf!
+                let previousMeta = nextMeta
+                // Relinquish cached references so Dictionary mutations happen in place without CoW copies.
+                engine.state = nil
+                engine.shelf = nil
 
-    private func update<T>(_ change: (inout LibraryState, inout Metadata, LibraryDatabase) throws -> T) throws -> T {
-        let db = try LibraryDatabase(url)
-        return try db.transaction {
-            let previousMeta = try metadata(db)
-            var meta = previousMeta
-            let previous = try state(db, metadata: meta)
-            var next = previous
-            let result = try change(&next, &meta, db)
-            let collections = next.collections.values.filter { $0 != previous.collections[$0.uid] }
-            let items = next.items.values.filter { $0 != previous.items[$0.uid] }
-            if !collections.isEmpty || !items.isEmpty { meta.revision += 1 }
-            for id in previous.collections.keys where next.collections[id] == nil { try db.remove(kind: Self.collection, id: id) }
-            for id in previous.items.keys where next.items[id] == nil { try db.remove(kind: Self.item, id: id) }
-            for row in collections { try db.put(row, kind: Self.collection, id: row.uid, revision: meta.revision) }
-            for row in items { try db.put(row, kind: Self.item, id: row.uid, revision: meta.revision) }
-            meta.clock = next.clock
-            if meta != previousMeta { try db.put(meta, kind: Self.metadata, id: "local", revision: 0) }
-            return result
+                let (result, delta) = try change(&nextState, &nextMeta, db)
+                if !delta.isEmpty { nextMeta.revision += 1 }
+                for id in delta.collectionsRemoved { try db.remove(kind: Self.collection, id: id) }
+                for id in delta.itemsRemoved { try db.remove(kind: Self.item, id: id) }
+                for id in delta.collectionsChanged {
+                    if let row = nextState.collections[id] {
+                        try db.put(row, kind: Self.collection, id: id, revision: nextMeta.revision)
+                    }
+                }
+                for id in delta.itemsChanged {
+                    if let row = nextState.items[id] {
+                        try db.put(row, kind: Self.item, id: id, revision: nextMeta.revision)
+                    }
+                }
+                nextMeta.clock = nextState.clock
+                if nextMeta != previousMeta {
+                    try db.put(nextMeta, kind: Self.metadata, id: "local", revision: 0)
+                }
+
+                if !delta.collectionsChanged.isEmpty || !delta.collectionsRemoved.isEmpty
+                    || nextMeta.hiddenHistory != previousMeta.hiddenHistory
+                    || nextMeta.legacyCollections != previousMeta.legacyCollections
+                    || nextMeta.legacyItems != previousMeta.legacyItems {
+                    nextShelf = Self.project(nextState, meta: nextMeta)
+                } else if !delta.itemsChanged.isEmpty || !delta.itemsRemoved.isEmpty {
+                    Self.applyItemDelta(delta, state: nextState, meta: nextMeta, shelf: &nextShelf)
+                }
+                engine.state = nextState
+                engine.meta = nextMeta
+                engine.shelf = nextShelf
+                engine.dataVersion = try db.dataVersion()
+                return result
+            }
+        } catch {
+            engine.invalidate()
+            throw error
         }
     }
 
     func shelf() throws -> Shelf {
-        let db = try LibraryDatabase(url)
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
         return try db.transaction(writing: false) {
-            let meta = try metadata(db)
-            return project(try state(db, metadata: meta), meta: meta)
+            try engine.ensureLoaded(db: db)
+            return engine.shelf!
         }
     }
 
-    private func project(_ state: LibraryState, meta: Metadata) -> Shelf {
-        func localIDs(_ legacy: [String: String], index: LibraryIndex) -> [String: String] {
-            legacy.sorted(by: { $0.key < $1.key }).reduce(into: [:]) { result, entry in
-                let uid = index.resolve(entry.value)
-                if result[uid] == nil { result[uid] = entry.key }
-            }
+    private static func localIDs(_ legacy: [String: String], index: LibraryIndex) -> [String: String] {
+        guard !legacy.isEmpty else { return [:] }
+        return legacy.sorted(by: { $0.key < $1.key }).reduce(into: [:]) { result, entry in
+            let uid = index.resolve(entry.value)
+            if result[uid] == nil { result[uid] = entry.key }
         }
+    }
+
+    private static func project(_ state: LibraryState, meta: Metadata) -> Shelf {
         var shelf = state.shelf(collectionIDs: localIDs(meta.legacyCollections, index: state.collectionIndex),
                                 itemIDs: localIDs(meta.legacyItems, index: state.itemIndex))
-        let hidden = Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
-        shelf.items = shelf.items.filter { _, clip in
-            !clip.effectiveCategories.isEmpty || !hidden.contains(clip.syncUID ?? clip.id)
+        if let rawHidden = meta.hiddenHistory, !rawHidden.isEmpty {
+            let hidden = Set(rawHidden.map(state.itemIndex.resolve))
+            shelf.items = shelf.items.filter { _, clip in
+                !clip.effectiveCategories.isEmpty || !hidden.contains(clip.syncUID ?? clip.id)
+            }
         }
         return shelf
     }
 
-    func revision() throws -> Int64 { try metadata(LibraryDatabase(url)).revision }
+    private static func applyItemDelta(_ delta: LibraryDelta, state: LibraryState, meta: Metadata, shelf: inout Shelf) {
+        let colIDs = localIDs(meta.legacyCollections, index: state.collectionIndex)
+        let itemIDs = localIDs(meta.legacyItems, index: state.itemIndex)
+        let hidden = Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
+        for removed in delta.itemsRemoved {
+            shelf.items[itemIDs[removed] ?? removed] = nil
+        }
+        for uid in delta.itemsChanged {
+            let localID = itemIDs[uid] ?? uid
+            if let row = state.items[uid] {
+                for alias in row.aliases ?? [] {
+                    let aliasLocal = itemIDs[alias] ?? alias
+                    if aliasLocal != localID { shelf.items[aliasLocal] = nil }
+                }
+                if let (id, clip) = state.projectClip(row, categories: shelf.categories,
+                                                      collectionIDs: colIDs, itemIDs: itemIDs),
+                   !clip.effectiveCategories.isEmpty || !hidden.contains(uid) {
+                    shelf.items[id] = clip
+                } else {
+                    shelf.items[localID] = nil
+                }
+            } else {
+                shelf.items[localID] = nil
+            }
+        }
+    }
+
+    func revision() throws -> Int64 {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        let version = try db.dataVersion()
+        if let meta = engine.meta, engine.dataVersion == version { return meta.revision }
+        return try metadata(db).revision
+    }
 
     func legacyID(for uid: String) throws -> String? {
-        let db = try LibraryDatabase(url)
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
         return try db.transaction(writing: false) {
-            let meta = try metadata(db)
-            let state = try state(db, metadata: meta)
+            try engine.ensureLoaded(db: db)
+            guard let meta = engine.meta, let state = engine.state, !meta.legacyItems.isEmpty else { return nil }
             return meta.legacyItems.first(where: { state.itemIndex.resolve($0.value) == uid })?.key
         }
     }
@@ -199,20 +347,19 @@ struct LibraryStore {
         }
         return try update { state, _, db in
             var progress = try self.progress(computer, db: db)
-            guard progress.pull == since else { return false }
-            let before = state
-            state.apply(page)
+            guard progress.pull == since else { return (false, LibraryDelta()) }
+            let delta = state.applyTracking(page)
             if page.full { progress.pushed = 0 }
             progress.pull = page.cursor
             try save(progress, computer: computer, db: db)
-            return before.items != state.items || before.collections != state.collections
+            return (!delta.isEmpty, delta)
         }
     }
 
     private func progress(_ computer: String, db: LibraryDatabase) throws -> Progress {
         // Progress is kept in one row per computer so updating a cursor never rewrites library records.
-        let rows = try db.rows(Self.progress).map { try JSONDecoder().decode(ComputerProgress.self, from: $0) }
-        return rows.first(where: { $0.id == computer })?.progress ?? Progress()
+        guard let data = try db.row(Self.progress, id: computer) else { return Progress() }
+        return try JSONDecoder().decode(ComputerProgress.self, from: data).progress
     }
 
     private struct ComputerProgress: Codable {
@@ -224,10 +371,16 @@ struct LibraryStore {
         try db.put(ComputerProgress(id: computer, progress: progress), kind: Self.progress, id: computer, revision: 0)
     }
 
-    func progress(_ computer: String) throws -> Progress { try progress(computer, db: LibraryDatabase(url)) }
+    func progress(_ computer: String) throws -> Progress {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        return try progress(computer, db: try engine.database())
+    }
 
     func changeProgress(_ computer: String, _ change: (inout Progress) -> Void) throws {
-        let db = try LibraryDatabase(url)
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
         try db.transaction {
             let previous = try self.progress(computer, db: db)
             var next = previous
@@ -237,12 +390,15 @@ struct LibraryStore {
     }
 
     func resetLinks() throws {
-        let db = try LibraryDatabase(url)
-        try db.exec("DELETE FROM records WHERE kind=4")
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        try engine.database().exec("DELETE FROM records WHERE kind=4")
     }
 
     func outgoing(after revision: Int64) throws -> (Int64, [LibraryCollection], [LibraryItem]) {
-        let db = try LibraryDatabase(url)
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
         return try db.transaction(writing: false) {
             let tip = try metadata(db).revision
             let decoder = JSONDecoder()
@@ -293,28 +449,37 @@ struct LibraryStore {
     }
 
     func migrate() throws {
-        let db = try LibraryDatabase(url)
         let jobs = try disk.queued().filter { $0.category != nil || $0.mutation != nil }
-        let current = try metadata(db)
-        if current.migrated, jobs.allSatisfy({ current.imported.contains($0.id) }) {
+        let alreadyDone: Bool = try {
+            engine.lock.lock()
+            defer { engine.lock.unlock() }
+            let db = try engine.database()
+            let current = try metadata(db)
+            return current.migrated && jobs.allSatisfy { current.imported.contains($0.id) }
+        }()
+        if alreadyDone {
             for job in jobs { try? FileManager.default.removeItem(at: disk.jobDirectory(job.id)) }
             return
         }
+        var importedIDs: Set<String> = []
         try update { state, meta, _ in
+            var delta = LibraryDelta()
             if !meta.migrated {
                 let mirror = disk.load(Shelf.self, "shelf.json", fallback: Shelf())
+                // Mirrored PC records get timestamp 0 so the PC's real stamps and hashes win on first group sync,
+                // while pending offline jobs below carry their actual edit timestamps.
+                let baseline = LibraryClock.at(0, 0, writer)
                 let categories = mirror.categories.values.sorted { $0.id < $1.id }.map { category in
                     let id = newID()
                     meta.legacyCollections[category.id] = id
-                    let stamp = LibraryClock.at(category.updated, 0, writer)
-                    return LibraryCollection(uid: id, name: Field(v: category.name, t: stamp),
-                        color: Field(v: category.color, t: stamp), order: Field(v: category.order * 1_000, t: stamp),
-                        deleted: Field(v: false, t: stamp), sources: [replica: id])
+                    return LibraryCollection(uid: id, name: Field(v: category.name, t: baseline),
+                        color: Field(v: category.color, t: baseline),
+                        order: Field(v: max(0, category.order * 1_000), t: baseline),
+                        deleted: Field(v: false, t: baseline), sources: [replica: id])
                 }
                 let items = try mirror.items.values.sorted { $0.id < $1.id }.map { item in
                     let id = matches(item.id, #"^it-[0-9]+-[0-9a-f]{12}$"#) ? item.id : newID()
                     meta.legacyItems[item.id] = id
-                    let stamp = LibraryClock.at(item.updated, 0, writer)
                     var hash: String?
                     if item.has_file {
                         let dir = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(item.id))
@@ -326,17 +491,21 @@ struct LibraryStore {
                             try keep(digest.sha, file: file, pending: false)
                         }
                     }
+                    let kind = item.kind == "code" ? "text" : item.kind
                     let formats = item.rich_html.map { JSONValue.object(["html": .string(Data($0.utf8).base64EncodedString())]) }
-                    let content = LibraryContent(kind: item.kind, text: hash == nil ? item.text : nil, formats: formats,
+                    let content = LibraryContent(kind: kind, text: hash == nil ? item.text : nil, formats: formats,
                         name: item.name, mime: item.mime, size: item.size, sha256: hash)
                     let memberships = item.effectiveCategories.compactMap { meta.legacyCollections[$0] }
-                    return LibraryItem(uid: id, content: Field(v: content, t: stamp),
-                        title: Field(v: item.custom_title ?? item.title, t: stamp), favorite: Field(v: item.favorite, t: stamp),
-                        deleted: Field(v: false, t: stamp), membership: Dictionary(uniqueKeysWithValues:
-                            memberships.map { ($0, Field(v: true, t: stamp)) }),
-                        origin: item.source, meta_t: stamp, created: item.created)
+                    return LibraryItem(uid: id, content: Field(v: content, t: baseline),
+                        title: Field(v: item.custom_title ?? item.title, t: baseline),
+                        favorite: Field(v: item.favorite, t: baseline),
+                        deleted: Field(v: false, t: baseline), membership: Dictionary(uniqueKeysWithValues:
+                            memberships.map { ($0, Field(v: true, t: baseline)) }),
+                        origin: item.source, meta_t: baseline, created: max(0, item.created))
                 }
-                state.apply(LibraryPage(cursor: "", full: false, more: false, collections: categories, items: items))
+                let d = state.applyTracking(LibraryPage(cursor: "", full: false, more: false,
+                                                        collections: categories, items: items))
+                delta.merge(d)
                 meta.migrated = true
             }
             var previousMillis: Int64?
@@ -346,22 +515,25 @@ struct LibraryStore {
                 let time = milliseconds(job.created)
                 counter = previousMillis == time ? counter + 1 : 1
                 previousMillis = time
-                try importJob(job, state: &state, meta: &meta, historicalCounter: counter)
+                let d = try importJob(job, state: &state, meta: &meta, historicalCounter: counter)
+                delta.merge(d)
                 meta.imported.insert(job.id)
             }
+            importedIDs = meta.imported
+            return ((), delta)
         }
         for job in try disk.queued() where job.category != nil || job.mutation != nil {
-            let db = try LibraryDatabase(url)
-            if try metadata(db).imported.contains(job.id) { try? FileManager.default.removeItem(at: disk.jobDirectory(job.id)) }
+            if importedIDs.contains(job.id) { try? FileManager.default.removeItem(at: disk.jobDirectory(job.id)) }
         }
     }
 
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
         try update { state, meta, _ in
             let stamp = state.clock.stamp(writer: writer, now: milliseconds(now))
-            _ = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: false)
-            return project(state, meta: meta)
+            let (_, delta) = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: false)
+            return ((), delta)
         }
+        return try shelf()
     }
 
     func add(_ input: [Incoming], category: String?, newName: String? = nil, now: Date = Date()) throws -> Shelf {
@@ -369,27 +541,31 @@ struct LibraryStore {
             Mutation(path: "shelf/categories", body: try JSONSerialization.data(withJSONObject: ["name": $0]))
         }
         let job = try disk.enqueue(input, category: category ?? "", mutation: mutation, created: now)
-        let shelf = try update { state, meta, _ in
+        try update { state, meta, _ in
+            var delta = LibraryDelta()
             if !meta.imported.contains(job.id) {
-                try importJob(job, state: &state, meta: &meta)
+                delta = try importJob(job, state: &state, meta: &meta)
                 meta.imported.insert(job.id)
             }
-            return project(state, meta: meta)
+            return ((), delta)
         }
         try? FileManager.default.removeItem(at: disk.jobDirectory(job.id))
-        return shelf
+        return try shelf()
     }
 
-    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata, historicalCounter: Int? = nil) throws {
-        let time = milliseconds(job.created)
+    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata,
+                           historicalCounter: Int? = nil) throws -> LibraryDelta {
+        let time = max(0, milliseconds(job.created))
         let stamp = historicalCounter.map { LibraryClock.at(time, $0, writer) }
             ?? state.clock.stamp(writer: writer, now: time)
         var category = job.category
+        var delta = LibraryDelta()
         if let mutation = job.mutation {
-            let created = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: historicalCounter != nil)
+            let (created, d) = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: historicalCounter != nil)
+            delta.merge(d)
             category = created ?? category
         }
-        guard !job.items.isEmpty, let category else { return }
+        guard !job.items.isEmpty, let category else { return delta }
         let id = state.collectionIndex.resolve(meta.legacyCollections[category] ?? category)
         let rows = try job.items.map { item -> LibraryItem in
             let normalized = item.text.map(normalizedShare)
@@ -404,12 +580,14 @@ struct LibraryStore {
                 favorite: Field(v: false, t: stamp), deleted: Field(v: false, t: stamp),
                 membership: [id: Field(v: true, t: stamp)], origin: SharedConfig.deviceName, meta_t: stamp, created: time)
         }
-        state.apply(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows),
-                    observeClock: historicalCounter != nil)
+        let d = state.applyTracking(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows),
+                                    observeClock: historicalCounter != nil)
+        delta.merge(d)
+        return delta
     }
 
     private func apply(_ mutation: Mutation, state: inout LibraryState, meta: inout Metadata,
-                       stamp actionStamp: String, historical: Bool) throws -> String? {
+                       stamp actionStamp: String, historical: Bool) throws -> (String?, LibraryDelta) {
         let body = try mutation.body.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let parts = mutation.path.split(separator: "/").map(String.init)
         var page = LibraryPage(cursor: "", full: false, more: false, collections: [], items: [])
@@ -419,10 +597,12 @@ struct LibraryStore {
             page.collections = [LibraryCollection(uid: id, name: Field(v: name, t: actionStamp),
                 color: Field(v: body["color"] as? String, t: actionStamp), order: Field(v: order + 1_000, t: actionStamp),
                 deleted: Field(v: false, t: actionStamp), sources: [replica: id])]
-            state.apply(page, observeClock: historical)
-            return id
+            let delta = state.applyTracking(page, observeClock: historical)
+            return (id, delta)
         }
-        guard parts.count == 4, parts.first == "shelf", let raw = parts[2].removingPercentEncoding else { return nil }
+        guard parts.count == 4, parts.first == "shelf", let raw = parts[2].removingPercentEncoding else {
+            return (nil, LibraryDelta())
+        }
         let deleting = parts[3] == "delete"
         switch parts[1] {
         case "categories":
@@ -452,7 +632,7 @@ struct LibraryStore {
                 if !historical && !inLibrary {
                     if meta.hiddenHistory == nil { meta.hiddenHistory = [] }
                     meta.hiddenHistory?.insert(id)
-                    return nil
+                    return (nil, LibraryDelta())
                 }
                 row.deleted = Field(v: true, t: stamp)
             }
@@ -480,10 +660,21 @@ struct LibraryStore {
             if let remove = body["remove_category"] as? String { setMembership(destination(remove), present: false) }
             if !memberships.isEmpty { row.membership = memberships }
             if !row.stamps.isEmpty { page.items = [row] }
-        default: return nil
+        default: return (nil, LibraryDelta())
         }
-        state.apply(page, observeClock: historical)
-        return nil
+        let delta = state.applyTracking(page, observeClock: historical)
+        return (nil, delta)
+    }
+}
+
+private extension LibraryDelta {
+    mutating func merge(_ other: LibraryDelta) {
+        collectionsChanged.formUnion(other.collectionsChanged)
+        collectionsRemoved.formUnion(other.collectionsRemoved)
+        collectionsRemoved.subtract(collectionsChanged)
+        itemsChanged.formUnion(other.itemsChanged)
+        itemsRemoved.formUnion(other.itemsRemoved)
+        itemsRemoved.subtract(itemsChanged)
     }
 }
 

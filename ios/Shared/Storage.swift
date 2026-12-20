@@ -114,6 +114,26 @@ struct Shelf: Codable {
         return page.full ? [] : priorIDs.subtracting(items.keys)
     }
 
+    struct Counts {
+        var all = 0
+        var favorites = 0
+        var byCategory: [String: Int] = [:]
+    }
+
+    func counts() -> Counts {
+        let excluded = Set(categories.values.filter(\.isExcludedFromAll).map(\.id))
+        var result = Counts()
+        for clip in items.values {
+            let cats = clip.effectiveCategories
+            if excluded.isEmpty || cats.isEmpty || !cats.allSatisfy({ excluded.contains($0) }) {
+                result.all += 1
+            }
+            if clip.favorite { result.favorites += 1 }
+            for cat in cats { result.byCategory[cat, default: 0] += 1 }
+        }
+        return result
+    }
+
     func categoryCount(_ id: String) -> Int {
         items.values.filter { $0.isInCategory(id) }.count
     }

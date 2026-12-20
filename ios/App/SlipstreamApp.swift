@@ -99,11 +99,12 @@ struct ShelfHome: View {
                         }
                     }
                     Section("Shelf") {
+                        let counts = model.shelf.counts()
                         NavigationLink(value: Route.all) {
                             HStack {
                                 Label("All Clips", systemImage: "square.grid.2x2")
                                 Spacer()
-                                Text("\(allClipsCount)")
+                                Text("\(counts.all)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -112,7 +113,7 @@ struct ShelfHome: View {
                             HStack {
                                 Label("Favorites", systemImage: "star")
                                 Spacer()
-                                Text("\(favoritesCount)")
+                                Text("\(counts.favorites)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -127,7 +128,7 @@ struct ShelfHome: View {
                                             .foregroundStyle(swatch(category.color) ?? .secondary)
                                     }
                                     Spacer()
-                                    Text("\(categoryCount(category.id))")
+                                    Text("\(counts.byCategory[category.id] ?? 0)")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -268,25 +269,6 @@ struct ShelfHome: View {
         .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
-    }
-
-    private var excludedCategoryIDs: Set<String> {
-        Set(model.shelf.categories.values.filter(\.isExcludedFromAll).map(\.id))
-    }
-
-    private var allClipsCount: Int {
-        let excluded = excludedCategoryIDs
-        return model.shelf.items.values.filter { clip in
-            !model.shelf.isExcludedFromAll(clip, excluded: excluded)
-        }.count
-    }
-
-    private var favoritesCount: Int {
-        model.shelf.items.values.filter(\.favorite).count
-    }
-
-    private func categoryCount(_ id: String) -> Int {
-        model.shelf.categoryCount(id)
     }
 
     private func sendMenu(category: String?) -> some View {
