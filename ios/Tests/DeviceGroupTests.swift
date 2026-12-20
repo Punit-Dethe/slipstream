@@ -372,6 +372,48 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertFalse(legacyMember.live)
     }
 
+    func testAnApprovalTakenOverKeepsItsStampAndNeverUndoesARemoval() throws {
+        let a = try TestCert.makeP256(), b = try TestCert.makeP256()
+        let other = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+        func computer(_ it: TestCert.ComputerIdentity, _ at: Int64) throws -> DeviceMember {
+            try makeComputerMember(it, os: "windows", name: "PC", addrs: ["192.168.1.10"], port: 47615, signer: a,
+                                   addStamp: LibraryClock.at(at, 0, a.id), profileStamp: LibraryClock.at(at, 1, a.id))
+        }
+        func removal(of id: String, by signer: TestCert.ComputerIdentity, _ at: Int64) throws -> DeviceMember.Attestation {
+            let stamp = LibraryClock.at(at, 0, signer.id)
+            return .init(by: signer.id, t: stamp, sig: try signer.sign(DeviceMember.removalInput(id: id, stamp: stamp)))
+        }
+        let recA = try computer(a, now), recB = try computer(b, now + 1)
+        let first = try makePhoneMember(other, os: "android", name: "Pixel", signer: a,
+                                        addStamp: LibraryClock.at(now + 3, 0, a.id), profileStamp: LibraryClock.at(now + 3, 1, a.id))
+        var takenOver = first
+        takenOver.added = .init(by: b.id, t: first.added.t,
+                                sig: try b.sign(DeviceMember.additionInput(id: other.id, kind: "phone", stamp: first.added.t)))
+        takenOver.grants = [first.added]
+        let start = [a.id: recA, b.id: recB]
+        // Known before: both approvals are kept, in the same order on every device.
+        for order in [[first, takenOver], [takenOver, first]] {
+            var list = DeviceList(records: start)
+            for record in order { list.merge([record], sender: b.id, now: now + 4) }
+            XCTAssertEqual(list.records[other.id]?.admissions.map(\.by), [a.id, b.id].sorted(by: >))
+        }
+        // First heard of after the computer that had approved it was removed.
+        var removedA = recA
+        removedA.removed = try removal(of: a.id, by: b, now + 5)
+        var later = DeviceList(records: start)
+        later.merge([removedA], sender: b.id, now: now + 6)
+        later.merge([takenOver], sender: b.id, now: now + 6)
+        XCTAssertEqual(later.records[other.id]?.live, true)
+        // Taking over an approval does not bring a removed phone back.
+        var gone = first
+        gone.removed = try removal(of: other.id, by: a, now + 4)
+        var list = DeviceList(records: start)
+        list.merge([gone], sender: b.id, now: now + 5)
+        list.merge([takenOver], sender: b.id, now: now + 6)
+        XCTAssertEqual(list.records[other.id]?.live, false)
+    }
+
     func testNullableFieldEncodesExplicitNull() throws {
         let field = Field<String?>(v: nil, t: "018f00000000-0001-0000000000000001")
         let json = String(data: try JSONEncoder().encode(field), encoding: .utf8) ?? ""
