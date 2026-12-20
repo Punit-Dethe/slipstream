@@ -769,7 +769,11 @@ fn sha_checked_download_tries_lan_first_and_can_outlive_its_ticket() {
     }
 
     impl LanFiles for Lan {
-        fn fetch(&self, item: &cloudwind_shelf_core::sqlite::LibraryPending) -> io::Result<bool> {
+        fn fetch(
+            &self,
+            item: &cloudwind_shelf_core::sqlite::LibraryPending,
+            _: &dyn Fn() -> bool,
+        ) -> io::Result<bool> {
             self.attempts
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut bytes = &b"verified on LAN"[..];
