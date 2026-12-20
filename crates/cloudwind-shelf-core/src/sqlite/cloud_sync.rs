@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    super::cloud_drive::migrate(tx)?;
     tx.execute_batch(
         "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, view_rev INTEGER NOT NULL DEFAULT 0);
          CREATE TRIGGER cloud_view_privacy AFTER UPDATE OF shared ON categories
