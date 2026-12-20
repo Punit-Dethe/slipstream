@@ -26,7 +26,10 @@ use rustls::{
 use crate::lan::Identity;
 
 const MAX_HEAD: usize = 16 * 1024;
+#[cfg(not(feature = "shelf"))]
 const MAX_CONNECTIONS: usize = 32;
+#[cfg(feature = "shelf")]
+const MAX_CONNECTIONS: usize = 32 + crate::peer::PARKED_POLLS;
 /// How long an idle keep-alive connection waits for its next request.
 const IDLE: Duration = Duration::from_secs(20);
 /// Per read/write while a request is in progress. A phone that vanished mid-upload frees its thread
@@ -134,6 +137,7 @@ impl Server {
         loop {
             conn.get_ref().sock.set_read_timeout(Some(IDLE))?;
             let Some(head) = read_head(&mut conn)? else { break };
+            let head = zeroize::Zeroizing::new(head);
             conn.get_ref().sock.set_read_timeout(Some(IO))?;
             let mut req = match Request::parse(&head, &mut conn) {
                 Ok(req) => req,
@@ -146,6 +150,7 @@ impl Server {
             if !req.responded {
                 req.respond_json(500, r#"{"error":"internal"}"#);
             }
+            req.wipe_auth();
             let (keep, left, failed) = (req.keep_alive, req.remaining, req.failed);
             drop(req);
             if failed || self.stop.load(Relaxed) {
@@ -256,11 +261,14 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         409 => "Conflict",
+        410 => "Gone",
         411 => "Length Required",
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
         422 => "Unprocessable Content",
         423 => "Locked",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
 }
@@ -307,6 +315,13 @@ pub struct Request<'a> {
 }
 
 impl<'a> Request<'a> {
+    fn wipe_auth(&mut self) {
+        for (key, value) in &mut self.headers {
+            if key.eq_ignore_ascii_case("Authorization") {
+                zeroize::Zeroize::zeroize(value);
+            }
+        }
+    }
     fn parse(head: &[u8], conn: &'a mut Conn) -> Result<Self, u16> {
         let mut slots = [httparse::EMPTY_HEADER; 64];
         let mut parsed = httparse::Request::new(&mut slots);
@@ -356,6 +371,11 @@ impl<'a> Request<'a> {
 
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.conn.get_ref().sock.peer_addr()
     }
 
     /// Attach an extra response header emitted on the single reply write.
