@@ -4,34 +4,46 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.cloudwind.core.ConnectionState
+import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanInvalidPairToken
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.Pairing
+import dev.cloudwind.core.ReconnectBackoff
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.random.Random
 import dev.cloudwind.core.Outbox
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class UiState(
     /** False until the first DB/pairing load finishes so we never flash the Pairing screen on cold start. */
     val loaded: Boolean = false,
     val paired: Boolean = false,
     val pcOnNetwork: Boolean = false,
+    /** Explicit connection state maintained by [MainViewModel]; derived from [paired]/[pcOnNetwork] when null. */
+    private val connectionStateOverride: ConnectionState? = null,
     val busy: Boolean = false,
     val message: String? = null,
     val nowSecs: Long = 0,
@@ -59,9 +71,23 @@ data class UiState(
     val deviceName: String = "",
     val pcHost: String? = null,
     val pcName: String = "",
+    val pcMultiCategory: Boolean = false,
     val revokedByPc: Boolean = false,
     val revokedPcName: String = "",
-)
+) {
+    /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
+    val connectionState: ConnectionState
+        get() = connectionStateOverride ?: when {
+            pcOnNetwork -> ConnectionState.CONNECTED
+            paired -> ConnectionState.OFFLINE
+            else -> ConnectionState.NEEDS_PAIRING
+        }
+
+    fun withConnectionState(state: ConnectionState): UiState = copy(
+        pcOnNetwork = state == ConnectionState.CONNECTED,
+        connectionStateOverride = state,
+    )
+}
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val store = SecureStore(app)
@@ -72,6 +98,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val shelfDb = ShelfDb(app)
     private val shelfSync = ShelfSyncManager(app)
     private val replayNudge = Channel<Unit>(Channel.CONFLATED)
+    private val reconnectNudge = Channel<Unit>(Channel.CONFLATED)
     private val manualSyncRunning = AtomicBoolean(false)
     @Volatile private var fromPcStamp = -1L
     @Volatile private var observedOutboxVersion = -1L
@@ -83,11 +110,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private val statusListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key in STATUS_KEYS) {
-            _state.update {
-                it.copy(
-                    pcOnNetwork = settings.pcOnNetwork,
+            _state.update { cur ->
+                val pcOnline = settings.pcOnNetwork
+                val nextConn = when {
+                    !cur.paired || settings.revokedByPc -> ConnectionState.NEEDS_PAIRING
+                    pcOnline -> ConnectionState.CONNECTED
+                    cur.connectionState == ConnectionState.CONNECTING -> ConnectionState.CONNECTING
+                    else -> ConnectionState.OFFLINE
+                }
+                cur.withConnectionState(nextConn).copy(
                     pcName = settings.pcName.orEmpty(),
                     pcHost = settings.lastLanHost,
+                    pcMultiCategory = settings.pcMultiCategory,
                     revokedByPc = settings.revokedByPc,
                     revokedPcName = settings.revokedPcName.orEmpty(),
                     instantReceiveEnabled = settings.instantReceiveEnabled,
@@ -111,12 +145,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
+    private fun setConnectionState(state: ConnectionState) {
+        _state.update { it.withConnectionState(state) }
+    }
+
+    /** Wakes any offline reconnect backoff immediately when the app returns to the foreground. */
+    fun onForegroundResumed() {
+        val cur = _state.value
+        if (cur.paired && cur.connectionState == ConnectionState.OFFLINE) {
+            reconnectNudge.trySend(Unit)
+        }
+    }
+
     private fun onRevokedInUi() {
         _state.update {
-            it.copy(
+            it.withConnectionState(ConnectionState.NEEDS_PAIRING).copy(
                 loaded = true,
                 paired = false,
-                pcOnNetwork = false,
                 revokedByPc = settings.revokedByPc,
                 revokedPcName = settings.revokedPcName.orEmpty(),
             )
@@ -166,6 +211,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val curVersion = DataChangeBus.shelfVersion.value
         val curPcOnNetwork = settings.pcOnNetwork
         val curPcName = settings.pcName.orEmpty()
+        val curMultiCategory = settings.pcMultiCategory
         val curDeviceName = settings.effectiveDeviceName()
         val curHost = settings.lastLanHost
         val prev = _state.value
@@ -173,6 +219,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             observedShelfVersion == curVersion &&
             prev.pcOnNetwork == curPcOnNetwork &&
             prev.pcName == curPcName &&
+            prev.pcMultiCategory == curMultiCategory &&
             prev.deviceName == curDeviceName &&
             prev.pcHost == curHost
         ) {
@@ -208,6 +255,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 deviceName = curDeviceName,
                 pcHost = curHost,
                 pcName = curPcName,
+                pcMultiCategory = curMultiCategory,
                 pcOnNetwork = curPcOnNetwork,
                 revokedByPc = settings.revokedByPc,
                 revokedPcName = settings.revokedPcName.orEmpty(),
@@ -215,62 +263,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private enum class ConnectedExit {
+        DISCONNECTED,
+        NETWORK_CHANGED,
+        REVOKED,
+        STOPPED,
+    }
+
+    private data class ReconnectWake(
+        val wokeEarly: Boolean,
+        val mdnsEndpoint: LanEndpoint? = null,
+    )
+
     /**
-     * While the app is on screen: shares the single [LanSession] keep-alive client across a bounded
-     * outbox long-poll, a shelf changes long-poll, and an on-demand pending-op replay trigger.
+     * While the app is on screen:
+     *  - Tracks [ConnectionState] (`CONNECTING`, `CONNECTED`, `OFFLINE`, `NEEDS_PAIRING`).
+     *  - Reconnects immediately on foreground entry, Wi-Fi/Ethernet change, or mDNS discovery;
+     *    otherwise backs off exponentially from 0.5 s up to 60 s via [ReconnectBackoff].
+     *  - Once connected, shares the single [LanSession] keep-alive client across the existing
+     *    outbox long-poll, shelf changes long-poll, and pending-op replay loop.
      */
     suspend fun syncWhileVisible() = coroutineScope {
         val app = getApplication<Application>()
         val receiver = OutboxReceiver(app)
+        val networkNudge = Channel<Unit>(Channel.CONFLATED)
 
-        // 1. Outbox long-poll (PC -> phone quick sends)
-        launch {
-            val job = currentCoroutineContext()[Job]
-            var idleMs = 0L
-            while (currentCoroutineContext().isActive) {
-                val started = android.os.SystemClock.elapsedRealtime()
-                val r = withContext(Dispatchers.IO + NonCancellable) {
-                    receiver.check(Outbox.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
-                }
-                if (r == OutboxReceiver.Outcome.Revoked) {
-                    onRevokedInUi()
-                    return@launch
-                }
-                if (r is OutboxReceiver.Outcome.Checked && r.received > 0) refreshFromPc()
-                if (r == OutboxReceiver.Outcome.Stopped) {
-                    OutboxScheduler.checkSoon(app)
-                    return@launch
-                }
-                idleMs = OutboxPolling.nextDelayMs(r, idleMs, android.os.SystemClock.elapsedRealtime() - started)
-                if (idleMs > 0) delay(idleMs)
+        val networkObserver = launch {
+            Device.networkChanges.drop(1).collect {
+                networkNudge.trySend(Unit)
+                shelfSync.interruptLongPoll()
             }
         }
 
-        // 2. Shelf shared-categories long-poll (two-way mirror)
-        launch {
-            val job = currentCoroutineContext()[Job]
-            var idleMs = 0L
-            while (currentCoroutineContext().isActive) {
-                val started = android.os.SystemClock.elapsedRealtime()
-                val r = withContext(Dispatchers.IO + NonCancellable) {
-                    shelfSync.syncOnce(ShelfSync.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
-                }
-                if (r == ShelfSyncManager.Outcome.Revoked) {
-                    onRevokedInUi()
-                    return@launch
-                }
-                if (r is ShelfSyncManager.Outcome.Synced || r == ShelfSyncManager.Outcome.Unsupported || r == ShelfSyncManager.Outcome.PcNotFound) {
-                    withContext(Dispatchers.IO) { refreshShelf() }
-                }
-                idleMs = ShelfPolling.nextDelayMs(r, idleMs, android.os.SystemClock.elapsedRealtime() - started)
-                if (idleMs > 0) delay(idleMs)
-            }
-        }
-
-        // 3. Immediate pending-op replay when the user makes an edit while the app is open,
+        // Immediate pending-op replay when the user makes an edit while the app is open,
         // with live transient backoff (1s → 3s → 10s → 30s → 60s + up to 20% jitter).
-        launch {
+        val replayJob = launch {
             for (unit in replayNudge) {
+                reconnectNudge.trySend(Unit)
                 var attempt = 0
                 while (currentCoroutineContext().isActive) {
                     val summary = withContext(Dispatchers.IO) { shelfSync.replayPendingNow() }
@@ -289,6 +318,224 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+
+        try {
+            var backoffAttempt = 0
+            var pendingMdnsHints: List<LanEndpoint> = emptyList()
+
+            while (currentCoroutineContext().isActive) {
+                val hasPairing = withContext(Dispatchers.IO) { store.hasPairing() }
+                if (!hasPairing) {
+                    setConnectionState(ConnectionState.NEEDS_PAIRING)
+                    return@coroutineScope
+                }
+
+                val localNet = withContext(Dispatchers.IO) { Device.localNetwork(app) }
+                if (localNet == null) {
+                    setConnectionState(ConnectionState.OFFLINE)
+                    settings.pcOnNetwork = false
+                    select<Unit> {
+                        networkNudge.onReceive { }
+                        reconnectNudge.onReceive { }
+                    }
+                    backoffAttempt = 0
+                    pendingMdnsHints = emptyList()
+                    continue
+                }
+
+                setConnectionState(ConnectionState.CONNECTING)
+                val loopJob = currentCoroutineContext()[Job]
+                val hints = pendingMdnsHints
+                pendingMdnsHints = emptyList()
+                val obtained = try {
+                    withContext(Dispatchers.IO + NonCancellable) {
+                        LanSession.obtain(
+                            app,
+                            network = localNet,
+                            mdnsHints = hints,
+                            shouldStop = { loopJob?.isActive == false },
+                        )
+                    }
+                } catch (_: LanRevoked) {
+                    withContext(Dispatchers.IO) { RevocationHandler.handleRevoked(app) }
+                    onRevokedInUi()
+                    return@coroutineScope
+                }
+
+                if (obtained == null) {
+                    setConnectionState(ConnectionState.OFFLINE)
+                    val delayMs = ReconnectBackoff.delayMs(backoffAttempt, Random.nextDouble())
+                    val wake = waitForForegroundReconnect(app, delayMs, networkNudge)
+                    if (wake.wokeEarly) {
+                        backoffAttempt = 0
+                        pendingMdnsHints = listOfNotNull(wake.mdnsEndpoint)
+                    } else {
+                        backoffAttempt++
+                    }
+                    continue
+                }
+
+                backoffAttempt = 0
+                setConnectionState(ConnectionState.CONNECTED)
+                withContext(Dispatchers.IO) { refreshShelf() }
+
+                val exit = runConnectedLoops(app, receiver, networkNudge)
+                when (exit) {
+                    ConnectedExit.REVOKED -> {
+                        onRevokedInUi()
+                        return@coroutineScope
+                    }
+                    ConnectedExit.STOPPED -> return@coroutineScope
+                    ConnectedExit.NETWORK_CHANGED -> {
+                        backoffAttempt = 0
+                        pendingMdnsHints = emptyList()
+                        setConnectionState(ConnectionState.CONNECTING)
+                    }
+                    ConnectedExit.DISCONNECTED -> {
+                        setConnectionState(ConnectionState.OFFLINE)
+                        if (withContext(Dispatchers.IO) { Device.onLocalNetwork(app) }) {
+                            val delayMs = ReconnectBackoff.delayMs(backoffAttempt, Random.nextDouble())
+                            val wake = waitForForegroundReconnect(app, delayMs, networkNudge)
+                            if (wake.wokeEarly) {
+                                backoffAttempt = 0
+                                pendingMdnsHints = listOfNotNull(wake.mdnsEndpoint)
+                            } else {
+                                backoffAttempt++
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            shelfSync.interruptLongPoll()
+            networkObserver.cancel()
+            replayJob.cancel()
+            networkNudge.close()
+        }
+    }
+
+    private suspend fun waitForForegroundReconnect(
+        app: Application,
+        delayMs: Long,
+        networkNudge: Channel<Unit>,
+    ): ReconnectWake {
+        val (net, fp) = withContext(Dispatchers.IO) {
+            Device.localNetwork(app) to store.loadPairing()?.lanFingerprint
+        }
+        val mdnsHit = Channel<LanEndpoint>(Channel.CONFLATED)
+        val browser = if (net != null && fp != null) {
+            MdnsBrowser(
+                context = app,
+                pinnedFingerprint = fp,
+                network = net,
+                onEndpoint = { ep -> mdnsHit.trySend(ep) },
+            ).also { it.start() }
+        } else {
+            null
+        }
+        return try {
+            withTimeoutOrNull(delayMs) {
+                select<ReconnectWake> {
+                    networkNudge.onReceive { ReconnectWake(wokeEarly = true) }
+                    reconnectNudge.onReceive { ReconnectWake(wokeEarly = true) }
+                    mdnsHit.onReceive { ep -> ReconnectWake(wokeEarly = true, mdnsEndpoint = ep) }
+                }
+            } ?: ReconnectWake(wokeEarly = false)
+        } finally {
+            try { browser?.close() } catch (_: Exception) {}
+            mdnsHit.close()
+        }
+    }
+
+    private suspend fun runConnectedLoops(
+        app: Application,
+        receiver: OutboxReceiver,
+        networkNudge: Channel<Unit>,
+    ): ConnectedExit {
+        val reason = AtomicReference<ConnectedExit?>(null)
+        try {
+            coroutineScope {
+                fun finishWith(exit: ConnectedExit) {
+                    if (reason.compareAndSet(null, exit)) {
+                        shelfSync.interruptLongPoll()
+                        this.cancel()
+                    }
+                }
+
+                // Watch for network switches while connected so we reconnect immediately.
+                launch {
+                    networkNudge.receive()
+                    finishWith(ConnectedExit.NETWORK_CHANGED)
+                }
+
+                // 1. Outbox long-poll (PC -> phone quick sends)
+                launch {
+                    val job = currentCoroutineContext()[Job]
+                    var idleMs = 0L
+                    while (currentCoroutineContext().isActive) {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val r = withContext(Dispatchers.IO + NonCancellable) {
+                            receiver.check(Outbox.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
+                        }
+                        when (r) {
+                            OutboxReceiver.Outcome.Revoked -> {
+                                finishWith(ConnectedExit.REVOKED)
+                                return@launch
+                            }
+                            OutboxReceiver.Outcome.PcNotFound,
+                            OutboxReceiver.Outcome.OffNetwork,
+                            -> {
+                                finishWith(ConnectedExit.DISCONNECTED)
+                                return@launch
+                            }
+                            OutboxReceiver.Outcome.Stopped -> {
+                                OutboxScheduler.checkSoon(app)
+                                finishWith(ConnectedExit.STOPPED)
+                                return@launch
+                            }
+                            else -> Unit
+                        }
+                        if (r is OutboxReceiver.Outcome.Checked && r.received > 0) refreshFromPc()
+                        idleMs = OutboxPolling.nextDelayMs(r, idleMs, android.os.SystemClock.elapsedRealtime() - started)
+                        if (idleMs > 0) delay(idleMs)
+                    }
+                }
+
+                // 2. Shelf shared-categories long-poll (two-way mirror)
+                launch {
+                    val job = currentCoroutineContext()[Job]
+                    var idleMs = 0L
+                    while (currentCoroutineContext().isActive) {
+                        val started = android.os.SystemClock.elapsedRealtime()
+                        val r = withContext(Dispatchers.IO + NonCancellable) {
+                            shelfSync.syncOnce(ShelfSync.MAX_WAIT_SECS, shouldStop = { job?.isActive == false })
+                        }
+                        when (r) {
+                            ShelfSyncManager.Outcome.Revoked -> {
+                                finishWith(ConnectedExit.REVOKED)
+                                return@launch
+                            }
+                            ShelfSyncManager.Outcome.PcNotFound,
+                            ShelfSyncManager.Outcome.OffNetwork,
+                            -> {
+                                withContext(Dispatchers.IO) { refreshShelf() }
+                                finishWith(ConnectedExit.DISCONNECTED)
+                                return@launch
+                            }
+                            else -> Unit
+                        }
+                        if (r is ShelfSyncManager.Outcome.Synced || r == ShelfSyncManager.Outcome.Unsupported) {
+                            withContext(Dispatchers.IO) { refreshShelf() }
+                        }
+                        idleMs = ShelfPolling.nextDelayMs(r, idleMs, android.os.SystemClock.elapsedRealtime() - started)
+                        if (idleMs > 0) delay(idleMs)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            if (reason.get() == null) throw e
+        }
+        return reason.get() ?: ConnectedExit.DISCONNECTED
     }
 
     /** Backwards-compatible alias for tests or callers expecting the old name. */
@@ -329,9 +576,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             onResult("Already syncing")
             return
         }
+        reconnectNudge.trySend(Unit)
         viewModelScope.launch {
             try {
                 val app = getApplication<Application>()
+                if (_state.value.connectionState == ConnectionState.OFFLINE) {
+                    setConnectionState(ConnectionState.CONNECTING)
+                }
                 val r = withContext(Dispatchers.IO) {
                     val outcome = shelfSync.syncNow()
                     if (outcome == ShelfSyncManager.Outcome.Revoked) {
@@ -346,8 +597,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         outcome
                     }
                 }
-                if (r == ShelfSyncManager.Outcome.Revoked) {
-                    onRevokedInUi()
+                when (r) {
+                    ShelfSyncManager.Outcome.Revoked -> onRevokedInUi()
+                    ShelfSyncManager.Outcome.Unpaired -> setConnectionState(ConnectionState.NEEDS_PAIRING)
+                    is ShelfSyncManager.Outcome.Synced -> setConnectionState(ConnectionState.CONNECTED)
+                    ShelfSyncManager.Outcome.OffNetwork,
+                    ShelfSyncManager.Outcome.PcNotFound,
+                    -> setConnectionState(ConnectionState.OFFLINE)
+                    else -> Unit
                 }
                 onResult(SyncNowStatus.messageFor(r, settings.pcName.orEmpty()))
             } finally {
@@ -401,6 +658,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (item.category == newCategoryId) return
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueUpdateItem(item.id, categoryId = newCategoryId)
+            refreshShelf()
+            replayNudge.trySend(Unit)
+        }
+    }
+
+    fun addItemToCategory(item: ShelfItem, categoryId: String) {
+        if (item.isInCategory(categoryId)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.enqueueUpdateItem(item.id, addCategoryId = categoryId)
+            refreshShelf()
+            replayNudge.trySend(Unit)
+        }
+    }
+
+    fun removeItemFromCategory(item: ShelfItem, categoryId: String) {
+        if (!item.isInCategory(categoryId) || item.effectiveCategories.size <= 1) return
+        viewModelScope.launch(Dispatchers.IO) {
+            shelfDb.enqueueUpdateItem(item.id, removeCategoryId = categoryId)
             refreshShelf()
             replayNudge.trySend(Unit)
         }
@@ -568,8 +843,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refreshFromPc()
             refreshShelf()
             val paired = store.hasPairing() && store.loadPairing() != null
-            _state.update {
-                it.copy(loaded = true, paired = paired, nowSecs = System.currentTimeMillis() / 1000)
+            val pcOnline = settings.pcOnNetwork
+            _state.update { cur ->
+                val nextConn = when {
+                    !paired -> ConnectionState.NEEDS_PAIRING
+                    cur.connectionState == ConnectionState.CONNECTING -> ConnectionState.CONNECTING
+                    pcOnline -> ConnectionState.CONNECTED
+                    else -> ConnectionState.OFFLINE
+                }
+                cur.withConnectionState(nextConn).copy(
+                    loaded = true,
+                    paired = paired,
+                    nowSecs = System.currentTimeMillis() / 1000,
+                )
             }
         }
     }
@@ -648,6 +934,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private companion object {
-        val STATUS_KEYS = setOf("pc_on_network", "pc_name", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
+        val STATUS_KEYS = setOf("pc_on_network", "pc_name", "pc_multi_category", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
     }
 }

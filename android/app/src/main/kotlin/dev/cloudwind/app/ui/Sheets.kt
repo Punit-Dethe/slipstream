@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.HomeActions
 import dev.cloudwind.app.UiState
+import dev.cloudwind.core.ConnectionState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -134,9 +135,11 @@ private fun HomePcSheetContent(
 ) {
     val col = CwTheme.colors
     var confirmDisconnect by remember { mutableStateOf(false) }
-    val statusSub = when {
-        ui.pcOnNetwork -> "Online on Home Network"
-        else -> "Offline on Home Network"
+    val statusSub = when (ui.connectionState) {
+        ConnectionState.CONNECTED -> "Online on Home Network"
+        ConnectionState.CONNECTING -> "Connecting on Home Network…"
+        ConnectionState.OFFLINE -> "Offline on Home Network"
+        ConnectionState.NEEDS_PAIRING -> "Needs Pairing"
     }
 
     val pcTitle = ui.pcName.ifBlank { "Home PC" }

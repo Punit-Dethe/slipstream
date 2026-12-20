@@ -75,6 +75,9 @@ fun ClipDetailSheet(
     thumbPath: String?,
     onDismiss: () -> Unit,
     onMoveCategory: ((String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onRemoveCategory: ((String) -> Unit)? = null,
+    multiCategory: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onCopy: ((resolvedText: String?) -> Unit)? = null,
@@ -109,6 +112,9 @@ fun ClipDetailSheet(
             thumbPath = thumbPath,
             onDismiss = onDismiss,
             onMoveCategory = onMoveCategory,
+            onAddCategory = onAddCategory,
+            onRemoveCategory = onRemoveCategory,
+            multiCategory = multiCategory,
             onToggleFavorite = onToggleFavorite,
             onDelete = onDelete,
             onCopy = onCopy,
@@ -131,6 +137,9 @@ fun ClipDetailContent(
     thumbPath: String?,
     onDismiss: () -> Unit,
     onMoveCategory: ((String) -> Unit)? = null,
+    onAddCategory: ((String) -> Unit)? = null,
+    onRemoveCategory: ((String) -> Unit)? = null,
+    multiCategory: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onCopy: ((resolvedText: String?) -> Unit)? = null,
@@ -161,12 +170,19 @@ fun ClipDetailContent(
         }
     }
 
-    val currentCategory = categories.firstOrNull { it.id == item.category }
+    val itemCategories = categories.filter { item.isInCategory(it.id) }
+    val currentCategory = itemCategories.firstOrNull() ?: categories.firstOrNull { it.id == item.category }
+    val canEditCategories = onMoveCategory != null || (multiCategory && (onAddCategory != null || onRemoveCategory != null))
     val kind = item.clipType
     val isCode = kind == ShelfSync.KIND_CODE
     val isRich = item.isRichTextClip
     val isTextual = kind == ShelfSync.KIND_TEXT || isCode
-    val catName = currentCategory?.name ?: if (onMoveCategory == null) kindLabel(kind) else "Collection"
+    val catName = when {
+        itemCategories.isNotEmpty() -> itemCategories.joinToString(", ") { it.name }
+        currentCategory != null -> currentCategory.name
+        !canEditCategories -> kindLabel(kind)
+        else -> "Collection"
+    }
     val catColor = parseHexColor(currentCategory?.color, col.blue)
     val isPending = PendingShelfOp.isPendingId(item.id)
     val openAction = onOpen.takeIf { kind == ShelfSync.KIND_LINK || item.isFileClip }
@@ -188,14 +204,14 @@ fun ClipDetailContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box {
+            Box(Modifier.weight(1f, fill = false)) {
                 Row(
                     modifier = Modifier
                         .height(34.dp)
                         .clip(CircleShape)
                         .background(col.pillBg)
                         .border(0.5.dp, col.cardBorder, CircleShape)
-                        .then(if (onMoveCategory != null && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier)
+                        .then(if (canEditCategories && categories.isNotEmpty()) Modifier.clickable { catMenuOpen = true } else Modifier)
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -213,7 +229,7 @@ fun ClipDetailContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (onMoveCategory != null) ChevronIcon(col.ink3, Modifier.size(10.dp).rotate(90f))
+                    if (canEditCategories) ChevronIcon(col.ink3, Modifier.size(10.dp).rotate(90f))
                 }
                 DropdownMenu(
                     expanded = catMenuOpen,
@@ -222,6 +238,7 @@ fun ClipDetailContent(
                     shape = RoundedCornerShape(14.dp),
                 ) {
                     categories.forEach { cat ->
+                        val isMember = item.isInCategory(cat.id)
                         DropdownMenuItem(
                             text = {
                                 Row(
@@ -230,7 +247,7 @@ fun ClipDetailContent(
                                 ) {
                                     FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(16.dp))
                                     Text(cat.name, fontSize = 15.sp, color = col.ink1)
-                                    if (cat.id == item.category) {
+                                    if (isMember) {
                                         Spacer(Modifier.weight(1f))
                                         CheckSmallIcon(col.blue, Modifier.size(14.dp))
                                     }
@@ -238,7 +255,17 @@ fun ClipDetailContent(
                             },
                             onClick = {
                                 catMenuOpen = false
-                                onMoveCategory?.invoke(cat.id)
+                                if (multiCategory && (onAddCategory != null || onRemoveCategory != null)) {
+                                    if (isMember) {
+                                        if (item.effectiveCategories.size > 1) {
+                                            onRemoveCategory?.invoke(cat.id)
+                                        }
+                                    } else {
+                                        onAddCategory?.invoke(cat.id)
+                                    }
+                                } else {
+                                    onMoveCategory?.invoke(cat.id)
+                                }
                             },
                         )
                     }

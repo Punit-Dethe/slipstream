@@ -14,6 +14,9 @@ import dev.cloudwind.core.LanDiscovery
 import java.net.Inet4Address
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Tracks active non-VPN Wi-Fi / Ethernet [Network] instances via a single process-wide
@@ -25,6 +28,13 @@ internal object LocalNetworkMonitor {
     private val registered = AtomicBoolean(false)
     private val networks = LinkedHashSet<Network>()
     private val subnetKeys = HashMap<Long, String>()
+    private val changeSeq = AtomicLong(0L)
+    private val _networkChanges = MutableStateFlow(0L)
+    val networkChanges: StateFlow<Long> = _networkChanges
+
+    private fun emitNetworkChange() {
+        _networkChanges.value = changeSeq.incrementAndGet()
+    }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -35,6 +45,7 @@ internal object LocalNetworkMonitor {
             if (changed) {
                 LanSession.onNetworkChanged()
                 InstantReceiveService.onNetworkAvailable()
+                emitNetworkChange()
             }
         }
 
@@ -48,6 +59,7 @@ internal object LocalNetworkMonitor {
             if (changed) {
                 LanSession.onNetworkChanged()
                 InstantReceiveService.onNetworkAvailable()
+                emitNetworkChange()
             }
         }
 
@@ -56,7 +68,10 @@ internal object LocalNetworkMonitor {
                 subnetKeys.remove(network.networkHandle)
                 networks.remove(network)
             }
-            if (removed) LanSession.onNetworkChanged()
+            if (removed) {
+                LanSession.onNetworkChanged()
+                emitNetworkChange()
+            }
         }
     }
 
@@ -148,6 +163,9 @@ internal object LocalNetworkMonitor {
 
 /** Reads what the route planner needs to know about the phone right now. */
 object Device {
+    /** Monotonic counter incremented whenever non-VPN Wi-Fi/Ethernet connectivity or IPv4 subnet changes. */
+    val networkChanges: StateFlow<Long> get() = LocalNetworkMonitor.networkChanges
+
     /** Starts monitoring non-VPN Wi-Fi/Ethernet networks at app launch. */
     fun initNetworkMonitor(ctx: Context) {
         LocalNetworkMonitor.ensureRegistered(ctx)

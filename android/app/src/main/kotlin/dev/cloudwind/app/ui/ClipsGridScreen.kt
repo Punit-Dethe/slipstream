@@ -106,17 +106,17 @@ fun ClipsGridScreen(
     val filtered = remember(ui.shelfItems, excludedCatIds, filter, chipKind, chipCategory, searchQuery, searchMatchIds) {
         val q = searchQuery.trim()
         ui.shelfItems.filter { item ->
-            val inExcluded = item.category in excludedCatIds
+            val inExcluded = ShelfMirrorEngine.isExcludedFromAll(item, excludedCatIds)
             val baseMatch = when (filter) {
                 ClipsFilter.All -> q.isNotEmpty() || !inExcluded
                 ClipsFilter.Favorites -> item.favorite
                 ClipsFilter.FromPc -> false
-                is ClipsFilter.Collection -> item.category == filter.categoryId
+                is ClipsFilter.Collection -> item.isInCategory(filter.categoryId)
                 is ClipsFilter.Type -> item.clipType == filter.kind && (q.isNotEmpty() || chipCategory != null || !inExcluded)
             }
             if (!baseMatch) return@filter false
             if (chipKind != null && item.clipType != chipKind) return@filter false
-            if (chipCategory != null && item.category != chipCategory) return@filter false
+            if (chipCategory != null && !item.isInCategory(chipCategory!!)) return@filter false
             if (q.isNotEmpty()) {
                 val ids = searchMatchIds
                 if (ids != null) item.id in ids || ShelfMirrorEngine.matchesQuery(item, q)

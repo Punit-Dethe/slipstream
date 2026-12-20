@@ -447,15 +447,13 @@ struct ClipGrid: View {
             case .all:
                 if !query.isEmpty {
                     scopeMatch = true
-                } else if let cid = clip.category, excluded.contains(cid) {
-                    scopeMatch = false
                 } else {
-                    scopeMatch = true
+                    scopeMatch = !model.shelf.isExcludedFromAll(clip, excluded: excluded)
                 }
             case .favorites:
                 scopeMatch = clip.favorite
             case .category(let id):
-                scopeMatch = clip.category == id
+                scopeMatch = clip.isInCategory(id)
             }
             guard scopeMatch else { return false }
             if query.isEmpty { return true }
@@ -774,9 +772,16 @@ struct ItemDetail: View {
         guard let bodyText else { return false }
         return bodyText.count > 240 || bodyText.components(separatedBy: .newlines).count > 7
     }
+    private var currentCategories: [Category] {
+        guard let current else { return [] }
+        return model.shelf.ordered.filter { current.isInCategory($0.id) }
+    }
     private var currentCategory: Category? {
-        guard let cid = current?.category else { return nil }
-        return model.shelf.categories[cid]
+        currentCategories.first ?? current?.category.flatMap { model.shelf.categories[$0] }
+    }
+    private var currentCategoriesLabel: String {
+        if currentCategories.isEmpty { return currentCategory?.name ?? "Unsorted" }
+        return currentCategories.map(\.name).joined(separator: ", ")
     }
     private var metadataLine: String {
         var parts: [String] = []
@@ -837,12 +842,11 @@ struct ItemDetail: View {
                         Menu {
                             ForEach(model.shelf.ordered) { category in
                                 Button {
-                                    guard category.id != current.category else { return }
-                                    model.edit(path(current, "update"), ["category": category.id])
+                                    model.toggleCategory(category.id, for: current)
                                 } label: {
                                     Label(
                                         category.name,
-                                        systemImage: category.id == current.category ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                        systemImage: current.isInCategory(category.id) ? "checkmark" : (category.isExcludedFromAll ? "mic.fill" : "folder.fill")
                                     )
                                 }
                             }
@@ -851,8 +855,9 @@ struct ItemDetail: View {
                                 Circle()
                                     .fill(swatch(currentCategory?.color) ?? Color.secondary)
                                     .frame(width: 8, height: 8)
-                                Text(currentCategory?.name ?? "Unsorted")
+                                Text(currentCategoriesLabel)
                                     .font(.subheadline.weight(.medium))
+                                    .lineLimit(1)
                                 Image(systemName: "chevron.down")
                                     .font(.system(size: 10, weight: .semibold))
                                     .foregroundStyle(.secondary)

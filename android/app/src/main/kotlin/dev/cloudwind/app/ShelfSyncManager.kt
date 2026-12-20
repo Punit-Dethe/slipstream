@@ -310,6 +310,14 @@ class ShelfSyncManager(context: Context) {
         override fun updateItem(id: String, favorite: Boolean?, categoryId: String?): ShelfItem =
             lan.updateShelfItem(id, favorite, categoryId)
 
+        override fun updateItemMembership(
+            id: String,
+            favorite: Boolean?,
+            categoryId: String?,
+            addCategoryId: String?,
+            removeCategoryId: String?,
+        ): ShelfItem = lan.updateShelfItem(id, favorite, categoryId, addCategoryId, removeCategoryId)
+
         override fun deleteItem(id: String): Boolean = lan.deleteShelfItem(id)
 
         override fun createCategory(clientId: String, name: String, color: String?): ShelfCategory =

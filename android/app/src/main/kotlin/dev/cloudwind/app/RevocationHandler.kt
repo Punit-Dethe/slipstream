@@ -27,6 +27,7 @@ object RevocationHandler {
         settings.revokedPcName = rememberedPc
         settings.revokedByPc = true
         settings.pcOnNetwork = false
+        settings.pcMultiCategory = false
         settings.clearLanHosts()
         settings.clearDiscoveryRateLimit()
 

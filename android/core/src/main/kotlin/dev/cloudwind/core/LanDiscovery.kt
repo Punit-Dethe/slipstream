@@ -258,6 +258,63 @@ object LanDiscovery {
             addAll(other)
         }
     }
+
+    /**
+     * Orders candidate `(host, port)` endpoints for connection:
+     *  1. Fresh [mdnsEndpoints] first (valid port, phone's own IP excluded, current subnet first).
+     *  2. Known hosts via [orderKnownCandidates] paired with [preferredPort] (and [fallbackPort]
+     *     when different), deduplicated against any already-listed mDNS endpoint.
+     */
+    fun orderCandidateEndpoints(
+        mdnsEndpoints: List<LanEndpoint> = emptyList(),
+        lastGood: List<String> = emptyList(),
+        qrAddrs: List<String> = emptyList(),
+        extraHints: List<String> = emptyList(),
+        preferredPort: Int,
+        fallbackPort: Int = preferredPort,
+        subnet: Ipv4Subnet? = null,
+    ): List<LanEndpoint> {
+        val out = LinkedHashSet<LanEndpoint>()
+        if (mdnsEndpoints.isNotEmpty()) {
+            val cleaned = LinkedHashSet<LanEndpoint>()
+            for (ep in mdnsEndpoints) {
+                val host = ep.host.trim()
+                if (host.isEmpty() || ep.port !in 1..65535) continue
+                val parsed = parseIpv4(host)
+                if (subnet != null && parsed != null && parsed == subnet.localAddr) continue
+                cleaned.add(LanEndpoint(host, ep.port))
+            }
+            if (subnet == null) {
+                out.addAll(cleaned)
+            } else {
+                val inScan = ArrayList<LanEndpoint>(cleaned.size)
+                val inActual = ArrayList<LanEndpoint>()
+                val other = ArrayList<LanEndpoint>()
+                for (ep in cleaned) {
+                    val parsed = parseIpv4(ep.host)
+                    when {
+                        parsed != null && subnet.containsInScanSubnet(parsed) -> inScan.add(ep)
+                        parsed != null && subnet.containsInActualSubnet(parsed) -> inActual.add(ep)
+                        else -> other.add(ep)
+                    }
+                }
+                out.addAll(inScan)
+                out.addAll(inActual)
+                out.addAll(other)
+            }
+        }
+        val knownHosts = orderKnownCandidates(
+            lastGood = lastGood,
+            qrAddrs = qrAddrs,
+            extraHints = extraHints,
+            subnet = subnet,
+        )
+        for (host in knownHosts) {
+            if (preferredPort in 1..65535) out.add(LanEndpoint(host, preferredPort))
+            if (fallbackPort != preferredPort && fallbackPort in 1..65535) out.add(LanEndpoint(host, fallbackPort))
+        }
+        return out.toList()
+    }
 }
 
 /**
