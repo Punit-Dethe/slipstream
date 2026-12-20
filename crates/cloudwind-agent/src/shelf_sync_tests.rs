@@ -538,7 +538,10 @@ fn audit_deleting_promoted_quick_send_in_shared_category_returns_204() {
     );
     assert_eq!(status, 204);
     assert!(store.get(&copy.id).is_none());
-    assert_eq!(store.get(&item_id), Some(original));
+    let mut remaining = store.get(&item_id).unwrap();
+    // Thumbnail generation can finish during the phone request.
+    remaining.thumb = original.thumb.clone();
+    assert_eq!(remaining, original);
 }
 
 /// Regression (audit P0-4): when an authenticated request is rejected without reading its body
@@ -679,4 +682,257 @@ fn concealed_secrets_never_sync_to_phone_even_in_shared_category() {
             .call(),
     );
     assert_eq!(status, 404);
+}
+
+#[test]
+fn computer_collections_converge_with_phone_edits_over_256_seeded_runs() {
+    use std::collections::BTreeSet;
+    use cloudwind_shelf_core::sqlite::LibraryPage;
+
+    #[derive(Default)]
+    struct Timeline {
+        body: String,
+        title: Option<String>,
+        favorite: bool,
+        memberships: BTreeSet<String>,
+        name: String,
+        color: Option<String>,
+        deleted: bool,
+    }
+    enum Action {
+        Body(String), Title(Option<String>), Favorite(bool), Membership(String, bool),
+        Name(String), Color(Option<String>), Delete(bool),
+    }
+    fn replay(uid: &str, category_uid: &str, pages: impl Iterator<Item = LibraryPage>) -> Timeline {
+        let mut actions = Vec::new();
+        for page in pages {
+            for category in page.collections.into_iter().filter(|c| c.uid == category_uid) {
+                actions.extend(category.name.map(|f| (f.t, Action::Name(f.v))));
+                actions.extend(category.color.map(|f| (f.t, Action::Color(f.v))));
+            }
+            for item in page.items.into_iter().filter(|i| i.uid == uid) {
+                if let Some(content) = item.content {
+                    if let Some(text) = content.v.text {
+                        actions.push((content.t, Action::Body(text)));
+                    }
+                }
+                actions.extend(item.title.map(|f| (f.t, Action::Title(f.v))));
+                actions.extend(item.favorite.map(|f| (f.t, Action::Favorite(f.v))));
+                actions.extend(item.deleted.map(|f| (f.t, Action::Delete(f.v))));
+                actions.extend(item.memberships.into_iter().map(|(cat,f)| (f.t, Action::Membership(cat,f.v))));
+            }
+        }
+        actions.sort_by(|(ta,a),(tb,b)| ta.cmp(tb).then_with(|| matches!(a,Action::Delete(true)).cmp(&matches!(b,Action::Delete(true)))));
+        let mut timeline = Timeline::default();
+        for (_, action) in actions {
+            // Deletes hide the item but retain what the other offline editors knew.
+            // An add after a collection delete cannot revive that collection. These runs
+            // edit names and colors only, leaving the collection delete rule to the named trace.
+            let revive = !matches!(&action, Action::Name(_) | Action::Color(_) | Action::Delete(_));
+            if revive {
+                timeline.deleted = false;
+            }
+            match action {
+                Action::Body(body) => timeline.body = body,
+                Action::Title(title) => timeline.title = title,
+                Action::Favorite(favorite) => timeline.favorite = favorite,
+                Action::Membership(cat, true) => { timeline.memberships.insert(cat); }
+                Action::Membership(cat, false) => { timeline.memberships.remove(&cat); }
+                Action::Name(name) => timeline.name = name,
+                Action::Color(color) => timeline.color = color,
+                Action::Delete(deleted) => timeline.deleted = deleted,
+            }
+        }
+        timeline
+    }
+
+    let env = env();
+    let a = env.store();
+    let phone = env.shelf.sync();
+    let scratch = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        Arc::new(SqliteStore::open(&scratch.path().join(format!("{name}.db")),
+                                   &scratch.path().join(name)).unwrap())
+    };
+    let mut b = open("b");
+    let memory = |name: &str| Arc::new(SqliteStore::open_in_memory(&scratch.path().join(name)).unwrap());
+    let c = memory("c");
+    let phones = [memory("phone-dev-1"), memory("phone-dev-2")];
+    let mut phone_push_baselines = [phones[0].library_tip().unwrap(), phones[1].library_tip().unwrap()];
+    let inbox = a.sync_create_category("group-inbox", "Group inbox", None).unwrap().category.id;
+    let initial = a.library_changes(None, 500).unwrap();
+    for device in [&b, &c, &phones[0], &phones[1]] {
+        device.apply_library_page("a", &initial).unwrap();
+    }
+    let phone_inboxes = phones.each_ref().map(|store|
+        store.categories().into_iter().find(|cat| cat.name == "Group inbox").unwrap().id);
+    let mut expected_phone_items = BTreeSet::new();
+    let mut oracle_runs = Vec::new();
+    let mut rng = 0x1544_bc19_d3e2_5401_u64;
+    let mut next = || {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng
+    };
+    let request = |method: &str, path: &str, query: &str, value: Value| {
+        let mut body = std::io::Cursor::new(value.to_string().into_bytes());
+        let reply = phone.handle(SyncRequest {
+            method, path, query, content_type: Some("application/json"), content_length: None,
+            range: None, device_name: Some("Test phone"), is_active: None, body: &mut body,
+        });
+        match reply {
+            SyncReply::Json(200, json) => serde_json::from_str::<Value>(&json).unwrap(),
+            _ => panic!("phone request returned {}", reply.status()),
+        }
+    };
+
+    for run in 0..256 {
+        let name = format!("Collection {run:03}");
+        let secondary = format!("Other {run:03}");
+        let start_a = a.library_tip().unwrap();
+        let first = request("POST", "/categories", "", json!({"client_id":name, "name":name}));
+        let other = request("POST", "/categories", "", json!({"client_id":secondary, "name":secondary}));
+        let item = request("POST", "/items", "", json!({
+            "client_id": name, "category": first["id"], "kind":"text", "text":format!("item {run:03}")
+        }));
+        let base = a.library_changes(Some(&start_a), 500).unwrap();
+        let item_uid = base.items[0].uid.clone();
+        b.apply_library_page("a", &base).unwrap();
+        c.apply_library_page("a", &base).unwrap();
+
+        let start = [a.library_tip().unwrap(), b.library_tip().unwrap(), c.library_tip().unwrap()];
+        let phone_id = item["id"].as_str().unwrap();
+        let phone_cursor = a.sync_cursor();
+        let updated = request("POST", &format!("/items/{phone_id}/update"), "", json!({
+            "favorite": true, "add_category":other["id"]
+        }));
+        assert_eq!(updated["categories"].as_array().unwrap().len(), 2);
+        let content = format!("edited item {run:03}");
+        let old = format!("item {run:03}");
+        let edit = b.list(&cloudwind_shelf_core::Query::Search(old.clone()), 10, 0)
+            .into_iter().find(|i| i.payload == Payload::Text(old.clone())).unwrap();
+        b.update_item(&edit.id, Some(content.clone()), Some(Some("title".into()))).unwrap();
+        let renamed = format!("Renamed {run:03}");
+        let local = c.categories().into_iter().find(|cat| cat.name == name).unwrap();
+        c.update_category(&local.id, Some(&renamed), Some(Some("#123456"))).unwrap();
+
+        if next() & 1 != 0 {
+            let replica = c.list(&cloudwind_shelf_core::Query::Search(old.clone()), 10, 0)
+                .into_iter().find(|i| i.payload == Payload::Text(old.clone())).unwrap();
+            c.set_favorite(&replica.id, true).unwrap();
+            c.set_favorite(&replica.id, false).unwrap();
+        }
+
+        for (i, group_phone) in phones.iter().enumerate() {
+            let body = format!("Phone {i} saved {run:03}");
+            let added = group_phone.insert_with_status(
+                NewItem::from_text(Lane::Clipboard, &body,
+                    Origin::device(format!("Phone {i}")), cloudwind_shelf_core::now_secs())
+                    .in_category(Some(phone_inboxes[i].clone())), false,
+            ).unwrap().0;
+            if next() % 7 == 0 {
+                group_phone.delete(&added.id).unwrap();
+            } else {
+                expected_phone_items.insert(body);
+            }
+        }
+        // Each phone spends a different interval disconnected, then posts to an arbitrary
+        // answering computer. The computer can serve it further before the other phone returns.
+        for i in 0..phones.len() {
+            if run % (11 + i * 7) == i || run == 255 {
+                let destination = [&a, &b, &c][next() as usize % 3];
+                loop {
+                    let from_phone = phones[i].library_changes(Some(&phone_push_baselines[i]), 500).unwrap();
+                    destination.apply_library_push(&format!("phone-{i}"), &from_phone).unwrap();
+                    phone_push_baselines[i] = from_phone.cursor;
+                    if !from_phone.more { break }
+                }
+            }
+        }
+
+        let mut pages = [
+            a.library_changes(Some(&start[0]), 500).unwrap(),
+            b.library_changes(Some(&start[1]), 500).unwrap(),
+            c.library_changes(Some(&start[2]), 500).unwrap(),
+        ];
+        // Simulate a writer with a far-future clock on selected runs. The field is still
+        // merged, but the next locally written field can use the normal HLC range.
+        if next() % 11 == 0 {
+            let edited = pages[2].collections.iter_mut().find(|cat|
+                cat.name.as_ref().is_some_and(|name| name.v == renamed)).unwrap();
+            edited.color.as_mut().unwrap().t = format!("ffffffffff00-{:04x}-0000000000000003", run);
+        }
+        for left in (1..pages.len()).rev() {
+            let right = next() as usize % (left + 1);
+            pages.swap(left, right);
+        }
+        let category_uid = base.collections.iter()
+            .find(|cat| cat.name.as_ref().is_some_and(|f| f.v == name)).unwrap().uid.clone();
+        let oracle = replay(&item_uid, &category_uid, std::iter::once(base).chain(pages.iter().cloned()));
+        assert!(!oracle.deleted);
+        let peers = [&a, &b, &c];
+        for (i, store) in peers.iter().enumerate() {
+            for j in 0..pages.len() {
+                let page = &pages[(i + j) % pages.len()];
+                store.apply_library_page("offline-peer", page).unwrap();
+                if next() & 1 != 0 {
+                    store.apply_library_page("offline-peer", page).unwrap();
+                }
+            }
+        }
+
+        let phone_delta = request("GET", "/changes", &format!("since={phone_cursor}"), Value::Null);
+        let phone_row = phone_delta["items"].as_array().unwrap().iter().find(|i| i["id"] == phone_id).unwrap();
+        assert_eq!(phone_row["text"], oracle.body, "run {run}");
+        assert_eq!(phone_row["favorite"], oracle.favorite, "run {run}");
+        assert_eq!(phone_row["categories"].as_array().unwrap().len(), oracle.memberships.len(), "run {run}");
+        for store in peers {
+            let merged = store.list(&cloudwind_shelf_core::Query::Search(content.clone()), 10, 0);
+            assert!(merged.iter().any(|i| i.payload == Payload::Text(oracle.body.clone()) && i.favorite == oracle.favorite
+                                      && i.custom_title == oracle.title), "run {run}");
+            assert!(store.categories().iter().any(|cat| cat.name == oracle.name && cat.color == oracle.color));
+            let tip = store.library_tip().unwrap();
+            for page in &pages {
+                store.apply_library_page("offline-peer", page).unwrap();
+            }
+            assert_eq!(tip, store.library_tip().unwrap(), "run {run}, uid {item_uid}");
+        }
+        for (i, group_phone) in phones.iter().enumerate() {
+            if run % (11 + i * 7) == i || run == 255 {
+                let source = next() as usize % 3;
+                let source_id = format!("computer-{source}");
+                let mut since = group_phone.library_cursor(&source_id).unwrap();
+                loop {
+                    let page = [&a, &b, &c][source].library_changes(since.as_deref(), 500).unwrap();
+                    group_phone.apply_library_page(&source_id, &page).unwrap();
+                    if !page.more { break }
+                    since = Some(page.cursor);
+                }
+            }
+        }
+        oracle_runs.push(oracle);
+        if run % 32 == 31 {
+            let old_epoch = b.library_tip().unwrap();
+            drop(b);
+            b = open("b");
+            assert!(!b.library_changes(Some(&old_epoch), 1).unwrap().full);
+        }
+    }
+    for store in [&a, &b, &c, &phones[0], &phones[1]] {
+        let local_inbox = store.categories().into_iter().find(|cat| cat.name == "Group inbox").unwrap();
+        let kept = store.list(&cloudwind_shelf_core::Query::Category(local_inbox.id), 700, 0)
+            .into_iter().map(|item| match item.payload {
+                Payload::Text(s) => s,
+                _ => panic!("expected text in the group inbox"),
+            }).collect::<BTreeSet<_>>();
+        assert_eq!(kept, expected_phone_items);
+        for oracle in &oracle_runs {
+            let items = store.list(&cloudwind_shelf_core::Query::Search(oracle.body.clone()), 10, 0);
+            assert!(items.iter().any(|item| item.payload == Payload::Text(oracle.body.clone())
+                && item.favorite == oracle.favorite && item.custom_title == oracle.title
+                && item.categories.len() == oracle.memberships.len()));
+        }
+    }
+    assert_eq!(a.list(&cloudwind_shelf_core::Query::Category(inbox), 700, 0).len(), expected_phone_items.len());
 }

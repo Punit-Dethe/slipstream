@@ -8,6 +8,8 @@
 mod client;
 mod discovery;
 mod link;
+#[cfg(feature = "shelf")]
+pub(crate) mod library;
 mod pairing;
 mod routes;
 mod store;

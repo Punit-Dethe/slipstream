@@ -143,6 +143,10 @@ pub(crate) trait LibraryFeed: Send + Sync {
     fn tip(&self, peer: &Peer) -> Option<String>;
     fn pull(&self, conn: &dyn PeerConn, tip: &str) -> Result<(), PeerError>;
     fn handle(&self, peer: &Peer, route: &str, req: &mut Request<'_>) -> bool;
+    fn push(&self, _conn: &dyn PeerConn) -> Result<(), PeerError> { Ok(()) }
+    fn upload(&self, _peer: &Peer, _hash: &str, _req: &mut Request<'_>) -> bool { false }
+    fn forget(&self, _peer: &str) {}
+
 }
 
 pub(crate) struct FeedPolicy {
@@ -697,7 +701,11 @@ impl PeerFeed for SyncFeed {
     fn run(&self, conn: Arc<dyn PeerConn>) -> Result<(), PeerError> {
         let peer = conn.peer();
         let remote = conn.remote();
-        if !(self.policy)().settings.enabled || !(peer.allow_send && remote.accepts) {
+        let settings = (self.policy)().settings;
+        let can_push_clips = settings.enabled && peer.allow_send && remote.accepts;
+        let can_push_library = settings.collections && peer.sync_collections
+            && remote.collections && self.library.is_some();
+        if !can_push_clips && !can_push_library {
             return self.pull(&*conn);
         }
         let can_pull = (peer.allow_receive && remote.sends)
@@ -713,8 +721,8 @@ impl PeerFeed for SyncFeed {
             while !stop.load(Ordering::Acquire)
                 && (can_pull || Instant::now() < heartbeat)
                 && !conn.stopped()
-                && self.current_sender(&peer.id).is_some()
-                && conn.remote().accepts
+                && ((self.current_sender(&peer.id).is_some() && conn.remote().accepts)
+                    || (self.library_peer(&peer.id).is_some() && conn.remote().collections))
             {
                 let generation = self.store.peer_feed_generation();
                 if lock(&self.listeners).contains_key(&peer.id) {
@@ -726,7 +734,12 @@ impl PeerFeed for SyncFeed {
                         .and_then(FeedCursor::parse);
                     caught_up = false;
                 } else if last_listening.elapsed() >= PUSH_DELAY {
-                    caught_up = self.push_step(&*conn, &mut cursor, caught_up)?;
+                    if self.current_sender(&peer.id).is_some() && conn.remote().accepts {
+                        caught_up = self.push_step(&*conn, &mut cursor, caught_up)?;
+                    }
+                    if let Some(library) = self.library.as_ref().filter(|_| can_push_library) {
+                        library.push(&*conn)?;
+                    }
                 }
                 // The timed wake also probes a one-way peer after an interrupted push.
                 self.store.wait_peer_feed(generation, PUSH_DELAY);
@@ -759,6 +772,15 @@ impl PeerFeed for SyncFeed {
             }
             req.respond_empty(403, &[]);
             return true;
+        }
+        if req.method == "PUT" {
+            if let Some((library, current, hash)) = self.library.as_ref()
+                .zip(self.library_peer(id)).and_then(|(library, peer)|
+                    route.strip_prefix("blob/").map(|hash| (library, peer, hash))) {
+                if query(&req.query, "seq").is_none() && library.upload(&current, hash, req) {
+                    return true;
+                }
+            }
         }
         if !peer.is_computer() && (route == "feed" || route.starts_with("blob/")) {
             req.respond_empty(403, &[]);
@@ -840,6 +862,9 @@ impl PeerFeed for SyncFeed {
         }
         self.store.wake_peer_feed();
         self.forget_received(peer_id);
+        if let Some(library) = &self.library {
+            library.forget(peer_id);
+        }
     }
 
     fn settings_changed(&self) {

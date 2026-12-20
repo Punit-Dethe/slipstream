@@ -708,7 +708,7 @@ mod tests {
         assert_eq!(uid(&known.0), known.0);
         assert_eq!(uid("legacy-id").len(), 32);
         assert_eq!(uid(&new.id.0), new.id.0);
-        assert_eq!(super::super::schema::user_version(&conn).unwrap(), 20);
+        assert_eq!(super::super::schema::user_version(&conn).unwrap(), super::super::SCHEMA_VERSION);
     }
 
     #[test]

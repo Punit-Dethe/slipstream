@@ -276,6 +276,9 @@ impl ShelfRuntime {
                 return Err(err.into());
             }
         };
+        if runtime.cert_fingerprint.len() == 64 {
+            store.library_set_device(&runtime.cert_fingerprint)?;
+        }
         if store.prune_startup_recovery_sets(state_dir).is_err() {
             eprintln!("warning: shelf recovery cleanup deferred");
         }

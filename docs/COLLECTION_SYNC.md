@@ -7,14 +7,14 @@ or offline: all of them converge without losing anything.
 Builds on [DEVICE_SYNC.md](DEVICE_SYNC.md) (pairing, link, blobs) and extends [SHELF_SYNC.md](SHELF_SYNC.md) (phones). The same
 clean-room rule applies: do not read CrossPaste's source.
 
-> **Phones** that support [DEVICE_GROUP.md](DEVICE_GROUP.md) are full members: they use `/peer/library` with their own stamps and merge by
-> these rules. The phone-specific parts below apply to older phone apps.
+> Phones that support [DEVICE_GROUP.md](DEVICE_GROUP.md) are full members. They use
+> the library endpoints and keep their own stamps and one cursor per computer.
 
 ## Model
 
 - With several computers there is no single source of truth. Every computer holds a full copy and **merges**. The result must
   not depend on the order, repetition or route of delivery.
-- **Phones keep talking to the computer they are paired with.** Their edits are applied there as today, then travel on to the other
+- **Older phones keep talking to the computer they are paired with.** Their edits are applied there as today, then travel on to the other
   computers; changes from other computers reach the phone through the normal `/shelf/changes`. Computers pass on what
   they receive, so three or more don't all need to see each other.
 - Synced: shared collections and every item in at least one of them, with title, star and all memberships.
@@ -29,8 +29,8 @@ clean-room rule applies: do not read CrossPaste's source.
   (`it-<seq>-<12 hex>`), otherwise random. Local ids never change, so phones are unaffected.
 - Clip feed entries carry the item's `uid`, so an item that was first received as a clip and is later put in a collection on the source
   updates the same item here.
-- **First merge.** A collection with an unknown uid and the same name (trimmed, case-insensitive) as a local shared one is the same
-  collection. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
+- **First merge.** An unknown collection can match one unambiguous local shared collection by its current name (trimmed,
+  case-insensitive). A distinct local identity already recorded on any replica prevents an automatic merge. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
   uid and remember the other as an alias, so every computer ends up with the same choice and old references still resolve.
 
 ## Versions and merging
@@ -41,8 +41,7 @@ clean-room rule applies: do not read CrossPaste's source.
   - collection: `name`, `color`, `order`, `deleted`
   - item: `content` (kind, text, formats, file hash, name, size, mime), `title`, `favorite`, `deleted`, and one per membership
     `(collection, present)`
-- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). For collections, only a change to
-  the collection itself (name, color) does; adding an item to it does not.
+- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). For a collection, a newer name or color edit brings it back.
 - Deleting a collection removes the collection, never its items: they fall back to History on each computer, as today.
 - An item with no shared collection left leaves collections everywhere and follows normal History rules. Local retention or clearing
   History never counts as a delete for other devices.
@@ -80,6 +79,11 @@ clean-room rule applies: do not read CrossPaste's source.
 
 ## Phones
 
+Full-member phones pull and push changes through any reachable computer. Each phone keeps
+its own stamps, aliases, and per-computer cursor. A phone can fetch a file when needed from
+any computer that has it. A computer answers a library POST with the hashes it still needs.
+The endpoints below remain available to older apps.
+
 - `/shelf/changes` items gain `"categories":["…"]`, all shared collections the item is in. `category` stays for older phones (the primary one,
   or any shared one when the primary is private). Adding or removing a secondary membership is a change phones must receive.
 - `POST /shelf/items/{id}/update` also accepts `"add_category"` and `"remove_category"`. Older computers ignore them, so `hello` reports
@@ -90,3 +94,44 @@ clean-room rule applies: do not read CrossPaste's source.
 Randomised runs with three computers and a phone, random edits, partitions, duplicate and reordered delivery, clock skew and
 restarts: after everyone has exchanged everything, all computers have identical collections and items, no item was lost except by an explicit
 delete, and traffic stops.
+
+## Merge and storage decisions
+
+- A delete is stamped independently of the other fields. A newer content, title, star or
+  membership change revives an item. A newer name or color change revives a collection.
+  Membership edits never change the collection's own clock. An item added to a concurrently
+  deleted collection falls back to History until another shared membership applies.
+- A collection renamed before group contact matches its current name. If Ideas is renamed
+  to Work and a new Ideas is created, another matching Ideas joins the current Ideas. Names have
+  no uniqueness constraint. Collections already kept side by side on a replica carry distinct
+  local identities. When a name or a proposed alias is ambiguous, replicas keep the collections.
+  Seeded collections participate in the same rule. Built-in shelf tabs stay local. A computer
+  keeps its Grain routing through a rename or alias. Recreating Grain after deletion gets a new uid.
+- Matching, aliases and field stamps are independent of local row ids. Legacy ids keep their
+  local value and get a random uid. A History clip with the same feed uid is promoted in place.
+  Even after leaving shared collections, a History row follows local retention. Undo cancels a
+  staged delete before it reaches the store. Clear History and retention do not write computer
+  delete records.
+- An unreadable file never becomes a deletion. Pending metadata survives a restart, and a
+  completed transfer is checked before it can replace a visible payload. A sender may advertise
+  the metadata of a file beyond a peer's transfer limit. The blob endpoint enforces the cap.
+- A local private toggle leaves other computers' copies alone and suppresses that category's
+  membership fields locally. A protect or conceal transition is a relayed withdrawal. Its
+  separate `withdrawn` field keeps stale edits from reintroducing the payload while the item is
+  protected. Unprotect writes a newer withdrawal field with `false`. Other devices may retain a
+  local file referenced by a private item.
+- Each database session records its starting and ending library revision. Older cursors stay
+  incremental across an ordinary restart. A backup that lacks a later session or ended before a
+  cursor's revision forces a merge snapshot, even if new writes have since passed that revision.
+  Closed sessions age out with the computer delete records. The HLC continues from the stored
+  time and accepts in-window peer time after a restore or a backward clock adjustment. A
+  far-future stamp wins its field without moving the receiver's clock forward.
+- Library v1 pages can include `aliases`, `keys` (unambiguous normalized names), `sources` (local collection identities), `meta_t` (creation
+  metadata stamp), and `withdrawn`. Deletes and withdrawals can omit payload fields. A receiver
+  keeps fields for unknown category uids until the category arrives. This also covers revisions
+  that move across a snapshot boundary while it is being paged.
+
+The [shared merge fixtures](fixtures/collection_merge.json) contain a starting page, an
+ordered list of received pages, and the expected retained fields and HLC state for each case.
+Use replica id `01234567890123456789012345678901` and initialize the fixture clock at zero and apply the starting page before the trace. The Rust
+store also verifies the counts of projected collection, visible item, and History rows.

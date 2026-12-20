@@ -1300,6 +1300,7 @@ impl Lan {
                 #[cfg(feature = "shelf")]
                 if self.shelf_store().is_some() {
                     obj["quick_text"] = serde_json::Value::Bool(true);
+                    obj["multi_category"] = serde_json::Value::Bool(true);
                 }
                 (200, obj.to_string())
             }

@@ -142,6 +142,7 @@ impl From<SyncCategory> for WireCategory {
 pub(crate) struct WireItem {
     id: String,
     category: String,
+    categories: Vec<String>,
     kind: &'static str,
     text: Option<String>,
     title: Option<String>,
@@ -232,7 +233,8 @@ impl WireItem {
         let has_rich = it.has_rich;
         let mut w = WireItem {
             id: it.id.0.clone(),
-            category: it.category.clone().map(|c| c.0).unwrap_or_default(),
+            category: s.primary_shared.map(|c| c.0).unwrap_or_default(),
+            categories: s.categories.into_iter().map(|c| c.0).collect(),
             kind: wire_kind(it.kind),
             text: None,
             title: it.link_meta.as_ref().and_then(|m| m.title.clone()),
@@ -676,8 +678,7 @@ impl ShelfSync {
         if s.item.secret_concealed {
             return None;
         }
-        let c = s.item.category.as_ref()?;
-        self.store.category_shared(c)?.then_some(s)
+        (!s.categories.is_empty()).then_some(s)
     }
 
     fn file(&self, id: &str, range: Option<&str>) -> SyncReply {
@@ -941,17 +942,24 @@ impl ShelfSync {
             Some(Value::Bool(b)) => Some(*b),
             Some(_) => return SyncReply::error(400, "bad_request"),
         };
-        if let Some(c) = category {
-            if let Err(e) = self.api.set_category(&item_id, Some(c)) {
-                return store_error(e);
-            }
+        let membership = |field| match v.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(id)) => self.writable_category(id).map(Some),
+            _ => Err(SyncReply::error(400, "bad_request")),
+        };
+        let (add, remove) = match (membership("add_category"), membership("remove_category")) {
+            (Ok(add), Ok(remove)) => (add, remove),
+            (Err(reply), _) | (_, Err(reply)) => return reply,
+        };
+        if let Err(e) = self.store.sync_update_item(
+            &item_id, category.as_ref(), add.as_ref(), remove.as_ref(), favorite,
+        ) {
+            return store_error(e);
         }
-        if let Some(f) = favorite {
-            if let Err(e) = self.api.set_favorite(&item_id, f) {
-                return store_error(e);
-            }
+        match self.store.sync_item(&item_id) {
+            Some(s) if !s.item.secret_concealed => SyncReply::json(&WireItem::new(s)),
+            _ => SyncReply::error(404, "not_found"),
         }
-        self.item_reply(&item_id)
     }
 
     fn delete_item(&self, id: &str) -> SyncReply {

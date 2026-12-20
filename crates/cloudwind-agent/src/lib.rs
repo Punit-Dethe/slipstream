@@ -808,6 +808,23 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                 let directory_runtime = policy_runtime.clone();
                 let progress_runtime = policy_runtime.clone();
                 let received_dir = rt.receive_dir();
+                let library_runtime = policy_runtime.clone();
+                let library = Arc::new(peer::library::LibrarySync::new(
+                    shelf.sync().store().clone(),
+                    &identity.fingerprint,
+                    move |peer| {
+                        let rt = library_runtime.upgrade()?;
+                        let current = rt.peers.get()?.feed_peer(&peer.id)?;
+                        if !current.sync_collections { return None; }
+                        rt.with_shelf_settings(|s| s.device_sync.collections.then(|| s.device_sync.max_file_bytes()))
+                    },
+                )?);
+                let wake_store = Arc::downgrade(shelf.sync().store());
+                library.on_change(move || {
+                    if let Some(store) = wake_store.upgrade() {
+                        store.wake_peer_feed();
+                    }
+                });
                 Arc::new(peer::feed::SyncFeed::new(
                     shelf.sync().store().clone(),
                     move || {
@@ -838,7 +855,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                         }
                     },
                     |_| false,
-                ))
+                ).with_library(library))
             }
             None => Arc::new(peer::NoopFeed),
         };

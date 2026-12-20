@@ -213,6 +213,63 @@ pub(super) fn sync_exclude_secrets(tx: &rusqlite::Transaction<'_>) -> rusqlite::
     ))
 }
 
+fn phone_categories(row: &str) -> String {
+    format!("SELECT id FROM categories WHERE shared = 1 AND
+             (id = {row}.category OR id IN
+                (SELECT category_id FROM item_categories WHERE item_id = {row}.id))
+             ORDER BY id")
+}
+
+pub(super) fn multi_category_triggers(tx: &Transaction<'_>) -> rusqlite::Result<()> {
+    let sql: String = tx.query_row(
+        "SELECT sql FROM sqlite_master WHERE name = 'sync_items_au'",
+        [], |r| r.get(0),
+    )?;
+    let sql = sql
+        .replace("old.category IN (SELECT id FROM categories WHERE shared = 1)",
+                 &format!("EXISTS ({})", phone_categories("old")))
+        .replace("new.category IN (SELECT id FROM categories WHERE shared = 1)",
+                 &format!("EXISTS ({})", phone_categories("new")))
+        .replace("OR old.custom_title IS NOT new.custom_title",
+                 "OR old.custom_title IS NOT new.custom_title OR old.has_rich IS NOT new.has_rich");
+    tx.execute_batch(&format!(
+        "DROP TRIGGER sync_items_au;
+         {sql};
+         DROP TRIGGER sync_categories_au;
+         CREATE TRIGGER sync_categories_au AFTER UPDATE OF name, position, color, shared ON categories
+         WHEN (old.shared = 1 OR new.shared = 1) AND
+              (old.name IS NOT new.name OR old.position IS NOT new.position
+               OR old.color IS NOT new.color OR old.shared IS NOT new.shared)
+         BEGIN
+             UPDATE sync_state SET rev = rev + 1 WHERE k = 1;
+             UPDATE categories SET rev = (SELECT rev FROM sync_state), updated_ms = {NOW_MS}
+             WHERE id = new.id;
+             UPDATE items SET sync_touch = sync_touch + 1
+             WHERE old.shared IS NOT new.shared AND secret_concealed = 0 AND
+                   (category = new.id OR id IN
+                    (SELECT item_id FROM item_categories WHERE category_id = new.id));
+         END;
+         CREATE TRIGGER sync_membership_ai AFTER INSERT ON item_categories
+         WHEN new.category_id IN {SHARED}
+         BEGIN
+             UPDATE items SET sync_touch = sync_touch + 1
+             WHERE id = new.item_id AND secret_concealed = 0 AND
+                   (category IS NOT new.category_id OR rev = 0);
+         END;
+         CREATE TRIGGER sync_membership_ad AFTER DELETE ON item_categories
+         WHEN old.category_id IN {SHARED}
+         BEGIN
+             UPDATE items SET sync_touch = sync_touch + 1
+             WHERE id = old.item_id AND secret_concealed = 0;
+         END;
+         UPDATE items SET sync_touch = sync_touch + 1
+         WHERE secret_concealed = 0 AND EXISTS (
+             SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+             WHERE item_id = items.id AND categories.shared = 1 AND category IS NOT category_id
+         );"
+    ))
+}
+
 /// Ensure existing v3 databases have the current delete triggers (`WHEN old.rev > 0`) so rows
 /// hidden (moved to History/private or category privatized) and then deleted before a reader
 /// catches up still leave a tombstone. No-op when triggers are already up to date.
@@ -281,6 +338,8 @@ pub struct SyncCategory {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncItem {
     pub item: Item,
+    pub categories: Vec<CategoryId>,
+    pub primary_shared: Option<CategoryId>,
     /// Last visible change, Unix milliseconds (0 if the item never was visible).
     pub updated_ms: u64,
 }
@@ -415,30 +474,34 @@ fn items_in_range(
     hi: u64,
     visible_only: bool,
     limit: usize,
-) -> rusqlite::Result<Vec<(Item, u64, bool, u64)>> {
-    let filter = if visible_only {
-        format!("rev > ?1 AND rev <= ?2 AND category IN {SHARED} AND secret_concealed = 0")
-    } else {
-        "rev > ?1 AND rev <= ?2".to_owned()
-    };
+) -> rusqlite::Result<Vec<(SyncItem, bool, u64)>> {
+    let filter = if visible_only { "AND visible" } else { "" };
+    let categories = phone_categories("items");
     let sql = format!(
-        "SELECT {COLS}, updated_ms, (category IN {SHARED} AND secret_concealed = 0), rev FROM items WHERE {filter}
-         ORDER BY rev LIMIT ?3"
+        "SELECT {COLS}, updated_ms, (secret_concealed = 0 AND EXISTS ({categories})) AS visible,
+                rev, (SELECT json_group_array(id) FROM ({categories})) FROM items
+         WHERE rev > ?1 AND rev <= ?2 {filter} ORDER BY rev LIMIT ?3"
     );
     let mut st = conn.prepare(&sql)?;
     let n = ITEM_COL_COUNT;
     let rows = st.query_map(
         params![lo as i64, hi as i64, i64::try_from(limit).unwrap_or(i64::MAX)],
-        |r| {
-            Ok((
-                row_to_item_at(r, 0)?,
-                r.get::<_, i64>(n)?.max(0) as u64,
-                r.get::<_, Option<bool>>(n + 1)?.unwrap_or(false),
-                r.get::<_, i64>(n + 2)?.max(0) as u64,
-            ))
-        },
+        |r| Ok((phone_item(r, n, n + 3)?, r.get(n + 1)?, r.get::<_, i64>(n + 2)?.max(0) as u64)),
     )?;
     collect_decoded(rows)
+}
+
+fn phone_item(row: &rusqlite::Row<'_>, updated: usize, cats: usize) -> rusqlite::Result<SyncItem> {
+    let item = row_to_item_at(row, 0)?;
+    let encoded: String = row.get(cats)?;
+    let categories = serde_json::from_str::<Vec<String>>(&encoded)
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(cats, rusqlite::types::Type::Text, Box::new(e)))?
+        .into_iter().map(CategoryId).collect::<Vec<_>>();
+    let primary_shared = item.category.as_ref()
+        .filter(|id| categories.contains(id))
+        .or_else(|| categories.first())
+        .cloned();
+    Ok(SyncItem { item, categories, primary_shared, updated_ms: row.get::<_, i64>(updated)?.max(0) as u64 })
 }
 
 pub(super) fn random_hex(conn: &Connection, bytes: u32) -> rusqlite::Result<String> {
@@ -652,6 +715,7 @@ impl SqliteStore {
             let rows = st.query_map([&id.0], |r| r.get(0)).db()?;
             rows.collect::<rusqlite::Result<_>>().db()?
         };
+        super::library_sync_schema::mark_category_deleted(&tx, &id.0)?;
         tx.execute("DELETE FROM item_categories WHERE category_id = ?1", [&id.0])
             .db()?;
         tx.execute(
@@ -666,8 +730,8 @@ impl SqliteStore {
             [&id.0],
         )
         .db()?;
-        tx.execute("DELETE FROM categories WHERE id = ?1", [&id.0])
-            .db()?;
+        tx.execute("DELETE FROM categories WHERE id = ?1", [&id.0]).db()?;
+        tx.execute_batch("UPDATE library_state SET applying = 0;").db()?;
         tx.commit().db()?;
         self.emit(
             moved
@@ -678,19 +742,88 @@ impl SqliteStore {
         Ok(true)
     }
 
+    /// Apply a legacy phone's edit atomically. The phone owns only its visible memberships;
+    /// a move or a membership removal cannot alter a private collection on this computer.
+    pub fn sync_update_item(
+        &self,
+        id: &ItemId,
+        category: Option<&CategoryId>,
+        add: Option<&CategoryId>,
+        remove: Option<&CategoryId>,
+        favorite: Option<bool>,
+    ) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let visible = phone_categories("items");
+        if !tx.query_row(
+            &format!("SELECT EXISTS(SELECT 1 FROM items WHERE id = ?1 AND secret_concealed = 0 AND EXISTS ({visible}))"),
+            [&id.0], |r| r.get::<_, bool>(0),
+        ).db()? {
+            return Err(ShelfError::ItemNotFound(id.0.clone()));
+        }
+        for target in [category, add, remove].into_iter().flatten() {
+            if !tx.query_row("SELECT shared FROM categories WHERE id = ?1", [&target.0], |r| r.get::<_, bool>(0))
+                .optional().db()?.unwrap_or(false) {
+                return Err(ShelfError::CategoryNotFound(target.0.clone()));
+            }
+        }
+        let mut changed = false;
+        if let Some(target) = category {
+            changed |= tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id != ?2 AND
+                 category_id IN (SELECT id FROM categories WHERE shared = 1)",
+                params![id.0, target.0],
+            ).db()? != 0;
+        }
+        for target in [category, add].into_iter().flatten() {
+            changed |= tx.execute(
+                "INSERT OR IGNORE INTO item_categories(item_id, category_id, added_at)
+                 VALUES (?1, ?2, MAX(COALESCE((SELECT MAX(added_at) FROM item_categories WHERE category_id = ?2), 0) + 1, ?3))",
+                params![id.0, target.0, super::now_ms_db()],
+            ).db()? != 0;
+        }
+        if let Some(target) = remove {
+            changed |= tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
+                params![id.0, target.0],
+            ).db()? != 0;
+        }
+        let primary = category.filter(|target| Some(*target) != remove).map(CategoryId::as_str);
+        changed |= tx.execute(
+            "UPDATE items SET category = COALESCE(?2, (SELECT min(category_id) FROM item_categories WHERE item_id = ?1)),
+                 hidden_from_history = CASE WHEN EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1)
+                                            THEN hidden_from_history ELSE 0 END
+             WHERE id = ?1 AND ((?2 IS NOT NULL AND category IS NOT ?2)
+                 OR (category IS NULL AND EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1))
+                 OR (category IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM item_categories WHERE item_id = ?1 AND category_id = items.category))
+                 OR (hidden_from_history = 1 AND NOT EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1)))",
+            params![id.0, primary],
+        ).db()? != 0;
+        if let Some(favorite) = favorite {
+            changed |= tx.execute(
+                "UPDATE items SET favorite = ?2,
+                 starred_at = CASE WHEN ?2 THEN MAX(COALESCE((SELECT MAX(starred_at) FROM items WHERE favorite = 1), 0) + 1, ?3) END
+                 WHERE id = ?1 AND favorite != ?2",
+                params![id.0, favorite, super::now_ms_db()],
+            ).db()? != 0;
+        }
+        tx.commit().db()?;
+        if changed {
+            self.emit([ShelfEvent::Changed(id.clone()), ShelfEvent::CountsChanged]);
+        }
+        Ok(())
+    }
+
     /// The item with its last-visible-change time (Unix ms; 0 if never visible to the phone).
     pub fn sync_item(&self, id: &ItemId) -> Option<SyncItem> {
         let conn = self.lock();
         let n = ITEM_COL_COUNT;
+        let categories = phone_categories("items");
         conn.query_row(
-            &format!("SELECT {COLS}, updated_ms FROM items WHERE id = ?1"),
-            [&id.0],
-            |r| {
-                Ok(SyncItem {
-                    item: row_to_item_at(r, 0)?,
-                    updated_ms: r.get::<_, i64>(n)?.max(0) as u64,
-                })
-            },
+            &format!("SELECT {COLS}, updated_ms,
+                     (SELECT json_group_array(id) FROM ({categories})) FROM items WHERE id = ?1"),
+            [&id.0], |r| phone_item(r, n, n + 1),
         )
         .optional()
         .ok()
@@ -771,7 +904,7 @@ fn full_page(conn: &Connection, st: &SyncState, limit: usize) -> rusqlite::Resul
     let more = rows.len() > limit;
     rows.truncate(limit);
     let next_cursor = if more {
-        let last = rows.last().map_or(st.rev, |r| r.3);
+        let last = rows.last().map_or(st.rev, |r| r.2);
         snapshot_cursor(&st.epoch, last, st.rev)
     } else {
         cursor(&st.epoch, st.rev)
@@ -783,7 +916,7 @@ fn full_page(conn: &Connection, st: &SyncState, limit: usize) -> rusqlite::Resul
         categories,
         items: rows
             .into_iter()
-            .map(|(item, updated_ms, _, _)| SyncItem { item, updated_ms })
+            .map(|(item, _, _)| item)
             .collect(),
         deleted_categories: Vec::new(),
         deleted_items: Vec::new(),
@@ -804,7 +937,7 @@ fn snapshot_page(
     let more_items = rows.len() > limit;
     rows.truncate(limit);
     let (next_cursor, more) = if more_items {
-        let new_last = rows.last().map_or(snap_rev, |r| r.3);
+        let new_last = rows.last().map_or(snap_rev, |r| r.2);
         (snapshot_cursor(&st.epoch, new_last, snap_rev), true)
     } else {
         (cursor(&st.epoch, snap_rev), st.rev > snap_rev)
@@ -816,7 +949,7 @@ fn snapshot_page(
         categories: Vec::new(),
         items: rows
             .into_iter()
-            .map(|(item, updated_ms, _, _)| SyncItem { item, updated_ms })
+            .map(|(item, _, _)| item)
             .collect(),
         deleted_categories: Vec::new(),
         deleted_items: Vec::new(),
@@ -863,11 +996,11 @@ fn delta_page(
             }
         }
     }
-    for (item, updated_ms, visible, _) in items_in_range(conn, since, end, false, usize::MAX)? {
+    for (item, visible, _) in items_in_range(conn, since, end, false, usize::MAX)? {
         if visible {
-            out.items.push(SyncItem { item, updated_ms });
+            out.items.push(item);
         } else {
-            out.deleted_items.push(item.id);
+            out.deleted_items.push(item.item.id);
         }
     }
     // Guarantee the contract invariant: within a sync, a category never arrives on a later page
@@ -875,7 +1008,7 @@ fn delta_page(
     // past `end` by a later rename/recolor/reorder; pull it forward onto this page.
     let mut needed_cats: Vec<CategoryId> = Vec::new();
     for si in &out.items {
-        if let Some(cid) = &si.item.category {
+        for cid in &si.categories {
             if !out.categories.iter().any(|c| &c.id == cid) && !needed_cats.contains(cid) {
                 needed_cats.push(cid.clone());
             }
