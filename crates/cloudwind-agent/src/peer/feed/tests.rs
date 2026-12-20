@@ -807,3 +807,16 @@ fn library_tip_wakes_library_only_poll_and_routes_collection_blobs() {
         .unwrap();
     assert_eq!(blob.status, 204);
 }
+
+#[test]
+fn principals_without_a_desktop_os_cannot_access_the_clip_feed() {
+    let (a, mut b) = pair();
+    a.text("desktop-only sample");
+    b.id.os = PeerOs::Other;
+    lock(&a.known).os = PeerOs::Other;
+    let conn = Connection::new(&b, &a);
+    let response = conn
+        .request("GET", "peer/feed", PeerBody::Empty, WAIT)
+        .unwrap();
+    assert_eq!(response.status, 403);
+}

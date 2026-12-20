@@ -266,7 +266,7 @@ fn safe_name(entry: &Entry) -> String {
 impl SyncFeed {
     fn receiver(&self, id: &str) -> Option<Peer> {
         let peer = (self.lookup)(id)?;
-        ((self.policy)().settings.enabled && peer.allow_receive).then_some(peer)
+        ((self.policy)().settings.enabled && peer.is_computer() && peer.allow_receive).then_some(peer)
     }
 
     pub(super) fn apply_page(&self, source: &str, page: Page) -> Result<(), PeerError> {

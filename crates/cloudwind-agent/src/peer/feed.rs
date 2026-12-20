@@ -193,6 +193,11 @@ impl SyncFeed {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn has_listener(&self, peer_id: &str) -> bool {
+        lock(&self.listeners).contains_key(peer_id)
+    }
+
     pub(crate) fn with_library(mut self, library: Arc<dyn LibraryFeed>) -> Self {
         self.library = Some(library);
         self
@@ -210,7 +215,7 @@ impl SyncFeed {
     fn current_sender(&self, id: &str) -> Option<(Peer, FeedPolicy)> {
         let peer = (self.lookup)(id)?;
         let policy = (self.policy)();
-        (peer.allow_send && policy.settings.enabled).then_some((peer, policy))
+        (peer.is_computer() && peer.allow_send && policy.settings.enabled).then_some((peer, policy))
     }
 
     fn describe(
@@ -501,7 +506,7 @@ impl SyncFeed {
         else {
             return reply(req, 404, &serde_json::json!({"error":"clip_unavailable"}));
         };
-        let range = req.header("Range").or_else(|| query(&req.query, "range"));
+        let range = req.header("Range");
         let offset = match range {
             None => 0,
             Some(value) => match value
@@ -752,6 +757,10 @@ impl PeerFeed for SyncFeed {
             if let Some((library, peer)) = self.library.as_ref().zip(self.library_peer(id)) {
                 return library.handle(&peer, route, req);
             }
+            req.respond_empty(403, &[]);
+            return true;
+        }
+        if !peer.is_computer() && (route == "feed" || route.starts_with("blob/")) {
             req.respond_empty(403, &[]);
             return true;
         }

@@ -801,7 +801,47 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     rt.set_paired_devices(paired_devices.clone());
     #[cfg(feature = "shelf")]
     {
-        let feed = Arc::new(peer::NoopFeed);
+        let feed: Arc<dyn peer::PeerFeed> = match &shelf {
+            Some(shelf) => {
+                let policy_runtime = Arc::downgrade(&rt);
+                let lookup_runtime = policy_runtime.clone();
+                let directory_runtime = policy_runtime.clone();
+                let progress_runtime = policy_runtime.clone();
+                let received_dir = rt.receive_dir();
+                Arc::new(peer::feed::SyncFeed::new(
+                    shelf.sync().store().clone(),
+                    move || {
+                        policy_runtime.upgrade().map_or_else(
+                            || peer::feed::FeedPolicy {
+                                settings: cloudwind_shelf_core::DeviceSyncSettings {
+                                    enabled: false, collections: false, ..Default::default()
+                                },
+                                capture: Default::default(),
+                            },
+                            |rt| rt.with_shelf_settings(|s| peer::feed::FeedPolicy {
+                                settings: s.device_sync.clone(),
+                                capture: cloudwind_shelf_core::CapturePolicy {
+                                    blocklist: cloudwind_shelf_core::effective_blocklist(&s.excluded_apps),
+                                    ..Default::default()
+                                },
+                            }),
+                        )
+                    },
+                    move |id| lookup_runtime.upgrade()?.peers.get()?.feed_peer(id),
+                    Arc::new(peer::receive::PlatformClipboard),
+                    move || directory_runtime.upgrade().map_or_else(|| received_dir.clone(), |rt| rt.receive_dir()),
+                    move |update| {
+                        if let Some(rt) = progress_runtime.upgrade() {
+                            if let Some(ui) = rt.shelf_ui.get() {
+                                ui.batch_update(update);
+                            }
+                        }
+                    },
+                    |_| false,
+                ))
+            }
+            None => Arc::new(peer::NoopFeed),
+        };
         let peers = peer::PeerManager::start(
             &state_dir, identity.fingerprint.clone(), rt.device_name(), addr,
             rt.with_shelf_settings(|settings| settings.device_sync.clone()), feed,
