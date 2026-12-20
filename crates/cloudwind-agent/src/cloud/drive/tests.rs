@@ -31,19 +31,27 @@ struct Data {
     uploads: BTreeMap<String, Entry>,
     next_id: usize,
     fail_create: bool,
+    stop_on_fail_create: Option<Shutdown>,
     conflicts: usize,
     interrupt_chunk: bool,
+    interrupt_final_chunk: bool,
+    expire_next_session_probe: bool,
+    stop_after_chunks: Option<(usize, Shutdown)>,
     chunk_offsets: Vec<u64>,
     probes: usize,
     changes_calls: usize,
+    fail_changes_at_offset: Option<usize>,
     publish_during_list: bool,
     reject_checkpoint: bool,
     rejected_access: bool,
+    always_reject_access: bool,
     invalid_grant: bool,
     refreshes: usize,
     revocations: usize,
     quota_responses: VecDeque<&'static str>,
+    retry_after_responses: VecDeque<(u16, &'static str, Option<Shutdown>)>,
     unlimited: bool,
+    extra_error_secret: Option<String>,
 }
 
 struct Entry {
@@ -110,19 +118,27 @@ impl Mock {
             uploads: BTreeMap::new(),
             next_id: 0,
             fail_create: false,
+            stop_on_fail_create: None,
             conflicts: 0,
             interrupt_chunk: false,
+            interrupt_final_chunk: false,
+            expire_next_session_probe: false,
+            stop_after_chunks: None,
             chunk_offsets: Vec::new(),
             probes: 0,
             changes_calls: 0,
+            fail_changes_at_offset: None,
             publish_during_list: false,
             reject_checkpoint: false,
             rejected_access: false,
+            always_reject_access: false,
             invalid_grant: false,
             refreshes: 0,
             revocations: 0,
             quota_responses: VecDeque::new(),
+            retry_after_responses: VecDeque::new(),
             unlimited: false,
+            extra_error_secret: None,
         }));
         let worker = {
             let server = server.clone();
@@ -261,10 +277,16 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
         }
         _ => {}
     }
-    if std::mem::take(&mut data.rejected_access)
+    if data.always_reject_access
+        || std::mem::take(&mut data.rejected_access)
         || header(&request, "Authorization").as_deref() != Some(&format!("Bearer {}", data.access))
     {
-        answer(request, 401, json!({}));
+        let body = if let Some(secret) = &data.extra_error_secret {
+            json!({"error": "invalid_token", "detail": secret})
+        } else {
+            json!({})
+        };
+        answer(request, 401, body);
         return;
     }
 
@@ -276,17 +298,26 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                     200,
                     json!({"user": {"emailAddress": "dev@example.invalid", "permissionId": "local-account"}}),
                 );
+            } else if let Some((status, retry_after, stop)) = data.retry_after_responses.pop_front()
+            {
+                if let Some(stop) = stop {
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(50));
+                        stop.stop();
+                    });
+                }
+                send(request, status, &[("Retry-After", retry_after)], vec![]);
             } else if let Some(reason) = data.quota_responses.pop_front() {
                 let status = match reason {
                     "429" => 429,
                     "503" => 503,
                     _ => 403,
                 };
-                answer(
-                    request,
-                    status,
-                    json!({"error": {"errors": [{"reason": reason}]}}),
-                );
+                let mut payload = json!({"error": {"errors": [{"reason": reason}]}});
+                if let Some(secret) = &data.extra_error_secret {
+                    payload["error"]["message"] = json!(secret);
+                }
+                answer(request, status, payload);
             } else {
                 let quota = if data.unlimited {
                     json!({"usage":"20"})
@@ -387,7 +418,6 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
         }
         (&Method::Put, path) if path.starts_with("/session/") => {
             let id = path.trim_start_matches("/session/");
-            let entry = data.uploads.get_mut(id).unwrap();
             let range = header(&request, "Content-Range").unwrap();
             let (span, total) = range
                 .strip_prefix("bytes ")
@@ -397,7 +427,17 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
             let total: usize = total.parse().unwrap();
             if span == "*" {
                 data.probes += 1;
-            } else {
+                if std::mem::take(&mut data.expire_next_session_probe) {
+                    data.uploads.remove(id);
+                    send(request, 410, &[], vec![]);
+                    return;
+                }
+            }
+            let Some(entry) = data.uploads.get_mut(id) else {
+                send(request, 410, &[], vec![]);
+                return;
+            };
+            if span != "*" {
                 let start: u64 = span.split_once('-').unwrap().0.parse().unwrap();
                 assert_eq!(start as usize, entry.bytes.len());
                 assert!(body.len() <= CHUNK_BYTES);
@@ -414,14 +454,25 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                 let entry = Entry::new(entry.metadata, entry.bytes);
                 let meta = entry.metadata.clone();
                 data.insert(entry);
-                answer(request, 200, meta);
+                if std::mem::take(&mut data.interrupt_final_chunk) {
+                    send(request, 503, &[], vec![]);
+                } else {
+                    answer(request, 200, meta);
+                }
             } else if entry.bytes.is_empty() {
                 send(request, 308, &[], vec![]);
             } else {
+                let ack = entry.bytes.len() - 1;
+                if let Some((limit, _)) = &data.stop_after_chunks {
+                    if data.chunk_offsets.len() >= *limit {
+                        let (_, stop) = data.stop_after_chunks.take().unwrap();
+                        stop.stop();
+                    }
+                }
                 send(
                     request,
                     308,
-                    &[("Range", &format!("bytes=0-{}", entry.bytes.len() - 1))],
+                    &[("Range", &format!("bytes=0-{ack}"))],
                     vec![],
                 );
             }
@@ -440,6 +491,10 @@ fn serve(mut request: LocalRequest, origin: &Url, data: &mut Data) {
                 return;
             }
             let start: usize = query["pageToken"].parse().unwrap();
+            if data.fail_changes_at_offset == Some(start) {
+                send(request, 500, &[], vec![]);
+                return;
+            }
             let end = (start + 1).min(data.journal.len());
             let mut page = json!({"changes": data.journal[start..end]});
             if end == data.journal.len() {
@@ -501,6 +556,9 @@ fn create(request: LocalRequest, data: &mut Data, metadata: Value, bytes: Vec<u8
     let meta = entry.metadata.clone();
     data.insert(entry);
     if object && std::mem::take(&mut data.fail_create) {
+        if let Some(stop) = data.stop_on_fail_create.take() {
+            stop.stop();
+        }
         send(request, 503, &[], vec![]);
     } else {
         answer(request, 200, meta);
@@ -873,4 +931,514 @@ fn windows_credentials_are_sealed_and_reload_without_an_access_token() {
     assert_eq!(server.data.lock().unwrap().refreshes, 1);
     auth.sign_out().unwrap();
     assert!(!path.exists());
+}
+
+#[test]
+fn small_upload_restart_and_resumable_session_expiry_avoid_duplicates() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+
+    // 1. Small upload committed on server, response lost, Drive stopped before retry.
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+    {
+        let mut data = server.data.lock().unwrap();
+        data.fail_create = true;
+        data.stop_on_fail_create = Some(drive.shutdown_handle());
+    }
+    let err = drive
+        .put(
+            "state/lost",
+            Upload {
+                bytes: 5,
+                reader: &mut Cursor::new(b"hello"),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+    let ids_before = server.data.lock().unwrap().next_id;
+    drop(drive);
+
+    // After restart, the reserved ID is reused, hits 409, and resolves without a duplicate.
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+    assert_eq!(put(&drive, "state/lost", b"hello").bytes, 5);
+    {
+        let data = server.data.lock().unwrap();
+        assert_eq!(data.next_id, ids_before);
+        assert_eq!(data.conflicts, 1);
+        assert_eq!(
+            data.files
+                .values()
+                .filter(|f| f.metadata["appProperties"]["k"] == "state/lost")
+                .count(),
+            1
+        );
+    }
+
+    // 2. Resumable upload whose final chunk commits on server, response is lost (503),
+    // and probing finds the session gone (410) -> restarts POST with same ID -> 409 -> resolves.
+    let size = 10 * 1024 * 1024;
+    let mut reader = tempfile::tempfile().unwrap();
+    io::copy(&mut io::repeat(0x55).take(size), &mut reader).unwrap();
+    server.data.lock().unwrap().interrupt_final_chunk = true;
+    let obj = drive
+        .put(
+            "blob/final-lost",
+            Upload {
+                bytes: size,
+                reader: &mut reader,
+            },
+        )
+        .unwrap();
+    assert_eq!(obj.bytes, size);
+    {
+        let data = server.data.lock().unwrap();
+        assert_eq!(data.conflicts, 2);
+        assert_eq!(
+            data.files
+                .values()
+                .filter(|f| f.metadata["appProperties"]["k"] == "blob/final-lost")
+                .count(),
+            1
+        );
+    }
+
+    // 3. Resumable upload whose session expires mid-upload (410) restarts with the same ID.
+    let mut reader = tempfile::tempfile().unwrap();
+    io::copy(&mut io::repeat(0x66).take(size), &mut reader).unwrap();
+    {
+        let mut data = server.data.lock().unwrap();
+        data.interrupt_chunk = true;
+        data.expire_next_session_probe = true;
+    }
+    let obj = drive
+        .put(
+            "blob/expired-session",
+            Upload {
+                bytes: size,
+                reader: &mut reader,
+            },
+        )
+        .unwrap();
+    assert_eq!(obj.bytes, size);
+    assert_eq!(
+        server
+            .data
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .filter(|f| f.metadata["appProperties"]["k"] == "blob/expired-session")
+            .count(),
+        1
+    );
+
+    // 4. An edited Read me.txt does not block future puts after a restart.
+    {
+        let mut data = server.data.lock().unwrap();
+        let readme = data
+            .files
+            .values_mut()
+            .find(|f| f.metadata["appProperties"]["k"] == README_KEY)
+            .unwrap();
+        readme.bytes = b"edited by user".to_vec();
+        readme.metadata["size"] = json!(readme.bytes.len().to_string());
+    }
+    drop(drive);
+    let drive = Drive::new(auth, shelf).unwrap();
+    assert_eq!(put(&drive, "state/after-readme-edit", b"ok").bytes, 2);
+}
+
+#[test]
+fn change_checkpoint_advances_only_after_handover_and_full_paging() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, shelf).unwrap();
+    server.data.lock().unwrap().add("a", "state/a", b"a");
+    let (tip, full, _) = checkpoint(&drive, None);
+    assert!(full);
+
+    {
+        let mut data = server.data.lock().unwrap();
+        data.add("b", "state/b", b"b");
+        data.add("c", "state/c", b"c");
+        data.remove("a");
+    }
+
+    // Dropping Changes before reading all entries must NOT advance the stored checkpoint.
+    {
+        let mut changes = drive.changed(Some(&tip)).unwrap();
+        assert!(!changes.full);
+        assert!(changes.entries.next().is_some());
+    }
+    assert_eq!(
+        drive.index.checkpoint().unwrap().as_deref(),
+        Some(tip.as_str())
+    );
+
+    // Mid-pagination error on page 2 must NOT advance the stored checkpoint either.
+    let fail_offset = tip.parse::<usize>().unwrap() + 1;
+    server.data.lock().unwrap().fail_changes_at_offset = Some(fail_offset);
+    assert!(drive.changed(Some(&tip)).is_err());
+    assert_eq!(
+        drive.index.checkpoint().unwrap().as_deref(),
+        Some(tip.as_str())
+    );
+
+    // Once the fault clears and all entries are consumed, it succeeds incrementally and advances.
+    server.data.lock().unwrap().fail_changes_at_offset = None;
+    let (next, full, entries) = checkpoint(&drive, Some(&tip));
+    assert!(!full);
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        drive.index.checkpoint().unwrap().as_deref(),
+        Some(next.as_str())
+    );
+}
+
+#[test]
+fn persistent_401_refreshes_once_and_revocation_deletes_nothing() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth.clone(), shelf).unwrap();
+    put(&drive, "state/keep", b"precious");
+    let (tip, _, _) = checkpoint(&drive, None);
+    let files_before = server.data.lock().unwrap().files.len();
+
+    // Persistent 401 refreshes the token only once, not in a loop.
+    server.data.lock().unwrap().always_reject_access = true;
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(server.data.lock().unwrap().refreshes, 1);
+
+    // Revoked refresh token (invalid_grant) moves to NeedsSignInAgain and deletes nothing.
+    {
+        let mut data = server.data.lock().unwrap();
+        data.always_reject_access = false;
+        data.rejected_access = true;
+        data.invalid_grant = true;
+    }
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
+    assert_eq!(server.data.lock().unwrap().files.len(), files_before);
+    assert_eq!(
+        drive.index.checkpoint().unwrap().as_deref(),
+        Some(tip.as_str())
+    );
+    assert!(!drive.index.ids("state/keep", "").unwrap().is_empty());
+    assert_eq!(
+        drive.delete("state/keep").unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(server.data.lock().unwrap().files.len(), files_before);
+}
+
+#[test]
+fn retry_after_header_and_offline_kind_and_shutdown() {
+    assert_eq!(http::parse_retry_after("0"), Some(Duration::ZERO));
+    assert_eq!(http::parse_retry_after(" 3 "), Some(Duration::from_secs(3)));
+    assert_eq!(
+        http::parse_retry_after("999999"),
+        Some(Duration::from_secs(300))
+    );
+    assert_eq!(
+        http::parse_retry_after("Sun, 20 Dec 2020 00:00:00 GMT"),
+        Some(Duration::ZERO)
+    );
+    let future = time::OffsetDateTime::now_utc() + time::Duration::seconds(10);
+    let weekday = &future.weekday().to_string()[..3];
+    let month = &future.month().to_string()[..3];
+    let formatted = format!(
+        "{weekday}, {:02} {month} {:04} {:02}:{:02}:{:02} GMT",
+        future.day(),
+        future.year(),
+        future.hour(),
+        future.minute(),
+        future.second()
+    );
+    let parsed = http::parse_retry_after(&formatted).unwrap();
+    assert!(parsed >= Duration::from_secs(5) && parsed <= Duration::from_secs(11));
+    assert_eq!(http::parse_retry_after("not-a-date"), None);
+
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+
+    // Retry-After: 1 on 429 is respected even when base backoff is 1 ms.
+    server
+        .data
+        .lock()
+        .unwrap()
+        .retry_after_responses
+        .push_back((429, "1", None));
+    let started = Instant::now();
+    assert_eq!(drive.usage().unwrap().available, Some(980));
+    assert!(started.elapsed() >= Duration::from_millis(900));
+
+    // Long Retry-After wait stops promptly on shutdown.
+    server
+        .data
+        .lock()
+        .unwrap()
+        .retry_after_responses
+        .push_back((503, "60", Some(drive.shutdown_handle())));
+    let started = Instant::now();
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert!(started.elapsed() < Duration::from_millis(700));
+
+    // Being offline reports its own distinct ErrorKind (NetworkUnreachable).
+    let drive = Drive::new(auth, shelf).unwrap();
+    drop(server);
+    let offline = drive.usage().unwrap_err().kind();
+    assert_eq!(offline, io::ErrorKind::NetworkUnreachable);
+    assert_ne!(offline, io::ErrorKind::StorageFull);
+    assert_ne!(offline, io::ErrorKind::PermissionDenied);
+    assert_ne!(offline, io::ErrorKind::WouldBlock);
+    assert_ne!(offline, io::ErrorKind::Interrupted);
+    assert_ne!(offline, io::ErrorKind::ConnectionAborted);
+}
+
+#[test]
+fn loopback_ignores_favicon_and_preconnect_and_reports_decline() {
+    let server = Mock::new();
+    let sign_in = server.auth(None);
+    let (worker, url) = open_callback(&sign_in);
+    let fields = url.query_pairs().collect::<BTreeMap<_, _>>();
+    let redirect = Url::parse(&fields["redirect_uri"]).unwrap();
+    let port = redirect.port().unwrap();
+
+    // Speculative empty TCP preconnect from a browser should be ignored.
+    drop(TcpStream::connect(("127.0.0.1", port)).unwrap());
+
+    // Browser /favicon.ico probe gets 404 and does not abort sign-in.
+    let mut fav = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    fav.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    write!(
+        fav,
+        "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut fav_reply = String::new();
+    fav.read_to_string(&mut fav_reply).unwrap();
+    assert!(fav_reply.starts_with("HTTP/1.1 404"));
+
+    // Declined consent with valid state returns PermissionDenied and SignedOut.
+    let mut declined = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    declined
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let q = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("state", &fields["state"])
+        .append_pair("error", "access_denied")
+        .finish();
+    write!(
+        declined,
+        "GET /?{q} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut reply = String::new();
+    declined.read_to_string(&mut reply).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 400"));
+    assert_eq!(
+        worker.join().unwrap().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(sign_in.state(), SignInState::SignedOut);
+}
+
+#[test]
+fn errors_never_leak_tokens_secrets_or_email_and_credentials_are_build_time() {
+    let expected_available = option_env!("SLIPSTREAM_GOOGLE_CLIENT_ID")
+        .is_some_and(|v| !v.trim().is_empty())
+        && option_env!("SLIPSTREAM_GOOGLE_CLIENT_SECRET").is_some_and(|v| !v.trim().is_empty());
+    assert_eq!(available(), expected_available);
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        SignIn::open(dir.path()).unwrap().is_some(),
+        expected_available
+    );
+    assert!(Credentials::new("".into(), "secret".into()).is_none());
+    assert!(Credentials::new("id".into(), "   ".into()).is_none());
+
+    let secret = "SUPER_SECRET_CLIENT_VALUE_98765";
+    let server = Mock::new();
+    let url = |path| server.origin.join(path).unwrap();
+    let auth = SignIn::with_config(
+        Credentials::new("local-client".into(), secret.into()).unwrap(),
+        Endpoints {
+            api: url("drive/v3/"),
+            upload: url("upload/drive/v3/"),
+            authorize: url("authorize"),
+            token: url("token"),
+            revoke: url("revoke"),
+        },
+        Http::new(Duration::from_millis(1)),
+        None,
+    )
+    .unwrap();
+    server.login(&auth);
+    let (access, refresh, code) = {
+        let mut data = server.data.lock().unwrap();
+        data.extra_error_secret = Some(format!(
+            "{secret} {} {} dev@example.invalid https://evil.invalid/upload?upload_id=SECRET",
+            data.access, data.refresh
+        ));
+        (data.access.clone(), data.refresh.clone(), data.code.clone())
+    };
+    let forbidden = [
+        secret,
+        access.as_str(),
+        refresh.as_str(),
+        code.as_str(),
+        "dev@example.invalid",
+        "upload_id=SECRET",
+    ];
+    let check_clean = |err: io::Error| {
+        let text = format!("{err} {err:?}");
+        for needle in forbidden {
+            assert!(!text.contains(needle), "leaked secret in error: {text}");
+        }
+    };
+
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth.clone(), shelf).unwrap();
+
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .push_back("storageQuotaExceeded");
+    check_clean(drive.usage().unwrap_err());
+
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .push_back("forbidden");
+    check_clean(drive.usage().unwrap_err());
+
+    check_clean(
+        drive
+            .session_url("https://evil.invalid/upload?upload_id=SECRET")
+            .unwrap_err(),
+    );
+
+    {
+        let mut data = server.data.lock().unwrap();
+        data.rejected_access = true;
+        data.invalid_grant = true;
+    }
+    check_clean(drive.usage().unwrap_err());
+
+    drop(server);
+    let server2 = Mock::new();
+    let auth2 = server2.auth(None);
+    server2.login(&auth2);
+    let drive2 = Drive::new(
+        auth2,
+        Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap()),
+    )
+    .unwrap();
+    drop(server2);
+    check_clean(drive2.usage().unwrap_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_resumable_session_resumes_across_restart_and_revocation_persists() {
+    let server = Mock::new();
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("credential");
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let auth = server.auth(Some(vault.clone()));
+    server.login(&auth);
+
+    // Stop after the first 8 MiB chunk so the sealed resumable session is saved in SQLite.
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+    let size = 18 * 1024 * 1024;
+    let mut reader = tempfile::tempfile().unwrap();
+    io::copy(&mut io::repeat(0x33).take(size), &mut reader).unwrap();
+    server.data.lock().unwrap().stop_after_chunks = Some((1, drive.shutdown_handle()));
+    let err = drive
+        .put(
+            "blob/restart-resume",
+            Upload {
+                bytes: size,
+                reader: &mut reader,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+
+    // Verify the saved session in SQLite is sealed (does not contain plaintext session URL).
+    let reservation = drive
+        .index
+        .reservation("blob/restart-resume")
+        .unwrap()
+        .unwrap();
+    assert!(!reservation.complete);
+    let sealed = reservation.session.as_ref().unwrap();
+    assert!(!sealed
+        .windows(b"/session/".len())
+        .any(|w| w == b"/session/"));
+    let ids_before = server.data.lock().unwrap().next_id;
+    drop(drive);
+
+    // A new Drive instance probes the saved session and continues from 8 MiB without restarting.
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+    let mut reader = tempfile::tempfile().unwrap();
+    io::copy(&mut io::repeat(0x33).take(size), &mut reader).unwrap();
+    let obj = drive
+        .put(
+            "blob/restart-resume",
+            Upload {
+                bytes: size,
+                reader: &mut reader,
+            },
+        )
+        .unwrap();
+    assert_eq!(obj.bytes, size);
+    {
+        let data = server.data.lock().unwrap();
+        assert_eq!(data.next_id, ids_before);
+        assert_eq!(data.probes, 1);
+        assert_eq!(data.chunk_offsets, vec![0, 8 << 20, 16 << 20]);
+    }
+
+    // Revocation persists NeedsSignInAgain across SignIn reload without deleting files.
+    {
+        let mut data = server.data.lock().unwrap();
+        data.rejected_access = true;
+        data.invalid_grant = true;
+    }
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
+    drop(drive);
+    drop(auth);
+    let reloaded = server.auth(Some(vault));
+    assert_eq!(reloaded.state(), SignInState::NeedsSignInAgain);
 }
