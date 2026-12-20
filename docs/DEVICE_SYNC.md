@@ -1,5 +1,8 @@
 # Device sync (PC ↔ PC clipboard), contract v1
 
+> Membership, joining and authentication are defined by [DEVICE_GROUP.md](DEVICE_GROUP.md), which wins over the token and per-pair
+> parts below (`token-i2a`/`token-a2i`, stored bearer tokens, `/peer/unpair`).
+
 Copy on one computer, paste on another. Windows, macOS and Linux Slipstream installs on the same LAN find each other,
 pair with a 6-digit code and share new clipboard items in real time. No server, no account.
 

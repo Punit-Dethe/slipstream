@@ -7,6 +7,9 @@ or offline: all of them converge without losing anything.
 Builds on [DEVICE_SYNC.md](DEVICE_SYNC.md) (pairing, link, blobs) and extends [SHELF_SYNC.md](SHELF_SYNC.md) (phones). The same
 clean-room rule applies: do not read CrossPaste's source.
 
+> **Phones** that support [DEVICE_GROUP.md](DEVICE_GROUP.md) are full members: they use `/peer/library` with their own stamps and merge by
+> these rules. The phone-specific parts below apply to older phone apps.
+
 ## Model
 
 - With several computers there is no single source of truth. Every computer holds a full copy and **merges**. The result must
@@ -38,7 +41,8 @@ clean-room rule applies: do not read CrossPaste's source.
   - collection: `name`, `color`, `order`, `deleted`
   - item: `content` (kind, text, formats, file hash, name, size, mime), `title`, `favorite`, `deleted`, and one per membership
     `(collection, present)`
-- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). The same holds for collections.
+- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). For collections, only a change to
+  the collection itself (name, color) does; adding an item to it does not.
 - Deleting a collection removes the collection, never its items: they fall back to History on each computer, as today.
 - An item with no shared collection left leaves collections everywhere and follows normal History rules. Local retention or clearing
   History never counts as a delete for other devices.
