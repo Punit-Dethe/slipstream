@@ -1,0 +1,1207 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{self, Read},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex, OnceLock, Weak,
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, SystemTime},
+};
+
+use cloudwind_shelf_core::DeviceSyncSettings;
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    client::{Client, Stop},
+    discovery::Discovery,
+    pairing::{Device, IncomingPair, Pairing, MAX_CONTROL_BODY},
+    store::{Record, Store},
+    Peer, PeerBody, PeerConn, PeerError, PeerFeed, PeerOs, PeerResponse, PeerState, RemoteStatus,
+    PROTOCOL,
+};
+
+const HEARTBEAT: Duration = Duration::from_secs(60);
+const NETWORK_TICK: Duration = Duration::from_secs(5);
+const CONTROL_IDLE: Duration = Duration::from_secs(3);
+const BROWSE_LEASE: Duration = Duration::from_secs(15);
+const MAX_ADDRESSES: usize = 8;
+
+type PairHook = Arc<dyn Fn(Option<IncomingPair>) + Send + Sync>;
+type ChangeHook = Arc<dyn Fn() + Send + Sync>;
+
+pub(crate) struct PeerManager {
+    pub(super) store: Store,
+    pub(super) pairing: Mutex<Pairing>,
+    pub(super) discovery: Mutex<Discovery>,
+    pub(super) feed: Arc<dyn PeerFeed>,
+    local: Mutex<Local>,
+    entries: Mutex<BTreeMap<String, Entry>>,
+    polls: Mutex<HashSet<String>>,
+    outbox: OnceLock<Weak<crate::outbox::Outbox>>,
+    pair_hook: Mutex<Option<PairHook>>,
+    change_hook: Mutex<Option<ChangeHook>>,
+    browse_until: Mutex<Option<Instant>>,
+    discovery_task: Mutex<Option<flume::Sender<()>>>,
+    stopping: AtomicBool,
+    addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
+}
+
+struct Local {
+    device: Device,
+    port: u16,
+    addrs: Vec<Ipv4Addr>,
+    settings: DeviceSyncSettings,
+}
+
+struct Entry {
+    state: PeerState,
+    remote: RemoteStatus,
+    inbound: Option<Instant>,
+    dial_ok: bool,
+    seen: u64,
+    bye: bool,
+    worker: Option<Worker>,
+}
+
+struct Worker {
+    control: Arc<Control>,
+    handle: JoinHandle<()>,
+}
+
+impl Entry {
+    fn new(enabled: bool) -> Self {
+        Self {
+            state: if enabled {
+                PeerState::Connecting
+            } else {
+                PeerState::Paused
+            },
+            remote: RemoteStatus::default(),
+            inbound: None,
+            dial_ok: false,
+            seen: 0,
+            bye: false,
+            worker: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Signal {
+    ending: bool,
+    wake: bool,
+    attempt: Option<Arc<Stop>>,
+}
+
+#[derive(Default)]
+struct Control {
+    signal: Mutex<Signal>,
+    changed: Condvar,
+}
+
+impl Control {
+    fn next_attempt(&self) -> Option<Arc<Stop>> {
+        let mut signal = self.signal.lock().unwrap();
+        if signal.ending {
+            return None;
+        }
+        signal.wake = false;
+        let stop = Arc::new(Stop::default());
+        signal.attempt = Some(stop.clone());
+        Some(stop)
+    }
+
+    fn wake(&self, interrupt: bool, ending: bool) {
+        let mut signal = self.signal.lock().unwrap();
+        signal.wake = true;
+        signal.ending |= ending;
+        if interrupt {
+            if let Some(attempt) = signal.attempt.take() {
+                attempt.stop();
+            }
+        }
+        self.changed.notify_all();
+    }
+
+    fn wait(&self, duration: Duration) -> bool {
+        let signal = self.signal.lock().unwrap();
+        self.changed
+            .wait_timeout_while(signal, duration, |signal| !signal.wake)
+            .unwrap()
+            .0
+            .wake
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Hello {
+    pub v: u32,
+    pub name: String,
+    pub os: PeerOs,
+    pub port: u16,
+    pub addrs: Vec<Ipv4Addr>,
+    pub accepts: bool,
+    pub sends: bool,
+    #[serde(default)]
+    pub collections: bool,
+    pub feed_cursor: Option<String>,
+}
+
+impl Hello {
+    fn status(&self) -> RemoteStatus {
+        RemoteStatus {
+            accepts: self.accepts,
+            sends: self.sends,
+            collections: self.collections,
+            feed_cursor: self.feed_cursor.clone(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct View {
+    pub id: String,
+    pub name: String,
+    pub os: PeerOs,
+    state: PeerState,
+    last_seen: u64,
+    allow_send: bool,
+    allow_receive: bool,
+    peer_accepts: bool,
+    peer_sends: bool,
+    sync_collections: bool,
+    peer_collections: bool,
+}
+
+pub(super) struct PollSlot<'a> {
+    manager: &'a PeerManager,
+    id: &'a str,
+}
+
+impl Drop for PollSlot<'_> {
+    fn drop(&mut self) {
+        self.manager.polls.lock().unwrap().remove(self.id);
+    }
+}
+
+impl PeerManager {
+    pub(crate) fn start(
+        dir: &Path,
+        id: String,
+        name: String,
+        addr: SocketAddr,
+        settings: DeviceSyncSettings,
+        feed: Arc<dyn PeerFeed>,
+    ) -> anyhow::Result<Arc<Self>> {
+        let addresses = move || {
+            if addr.ip().is_unspecified() {
+                crate::local_addrs()
+                    .into_iter()
+                    .filter_map(|ip| ip.parse().ok())
+                    .collect()
+            } else {
+                match addr.ip() {
+                    std::net::IpAddr::V4(ip) if ip.is_private() => vec![ip],
+                    _ => Vec::new(),
+                }
+            }
+        };
+        Self::new(
+            dir,
+            id,
+            name,
+            addr.port(),
+            settings,
+            feed,
+            true,
+            Box::new(addresses),
+        )
+    }
+
+    pub(super) fn new(
+        dir: &Path,
+        id: String,
+        name: String,
+        port: u16,
+        settings: DeviceSyncSettings,
+        feed: Arc<dyn PeerFeed>,
+        multicast: bool,
+        addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
+    ) -> anyhow::Result<Arc<Self>> {
+        anyhow::ensure!(
+            super::pairing::valid_hex(&id, 64),
+            "invalid LAN certificate fingerprint"
+        );
+        let store = Store::load(dir)?;
+        let entries = store
+            .list()
+            .into_iter()
+            .map(|record| (record.id, Entry::new(settings.enabled)))
+            .collect();
+        let os = if cfg!(windows) {
+            PeerOs::Windows
+        } else if cfg!(target_os = "macos") {
+            PeerOs::Macos
+        } else {
+            PeerOs::Linux
+        };
+        let manager = Arc::new(Self {
+            store,
+            pairing: Mutex::default(),
+            discovery: Mutex::new(Discovery::new(multicast)),
+            feed,
+            local: Mutex::new(Local {
+                device: Device { id, name, os },
+                port,
+                addrs: addresses(),
+                settings,
+            }),
+            entries: Mutex::new(entries),
+            polls: Mutex::default(),
+            outbox: OnceLock::new(),
+            pair_hook: Mutex::default(),
+            change_hook: Mutex::default(),
+            browse_until: Mutex::default(),
+            discovery_task: Mutex::default(),
+            stopping: AtomicBool::new(false),
+            addresses,
+        });
+        manager.refresh_network(false);
+        manager.ensure_workers();
+        manager.kick_discovery();
+        Ok(manager)
+    }
+
+    pub(crate) fn set_incoming_pair_hook(
+        &self,
+        hook: impl Fn(Option<IncomingPair>) + Send + Sync + 'static,
+    ) {
+        *self.pair_hook.lock().unwrap() = Some(Arc::new(hook));
+        self.notify_pair();
+    }
+
+    pub(crate) fn set_changed_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
+        *self.change_hook.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    pub(super) fn notify_pair(&self) {
+        let hook = self.pair_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            let incoming = self.pairing.lock().unwrap().incoming();
+            hook(incoming);
+        }
+        self.notify();
+    }
+
+    fn notify(&self) {
+        let hook = self.change_hook.lock().unwrap().clone();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    pub(super) fn device(&self) -> Device {
+        self.local.lock().unwrap().device.clone()
+    }
+
+    pub(super) fn port(&self) -> u16 {
+        self.local.lock().unwrap().port
+    }
+
+    pub(super) fn settings(&self) -> DeviceSyncSettings {
+        self.local.lock().unwrap().settings.clone()
+    }
+
+    pub(crate) fn quick_target(&self, target: &str) -> bool {
+        target
+            .strip_prefix("peer:")
+            .is_some_and(|id| self.store.get(id).is_some())
+    }
+
+    pub(crate) fn set_outbox(&self, outbox: &Arc<crate::outbox::Outbox>) {
+        let _ = self.outbox.set(Arc::downgrade(outbox));
+    }
+
+    pub(crate) fn quick_targets(&self) -> Vec<cloudwind_shelf_core::Device> {
+        self.store
+            .list()
+            .iter()
+            .map(|record| {
+                let view = self.view(record);
+                cloudwind_shelf_core::Device {
+                    id: cloudwind_shelf_core::DeviceId(format!("peer:{}", view.id)),
+                    alias: view.name,
+                    device_type: cloudwind_shelf_core::DeviceType::Desktop,
+                    online: view.state == PeerState::Connected,
+                    queues_offline: true,
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn preferences(self: &Arc<Self>, name: String, settings: DeviceSyncSettings) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let (renamed, changed, enabled) = {
+            let mut local = self.local.lock().unwrap();
+            let renamed = local.device.name != name;
+            let changed = local.settings != settings;
+            local.device.name = name;
+            local.settings = settings;
+            (renamed, changed, local.settings.enabled)
+        };
+        if renamed {
+            self.refresh_network(false);
+        }
+        if changed || renamed {
+            let mut entries = self.entries.lock().unwrap();
+            for entry in entries.values_mut() {
+                if !enabled {
+                    entry.state = PeerState::Paused;
+                }
+                if let Some(worker) = &entry.worker {
+                    worker.control.wake(true, !enabled);
+                }
+            }
+            drop(entries);
+            self.feed.settings_changed();
+            self.ensure_workers();
+            self.notify();
+        }
+    }
+
+    pub(crate) fn maintenance(&self) {
+        if self.store.is_empty() && !self.browsing() {
+            self.refresh_network(false);
+        }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        if self.stopping.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        self.pairing.lock().unwrap().cancel_all();
+        self.discovery.lock().unwrap().close();
+        if let Some(sender) = self.discovery_task.lock().unwrap().as_ref() {
+            let _ = sender.try_send(());
+        }
+        let workers: Vec<_> = self
+            .entries
+            .lock()
+            .unwrap()
+            .values_mut()
+            .filter_map(|entry| entry.worker.take())
+            .collect();
+        for worker in &workers {
+            worker.control.wake(true, true);
+        }
+        self.feed.settings_changed();
+        for worker in workers {
+            let _ = worker.handle.join();
+        }
+        self.notify_pair();
+    }
+
+    pub(super) fn paired(self: &Arc<Self>, record: &Record) {
+        let pairing = self.pairing.lock().unwrap();
+        if !self
+            .store
+            .get(&record.id)
+            .is_some_and(|current| current.inbound_hash == record.inbound_hash)
+        {
+            return;
+        }
+        let mut entries = self.entries.lock().unwrap();
+        let entry = entries
+            .entry(record.id.clone())
+            .or_insert_with(|| Entry::new(self.settings().enabled));
+        entry.bye = false;
+        entry.remote = RemoteStatus::default();
+        if let Some(worker) = &entry.worker {
+            worker.control.wake(true, false);
+        }
+        drop(entries);
+        drop(pairing);
+        self.ensure_workers();
+        self.kick_discovery();
+        self.notify_pair();
+    }
+
+    pub(super) fn unpair(self: &Arc<Self>, record: &Record, tell_peer: bool) -> anyhow::Result<()> {
+        let mut pairing = self.pairing.lock().unwrap();
+        if !self.store.remove(&record.id, &record.inbound_hash)? {
+            return Ok(());
+        }
+        if let Some(worker) = self
+            .entries
+            .lock()
+            .unwrap()
+            .remove(&record.id)
+            .and_then(|entry| entry.worker)
+        {
+            worker.control.wake(true, true);
+        }
+        pairing.forget(&record.id);
+        drop(pairing);
+        self.feed.forget(&record.id);
+        if let Some(outbox) = self.outbox.get().and_then(Weak::upgrade) {
+            let _ = outbox.purge_device(&format!("peer:{}", record.id));
+        }
+        self.kick_discovery();
+        self.notify();
+        if tell_peer {
+            self.send_final(record, "unpair", None);
+        }
+        Ok(())
+    }
+
+    pub(super) fn permissions(
+        &self,
+        id: &str,
+        send: Option<bool>,
+        receive: Option<bool>,
+        collections: Option<bool>,
+    ) -> anyhow::Result<Option<View>> {
+        let record = self.store.update(id, |peer| {
+            let before = (peer.allow_send, peer.allow_receive, peer.sync_collections);
+            peer.allow_send = send.unwrap_or(peer.allow_send);
+            peer.allow_receive = receive.unwrap_or(peer.allow_receive);
+            peer.sync_collections = collections.unwrap_or(peer.sync_collections);
+            before != (peer.allow_send, peer.allow_receive, peer.sync_collections)
+        })?;
+        if let Some(peer) = &record {
+            self.wake_link(&peer.id, true);
+            self.feed.settings_changed();
+            self.notify();
+        }
+        Ok(record.as_ref().map(|peer| self.view(peer)))
+    }
+
+    pub(super) fn view(&self, record: &Record) -> View {
+        let entries = self.entries.lock().unwrap();
+        let entry = entries.get(&record.id);
+        View {
+            id: record.id.clone(),
+            name: record.name.clone(),
+            os: record.os,
+            state: entry.map_or(PeerState::Offline, |entry| entry.state),
+            last_seen: entry.map_or(record.last_seen, |entry| entry.seen.max(record.last_seen)),
+            allow_send: record.allow_send,
+            allow_receive: record.allow_receive,
+            peer_accepts: entry.is_some_and(|entry| entry.remote.accepts),
+            peer_sends: entry.is_some_and(|entry| entry.remote.sends),
+            sync_collections: record.sync_collections,
+            peer_collections: entry.is_some_and(|entry| entry.remote.collections),
+        }
+    }
+
+    pub(super) fn hello(&self, peer: &Record) -> Hello {
+        let (device, port, addrs, settings) = {
+            let local = self.local.lock().unwrap();
+            (
+                local.device.clone(),
+                local.port,
+                local.addrs.clone(),
+                local.settings.clone(),
+            )
+        };
+        Hello {
+            v: PROTOCOL,
+            name: device.name,
+            os: device.os,
+            port,
+            addrs,
+            accepts: settings.enabled && peer.allow_receive,
+            sends: settings.enabled && peer.allow_send,
+            collections: settings.enabled && settings.collections && peer.sync_collections,
+            feed_cursor: self.feed.cursor_for(&peer.id),
+        }
+    }
+
+    pub(super) fn contact(
+        &self,
+        peer: &Record,
+        hello: Option<&Hello>,
+        address: Option<Ipv4Addr>,
+        incoming: bool,
+    ) {
+        let now = crate::paired_devices::now_secs();
+        let _ = self.store.update(&peer.id, |record| {
+            if record.inbound_hash != peer.inbound_hash {
+                return false;
+            }
+            let mut changed = now.saturating_sub(record.last_seen) >= HEARTBEAT.as_secs();
+            if changed {
+                record.last_seen = now;
+            }
+            if let Some(hello) = hello {
+                let mut addresses = Vec::with_capacity(MAX_ADDRESSES);
+                for ip in address
+                    .into_iter()
+                    .chain(hello.addrs.iter().copied().filter(Ipv4Addr::is_private))
+                    .chain(record.addresses.iter().copied())
+                {
+                    if addresses.len() == MAX_ADDRESSES {
+                        break;
+                    }
+                    if !addresses.contains(&ip) {
+                        addresses.push(ip);
+                    }
+                }
+                let name = crate::paired_devices::clean_device_name(&hello.name)
+                    .unwrap_or_else(|| record.name.clone());
+                changed |= record.addresses != addresses
+                    || record.port != hello.port
+                    || record.name != name
+                    || record.os != hello.os;
+                record.addresses = addresses;
+                record.port = hello.port;
+                record.name = name;
+                record.os = hello.os;
+            }
+            changed
+        });
+        let enabled = self.settings().enabled;
+        let mut entries = self.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(&peer.id) else {
+            return;
+        };
+        let before = entry.state;
+        entry.seen = now;
+        let mut remote_changed = false;
+        if let Some(hello) = hello {
+            let remote = hello.status();
+            remote_changed = (remote.accepts, remote.sends, remote.collections)
+                != (
+                    entry.remote.accepts,
+                    entry.remote.sends,
+                    entry.remote.collections,
+                );
+            entry.remote = remote;
+            if incoming || hello.accepts || hello.sends || hello.collections {
+                entry.bye = false;
+            }
+        }
+        if incoming {
+            entry.inbound = Some(Instant::now());
+            if !entry.bye
+                && !matches!(
+                    entry.state,
+                    PeerState::NeedsPairing | PeerState::Incompatible
+                )
+            {
+                entry.state = next_state(enabled, AttemptState::Offline, true);
+            }
+            if let Some(worker) = &entry.worker {
+                // Do not tear down a healthy feed just because the other peer polls it.
+                if !entry.dial_ok || remote_changed {
+                    worker.control.wake(remote_changed, false);
+                }
+            }
+        }
+        let changed = before != entry.state || remote_changed;
+        drop(entries);
+        if changed {
+            self.notify();
+        }
+    }
+
+    pub(super) fn bye(&self, id: &str) {
+        let enabled = self.settings().enabled;
+        if let Some(entry) = self.entries.lock().unwrap().get_mut(id) {
+            entry.inbound = None;
+            entry.bye = true;
+            entry.remote = RemoteStatus::default();
+            entry.state = next_state(enabled, AttemptState::Offline, false);
+            if let Some(worker) = &entry.worker {
+                worker.control.wake(true, false);
+            }
+        }
+        self.notify();
+    }
+
+    pub(super) fn poll_slot<'a>(&'a self, id: &'a str) -> Option<PollSlot<'a>> {
+        let mut polls = self.polls.lock().unwrap();
+        if polls.len() >= super::PARKED_POLLS || !polls.insert(id.into()) {
+            return None;
+        }
+        Some(PollSlot { manager: self, id })
+    }
+
+    pub(super) fn keep_browsing(self: &Arc<Self>) {
+        let now = Instant::now();
+        let mut until = self.browse_until.lock().unwrap();
+        let opened = until.is_none_or(|until| until <= now);
+        *until = Some(now + BROWSE_LEASE);
+        drop(until);
+        if opened {
+            self.pairing.lock().unwrap().open_devices();
+        }
+        self.kick_discovery();
+    }
+
+    fn browsing(&self) -> bool {
+        let open = self
+            .browse_until
+            .lock()
+            .unwrap()
+            .is_some_and(|until| until > Instant::now());
+        open || !self.store.is_empty() || self.pairing.lock().unwrap().is_active()
+    }
+
+    pub(super) fn expire_pair(&self) {
+        let expired = self.pairing.lock().unwrap().expire(Instant::now());
+        if expired {
+            self.notify_pair();
+        }
+    }
+
+    pub(super) fn kick_discovery(self: &Arc<Self>) {
+        let mut worker = self.discovery_task.lock().unwrap();
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(sender) = worker.as_ref() {
+            if !matches!(
+                sender.try_send(()),
+                Err(flume::TrySendError::Disconnected(_))
+            ) {
+                return;
+            }
+        }
+        if !self.browsing() && self.pairing.lock().unwrap().active_until().is_none() {
+            return;
+        }
+        // Start browsing before returning the first local request so the deadline includes
+        // the initial discovery query, even when this is the only request in the lease.
+        self.discovery.lock().unwrap().browse(self.browsing());
+        let (sender, receiver) = flume::bounded(1);
+        let manager = Arc::downgrade(self);
+        if thread::Builder::new()
+            .name("peer-discovery".into())
+            .stack_size(256 * 1024)
+            .spawn(move || discovery_loop(manager, receiver))
+            .is_ok()
+        {
+            *worker = Some(sender);
+        }
+    }
+
+    fn refresh_network(&self, wake: bool) {
+        if self.stopping.load(Ordering::Acquire) {
+            return;
+        }
+        let addrs = (self.addresses)();
+        let (changed, device, port) = {
+            let mut local = self.local.lock().unwrap();
+            let changed = local.addrs != addrs;
+            local.addrs.clone_from(&addrs);
+            (changed, local.device.clone(), local.port)
+        };
+        self.discovery
+            .lock()
+            .unwrap()
+            .refresh(&device, port, &addrs, wake);
+        if changed || wake {
+            for entry in self.entries.lock().unwrap().values() {
+                if let Some(worker) = &entry.worker {
+                    worker.control.wake(true, false);
+                }
+            }
+        }
+    }
+
+    fn wake_link(&self, id: &str, interrupt: bool) {
+        if let Some(worker) = self
+            .entries
+            .lock()
+            .unwrap()
+            .get(id)
+            .and_then(|entry| entry.worker.as_ref())
+        {
+            worker.control.wake(interrupt, false);
+        }
+    }
+
+    fn ensure_workers(self: &Arc<Self>) {
+        let mut entries = self.entries.lock().unwrap();
+        if self.stopping.load(Ordering::Acquire) || !self.settings().enabled {
+            return;
+        }
+        for (id, entry) in entries.iter_mut() {
+            if entry.worker.is_some() {
+                continue;
+            }
+            let control = Arc::new(Control::default());
+            let worker_control = control.clone();
+            let manager = self.clone();
+            let id = id.clone();
+            match thread::Builder::new()
+                .name("peer-link".into())
+                .stack_size(256 * 1024)
+                .spawn(move || manager.run_link(&id, &worker_control))
+            {
+                Ok(handle) => {
+                    entry.state = PeerState::Connecting;
+                    entry.worker = Some(Worker { control, handle });
+                }
+                Err(_) => entry.state = PeerState::Offline,
+            }
+        }
+    }
+
+    fn endpoints(&self, record: &Record) -> Vec<SocketAddr> {
+        let discovery = self.discovery.lock().unwrap();
+        let fresh = discovery
+            .nearby
+            .get(&record.id)
+            .map_or(&[][..], |peer| &peer.endpoints[..]);
+        address_order(fresh, &record.addresses, record.port)
+    }
+
+    fn send_final(&self, record: &Record, route: &str, preferred: Option<SocketAddr>) {
+        let mut endpoints = self.endpoints(record);
+        if let Some(address) = preferred {
+            endpoints.retain(|endpoint| *endpoint != address);
+            endpoints.insert(0, address);
+        }
+        if let Ok(client) = dial(&endpoints, &record.id, &Arc::new(Stop::default())) {
+            let _ = client.request(
+                "POST",
+                &format!("peer/{route}"),
+                &[],
+                Some(&record.outbound),
+                PeerBody::Empty,
+                Duration::from_millis(750),
+            );
+        }
+    }
+
+    fn run_link(self: Arc<Self>, id: &str, control: &Arc<Control>) {
+        let mut failures = 0;
+        let mut last_dialed = None;
+        while let Some(stop) = control.next_attempt() {
+            let Some(record) = self.store.get(id) else {
+                break;
+            };
+            self.publish_state(id, control, AttemptState::Connecting);
+            let result = match dial(&self.endpoints(&record), id, &stop) {
+                Ok(client) => {
+                    last_dialed = Some(client.address);
+                    let conn = Arc::new(Connection {
+                        manager: self.clone(),
+                        client,
+                        stop: stop.clone(),
+                        id: id.into(),
+                    });
+                    self.connected(control, &record, conn, &mut failures)
+                }
+                Err(error) => Err(LinkError::Peer(error)),
+            };
+            stop.stop();
+            let attempt = match result {
+                Err(LinkError::Peer(PeerError::Stopped)) => continue,
+                Err(LinkError::Peer(PeerError::NeedsPairing)) => AttemptState::NeedsPairing,
+                Err(LinkError::Incompatible) => AttemptState::Incompatible,
+                _ => AttemptState::Offline,
+            };
+            self.publish_state(id, control, attempt);
+            let jitter = rand::thread_rng().gen_range(80..=120);
+            failures = if control.wait(backoff(failures, jitter)) {
+                0
+            } else {
+                failures.saturating_add(1)
+            };
+        }
+        if let Some(record) = self.store.get(id) {
+            if last_dialed.is_some() {
+                self.send_final(&record, "bye", last_dialed);
+            }
+        }
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get_mut(id) {
+            if entry
+                .worker
+                .as_ref()
+                .is_some_and(|worker| Arc::ptr_eq(&worker.control, control))
+            {
+                entry.worker = None;
+            }
+        }
+        drop(entries);
+        self.ensure_workers();
+    }
+
+    fn connected(
+        &self,
+        control: &Arc<Control>,
+        record: &Record,
+        conn: Arc<Connection>,
+        failures: &mut u32,
+    ) -> Result<(), LinkError> {
+        loop {
+            let current = self.store.get(&record.id).ok_or(PeerError::Stopped)?;
+            if current.inbound_hash != record.inbound_hash {
+                return Err(PeerError::Stopped.into());
+            }
+            let hello = serde_json::to_vec(&self.hello(&current))
+                .map_err(io::Error::other)
+                .map_err(PeerError::Offline)?;
+            let response =
+                conn.request("POST", "peer/hello", PeerBody::Json(&hello), CONTROL_IDLE)?;
+            if matches!(response.status, 404 | 409) {
+                return Err(LinkError::Incompatible);
+            }
+            if response.status != 200
+                || response
+                    .content_length
+                    .is_some_and(|len| len > MAX_CONTROL_BODY)
+            {
+                return Err(PeerError::Offline(io::Error::other("peer hello refused")).into());
+            }
+            let remote: Hello = serde_json::from_reader(response.body.take(MAX_CONTROL_BODY + 1))
+                .map_err(io::Error::other)
+                .map_err(PeerError::Offline)?;
+            if remote.v != PROTOCOL {
+                return Err(LinkError::Incompatible);
+            }
+            if remote.port == 0 {
+                return Err(PeerError::Offline(io::Error::other("invalid peer port")).into());
+            }
+            let ip = match conn.client.address {
+                SocketAddr::V4(address) => Some(*address.ip()),
+                _ => None,
+            };
+            self.contact(&current, Some(&remote), ip, false);
+            self.publish_state(&record.id, control, AttemptState::Connected);
+            *failures = 0;
+            let local = self.hello(&current);
+            if (local.accepts && remote.sends)
+                || (local.sends && remote.accepts)
+                || (local.collections && remote.collections)
+            {
+                self.feed.run(conn.clone())?;
+            }
+            if conn.wait_stopped(HEARTBEAT) {
+                return Err(PeerError::Stopped.into());
+            }
+        }
+    }
+
+    fn publish_state(&self, id: &str, control: &Arc<Control>, attempt: AttemptState) {
+        let enabled = self.settings().enabled && !self.stopping.load(Ordering::Acquire);
+        let mut entries = self.entries.lock().unwrap();
+        let Some(entry) = entries.get_mut(id) else {
+            return;
+        };
+        if !entry
+            .worker
+            .as_ref()
+            .is_some_and(|worker| Arc::ptr_eq(&worker.control, control))
+        {
+            return;
+        }
+        let recent = entry.inbound.is_some_and(|last| last.elapsed() < HEARTBEAT);
+        let attempt =
+            if entry.bye && matches!(attempt, AttemptState::Connecting | AttemptState::Connected) {
+                AttemptState::Offline
+            } else {
+                attempt
+            };
+        let state = next_state(enabled, attempt, recent);
+        entry.dial_ok = matches!(attempt, AttemptState::Connected);
+        let changed = entry.state != state;
+        entry.state = state;
+        drop(entries);
+        if changed {
+            self.notify();
+        }
+    }
+}
+
+fn discovery_loop(manager: Weak<PeerManager>, commands: flume::Receiver<()>) {
+    let mut last_tick = Instant::now();
+    let mut last_wall = SystemTime::now();
+    loop {
+        let Some(manager) = manager.upgrade() else {
+            break;
+        };
+        if manager.stopping.load(Ordering::Acquire) {
+            break;
+        }
+        manager.expire_pair();
+        let browsing = manager.browsing();
+        let now = Instant::now();
+        if browsing && now.saturating_duration_since(last_tick) >= NETWORK_TICK {
+            let wall = SystemTime::now();
+            let wake = wall.duration_since(last_wall).map_or(true, |elapsed| {
+                elapsed > now.saturating_duration_since(last_tick) + Duration::from_secs(2)
+                    || elapsed > NETWORK_TICK * 2
+            });
+            last_tick = now;
+            last_wall = wall;
+            manager.refresh_network(wake);
+        }
+        let pairing_deadline = manager.pairing.lock().unwrap().active_until();
+        let events = {
+            let mut discovery = manager.discovery.lock().unwrap();
+            discovery.browse(browsing);
+            discovery.events.clone()
+        };
+        if !browsing && pairing_deadline.is_none() {
+            let mut worker = manager.discovery_task.lock().unwrap();
+            if commands.try_recv().is_err() {
+                *worker = None;
+                break;
+            }
+            continue;
+        }
+        let mut deadline = if browsing {
+            last_tick + NETWORK_TICK
+        } else {
+            now + HEARTBEAT
+        };
+        if let Some(time) = pairing_deadline {
+            deadline = deadline.min(time);
+        }
+        let lease = *manager.browse_until.lock().unwrap();
+        if let Some(time) = lease.filter(|time| *time > now) {
+            deadline = deadline.min(time);
+        }
+        let mut selector = flume::Selector::new().recv(&commands, |_| None);
+        if let Some(events) = &events {
+            selector = selector.recv(events, |event| event.ok());
+        }
+        let selected = selector.wait_deadline(deadline).ok().flatten();
+        if let Some(event) = selected {
+            let local_id = manager.device().id;
+            let changed = manager.discovery.lock().unwrap().event(event, &local_id);
+            if let Some((id, interrupt)) = changed {
+                manager.wake_link(&id, interrupt);
+                manager.notify();
+            }
+        } else if events
+            .as_ref()
+            .is_some_and(flume::Receiver::is_disconnected)
+        {
+            manager.discovery.lock().unwrap().close();
+        }
+    }
+}
+
+struct Connection {
+    manager: Arc<PeerManager>,
+    client: Client,
+    stop: Arc<Stop>,
+    id: String,
+}
+
+impl Connection {
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: PeerBody<'_>,
+        idle: Duration,
+    ) -> Result<PeerResponse, PeerError> {
+        let peer = self.manager.store.get(&self.id).ok_or(PeerError::Stopped)?;
+        let response =
+            self.client
+                .request(method, path, headers, Some(&peer.outbound), body, idle)?;
+        if response.status == 401 {
+            return Err(PeerError::NeedsPairing);
+        }
+        Ok(response)
+    }
+}
+
+impl PeerConn for Connection {
+    fn peer(&self) -> Peer {
+        self.manager
+            .store
+            .get(&self.id)
+            .map(|record| record.peer(self.manager.settings().enabled))
+            .map(|mut peer| {
+                peer.sync_collections &= self.manager.settings().collections;
+                peer
+            })
+            .unwrap_or_else(|| Peer {
+                id: self.id.clone(),
+                name: String::new(),
+                os: PeerOs::Other,
+                allow_send: false,
+                allow_receive: false,
+                sync_collections: false,
+            })
+    }
+
+    fn remote(&self) -> RemoteStatus {
+        self.manager
+            .entries
+            .lock()
+            .unwrap()
+            .get(&self.id)
+            .map(|entry| entry.remote.clone())
+            .unwrap_or_default()
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        body: PeerBody<'_>,
+        idle: Duration,
+    ) -> Result<PeerResponse, PeerError> {
+        self.send(method, path, &[], body, idle)
+    }
+
+    fn request_range(
+        &self,
+        path: &str,
+        offset: u64,
+        idle: Duration,
+    ) -> Result<PeerResponse, PeerError> {
+        let value = format!("bytes={offset}-");
+        let header = [("Range", value.as_str())];
+        self.send(
+            "GET",
+            path,
+            if offset == 0 { &[] } else { &header },
+            PeerBody::Empty,
+            idle,
+        )
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.stopped()
+    }
+
+    fn wait_stopped(&self, duration: Duration) -> bool {
+        self.stop.wait(duration)
+    }
+}
+
+fn address_order(fresh: &[SocketAddr], stored: &[Ipv4Addr], port: u16) -> Vec<SocketAddr> {
+    let mut order = Vec::new();
+    for endpoint in fresh
+        .iter()
+        .copied()
+        .chain(stored.iter().map(|ip| SocketAddrV4::new(*ip, port).into()))
+    {
+        if !order.contains(&endpoint) {
+            order.push(endpoint);
+        }
+    }
+    order
+}
+
+fn dial(addresses: &[SocketAddr], id: &str, stop: &Arc<Stop>) -> Result<Client, PeerError> {
+    let Some((first, rest)) = addresses.split_first() else {
+        return Err(PeerError::Offline(io::ErrorKind::AddrNotAvailable.into()));
+    };
+    let mut error = match Client::connect(*first, Some(id), stop.clone()) {
+        Ok(client) => return Ok(client),
+        Err(error) => error,
+    };
+    if stop.stopped() {
+        return Err(PeerError::Stopped);
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut candidates = Vec::with_capacity(rest.len());
+    for &address in rest {
+        let sender = sender.clone();
+        let candidate = stop.child();
+        candidates.push(candidate.clone());
+        let index = candidates.len() - 1;
+        let id = id.to_owned();
+        if thread::Builder::new()
+            .name("peer-dial".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let _ = sender.send((index, Client::connect(address, Some(&id), candidate)));
+            })
+            .is_err()
+        {
+            error = PeerError::Offline(io::Error::other("could not start peer dial"));
+        }
+    }
+    drop(sender);
+    for (winner, result) in receiver {
+        match result {
+            Ok(client) => {
+                for (index, candidate) in candidates.into_iter().enumerate() {
+                    if index != winner {
+                        candidate.stop();
+                    }
+                }
+                return Ok(client);
+            }
+            Err(PeerError::NeedsPairing) => (),
+            Err(other) => error = other,
+        }
+    }
+    Err(error)
+}
+
+enum LinkError {
+    Peer(PeerError),
+    Incompatible,
+}
+
+impl From<PeerError> for LinkError {
+    fn from(error: PeerError) -> Self {
+        Self::Peer(error)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum AttemptState {
+    Connecting,
+    Connected,
+    Offline,
+    NeedsPairing,
+    Incompatible,
+}
+
+fn next_state(enabled: bool, attempt: AttemptState, inbound_recent: bool) -> PeerState {
+    if !enabled {
+        return PeerState::Paused;
+    }
+    match attempt {
+        AttemptState::NeedsPairing => PeerState::NeedsPairing,
+        AttemptState::Incompatible => PeerState::Incompatible,
+        AttemptState::Connected => PeerState::Connected,
+        _ if inbound_recent => PeerState::Connected,
+        AttemptState::Connecting => PeerState::Connecting,
+        AttemptState::Offline => PeerState::Offline,
+    }
+}
+
+fn backoff(failures: u32, jitter_percent: u64) -> Duration {
+    Duration::from_millis(((500u64 << failures.min(7)) * jitter_percent / 100).min(60_000))
+}
+
+pub(crate) struct NoopFeed;
+
+impl PeerFeed for NoopFeed {
+    fn run(&self, _: Arc<dyn PeerConn>) -> Result<(), PeerError> {
+        Ok(())
+    }
+    fn handle(&self, _: &Peer, _: &str, _: &mut crate::lan_http::Request<'_>) -> bool {
+        false
+    }
+    fn cursor_for(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn forget(&self, _: &str) {}
+    fn settings_changed(&self) {}
+}
+
+#[cfg(test)]
+mod tests;

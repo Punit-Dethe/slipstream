@@ -276,6 +276,30 @@ object ShelfCache {
         stageDir(ctx).deleteRecursively()
     }
 
+    /**
+     * Deletes cached thumbnail and full/partial files for a single item that has left the mirror
+     * completely (never call when an item was only removed from one of several collections).
+     */
+    fun deleteItemFiles(ctx: Context, itemId: String) {
+        deleteItemFilesIn(thumbDir(ctx), fileDir(ctx), itemId)
+    }
+
+    internal fun deleteItemFilesIn(thumbs: File, files: File, itemId: String): Int {
+        val prefix = safeKey(itemId)
+        var deleted = 0
+        val thumb = File(thumbs, "$prefix.img")
+        if (thumb.isFile && thumb.delete()) deleted++
+        val thumbTmp = File(thumbs, "$prefix.img.tmp")
+        if (thumbTmp.isFile && thumbTmp.delete()) deleted++
+        for (f in files.listFiles().orEmpty()) {
+            if (!f.isFile) continue
+            if (f.name.startsWith("$prefix-") || f.name == "$prefix.part" || f.name == "$prefix.part.etag") {
+                if (f.delete()) deleted++
+            }
+        }
+        return deleted
+    }
+
     internal fun pruneDir(dir: File, maxBytes: Long, keep: File? = null, nowMs: Long = System.currentTimeMillis()) {
         val all = dir.listFiles() ?: return
         // Clean up stale abandoned partial files (>24h old).

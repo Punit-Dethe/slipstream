@@ -92,6 +92,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("pc_on_network", false)
         set(v) = sp.edit().putBoolean("pc_on_network", v).apply()
 
+    /** True when the paired PC's `/hello` reported `"multi_category":true`. */
+    var pcMultiCategory: Boolean
+        get() = sp.getBoolean("pc_multi_category", false)
+        set(v) = sp.edit().putBoolean("pc_multi_category", v).apply()
+
     /** Files moved by each route in the last pass (for the status line). */
     /** Custom display name for this phone (null = use device model). Sent on every LAN request. */
     var deviceName: String?

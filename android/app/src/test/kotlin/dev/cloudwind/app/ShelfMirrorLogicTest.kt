@@ -498,6 +498,193 @@ class ShelfMirrorLogicTest {
 
     }
 
+    @Test
+    fun multi_category_items_appear_in_every_collection_and_survive_single_collection_delete() {
+        val grain = ShelfCategory(id = "c-grain", name = "Grain", order = 0, updated = 1L, exclude_from_all = true)
+        val ideas = cat("c-ideas", "Ideas", order = 1)
+        val work = cat("c-work", "Work", order = 2)
+        val shared = ShelfItem(
+            id = "i-shared",
+            category = "c-ideas",
+            categories = listOf("c-ideas", "c-work"),
+            kind = ShelfSync.KIND_FILE,
+            name = "deck.pdf",
+            size = 4200L,
+            has_file = true,
+            created = 10L,
+            updated = 10L,
+        )
+        val grainAndWork = ShelfItem(
+            id = "i-both",
+            category = "c-grain",
+            categories = listOf("c-grain", "c-work"),
+            kind = ShelfSync.KIND_TEXT,
+            text = "cross-listed",
+            size = 12L,
+            created = 11L,
+            updated = 11L,
+        )
+        val grainOnly = ShelfItem(
+            id = "i-grain-only",
+            category = "c-grain",
+            categories = listOf("c-grain"),
+            kind = ShelfSync.KIND_TEXT,
+            text = "voice note",
+            size = 10L,
+            created = 12L,
+            updated = 12L,
+        )
+
+        val initial = ShelfMirrorState(
+            cursor = "ep.1",
+            categories = mapOf(grain.id to grain, ideas.id to ideas, work.id to work),
+            items = mapOf(shared.id to shared, grainAndWork.id to grainAndWork, grainOnly.id to grainOnly),
+        )
+
+        // Counts: shared is counted in both Ideas and Work; All Clips excludes only items whose ALL collections are excluded.
+        val counts = ShelfMirrorEngine.categoryCounts(initial.items.values)
+        assertEquals(1, counts["c-ideas"])
+        assertEquals(2, counts["c-work"])
+        assertEquals(2, counts["c-grain"])
+        val excluded = setOf("c-grain")
+        assertFalse(ShelfMirrorEngine.isExcludedFromAll(shared, excluded))
+        assertFalse("item in both Grain and Work stays visible in All Clips", ShelfMirrorEngine.isExcludedFromAll(grainAndWork, excluded))
+        assertTrue(ShelfMirrorEngine.isExcludedFromAll(grainOnly, excluded))
+
+        // Deleting "Ideas" removes only the Ideas membership from i-shared; i-shared stays alive in Work!
+        val afterDeleteIdeas = ShelfMirrorEngine.applyChanges(
+            initial,
+            ShelfChanges(
+                cursor = "ep.2",
+                full = false,
+                deleted = ShelfDeleted(categories = listOf("c-ideas")),
+            ),
+        )
+        assertNull(afterDeleteIdeas.categories["c-ideas"])
+        val remainingShared = afterDeleteIdeas.items["i-shared"]
+        assertTrue("i-shared must survive deleting one of its two collections", remainingShared != null)
+        assertEquals("c-work", remainingShared!!.category)
+        assertEquals(listOf("c-work"), remainingShared.effectiveCategories)
+        assertEquals(
+            "removing one collection must NOT mark i-shared for cached-file deletion",
+            emptySet<String>(),
+            ShelfMirrorEngine.removedItemIds(initial, afterDeleteIdeas, fullSnapshot = false),
+        )
+
+        // Deleting "Work" now removes i-shared (0 collections left), while i-both survives in Grain!
+        val afterDeleteWork = ShelfMirrorEngine.applyChanges(
+            afterDeleteIdeas,
+            ShelfChanges(
+                cursor = "ep.3",
+                full = false,
+                deleted = ShelfDeleted(categories = listOf("c-work")),
+            ),
+        )
+        assertNull(afterDeleteWork.items["i-shared"])
+        assertEquals(listOf("c-grain"), afterDeleteWork.items["i-both"]?.effectiveCategories)
+        assertEquals(
+            setOf("i-shared"),
+            ShelfMirrorEngine.removedItemIds(afterDeleteIdeas, afterDeleteWork, fullSnapshot = false),
+        )
+    }
+
+    @Test
+    fun multi_category_optimistic_ops_compaction_and_replay_use_add_and_remove_category() {
+        val mirror = ShelfMirrorState(
+            cursor = "ep.1",
+            categories = mapOf("c1" to cat("c1", "Ideas"), "c2" to cat("c2", "Work"), "c3" to cat("c3", "Refs")),
+            items = mapOf("i1" to item("i1", "c1", text = "hello")),
+        )
+        val optimistic = ShelfMirrorEngine.withOptimisticOps(
+            mirror,
+            listOf(
+                PendingShelfOp.UpdateItem(1L, "i1", addCategoryId = "c2", createdAt = 100L),
+                PendingShelfOp.UpdateItem(2L, "i1", addCategoryId = "c3", createdAt = 101L),
+                PendingShelfOp.UpdateItem(3L, "i1", removeCategoryId = "c1", createdAt = 102L),
+            ),
+        )
+        assertEquals(listOf("c2", "c3"), optimistic.items["i1"]?.effectiveCategories)
+        assertEquals("c2", optimistic.items["i1"]?.category)
+
+        // Compactor cancels pure add(X) + remove(X), while preserving distinct add/remove ops in order.
+        val compacted = ShelfOpCompactor.compact(
+            listOf(
+                PendingShelfOp.UpdateItem(1L, "i1", addCategoryId = "c2", createdAt = 10L),
+                PendingShelfOp.UpdateItem(2L, "i1", removeCategoryId = "c2", createdAt = 11L),
+                PendingShelfOp.UpdateItem(3L, "i1", addCategoryId = "c3", createdAt = 12L),
+            ),
+        )
+        assertTrue(compacted.changed)
+        assertEquals(1, compacted.ops.size)
+        assertEquals("c3", (compacted.ops.single() as PendingShelfOp.UpdateItem).addCategoryId)
+
+        // Replay routes add_category / remove_category through updateItemMembership and remaps pending categories.
+        val store = FakeOpStore()
+        val tempCat = PendingShelfOp.pendingId("cat-new")
+        store.enqueue(PendingShelfOp.CreateCategory(1L, "cat-new", "New", null, 10L))
+        store.enqueue(PendingShelfOp.UpdateItem(2L, "i1", addCategoryId = tempCat, createdAt = 11L))
+        store.enqueue(PendingShelfOp.UpdateItem(3L, "i1", removeCategoryId = "c1", createdAt = 12L))
+
+        val calls = mutableListOf<String>()
+        val transport = object : ShelfOpTransport {
+            override fun addTextItem(clientId: String, categoryId: String, kind: String, text: String): ShelfItem = error("unused")
+            override fun addFileItem(clientId: String, categoryId: String, kind: String, name: String, mime: String, size: Long, file: File): ShelfItem = error("unused")
+            override fun updateItem(id: String, favorite: Boolean?, categoryId: String?): ShelfItem = error("should use membership")
+            override fun updateItemMembership(
+                id: String,
+                favorite: Boolean?,
+                categoryId: String?,
+                addCategoryId: String?,
+                removeCategoryId: String?,
+            ): ShelfItem {
+                calls += "membership:$id:add=$addCategoryId:rem=$removeCategoryId"
+                return ShelfItem(
+                    id = id,
+                    category = addCategoryId ?: "srv-new",
+                    categories = if (addCategoryId != null) listOf("c1", addCategoryId) else listOf("srv-new"),
+                    kind = ShelfSync.KIND_TEXT,
+                    text = "hello",
+                )
+            }
+            override fun deleteItem(id: String) = true
+            override fun createCategory(clientId: String, name: String, color: String?) = ShelfCategory("srv-new", name, color, 0, 20L)
+            override fun updateCategory(id: String, name: String?, color: String?) = error("unused")
+            override fun deleteCategory(id: String) = true
+        }
+
+        val summary = ShelfOpReplayer.replayAll(store, transport)
+        assertEquals(3, summary.applied)
+        assertEquals(
+            listOf("membership:i1:add=srv-new:rem=null", "membership:i1:add=null:rem=c1"),
+            calls,
+        )
+        assertEquals(listOf("srv-new"), store.items["i1"]?.effectiveCategories)
+    }
+
+    @Test
+    fun cached_file_cleanup_deletes_only_the_removed_items_files() {
+        val root = java.nio.file.Files.createTempDirectory("cw-multi-cache").toFile()
+        val thumbs = File(root, "thumbs").apply { mkdirs() }
+        val files = File(root, "files").apply { mkdirs() }
+        try {
+            val goneThumb = File(thumbs, "it-gone.img").apply { writeBytes(byteArrayOf(1)) }
+            val goneFile = File(files, "it-gone-report.pdf").apply { writeBytes(byteArrayOf(2)) }
+            val gonePart = File(files, "it-gone.part").apply { writeBytes(byteArrayOf(3)) }
+            val keptThumb = File(thumbs, "it-kept.img").apply { writeBytes(byteArrayOf(4)) }
+            val keptFile = File(files, "it-kept-report.pdf").apply { writeBytes(byteArrayOf(5)) }
+
+            val removed = ShelfCache.deleteItemFilesIn(thumbs, files, "it-gone")
+            assertEquals(3, removed)
+            assertFalse(goneThumb.exists())
+            assertFalse(goneFile.exists())
+            assertFalse(gonePart.exists())
+            assertTrue(keptThumb.exists())
+            assertTrue(keptFile.exists())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private class FakeOpStore : ShelfOpStore {
         private val ops = mutableListOf<PendingShelfOp>()
         private val quarantined = mutableListOf<QuarantinedShelfOp>()
@@ -538,7 +725,11 @@ class ShelfMirrorLogicTest {
                 ops[i] = when (val op = ops[i]) {
                     is PendingShelfOp.AddTextItem -> if (op.categoryId == oldCategoryId) op.copy(categoryId = newCategoryId) else op
                     is PendingShelfOp.AddFileItem -> if (op.categoryId == oldCategoryId) op.copy(categoryId = newCategoryId) else op
-                    is PendingShelfOp.UpdateItem -> if (op.categoryId == oldCategoryId) op.copy(categoryId = newCategoryId) else op
+                    is PendingShelfOp.UpdateItem -> op.copy(
+                        categoryId = if (op.categoryId == oldCategoryId) newCategoryId else op.categoryId,
+                        addCategoryId = if (op.addCategoryId == oldCategoryId) newCategoryId else op.addCategoryId,
+                        removeCategoryId = if (op.removeCategoryId == oldCategoryId) newCategoryId else op.removeCategoryId,
+                    )
                     is PendingShelfOp.UpdateCategory -> if (op.categoryId == oldCategoryId) op.copy(categoryId = newCategoryId) else op
                     is PendingShelfOp.DeleteCategory -> if (op.categoryId == oldCategoryId) op.copy(categoryId = newCategoryId) else op
                     else -> op

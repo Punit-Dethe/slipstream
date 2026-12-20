@@ -208,6 +208,12 @@ pub fn file_extension_badge(name: &str) -> String {
     }
 }
 
+/// Whether `origin` is an item synced from another computer. Those always carry a source app;
+/// phone items never do.
+pub fn is_computer_origin(origin: &Origin) -> bool {
+    origin.device != Origin::THIS_PC && origin.app.is_some()
+}
+
 /// Whether `origin` is a local PC item with no attributed application: `app: None`, an empty
 /// name, the `"clipboard:unknown"` pseudo-key, or the neutral `"Clipboard"` source stored by
 /// clipboard capture and legacy items.
@@ -234,7 +240,18 @@ pub fn is_neutral_clipboard_origin(origin: &Origin) -> bool {
 }
 
 /// Returns `(display_source_name, 1..2 char monogram, RGB badge tint)` for an item's origin.
+/// An item from another computer reads `"Firefox · Work Laptop"`.
 pub fn source_badge_info(origin: &Origin) -> (String, String, (u8, u8, u8)) {
+    if is_computer_origin(origin) {
+        let local = Origin::pc(origin.app.clone());
+        let device = origin.device.trim();
+        let (app, mono, rgb) = source_badge_info(&local);
+        return if is_neutral_clipboard_origin(&local) {
+            (device.to_owned(), mono, rgb)
+        } else {
+            (format!("{app} · {device}"), mono, rgb)
+        };
+    }
     if is_neutral_clipboard_origin(origin) {
         return ("Clipboard".to_owned(), "Cl".to_owned(), (72, 72, 78));
     }
@@ -473,7 +490,9 @@ pub fn file_family(ext: &str) -> &'static str {
 /// Glyph that stands in for the source app when there is no app icon: `"clipboard"` for the
 /// neutral PC clipboard, `"phone"` for a paired device, `""` for an app shown as a monogram.
 pub fn source_glyph(origin: &Origin) -> &'static str {
-    if origin.device != Origin::THIS_PC {
+    if is_computer_origin(origin) {
+        source_glyph(&Origin::pc(origin.app.clone()))
+    } else if origin.device != Origin::THIS_PC {
         "phone"
     } else if is_neutral_clipboard_origin(origin) {
         "clipboard"
@@ -619,6 +638,19 @@ mod card_format_tests {
             app: None,
         };
         assert_eq!(source_glyph(&phone), "phone");
+        let computer = |name: &str| Origin {
+            app: Some(cloudwind_shelf_core::SourceApp {
+                name: name.into(),
+                key: None,
+                icon_png: None,
+            }),
+            ..Origin::device("Work Laptop")
+        };
+        assert_eq!(source_badge_info(&computer("Firefox")).0, "Firefox · Work Laptop");
+        assert_eq!(source_badge_info(&computer("Firefox")).1, "Fx");
+        assert_eq!(source_glyph(&computer("Firefox")), "");
+        assert_eq!(source_badge_info(&computer("Clipboard")).0, "Work Laptop");
+        assert_eq!(source_glyph(&computer("Clipboard")), "clipboard");
     }
 
     #[test]

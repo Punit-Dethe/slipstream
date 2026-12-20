@@ -6,6 +6,7 @@
 //!   queued and coalesced until the active motion finishes cleanly.
 //! - Optional bounded near-completion hold when throughput + remaining bytes reliably show the
 //!   batch is about to finish within ~1.8 s.
+//! - A pairing code stays down until its session ends; other notices wait behind it.
 //! - Time-window coalescing for older peers that send no batch metadata.
 
 use std::{
@@ -15,7 +16,7 @@ use std::{
 
 use cloudwind_shelf_core::ItemId;
 
-use crate::{StatusNotice, TransferDirection, STATUS_NOTCH_OPEN_SECS};
+use crate::{PairCode, StatusNotice, TransferDirection, STATUS_NOTCH_OPEN_SECS};
 
 /// How long a status notch stays down before retracting (same for single and batch notices).
 pub const NOTCH_HOLD: Duration = Duration::from_millis(2600);
@@ -438,12 +439,27 @@ impl QueuedNotice {
     }
 }
 
+/// A pairing code waiting to be shown or on show, until its session ends.
+struct PinnedPair {
+    presentation: NotchPresentation,
+    until: Instant,
+}
+
+fn open_duration(reduced_motion: bool) -> Duration {
+    if reduced_motion {
+        Duration::ZERO
+    } else {
+        Duration::from_secs_f32(STATUS_NOTCH_OPEN_SECS)
+    }
+}
+
 /// Platform-agnostic coordinator for the status notch lifecycle.
 #[derive(Default)]
 pub struct StatusNotchScheduler {
     phase: Option<NotchPhase>,
     active: Option<ActiveNotch>,
     queued: Option<QueuedNotice>,
+    pair: Option<PinnedPair>,
     /// Batches whose progress notch already expired and closed; further progress ticks for these
     /// IDs are suppressed until completion arrives.
     dismissed_batches: HashSet<String>,
@@ -467,13 +483,91 @@ impl StatusNotchScheduler {
         self.queued.is_some()
     }
 
+    /// Whether a pairing session still needs its code on screen.
+    pub fn pair_pending(&self, now: Instant) -> bool {
+        self.pair.as_ref().is_some_and(|pair| now < pair.until)
+    }
+
+    fn showing_pair(&self) -> bool {
+        self.phase() == NotchPhase::Open
+            && self
+                .active
+                .as_ref()
+                .is_some_and(|a| matches!(a.presentation.notice, StatusNotice::PairCode(_)))
+    }
+
+    /// Show the code of an incoming pairing (`name`, code, time left), or end it with `None`.
+    /// An open notice makes way for it; the code itself stays until the session ends.
+    pub fn set_pair(
+        &mut self,
+        pair: Option<(String, PairCode, Duration)>,
+        now: Instant,
+        reduced_motion: bool,
+    ) -> NotchAction {
+        let showing = self.showing_pair();
+        let Some((device, code, left)) = pair else {
+            self.pair = None;
+            return if showing { self.close_when_opened(now) } else { NotchAction::None };
+        };
+        self.hold_pair(Some((device.clone(), code, left)), now);
+        let presentation = NotchPresentation {
+            notice: StatusNotice::PairCode(code),
+            device,
+            item: None,
+        };
+        match (self.phase(), self.active.as_mut()) {
+            (NotchPhase::Open, Some(active)) if showing => {
+                active.presentation = presentation.clone();
+                NotchAction::UpdateInPlace { presentation, reschedule_hold: Some(left) }
+            }
+            (NotchPhase::Open, _) => self.close_when_opened(now),
+            (NotchPhase::Closing, _) => NotchAction::None,
+            (NotchPhase::Closed, _) => self.resume_pair(now, reduced_motion),
+        }
+    }
+
+    /// Keep a code for [`Self::resume_pair`] without showing it (the shelf is open).
+    pub fn hold_pair(&mut self, pair: Option<(String, PairCode, Duration)>, now: Instant) {
+        self.pair = pair.map(|(device, code, left)| PinnedPair {
+            presentation: NotchPresentation {
+                notice: StatusNotice::PairCode(code),
+                device,
+                item: None,
+            },
+            until: now + left,
+        });
+    }
+
+    /// Bring a pending code back after the host had to dismiss the notch (the shelf was open).
+    pub fn resume_pair(&mut self, now: Instant, reduced_motion: bool) -> NotchAction {
+        if self.phase() != NotchPhase::Closed || !self.pair_pending(now) {
+            return NotchAction::None;
+        }
+        let Some(pair) = &self.pair else { return NotchAction::None };
+        let presentation = pair.presentation.clone();
+        self.active = Some(ActiveNotch {
+            presentation: presentation.clone(),
+            open_anim_until: now + open_duration(reduced_motion),
+            hold_deadline: pair.until,
+            base_hold_deadline: pair.until,
+            batch: None,
+            unbatched_received: None,
+        });
+        self.phase = Some(NotchPhase::Open);
+        NotchAction::Open { presentation, hold: pair.until.saturating_duration_since(now) }
+    }
+
+    /// Close the open notch, but let a running open animation finish first.
+    fn close_when_opened(&mut self, now: Instant) -> NotchAction {
+        match self.active.as_ref().map(|active| active.open_anim_until) {
+            Some(until) if now < until => NotchAction::HoldMore(until - now),
+            _ => self.begin_close(),
+        }
+    }
+
     /// Push a new transfer or status event at `now`.
     pub fn push(&mut self, event: NotchEvent, now: Instant, reduced_motion: bool) -> NotchAction {
-        let open_anim_dur = if reduced_motion {
-            Duration::ZERO
-        } else {
-            Duration::from_secs_f32(STATUS_NOTCH_OPEN_SECS)
-        };
+        let open_anim_dur = open_duration(reduced_motion);
 
         // Suppress progress ticks for batches whose progress notch already timed out and closed.
         if let NotchEvent::BatchProgress { ref batch_id, .. } = event {
@@ -507,6 +601,11 @@ impl StatusNotchScheduler {
     }
 
     fn handle_while_open(&mut self, event: NotchEvent, now: Instant) -> NotchAction {
+        // A pairing code is never cut short: the notice waits until the session ends.
+        if self.showing_pair() && self.pair_pending(now) {
+            self.enqueue(event, now);
+            return NotchAction::None;
+        }
         let Some(active) = self.active.as_mut() else {
             self.phase = Some(NotchPhase::Closed);
             return NotchAction::None;
@@ -677,14 +776,8 @@ impl StatusNotchScheduler {
         //    Queue it. If the current notch is still playing its 250 ms open animation, wait
         //    until open finishes before starting the 200 ms close; otherwise close now so the
         //    queued notice opens cleanly right after close finishes.
-        let still_opening = now < active.open_anim_until;
-        let wait_until_opened = active.open_anim_until.saturating_duration_since(now);
         self.enqueue(event, now);
-        if still_opening {
-            NotchAction::HoldMore(wait_until_opened)
-        } else {
-            self.begin_close()
-        }
+        self.close_when_opened(now)
     }
 
     /// Called when the current hold timer fires.
@@ -702,8 +795,18 @@ impl StatusNotchScheduler {
             return NotchAction::HoldMore(active.open_anim_until.saturating_duration_since(now));
         }
 
+        if self.showing_pair() {
+            return match &self.pair {
+                Some(pair) if now < pair.until => NotchAction::HoldMore(pair.until - now),
+                _ => {
+                    self.pair = None;
+                    self.begin_close()
+                }
+            };
+        }
+
         // If another notice is already queued behind this one, close cleanly now (unless hovered).
-        if self.queued.is_some() && !hovered {
+        if (self.queued.is_some() || self.pair_pending(now)) && !hovered {
             return self.begin_close();
         }
 
@@ -733,15 +836,13 @@ impl StatusNotchScheduler {
         self.active = None;
         self.phase = Some(NotchPhase::Closed);
 
+        if self.pair_pending(now) {
+            return self.resume_pair(now, reduced_motion);
+        }
         let Some(next) = self.queued.take() else {
             return NotchAction::None;
         };
-        let open_anim_dur = if reduced_motion {
-            Duration::ZERO
-        } else {
-            Duration::from_secs_f32(STATUS_NOTCH_OPEN_SECS)
-        };
-        let active = next.into_active(now, open_anim_dur);
+        let active = next.into_active(now, open_duration(reduced_motion));
         let presentation = active.presentation.clone();
         self.active = Some(active);
         self.phase = Some(NotchPhase::Open);
@@ -752,6 +853,7 @@ impl StatusNotchScheduler {
     }
 
     /// Immediately dismiss everything (e.g. user clicked the notch or opened the full shelf).
+    /// A pending pairing code is kept for [`Self::resume_pair`].
     pub fn dismiss_all(&mut self) {
         if let Some(active) = self.active.take() {
             if let Some(meta) = active.batch {
@@ -838,6 +940,81 @@ impl StatusNotchScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pair(secs: u64) -> Option<(String, PairCode, Duration)> {
+        Some(("Studio Mac".into(), PairCode::parse("048213").unwrap(), Duration::from_secs(secs)))
+    }
+
+    fn received() -> NotchEvent {
+        NotchEvent::Single { notice: StatusNotice::Received, device: "Pixel 8".into(), item: None }
+    }
+
+    fn opens_pair(action: &NotchAction) -> bool {
+        matches!(action, NotchAction::Open { presentation, .. }
+            if matches!(presentation.notice, StatusNotice::PairCode(_)))
+    }
+
+    #[test]
+    fn pairing_code_stays_until_the_session_ends_and_other_notices_wait() {
+        let mut sched = StatusNotchScheduler::new();
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        assert!(opens_pair(&sched.set_pair(pair(120), t0, false)));
+        assert_eq!(
+            sched.on_hold_expired(at(10), false),
+            NotchAction::HoldMore(Duration::from_secs(110))
+        );
+        assert_eq!(sched.push(received(), at(20), false), NotchAction::None);
+        // Cancelled or paired: the code retracts and the waiting notice follows.
+        assert_eq!(sched.set_pair(None, at(30), false), NotchAction::Close);
+        assert!(matches!(
+            sched.on_close_finished(at(31), false),
+            NotchAction::Open { presentation, .. } if presentation.notice == StatusNotice::Received
+        ));
+    }
+
+    #[test]
+    fn pairing_code_expires_without_a_caller() {
+        let mut sched = StatusNotchScheduler::new();
+        let t0 = Instant::now();
+        sched.set_pair(pair(5), t0, false);
+        assert_eq!(sched.on_hold_expired(t0 + Duration::from_secs(5), false), NotchAction::Close);
+        let end = t0 + Duration::from_secs(6);
+        assert_eq!(sched.on_close_finished(end, false), NotchAction::None);
+        assert_eq!(sched.resume_pair(end, false), NotchAction::None);
+    }
+
+    #[test]
+    fn open_notice_makes_way_for_a_pairing_code_after_its_open_animation() {
+        let mut sched = StatusNotchScheduler::new();
+        let t0 = Instant::now();
+        sched.push(received(), t0, false);
+        let early = t0 + Duration::from_millis(100);
+        assert!(matches!(sched.set_pair(pair(120), early, false), NotchAction::HoldMore(_)));
+        let opened = t0 + Duration::from_millis(300);
+        assert_eq!(sched.on_hold_expired(opened, false), NotchAction::Close);
+        assert!(opens_pair(&sched.on_close_finished(opened + Duration::from_millis(200), false)));
+    }
+
+    #[test]
+    fn pairing_code_returns_after_the_shelf_closes() {
+        let mut sched = StatusNotchScheduler::new();
+        let t0 = Instant::now();
+        sched.set_pair(pair(120), t0, false);
+        sched.dismiss_all();
+        assert_eq!(sched.phase(), NotchPhase::Closed);
+        let later = t0 + Duration::from_secs(20);
+        assert!(matches!(
+            sched.resume_pair(later, false),
+            NotchAction::Open { hold, .. } if hold == Duration::from_secs(100)
+        ));
+        // A new session replaces the code in place.
+        assert!(matches!(
+            sched.set_pair(pair(60), later, false),
+            NotchAction::UpdateInPlace { reschedule_hold: Some(hold), .. }
+                if hold == Duration::from_secs(60)
+        ));
+    }
 
     #[test]
     fn burst_of_12_batch_items_opens_one_notch_and_morphs_in_place() {

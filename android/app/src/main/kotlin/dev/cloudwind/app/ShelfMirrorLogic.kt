@@ -84,6 +84,8 @@ sealed interface PendingShelfOp {
         val favorite: Boolean? = null,
         val categoryId: String? = null,
         override val createdAt: Long,
+        val addCategoryId: String? = null,
+        val removeCategoryId: String? = null,
     ) : PendingShelfOp
 
     data class DeleteItem(
@@ -125,7 +127,8 @@ object ShelfMirrorEngine {
     /**
      * Applies one `/lan/v1/shelf/changes` payload onto [state].
      * - `full == true` replaces the entire local mirror with the snapshot.
-     * - `full == false` removes deleted categories (and any items in them), removes deleted items,
+     * - `full == false` removes deleted categories (dropping only memberships in those categories,
+     *   and removing an item only when it has no shared collections left), removes deleted items,
      *   and upserts updated categories & items.
      */
     fun applyChanges(state: ShelfMirrorState, changes: ShelfChanges): ShelfMirrorState {
@@ -135,7 +138,7 @@ object ShelfMirrorEngine {
         if (changes.deleted.categories.isNotEmpty()) {
             val delCatSet = changes.deleted.categories.toHashSet()
             delCatSet.forEach { cats.remove(it) }
-            items.entries.removeAll { it.value.category in delCatSet }
+            removeCategoriesFromItems(items, delCatSet)
         }
         for (delItem in changes.deleted.items) {
             items.remove(delItem)
@@ -148,6 +151,49 @@ object ShelfMirrorEngine {
         }
         val nextCursor = changes.cursor.ifBlank { state.cursor }
         return ShelfMirrorState(cursor = nextCursor, categories = cats, items = items)
+    }
+
+    /** Returns item IDs that were present before [changes] and are absent after (safe for cache cleanup). */
+    fun removedItemIds(before: ShelfMirrorState, after: ShelfMirrorState, fullSnapshot: Boolean): Set<String> {
+        if (fullSnapshot) return emptySet()
+        return before.items.keys - after.items.keys
+    }
+
+    /** Counts items per collection, counting an item in every shared collection it belongs to. */
+    fun categoryCounts(items: Collection<ShelfItem>): Map<String, Int> = buildMap {
+        for (item in items) {
+            for (catId in item.effectiveCategories) {
+                put(catId, (get(catId) ?: 0) + 1)
+            }
+        }
+    }
+
+    /** True if every shared collection the item belongs to is in [excludedCatIds]. */
+    fun isExcludedFromAll(item: ShelfItem, excludedCatIds: Set<String>): Boolean {
+        if (excludedCatIds.isEmpty()) return false
+        val cats = item.effectiveCategories
+        return cats.isNotEmpty() && cats.all { it in excludedCatIds }
+    }
+
+    private fun removeCategoriesFromItems(items: MutableMap<String, ShelfItem>, removedCatIds: Set<String>) {
+        val iter = items.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            val item = entry.value
+            val current = item.effectiveCategories
+            if (current.none { it in removedCatIds }) continue
+            val remaining = current.filterNot { it in removedCatIds }
+            if (remaining.isEmpty()) {
+                iter.remove()
+            } else {
+                entry.setValue(
+                    item.copy(
+                        category = remaining.first(),
+                        categories = if (item.categories != null) remaining else null,
+                    ),
+                )
+            }
+        }
     }
 
     /**
@@ -186,7 +232,7 @@ object ShelfMirrorEngine {
                 }
                 is PendingShelfOp.DeleteCategory -> {
                     cats.remove(op.categoryId)
-                    items.entries.removeAll { it.value.category == op.categoryId }
+                    removeCategoriesFromItems(items, setOf(op.categoryId))
                 }
                 is PendingShelfOp.AddTextItem -> {
                     val tempId = PendingShelfOp.pendingId(op.clientId)
@@ -194,6 +240,7 @@ object ShelfMirrorEngine {
                     items[tempId] = ShelfItem(
                         id = tempId,
                         category = op.categoryId,
+                        categories = listOf(op.categoryId),
                         kind = op.kind,
                         text = op.text,
                         title = if (op.kind == ShelfSync.KIND_LINK) extractHost(trimmed) else null,
@@ -213,6 +260,7 @@ object ShelfMirrorEngine {
                     items[tempId] = ShelfItem(
                         id = tempId,
                         category = op.categoryId,
+                        categories = listOf(op.categoryId),
                         kind = op.kind,
                         name = op.name,
                         mime = op.mime,
@@ -227,11 +275,27 @@ object ShelfMirrorEngine {
                 }
                 is PendingShelfOp.UpdateItem -> {
                     val existing = items[op.itemId] ?: continue
-                    items[op.itemId] = existing.copy(
-                        favorite = op.favorite ?: existing.favorite,
-                        category = op.categoryId ?: existing.category,
-                        updated = op.createdAt,
-                    )
+                    val nextCats = existing.effectiveCategories.toMutableList()
+                    if (op.categoryId != null) {
+                        nextCats.clear()
+                        nextCats.add(op.categoryId)
+                    }
+                    if (op.addCategoryId != null && op.addCategoryId !in nextCats) {
+                        nextCats.add(op.addCategoryId)
+                    }
+                    if (op.removeCategoryId != null) {
+                        nextCats.remove(op.removeCategoryId)
+                    }
+                    if (nextCats.isEmpty()) {
+                        items.remove(op.itemId)
+                    } else {
+                        items[op.itemId] = existing.copy(
+                            favorite = op.favorite ?: existing.favorite,
+                            category = nextCats.first(),
+                            categories = nextCats,
+                            updated = op.createdAt,
+                        )
+                    }
                 }
                 is PendingShelfOp.DeleteItem -> {
                     items.remove(op.itemId)
@@ -436,8 +500,9 @@ object ShelfOpCompactor {
 
                 is PendingShelfOp.UpdateItem -> {
                     val target = op.itemId
+                    val hasMembershipOp = op.addCategoryId != null || op.removeCategoryId != null
                     // Fold pure category move directly into a pending Add* if the new category isn't created after the add.
-                    if (PendingShelfOp.isPendingId(target) && op.favorite == null && op.categoryId != null) {
+                    if (!hasMembershipOp && PendingShelfOp.isPendingId(target) && op.favorite == null && op.categoryId != null) {
                         val addIdx = out.indexOfFirst {
                             (it is PendingShelfOp.AddTextItem && PendingShelfOp.pendingId(it.clientId) == target) ||
                                 (it is PendingShelfOp.AddFileItem && PendingShelfOp.pendingId(it.clientId) == target)
@@ -455,18 +520,41 @@ object ShelfOpCompactor {
                             continue
                         }
                     }
-                    val prevIdx = out.indexOfLast { it is PendingShelfOp.UpdateItem && it.itemId == target }
-                    if (prevIdx >= 0) {
-                        val prev = out[prevIdx] as PendingShelfOp.UpdateItem
-                        out.removeAt(prevIdx)
-                        out += op.copy(
-                            favorite = op.favorite ?: prev.favorite,
-                            categoryId = op.categoryId ?: prev.categoryId,
-                        )
-                        changed = true
-                    } else {
-                        out += op
+                    // Cancel out pure add(X) followed by pure remove(X) on the same item.
+                    if (op.favorite == null && op.categoryId == null && op.addCategoryId == null && op.removeCategoryId != null) {
+                        val addIdx = out.indexOfLast {
+                            it is PendingShelfOp.UpdateItem &&
+                                it.itemId == target &&
+                                it.favorite == null &&
+                                it.categoryId == null &&
+                                it.removeCategoryId == null &&
+                                it.addCategoryId == op.removeCategoryId
+                        }
+                        if (addIdx >= 0) {
+                            out.removeAt(addIdx)
+                            changed = true
+                            continue
+                        }
                     }
+                    if (!hasMembershipOp) {
+                        val prevIdx = out.indexOfLast {
+                            it is PendingShelfOp.UpdateItem &&
+                                it.itemId == target &&
+                                it.addCategoryId == null &&
+                                it.removeCategoryId == null
+                        }
+                        if (prevIdx >= 0) {
+                            val prev = out[prevIdx] as PendingShelfOp.UpdateItem
+                            out.removeAt(prevIdx)
+                            out += op.copy(
+                                favorite = op.favorite ?: prev.favorite,
+                                categoryId = op.categoryId ?: prev.categoryId,
+                            )
+                            changed = true
+                            continue
+                        }
+                    }
+                    out += op
                 }
 
                 is PendingShelfOp.DeleteCategory -> {
@@ -482,6 +570,7 @@ object ShelfOpCompactor {
                                 val existing = iter.next()
                                 when {
                                     existing is PendingShelfOp.UpdateCategory && existing.categoryId == target -> iter.remove()
+                                    existing is PendingShelfOp.UpdateItem && (existing.addCategoryId == target || existing.removeCategoryId == target) -> iter.remove()
                                     existing is PendingShelfOp.AddTextItem && existing.categoryId == target -> iter.remove()
                                     existing is PendingShelfOp.AddFileItem && existing.categoryId == target -> {
                                         filesToDelete += existing.stagedPath
@@ -544,6 +633,13 @@ interface ShelfOpTransport {
     fun addTextItem(clientId: String, categoryId: String, kind: String, text: String): ShelfItem
     fun addFileItem(clientId: String, categoryId: String, kind: String, name: String, mime: String, size: Long, file: File): ShelfItem
     fun updateItem(id: String, favorite: Boolean?, categoryId: String?): ShelfItem
+    fun updateItemMembership(
+        id: String,
+        favorite: Boolean?,
+        categoryId: String?,
+        addCategoryId: String?,
+        removeCategoryId: String?,
+    ): ShelfItem = updateItem(id, favorite, categoryId)
     fun deleteItem(id: String): Boolean
     fun createCategory(clientId: String, name: String, color: String?): ShelfCategory
     fun updateCategory(id: String, name: String?, color: String?): ShelfCategory
@@ -684,7 +780,17 @@ object ShelfOpReplayer {
                         if (PendingShelfOp.isPendingId(op.itemId)) {
                             store.removePendingOp(op.opId); dropped++; continue
                         }
-                        val updated = transport.updateItem(op.itemId, op.favorite, op.categoryId)
+                        val updated = if (op.addCategoryId != null || op.removeCategoryId != null) {
+                            transport.updateItemMembership(
+                                op.itemId,
+                                op.favorite,
+                                op.categoryId,
+                                op.addCategoryId,
+                                op.removeCategoryId,
+                            )
+                        } else {
+                            transport.updateItem(op.itemId, op.favorite, op.categoryId)
+                        }
                         store.upsertItem(updated)
                         store.removePendingOp(op.opId)
                         applied++

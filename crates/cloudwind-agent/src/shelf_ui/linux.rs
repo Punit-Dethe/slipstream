@@ -53,7 +53,7 @@ use super::{
 use crate::{
     runtime::Runtime,
     shelf_api::AgentShelfApi,
-    shelf_runtime::{CaptureFeedback, ShelfUiHandle, ShowReason},
+    shelf_runtime::{CaptureFeedback, IncomingPairNotice, ShelfUiHandle, ShowReason},
     shortcuts::{self, Binding, Wanted},
 };
 
@@ -174,6 +174,32 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
             });
         });
     });
+}
+
+pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if linux::is_wayland() {
+            // No positioned overlay windows here: the desktop app's Send page has the code.
+            if let Some(notice) = notice {
+                with_host(|host| {
+                    let name = &notice.name;
+                    host.runtime.record_info(format!("{name} wants to pair. Open Send to see the code."));
+                });
+            }
+            return;
+        }
+        super::notch_presenter::incoming_pair(notice, |message| {
+            with_host(|host| {
+                if let Some(controller) = host.controller.borrow().as_ref() {
+                    controller.show_toast(message);
+                }
+            });
+        });
+    });
+}
+
+pub(super) fn resume_pair() {
+    let _ = slint::invoke_from_event_loop(super::notch_presenter::resume_pair);
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {

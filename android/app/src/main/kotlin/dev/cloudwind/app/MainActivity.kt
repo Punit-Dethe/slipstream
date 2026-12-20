@@ -193,6 +193,7 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             vm.refresh()
+            vm.onForegroundResumed()
             // StateFlows conflate, so the short pause coalesces a burst of writes (a sync page, a
             // replay) into one re-read instead of one per row.
             launch {
@@ -687,6 +688,17 @@ fun ClipboardFirstHost(
                     val targetName = ui.shelfCategories.firstOrNull { it.id == newCatId }?.name ?: "collection"
                     showToast("Moved to $targetName")
                 },
+                onAddCategory = { addCatId ->
+                    vm.addItemToCategory(selectedClip, addCatId)
+                    val targetName = ui.shelfCategories.firstOrNull { it.id == addCatId }?.name ?: "collection"
+                    showToast("Added to $targetName")
+                },
+                onRemoveCategory = { removeCatId ->
+                    vm.removeItemFromCategory(selectedClip, removeCatId)
+                    val targetName = ui.shelfCategories.firstOrNull { it.id == removeCatId }?.name ?: "collection"
+                    showToast("Removed from $targetName")
+                },
+                multiCategory = ui.pcMultiCategory,
                 onToggleFavorite = { vm.toggleFavorite(selectedClip) },
                 onDelete = {
                     selectedClipId = null

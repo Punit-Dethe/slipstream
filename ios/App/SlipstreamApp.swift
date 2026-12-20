@@ -25,6 +25,7 @@ struct SlipstreamApp: App {
                 .tint(.primary)
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     model.setActive(phase != .background)
+                    if phase == .active { model.onForegroundActive() }
                 }
         }
     }
@@ -71,7 +72,7 @@ struct ShelfHome: View {
                             HStack {
                                 Label(model.pairing?.pcName ?? "Home PC", systemImage: "desktopcomputer")
                                 Spacer()
-                                Text(model.connected ? "Connected" : "Offline").font(.subheadline).foregroundStyle(.secondary)
+                                Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
                             }
                         }
                         if model.queued > 0 {
@@ -263,8 +264,7 @@ struct ShelfHome: View {
     private var allClipsCount: Int {
         let excluded = excludedCategoryIDs
         return model.shelf.items.values.filter { clip in
-            guard let cid = clip.category else { return true }
-            return !excluded.contains(cid)
+            !model.shelf.isExcludedFromAll(clip, excluded: excluded)
         }.count
     }
 
@@ -273,7 +273,7 @@ struct ShelfHome: View {
     }
 
     private func categoryCount(_ id: String) -> Int {
-        model.shelf.items.values.filter { $0.category == id }.count
+        model.shelf.categoryCount(id)
     }
 
     private func sendMenu(category: String?) -> some View {
@@ -374,7 +374,7 @@ struct SettingsView: View {
             }
             Section("Home PC") {
                 if let pairing = model.pairing {
-                    LabeledContent(pairing.pcName ?? "PC", value: model.connected ? "Connected" : "Offline")
+                    LabeledContent(pairing.pcName ?? "PC", value: model.connectionState.label)
                     if let lastSync = model.lastSync {
                         LabeledContent("Last Sync") { Text(lastSync, style: .relative).foregroundStyle(.secondary) }
                     }

@@ -518,6 +518,11 @@ impl Lan {
     }
 
     fn is_device_active(&self, device_id: &str) -> bool {
+        #[cfg(feature = "shelf")]
+        if device_id.starts_with("peer:") {
+            return self.runtime.as_ref().and_then(|runtime| runtime.peers.get())
+                .is_some_and(|peers| peers.quick_target(device_id));
+        }
         self.paired_devices
             .as_ref()
             .is_none_or(|pd| pd.is_device_active(device_id))
@@ -1120,6 +1125,21 @@ impl Lan {
 
     pub fn handle(&self, req: &mut crate::lan_http::Request<'_>) {
         let (path, query) = (req.path.clone(), req.query.clone());
+        #[cfg(feature = "shelf")]
+        if let Some(route) = path.strip_prefix("/lan/v1/peer/") {
+            if let Some(peers) = self.runtime.as_ref().and_then(|runtime| runtime.peers.get()) {
+                peers.handle_lan(route, req);
+            } else {
+                req.respond_json(404, r#"{"error":"not_found"}"#);
+            }
+            return;
+        }
+        #[cfg(feature = "shelf")]
+        if let Some(peers) = self.runtime.as_ref().and_then(|runtime| runtime.peers.get()) {
+            if peers.handle_quick_lan(self, req, &path, &query, self.outbox.as_deref()) {
+                return;
+            }
+        }
         if req.method == "POST" && path == "/lan/v1/pair" {
             self.handle_pair(req);
             return;
@@ -1326,7 +1346,7 @@ impl Lan {
         }
     }
 
-    fn handle_put(
+    pub(crate) fn handle_put(
         &self,
         device_id: &str,
         device_name: Option<&str>,
@@ -1804,7 +1824,7 @@ impl Lan {
         })
     }
 
-    fn handle_quick(
+    pub(crate) fn handle_quick(
         &self,
         device_id: &str,
         device_name: Option<&str>,
@@ -1920,7 +1940,7 @@ impl Lan {
         }
     }
 
-    fn handle_outbox(
+    pub(crate) fn handle_outbox(
         &self,
         outbox: &crate::outbox::Outbox,
         device_id: &str,
@@ -2037,7 +2057,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_query(q: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_query(q: &str) -> Vec<(String, String)> {
     q.split('&')
         .filter(|p| !p.is_empty())
         .map(|p| {

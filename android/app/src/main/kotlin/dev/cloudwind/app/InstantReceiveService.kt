@@ -14,11 +14,14 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import dev.cloudwind.core.LanClient
+import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanEventListenerBusy
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.OutboxUnsupported
+import dev.cloudwind.core.ReconnectBackoff
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -86,16 +89,19 @@ class InstantReceiveService : Service() {
     private suspend fun runLoop() {
         val ctx = applicationContext
         val settings = Settings(ctx)
+        val secure = SecureStore(ctx)
         val receiver = OutboxReceiver(ctx)
         val shelfSync = ShelfSyncManager(ctx)
         val shelfDb = ShelfDb(ctx)
-        var backoffMs = INITIAL_BACKOFF_MS
+        var backoffAttempt = 0
+        var pendingMdnsHints: List<LanEndpoint> = emptyList()
 
-        while (scope.isActive && settings.instantReceiveEnabled && SecureStore(ctx).hasPairing()) {
+        while (scope.isActive && settings.instantReceiveEnabled && secure.hasPairing()) {
             if (!Device.onLocalNetwork(ctx)) {
                 updateNotification(connected = false)
                 waitForNetworkOrDelay(OFF_NETWORK_WAIT_MS)
-                backoffMs = INITIAL_BACKOFF_MS
+                backoffAttempt = 0
+                pendingMdnsHints = emptyList()
                 continue
             }
 
@@ -103,7 +109,15 @@ class InstantReceiveService : Service() {
             val lan = try {
                 val net = Device.localNetwork(ctx)
                 val openSocket = net?.let { n -> { n.socketFactory.createSocket() } }
-                LanSession.obtain(ctx, openSocket = openSocket, network = net, shouldStop = { !scope.isActive })
+                val hints = pendingMdnsHints
+                pendingMdnsHints = emptyList()
+                LanSession.obtain(
+                    ctx,
+                    openSocket = openSocket,
+                    network = net,
+                    mdnsHints = hints,
+                    shouldStop = { !scope.isActive },
+                )
             } catch (_: LanRevoked) {
                 RevocationHandler.handleRevoked(ctx)
                 return
@@ -111,13 +125,19 @@ class InstantReceiveService : Service() {
 
             if (lan == null) {
                 updateNotification(connected = false)
-                waitForNetworkOrDelay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                val delayMs = ReconnectBackoff.delayMs(backoffAttempt, Random.nextDouble())
+                val wake = waitForReconnectOrMdns(ctx, secure, delayMs)
+                if (wake.wokeEarly) {
+                    backoffAttempt = 0
+                    pendingMdnsHints = listOfNotNull(wake.mdnsEndpoint)
+                } else {
+                    backoffAttempt++
+                }
                 continue
             }
 
             activeClient = lan
-            backoffMs = INITIAL_BACKOFF_MS
+            backoffAttempt = 0
             updateNotification(connected = true)
 
             try {
@@ -126,7 +146,7 @@ class InstantReceiveService : Service() {
                 drainOutbox(receiver)
                 shelfSync.syncOnce(waitSecs = 0, shouldStop = { !scope.isActive })
 
-                while (scope.isActive && settings.instantReceiveEnabled && SecureStore(ctx).hasPairing()) {
+                while (scope.isActive && settings.instantReceiveEnabled && secure.hasPairing()) {
                     val event = lan.events(
                         afterOutbox = lastEvent.outbox_generation,
                         sinceShelf = shelfDb.cursor,
@@ -154,14 +174,56 @@ class InstantReceiveService : Service() {
             } catch (e: IOException) {
                 Log.d(TAG, "Instant Receive link reset: ${e.javaClass.simpleName}")
                 updateNotification(connected = false)
-                waitForNetworkOrDelay(backoffMs)
-                backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
+                val delayMs = ReconnectBackoff.delayMs(backoffAttempt, Random.nextDouble())
+                val wake = waitForReconnectOrMdns(ctx, secure, delayMs)
+                if (wake.wokeEarly) {
+                    backoffAttempt = 0
+                    pendingMdnsHints = listOfNotNull(wake.mdnsEndpoint)
+                } else {
+                    backoffAttempt++
+                }
             } finally {
                 activeClient = null
                 try { lan.close() } catch (_: Exception) {}
             }
         }
         stopCleanly()
+    }
+
+    private data class ReconnectWake(
+        val wokeEarly: Boolean,
+        val mdnsEndpoint: LanEndpoint? = null,
+    )
+
+    private suspend fun waitForReconnectOrMdns(
+        ctx: Context,
+        secure: SecureStore,
+        ms: Long,
+    ): ReconnectWake {
+        val net = Device.localNetwork(ctx)
+        val fp = secure.loadPairing()?.lanFingerprint
+        val mdnsHit = Channel<LanEndpoint>(Channel.CONFLATED)
+        val browser = if (net != null && fp != null) {
+            MdnsBrowser(
+                context = ctx,
+                pinnedFingerprint = fp,
+                network = net,
+                onEndpoint = { ep -> mdnsHit.trySend(ep) },
+            ).also { it.start() }
+        } else {
+            null
+        }
+        return try {
+            withTimeoutOrNull(ms) {
+                select<ReconnectWake> {
+                    networkNudge.onReceive { ReconnectWake(wokeEarly = true) }
+                    mdnsHit.onReceive { ep -> ReconnectWake(wokeEarly = true, mdnsEndpoint = ep) }
+                }
+            } ?: ReconnectWake(wokeEarly = false)
+        } finally {
+            try { browser?.close() } catch (_: Exception) {}
+            mdnsHit.close()
+        }
     }
 
     private fun drainOutbox(receiver: OutboxReceiver) {
@@ -211,8 +273,6 @@ class InstantReceiveService : Service() {
         private const val NOTIFICATION_ID = 5
         private const val ACTION_STOP = "dev.cloudwind.app.INSTANT_RECEIVE_STOP"
         private const val EVENT_WAIT_SECS = 50
-        private const val INITIAL_BACKOFF_MS = 2_000L
-        private const val MAX_BACKOFF_MS = 30_000L
         private const val OFF_NETWORK_WAIT_MS = 60_000L
 
         private val running = AtomicBoolean(false)

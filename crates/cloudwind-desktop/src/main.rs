@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod computers;
 mod devices;
 mod library;
 mod notifications;
@@ -156,6 +157,7 @@ fn main() -> anyhow::Result<()> {
     titlebar::attach(&window);
     send::attach(&window, api.clone());
     devices::attach(&window, api.clone());
+    computers::attach(&window, api.clone());
     settings::attach(&window, api.clone());
 
     {
@@ -164,6 +166,7 @@ fn main() -> anyhow::Result<()> {
             let Some(w) = weak.upgrade() else { return };
             if w.get_agent_offline() { return; }
             w.global::<SettingsState>().set_recording(false);
+            computers::set_visible(next == "send");
             match next.as_str() {
                 "send" => {
                     send::refresh(&w);

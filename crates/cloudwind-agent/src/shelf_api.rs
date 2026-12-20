@@ -266,6 +266,11 @@ impl AgentShelfApi {
     }
 
     fn resolve_target_devices(&self, dev: &DeviceId) -> Result<Vec<String>> {
+        if dev.0.starts_with("peer:") {
+            return self.runtime.peers.get().filter(|peers| peers.quick_target(&dev.0))
+                .map(|_| vec![dev.0.clone()])
+                .ok_or_else(|| ShelfError::DeviceNotFound(dev.0.clone()));
+        }
         if let Some(pd) = self.runtime.paired_devices() {
             let records = pd.list();
             if records.is_empty() {
@@ -585,7 +590,7 @@ impl ShelfApi for AgentShelfApi {
 
     fn devices(&self) -> Vec<Device> {
         let now = outbox::now_secs();
-        let mut devices = Vec::new();
+        let mut devices = self.runtime.peers.get().map(|peers| peers.quick_targets()).unwrap_or_default();
         if let Some(pd) = self.runtime.paired_devices() {
             let records = pd.list();
             for rec in &records {

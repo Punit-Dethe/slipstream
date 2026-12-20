@@ -47,8 +47,8 @@ use crate::{
     runtime::{BackgroundWorkGuard, Runtime},
     shelf_api::AgentShelfApi,
     shelf_runtime::{
-        arrival_suppressed, BatchTransferUpdate, CaptureFeedback, HoverStateSnapshot, NativeInputs,
-        ShelfUiHandle, ShowReason,
+        arrival_suppressed, BatchTransferUpdate, CaptureFeedback, HoverStateSnapshot,
+        IncomingPairNotice, NativeInputs, ShelfUiHandle, ShowReason,
     },
 };
 
@@ -153,6 +153,14 @@ pub(super) fn dispatch_batch(update: BatchTransferUpdate) {
 
 pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     queue(move |host| host.capture_feedback(feedback));
+}
+
+pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
+    queue(move |host| host.incoming_pair(notice));
+}
+
+pub(super) fn resume_pair() {
+    queue(Host::resume_pair);
 }
 
 pub(super) fn hover_window_state() -> HoverWindowState {
@@ -605,6 +613,46 @@ impl Host {
         });
     }
 
+    /// Another computer wants to pair: its code stays down until the session ends, also with the
+    /// shelf switched off. An open shelf shows a toast, and the notch once it closes.
+    fn incoming_pair(&self, notice: Option<IncomingPairNotice>) {
+        let pair = super::pair_for_notch(notice.as_ref());
+        if let Some(pair) = pair.as_ref().filter(|_| self.is_shown()) {
+            with_window(|window| window.controller.show_toast(super::pair_toast(pair)));
+        }
+        let reduced = !client_area_animations();
+        if pair.is_some() && self.pair_blocked() {
+            // Keep the code; `resume_pair` shows it when the way is free.
+            self.notch_scheduler.borrow_mut().hold_pair(pair, Instant::now());
+            self.dismiss_notch();
+            self.resume_pair();
+            return;
+        }
+        let action = self.notch_scheduler.borrow_mut().set_pair(pair, Instant::now(), reduced);
+        self.apply_notch_action(action, reduced);
+    }
+
+    fn pair_blocked(&self) -> bool {
+        self.is_shown() || self.pending.borrow().is_some() || arrival_suppressed()
+    }
+
+    /// Show a pending pairing code that had to wait for the shelf or a full-screen app.
+    fn resume_pair(&self) {
+        if !self.notch_scheduler.borrow().pair_pending(Instant::now())
+            || self.is_shown()
+            || self.pending.borrow().is_some()
+        {
+            return;
+        }
+        if arrival_suppressed() {
+            Timer::single_shot(Duration::from_secs(1), resume_pair);
+            return;
+        }
+        let reduced = !client_area_animations();
+        let action = self.notch_scheduler.borrow_mut().resume_pair(Instant::now(), reduced);
+        self.apply_notch_action(action, reduced);
+    }
+
     /// A Quick Send update from the shelf controller. With the shelf open its own status pill
     /// reports it; while closed, the status notch tracks single and batch sends cleanly.
     fn send_batch_event(&self, event: NotchEvent) {
@@ -782,8 +830,7 @@ impl Host {
                     .borrow()
                     .as_ref()
                     .is_some_and(|notch| notch.ui.get_hovered());
-                let enabled = host.runtime.with_shelf_settings(|s| s.enabled);
-                if !enabled {
+                if !host.notch_enabled() {
                     host.dismiss_notch();
                     return;
                 }
@@ -797,15 +844,21 @@ impl Host {
         });
     }
 
+    /// Notices belong to the shelf; a pairing code shows even with the shelf off.
+    fn notch_enabled(&self) -> bool {
+        self.runtime.with_shelf_settings(|s| s.enabled)
+            || self.notch_scheduler.borrow().pair_pending(Instant::now())
+    }
+
     fn on_notch_close_finished(&self) {
         self.notch_generation.set(self.notch_generation.get() + 1);
         if let Some(notch) = self.notch.borrow_mut().take() {
             notch.motion.stop();
             let _ = notch.ui.hide();
         }
-        let enabled = self.runtime.with_shelf_settings(|s| s.enabled);
-        if !enabled || self.is_shown() || self.pending.borrow().is_some() || arrival_suppressed() {
+        if !self.notch_enabled() || self.pair_blocked() {
             self.notch_scheduler.borrow_mut().dismiss_all();
+            self.resume_pair();
             return;
         }
         let reduced = !client_area_animations();

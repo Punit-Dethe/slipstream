@@ -89,6 +89,24 @@ pub(crate) enum BatchTransferUpdate {
     },
 }
 
+/// Another computer wants to pair: what to show here until the session ends.
+#[allow(dead_code)] // Until the pairing half reports sessions.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IncomingPairNotice {
+    /// The other computer's name.
+    pub(crate) name: String,
+    /// The 6-digit code to type on the other computer.
+    pub(crate) code: String,
+    pub(crate) expires_in: Duration,
+}
+
+/// Never shows the code.
+impl std::fmt::Debug for IncomingPairNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IncomingPairNotice").field("name", &self.name).finish_non_exhaustive()
+    }
+}
+
 /// These calls may come from the registration thread or the tray. Implementations should
 /// queue work and return promptly.
 pub(crate) trait ShelfUiHandle: Send + Sync {
@@ -102,6 +120,9 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn batch_update(&self, _update: BatchTransferUpdate) {}
     /// Show the result of a capture / screenshot shortcut (status notch).
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
+    /// Show the code of an incoming pairing until the session ends (`None`, or it expires).
+    #[allow(dead_code)] // Until the pairing half reports sessions.
+    fn incoming_pair(&self, _notice: Option<IncomingPairNotice>) {}
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.
     fn toggle_paste_stack(&self) {}

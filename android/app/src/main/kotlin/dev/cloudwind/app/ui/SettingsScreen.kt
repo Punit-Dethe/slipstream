@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.BuildConfig
 import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.UiState
+import dev.cloudwind.core.ConnectionState
 
 internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? = null): String = when (status) {
     PushWakeStatus.AVAILABLE ->
@@ -154,9 +155,12 @@ fun SettingsScreen(
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             SectionLabel(ui.pcName.ifBlank { "Home PC" })
             InsetCard {
-                val pcState = when {
-                    ui.pcOnNetwork -> "Connected"
-                    else -> "Offline"
+                val connState = ui.connectionState
+                val pcState = when (connState) {
+                    ConnectionState.CONNECTED -> "Connected"
+                    ConnectionState.CONNECTING -> "Connecting…"
+                    ConnectionState.OFFLINE -> "Offline"
+                    ConnectionState.NEEDS_PAIRING -> "Needs pairing"
                 }
                 Row(
                     modifier = Modifier
@@ -173,9 +177,13 @@ fun SettingsScreen(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (ui.pcOnNetwork && !ui.pcHost.isNullOrBlank()) ui.pcHost else pcState,
+                            text = if (connState == ConnectionState.CONNECTED && !ui.pcHost.isNullOrBlank()) ui.pcHost else pcState,
                             fontSize = 15.5.sp,
-                            color = if (ui.pcOnNetwork) col.green else col.ink2,
+                            color = when (connState) {
+                                ConnectionState.CONNECTED -> col.green
+                                ConnectionState.CONNECTING -> col.blue
+                                else -> col.ink2
+                            },
                         )
                         ChevronIcon(col.ink3, Modifier.size(12.dp))
                     }

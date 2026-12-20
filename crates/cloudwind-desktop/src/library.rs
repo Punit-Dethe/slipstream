@@ -1679,7 +1679,8 @@ impl Library {
         );
     }
 
-    /// Private categories stay on this PC; shared ones sync to the phone (the default).
+    /// Private categories are only on this computer; shared ones (the default) sync to phones and
+    /// other computers.
     fn set_category_private(&self, tab_id: &str, private: bool) {
         let Some(id) = tab_id.strip_prefix("cat:").map(str::to_owned) else { return };
         let body = json!({ "shared": !private });
@@ -1688,7 +1689,7 @@ impl Library {
             move |b| b.post(&format!("/api/shelf/categories/{}/shared", backend::encode(&id)), &body),
             move |l, res| match res {
                 Ok(_) => {
-                    l.toast(if private { "Don't sync: stays on this PC" } else { "Shared with your phone" });
+                    l.toast(if private { "Only on this computer" } else { "Shared with your phones and computers" });
                     l.load_overview();
                 }
                 Err(e) => l.error_toast(error_text(&e)),
@@ -1860,9 +1861,16 @@ impl Summary {
 fn source_name(s: &Summary) -> String {
     if s.source_device == "pc" {
         s.source_app.clone().unwrap_or_else(|| "Clipboard".into())
+    } else if let Some(app) = computer_app(s) {
+        format!("{app} · {}", s.source_device)
     } else {
         s.source_device.clone()
     }
+}
+
+/// The app an item synced from another computer was copied in (phone items have none).
+fn computer_app(s: &Summary) -> Option<&str> {
+    s.source_app.as_deref().filter(|app| s.source_device != "pc" && *app != "Clipboard")
 }
 
 fn card_for(s: &Summary, idx: usize, st: &State, now: u64, selected: bool) -> LibCard {
@@ -1972,7 +1980,7 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         loading: !s.secret_concealed && d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
         created: format::local_datetime(s.created_at).into(),
-        source: if s.source_device == "pc" {
+        source: if s.source_device == "pc" || s.source_app.is_some() {
             source.clone().into()
         } else {
             format!("Sent from {source}").into()
