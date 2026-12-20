@@ -371,6 +371,8 @@ pub struct DeviceSyncSettings {
     pub links: bool,
     pub images: bool,
     pub files: bool,
+    /// Keep shared collections the same on all paired computers (docs/COLLECTION_SYNC.md).
+    pub collections: bool,
     pub max_file_mb: u32,
 }
 
@@ -392,6 +394,7 @@ impl Default for DeviceSyncSettings {
             links: true,
             images: true,
             files: true,
+            collections: true,
             max_file_mb: 512,
         }
     }
