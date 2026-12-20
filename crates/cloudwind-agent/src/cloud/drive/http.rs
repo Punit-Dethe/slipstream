@@ -6,7 +6,10 @@ use std::{
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use time::{format_description::well_known::Rfc2822, OffsetDateTime};
 use ureq::Response;
+
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Default)]
 pub struct Shutdown(Arc<(Mutex<bool>, Condvar)>);
@@ -54,6 +57,8 @@ impl Http {
         Self {
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
+                .max_idle_connections(2)
+                .max_idle_connections_per_host(1)
                 .timeout_connect(Duration::from_secs(10))
                 .timeout_read(Duration::from_secs(15))
                 .timeout_write(Duration::from_secs(15))
@@ -63,15 +68,22 @@ impl Http {
         }
     }
 
-    pub fn pause(&self, attempts: &mut u32, stop: &Shutdown) -> io::Result<bool> {
+    pub fn pause(
+        &self,
+        attempts: &mut u32,
+        retry_after: Option<Duration>,
+        stop: &Shutdown,
+    ) -> io::Result<bool> {
         const MAX_RETRIES: u32 = 4;
+        stop.check()?;
         if *attempts == MAX_RETRIES {
             return Ok(false);
         }
         let base = self.delay * (1 << *attempts);
         let jitter = self.delay.mul_f64(rand::random::<f64>());
+        let wait = retry_after.map_or(base, |after| after.max(base)) + jitter;
         *attempts += 1;
-        stop.wait(base + jitter)?;
+        stop.wait(wait)?;
         Ok(true)
     }
 
@@ -84,7 +96,9 @@ impl Http {
         loop {
             stop.check()?;
             match send() {
-                Err(error) if error.retryable() && self.pause(&mut attempts, stop)? => {}
+                Err(error)
+                    if error.retryable()
+                        && self.pause(&mut attempts, error.retry_after(), stop)? => {}
                 result => return result,
             }
         }
@@ -101,7 +115,7 @@ pub(super) enum Reason {
 }
 
 pub(super) enum Error {
-    Status(u16, Reason),
+    Status(u16, Reason, Option<Duration>),
     Network,
     Io(io::Error),
 }
@@ -112,12 +126,21 @@ impl Error {
     pub fn retryable(&self) -> bool {
         matches!(
             self,
-            Self::Network | Self::Status(429 | 500..=599, _) | Self::Status(403, Reason::RateLimit)
+            Self::Network
+                | Self::Status(429 | 500..=599, _, _)
+                | Self::Status(403, Reason::RateLimit, _)
         )
     }
 
     pub fn status(&self, status: u16) -> bool {
-        matches!(self, Self::Status(s, _) if *s == status)
+        matches!(self, Self::Status(s, _, _) if *s == status)
+    }
+
+    pub fn retry_after(&self) -> Option<Duration> {
+        match self {
+            Self::Status(_, _, after) => *after,
+            _ => None,
+        }
     }
 }
 
@@ -131,25 +154,25 @@ impl From<Error> for io::Error {
     fn from(error: Error) -> Self {
         let (kind, message) = match error {
             Error::Io(error) => return error,
-            Error::Network => (io::ErrorKind::ConnectionAborted, "Could not reach Google"),
-            Error::Status(_, Reason::InvalidGrant) | Error::Status(401, _) => {
+            Error::Network => (io::ErrorKind::NetworkUnreachable, "Could not reach Google"),
+            Error::Status(_, Reason::InvalidGrant, _) | Error::Status(401, _, _) => {
                 return sign_in_again();
             }
-            Error::Status(_, Reason::Storage) => {
+            Error::Status(_, Reason::Storage, _) => {
                 (io::ErrorKind::StorageFull, "Google Drive storage is full")
             }
-            Error::Status(404 | 410, _) => {
+            Error::Status(404 | 410, _, _) => {
                 (io::ErrorKind::NotFound, "Google Drive file is missing")
             }
-            Error::Status(409, _) => (io::ErrorKind::AlreadyExists, "Google Drive ID is in use"),
-            Error::Status(403, Reason::RateLimit) | Error::Status(429, _) => {
+            Error::Status(409, _, _) => (io::ErrorKind::AlreadyExists, "Google Drive ID is in use"),
+            Error::Status(403, Reason::RateLimit, _) | Error::Status(429, _, _) => {
                 (io::ErrorKind::WouldBlock, "Google Drive rate limit reached")
             }
-            Error::Status(403, _) => (
+            Error::Status(403, _, _) => (
                 io::ErrorKind::PermissionDenied,
                 "Google Drive access denied",
             ),
-            Error::Status(status, _) => {
+            Error::Status(status, _, _) => {
                 return io::Error::other(format!("Google returned HTTP {status}"));
             }
         };
@@ -173,18 +196,37 @@ pub(super) fn response(result: std::result::Result<Response, ureq::Error>) -> Re
         Ok(response) if (200..=299).contains(&response.status()) || response.status() == 308 => {
             Ok(response)
         }
-        Ok(response) => Err(Error::Status(response.status(), Reason::Other)),
+        Ok(response) => Err(Error::Status(response.status(), Reason::Other, None)),
         Err(ureq::Error::Status(status, response)) => {
+            let retry_after = match status {
+                403 | 429 | 500..=599 => response.header("Retry-After").and_then(parse_retry_after),
+                _ => None,
+            };
             let reason = match status {
-                400 | 403 => json::<Value>(response, 16 * 1024)
+                400 | 401 | 403 => json::<Value>(response, 16 * 1024)
                     .ok()
                     .map_or(Reason::Other, |value| reason(&value)),
                 _ => Reason::Other,
             };
-            Err(Error::Status(status, reason))
+            Err(Error::Status(status, reason, retry_after))
         }
         Err(ureq::Error::Transport(_)) => Err(Error::Network),
     }
+}
+
+pub(super) fn parse_retry_after(header: &str) -> Option<Duration> {
+    let trimmed = header.trim();
+    if let Ok(seconds) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER));
+    }
+    let at = OffsetDateTime::parse(trimmed, &Rfc2822).ok()?;
+    let delta = at - OffsetDateTime::now_utc();
+    let wait = if delta.is_negative() {
+        Duration::ZERO
+    } else {
+        Duration::try_from(delta).ok()?
+    };
+    Some(wait.min(MAX_RETRY_AFTER))
 }
 
 fn reason(value: &Value) -> Reason {
@@ -197,7 +239,9 @@ fn reason(value: &Value) -> Reason {
     for error in value["error"]["errors"].as_array().into_iter().flatten() {
         match error["reason"].as_str() {
             Some("storageQuotaExceeded") => return Reason::Storage,
-            Some("rateLimitExceeded" | "userRateLimitExceeded") => result = Reason::RateLimit,
+            Some("rateLimitExceeded" | "userRateLimitExceeded" | "quotaExceeded") => {
+                result = Reason::RateLimit
+            }
             _ => {}
         }
     }

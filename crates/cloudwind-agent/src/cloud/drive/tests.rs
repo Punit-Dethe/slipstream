@@ -830,7 +830,7 @@ fn backoff_stops_promptly() {
         let http = Http::default();
         http.retry(&worker_stop, || {
             sent.send(()).unwrap();
-            Err(Error::Status(429, http::Reason::Other))
+            Err(Error::Status(429, http::Reason::Other, None))
         })
         .err()
     });

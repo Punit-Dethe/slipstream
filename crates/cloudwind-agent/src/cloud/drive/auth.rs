@@ -283,7 +283,7 @@ impl SignIn {
                     .send_form(&[("token", refresh.as_str())]),
             )
         });
-        if !matches!(result, Err(Error::Status(400, Reason::InvalidToken))) {
+        if !matches!(result, Err(Error::Status(400, Reason::InvalidToken, _))) {
             result?;
         }
         let mut state = self.state.lock().unwrap();
@@ -387,7 +387,7 @@ impl SignIn {
                 session.access = Some(access);
                 Ok(token)
             }
-            Err(Error::Status(_, Reason::InvalidGrant)) => {
+            Err(Error::Status(_, Reason::InvalidGrant, _)) => {
                 state.session = None;
                 state.needs_sign_in = true;
                 // Keep the state actionable even if protected storage became unavailable.

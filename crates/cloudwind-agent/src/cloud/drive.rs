@@ -433,6 +433,7 @@ impl Drive {
             match self.send_chunks(&uri, probe, data, &mut attempts) {
                 Err(error) if (error.status(404) || error.status(410)) && !restart => {
                     self.index.save_session(key, &row.id, None).map_err(db)?;
+                    attempts = 0;
                     restart = true;
                 }
                 result => return result,
@@ -488,7 +489,10 @@ impl Drive {
                 Err(error)
                     if !probe
                         && error.retryable()
-                        && self.auth.http.pause(attempts, &self.stop)? =>
+                        && self
+                            .auth
+                            .http
+                            .pause(attempts, error.retry_after(), &self.stop)? =>
                 {
                     probe = true;
                     continue;
@@ -504,7 +508,7 @@ impl Drive {
             }
             if next > offset {
                 *attempts = 0;
-            } else if !probe && !self.auth.http.pause(attempts, &self.stop)? {
+            } else if !probe && !self.auth.http.pause(attempts, None, &self.stop)? {
                 return Err(io::Error::other("Google Drive upload stopped making progress").into());
             }
             offset = next;
@@ -755,7 +759,7 @@ impl ObjectStore for Drive {
                 }
                 match self.changes_from(self.index.scan().map_err(db)?, Some(token), token) {
                     Ok(Some(changes)) => return Ok(changes),
-                    Ok(None) | Err(Error::Status(400 | 404 | 410, _)) => {}
+                    Ok(None) | Err(Error::Status(400 | 404 | 410, http::Reason::Other, _)) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
