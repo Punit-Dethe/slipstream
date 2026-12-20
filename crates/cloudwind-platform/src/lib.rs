@@ -447,6 +447,8 @@ impl HoverZone {
 /// One clipboard change, as captured by [`watch_clipboard`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClipboardSnapshot {
+    /// Universal Clipboard supplied this copy.
+    pub remote_clipboard: bool,
     /// Validated Grain dictation UUID from the same clipboard transaction as the text.
     pub grain_dictation_id: Option<String>,
     /// OS clipboard sequence number (monotonic per session).
@@ -555,6 +557,29 @@ pub fn watch_clipboard(cb: Box<dyn Fn(ClipboardSnapshot) + Send>) -> Result<Clip
 /// The app that currently has the foreground window, for "source app" on clips.
 pub fn foreground_app() -> Option<SourceApp> {
     imp::foreground_app()
+}
+
+/// Identity of the current desktop clipboard, for conditional peer writes.
+pub fn clipboard_token() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    return linux::clipboard_token();
+    #[cfg(any(windows, target_os = "macos"))]
+    return imp::clipboard_token();
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    None
+}
+
+/// Publish all peer clipboard representations if the clipboard still has the expected token.
+pub fn write_peer_clipboard(
+    expected: u64, text: Option<&str>, html: Option<&[u8]>, rtf: Option<&[u8]>,
+    files: &[PathBuf], png: Option<&std::path::Path>,
+) -> Result<bool> {
+    #[cfg(target_os = "linux")]
+    return linux::write_peer_clipboard(expected, text, html, rtf, files, png);
+    #[cfg(any(windows, target_os = "macos"))]
+    return imp::write_peer_clipboard(expected, text, html, rtf, files, png);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    Ok(false)
 }
 
 /// Replace the clipboard with plain Unicode text.

@@ -53,6 +53,10 @@ impl PeerConn for FakeConn {
         })
     }
 
+    fn request_range(&self, resource: &str, offset: u64, idle: Duration) -> Result<PeerResponse, PeerError> {
+        self.request("GET", &format!("{resource}&offset={offset}"), PeerBody::Empty, idle)
+    }
+
     fn stopped(&self) -> bool { false }
     fn wait_stopped(&self, _: Duration) -> bool { false }
 }

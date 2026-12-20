@@ -382,15 +382,6 @@ impl State {
                 .and_then(&mut read)
                 .map_or_else(Vec::new, |bytes| file_paths(&bytes));
         }
-        if !files.is_empty() {
-            listener(ClipboardSnapshot {
-                sequence: self.sequence,
-                files,
-                ..Default::default()
-            });
-            return;
-        }
-
         let text = preferred_target(&offered, &[TEXT, TEXT_UPPER, "UTF8_STRING", "text/plain"])
             .and_then(&mut read)
             .and_then(|bytes| String::from_utf8(bytes).ok());
@@ -411,11 +402,16 @@ impl State {
                 html,
                 rtf,
                 grain_dictation_id,
+                files,
                 ..Default::default()
             });
             return;
         }
 
+        if !files.is_empty() {
+            listener(ClipboardSnapshot { sequence: self.sequence, files, ..Default::default() });
+            return;
+        }
         let image = preferred_target(&offered, &[PNG])
             .and_then(&mut read)
             .and_then(|bytes| decode_png(&bytes));

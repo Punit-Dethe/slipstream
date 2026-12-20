@@ -40,6 +40,26 @@ impl Agent {
         lose_reply: bool,
         presented_identity: Option<&lan::Identity>,
     ) -> Self {
+        Self::with_feed(
+            dir,
+            bind,
+            name,
+            enabled,
+            lose_reply,
+            presented_identity,
+            Arc::new(NoopFeed),
+        )
+    }
+
+    fn with_feed(
+        dir: Arc<TempDir>,
+        bind: &str,
+        name: &str,
+        enabled: bool,
+        lose_reply: bool,
+        presented_identity: Option<&lan::Identity>,
+        feed: Arc<dyn PeerFeed>,
+    ) -> Self {
         let identity = lan::load_or_create_identity(dir.path()).unwrap();
         let (server, addr) = lan::start(presented_identity.unwrap_or(&identity), bind, 0).unwrap();
         let manager = PeerManager::new(
@@ -49,9 +69,10 @@ impl Agent {
             addr.port(),
             DeviceSyncSettings {
                 enabled,
+                collections: enabled,
                 ..Default::default()
             },
-            Arc::new(NoopFeed),
+            feed,
             false,
             Box::new(Vec::new),
         )
@@ -643,4 +664,107 @@ fn mdns_socket_can_start() {
     manager.keep_browsing();
     assert!(manager.discovery.lock().unwrap().available());
     manager.shutdown();
+}
+
+#[test]
+fn paired_managers_deliver_live_history_and_clipboard_over_loopback() {
+    use crate::peer::{
+        feed::{now_ms, FeedPolicy, SyncFeed},
+        receive::{ClipboardGroup, ClipboardWriter},
+    };
+    use cloudwind_shelf_core::{
+        capture::{execute_peer_capture, CaptureInput, CapturePolicy},
+        sqlite::SqliteStore,
+        ItemStore, Lane, Query,
+    };
+
+    #[derive(Default)]
+    struct Clipboard(Mutex<Vec<(String, Instant)>>);
+
+    impl ClipboardWriter for Clipboard {
+        fn token(&self) -> Option<u64> {
+            Some(self.0.lock().unwrap().len() as u64)
+        }
+
+        fn write(&self, expected: u64, group: &ClipboardGroup) -> bool {
+            let mut writes = self.0.lock().unwrap();
+            if writes.len() as u64 != expected {
+                return false;
+            }
+            if let Some(text) = &group.text {
+                writes.push((text.clone(), Instant::now()));
+            }
+            true
+        }
+    }
+
+    let computer = |name: &str| {
+        let dir = Arc::new(TempDir::new().unwrap());
+        let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        let clipboard = Arc::new(Clipboard::default());
+        let manager = Arc::new(OnceLock::<Weak<PeerManager>>::new());
+        let lookup = manager.clone();
+        let settings = manager.clone();
+        let receive_dir = dir.path().join("received");
+        let feed = Arc::new(SyncFeed::new(
+            store.clone(),
+            move || FeedPolicy {
+                settings: settings
+                    .get()
+                    .and_then(Weak::upgrade)
+                    .map_or_else(DeviceSyncSettings::default, |manager| manager.settings()),
+                capture: CapturePolicy::default(),
+            },
+            move |id| lookup.get()?.upgrade()?.feed_peer(id),
+            clipboard.clone(),
+            move || receive_dir.clone(),
+            |_| {},
+            |_| false,
+        ));
+        let agent = Agent::with_feed(dir, "127.0.0.1", name, true, false, None, feed.clone());
+        assert!(manager.set(Arc::downgrade(&agent.manager)).is_ok());
+        (agent, store, feed, clipboard)
+    };
+
+    let (a, source, feed, _) = computer("Studio");
+    let (b, target, receiver, clipboard) = computer("Laptop");
+    a.pair(&b);
+    wait_until(|| {
+        receiver.cursor_for(&a.identity.fingerprint).is_some()
+            && feed.has_listener(&b.identity.fingerprint)
+    });
+
+    let began = Instant::now();
+    execute_peer_capture(
+        &source,
+        CaptureInput {
+            text: Some("live loopback sample".into()),
+            ..Default::default()
+        },
+        &CapturePolicy {
+            enabled: true,
+            ..Default::default()
+        },
+        now_ms(),
+    )
+    .unwrap();
+    wait_until(|| !clipboard.0.lock().unwrap().is_empty());
+    let writes = clipboard.0.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].0, "live loopback sample");
+    let latency = writes[0].1.duration_since(began);
+    assert!(
+        latency < Duration::from_secs(2),
+        "loopback clipboard delivery took {latency:?}"
+    );
+    eprintln!(
+        "Loopback copy-to-clipboard latency: {:.2} ms",
+        latency.as_secs_f64() * 1000.0
+    );
+
+    let history = target.list(&Query::Lane(Lane::Clipboard), 10, 0);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].payload.as_text(), Some("live loopback sample"));
+    assert_eq!(history[0].origin.device, "Studio");
+    assert!(history[0].origin.desktop_peer);
 }

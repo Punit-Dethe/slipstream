@@ -176,6 +176,8 @@ pub struct Origin {
     pub grain_dictation_id: Option<String>,
     /// `"pc"` for this machine, otherwise the peer's alias (e.g. `"Pixel 8"`).
     pub device: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_peer: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<SourceApp>,
 }
@@ -188,15 +190,19 @@ impl Origin {
         Self {
             grain_dictation_id: None,
             device: Self::THIS_PC.to_owned(),
+            desktop_peer: false,
             app,
         }
     }
+
+    pub fn is_local(&self) -> bool { !self.desktop_peer && self.device == Self::THIS_PC }
 
     /// An item received from a peer device.
     pub fn device(alias: impl Into<String>) -> Self {
         Self {
             grain_dictation_id: None,
             device: alias.into(),
+            desktop_peer: false,
             app: None,
         }
     }

@@ -30,6 +30,7 @@ mod app_source;
 pub(crate) use app_source::SourceProcess;
 mod clipboard;
 mod clipboard_write;
+pub(crate) use clipboard_write::{clipboard_token, write_peer_clipboard};
 mod hotkey;
 mod layered;
 mod monitor;

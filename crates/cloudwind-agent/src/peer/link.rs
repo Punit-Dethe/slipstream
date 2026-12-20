@@ -240,7 +240,12 @@ impl PeerManager {
         let entries = store
             .list()
             .into_iter()
-            .map(|record| (record.id, Entry::new(settings.enabled)))
+            .map(|record| {
+                (
+                    record.id,
+                    Entry::new(settings.enabled || settings.collections),
+                )
+            })
             .collect();
         let os = if cfg!(windows) {
             PeerOs::Windows
@@ -316,6 +321,22 @@ impl PeerManager {
         self.local.lock().unwrap().settings.clone()
     }
 
+    fn links_enabled(&self) -> bool {
+        let settings = self.settings();
+        settings.enabled || settings.collections
+    }
+
+    pub(crate) fn feed_peer(&self, id: &str) -> Option<Peer> {
+        if self.stopping.load(Ordering::Acquire) {
+            return None;
+        }
+        let record = self.store.get(id)?;
+        let settings = self.settings();
+        let mut peer = record.peer(settings.enabled);
+        peer.sync_collections &= settings.collections;
+        Some(peer)
+    }
+
     pub(crate) fn quick_target(&self, target: &str) -> bool {
         target
             .strip_prefix("peer:")
@@ -353,7 +374,11 @@ impl PeerManager {
             let changed = local.settings != settings;
             local.device.name = name;
             local.settings = settings;
-            (renamed, changed, local.settings.enabled)
+            (
+                renamed,
+                changed,
+                local.settings.enabled || local.settings.collections,
+            )
         };
         if renamed {
             self.refresh_network(false);
@@ -419,7 +444,7 @@ impl PeerManager {
         let mut entries = self.entries.lock().unwrap();
         let entry = entries
             .entry(record.id.clone())
-            .or_insert_with(|| Entry::new(self.settings().enabled));
+            .or_insert_with(|| Entry::new(self.links_enabled()));
         entry.bye = false;
         entry.remote = RemoteStatus::default();
         if let Some(worker) = &entry.worker {
@@ -518,7 +543,7 @@ impl PeerManager {
             addrs,
             accepts: settings.enabled && peer.allow_receive,
             sends: settings.enabled && peer.allow_send,
-            collections: settings.enabled && settings.collections && peer.sync_collections,
+            collections: settings.collections && peer.sync_collections,
             feed_cursor: self.feed.cursor_for(&peer.id),
         }
     }
@@ -566,7 +591,7 @@ impl PeerManager {
             }
             changed
         });
-        let enabled = self.settings().enabled;
+        let enabled = self.links_enabled();
         let mut entries = self.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(&peer.id) else {
             return;
@@ -612,7 +637,7 @@ impl PeerManager {
     }
 
     pub(super) fn bye(&self, id: &str) {
-        let enabled = self.settings().enabled;
+        let enabled = self.links_enabled();
         if let Some(entry) = self.entries.lock().unwrap().get_mut(id) {
             entry.inbound = None;
             entry.bye = true;
@@ -730,7 +755,7 @@ impl PeerManager {
 
     fn ensure_workers(self: &Arc<Self>) {
         let mut entries = self.entries.lock().unwrap();
-        if self.stopping.load(Ordering::Acquire) || !self.settings().enabled {
+        if self.stopping.load(Ordering::Acquire) || !self.links_enabled() {
             return;
         }
         for (id, entry) in entries.iter_mut() {
@@ -894,7 +919,7 @@ impl PeerManager {
     }
 
     fn publish_state(&self, id: &str, control: &Arc<Control>, attempt: AttemptState) {
-        let enabled = self.settings().enabled && !self.stopping.load(Ordering::Acquire);
+        let enabled = self.links_enabled() && !self.stopping.load(Ordering::Acquire);
         let mut entries = self.entries.lock().unwrap();
         let Some(entry) = entries.get_mut(id) else {
             return;
@@ -1023,22 +1048,14 @@ impl Connection {
 
 impl PeerConn for Connection {
     fn peer(&self) -> Peer {
-        self.manager
-            .store
-            .get(&self.id)
-            .map(|record| record.peer(self.manager.settings().enabled))
-            .map(|mut peer| {
-                peer.sync_collections &= self.manager.settings().collections;
-                peer
-            })
-            .unwrap_or_else(|| Peer {
-                id: self.id.clone(),
-                name: String::new(),
-                os: PeerOs::Other,
-                allow_send: false,
-                allow_receive: false,
-                sync_collections: false,
-            })
+        self.manager.feed_peer(&self.id).unwrap_or_else(|| Peer {
+            id: self.id.clone(),
+            name: String::new(),
+            os: PeerOs::Other,
+            allow_send: false,
+            allow_receive: false,
+            sync_collections: false,
+        })
     }
 
     fn remote(&self) -> RemoteStatus {

@@ -211,9 +211,6 @@ WHEN {LOCAL} AND old.shared = 1 BEGIN
     {tick} {cat_delete}
     UPDATE library_objects SET rev = {REV}, removed_at = {NOW} WHERE kind = 0 AND uid = old.sync_uid;
 END;
-CREATE TRIGGER library_item_uid AFTER INSERT ON items WHEN new.sync_uid IS NULL BEGIN
-    UPDATE items SET sync_uid = new.id WHERE id = new.id;
-END;
 CREATE TRIGGER library_item_bd BEFORE DELETE ON items
 WHEN {LOCAL} AND old.secret_concealed = 0 AND EXISTS (
     SELECT 1 FROM item_categories ic JOIN categories c ON c.id = ic.category_id

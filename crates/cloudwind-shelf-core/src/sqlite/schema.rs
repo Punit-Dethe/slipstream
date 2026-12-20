@@ -407,17 +407,7 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
             )
             .db()?;
         }
-        20 => tx.execute_batch(
-            "ALTER TABLE items ADD COLUMN sync_uid TEXT;
-             UPDATE items SET sync_uid = CASE
-                 WHEN id GLOB 'it-[0-9]*-*'
-                  AND length(id) > 16
-                  AND substr(id, 4, length(id) - 16) NOT GLOB '*[^0-9]*'
-                  AND substr(id, -13, 1) = '-'
-                  AND substr(id, -12) NOT GLOB '*[^0-9a-fA-F]*'
-                 THEN id ELSE lower(hex(randomblob(16))) END;
-             CREATE UNIQUE INDEX items_sync_uid ON items(sync_uid) WHERE sync_uid IS NOT NULL;",
-        ).db()?,
+        20 => super::peer_feed::migrate(tx).db()?,
         21 => super::library_sync_schema::migrate(tx)?,
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(

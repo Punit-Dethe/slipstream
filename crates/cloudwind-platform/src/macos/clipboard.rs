@@ -115,6 +115,8 @@ fn read_clipboard_from(
     let excluded = board_is_excluded(board);
     let mut snapshot = ClipboardSnapshot {
         sequence: sequence as u32,
+        remote_clipboard: board.types().is_some_and(|types|
+            types.iter().any(|kind| kind.to_string() == "com.apple.is-remote-clipboard")),
         excluded,
         ..Default::default()
     };
@@ -122,9 +124,8 @@ fn read_clipboard_from(
         // Priority-ordered lazy retrieval matching `cloudwind_shelf_core::capture::plan_capture`:
         // 1. Files -> 2. Non-whitespace text/URL (+ Grain marker) -> 3. Image -> 4. HTML fallback.
         let files = read_file_urls(board);
-        if !files.is_empty() {
-            snapshot.files = files;
-        } else {
+        snapshot.files = files;
+        {
             let text = board
                 .stringForType(unsafe { NSPasteboardTypeString })
                 .map(|s| s.to_string())
@@ -147,13 +148,15 @@ fn read_clipboard_from(
                     .filter(|d| d.len() > 0 && d.len() <= crate::MAX_RICH_FORMAT_BYTES)
                     .map(|d| d.to_vec());
                 snapshot.text = Some(text);
-            } else if let Some(image) = read_image(board) {
+            } else if snapshot.files.is_empty() {
+                if let Some(image) = read_image(board) {
                 snapshot.image = Some(image);
             } else {
                 snapshot.html = board
                     .stringForType(unsafe { NSPasteboardTypeHTML })
                     .map(|s| s.to_string())
                     .filter(|s| !s.trim().is_empty());
+                }
             }
         }
         if include_source
@@ -339,6 +342,43 @@ fn write_rich_to_board(
         return Err(PlatformError::Unsupported("pasteboard write"));
     }
     Ok(())
+}
+
+pub(crate) fn clipboard_token() -> Option<u64> {
+    Some(clipboard_change_count() as u64)
+}
+
+pub(crate) fn write_peer_clipboard(
+    expected: u64, text: Option<&str>, html: Option<&[u8]>, rtf: Option<&[u8]>,
+    files: &[PathBuf], png: Option<&std::path::Path>,
+) -> Result<bool> {
+    let mut items = items(None, files, true)?;
+    if items.is_empty() && (text.is_some() || png.is_some()) {
+        let item = NSPasteboardItem::new();
+        item.setString_forType(ns_string!("1"), ns_string!("app.slipstream.clipboard"));
+        items.push(item);
+    }
+    if let Some((text, item)) = text.zip(items.first()) {
+        item.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+        if let Some(html) = html {
+            item.setData_forType(&NSData::with_bytes(html), unsafe { NSPasteboardTypeHTML });
+        }
+        if let Some(rtf) = rtf {
+            item.setData_forType(&NSData::with_bytes(rtf), ns_string!("public.rtf"));
+        }
+    }
+    if let Some((png, item)) = png.zip(items.first()) {
+        let bytes = std::fs::read(png)?;
+        item.setData_forType(&NSData::with_bytes(&bytes), ns_string!("public.png"));
+    }
+    let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> =
+        items.iter().map(|item| ProtocolObject::from_ref(&**item)).collect();
+    let outputs = NSArray::from_slice(&objects);
+    let board = NSPasteboard::generalPasteboard();
+    if objects.is_empty() || board.changeCount() as u64 != expected { return Ok(false); }
+    board.clearContents();
+    if !board.writeObjects(&outputs) { return Err(PlatformError::Unsupported("pasteboard write")); }
+    Ok(true)
 }
 
 pub(crate) fn write_rich_text(

@@ -1,6 +1,7 @@
 //! Linux display and clipboard bindings.
 
 mod clipboard;
+pub(crate) use clipboard::{clipboard_token, write_peer_clipboard};
 mod paste_watch;
 mod secrets;
 mod wayland;
