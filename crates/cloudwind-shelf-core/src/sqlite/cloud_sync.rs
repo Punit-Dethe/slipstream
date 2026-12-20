@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+pub(super) fn migrate_v22(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, view_rev INTEGER NOT NULL DEFAULT 0);
          CREATE TRIGGER cloud_view_privacy AFTER UPDATE OF shared ON categories
@@ -30,11 +30,160 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     ).db()
 }
 
+pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Retain writer identity and in-flight writes. The inventory, coverage, and work
+    // queues can all be reconstructed from the library and a fresh cloud listing.
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS cloud_view_privacy;
+         DROP TRIGGER IF EXISTS cloud_capture_object_insert;
+         DROP TRIGGER IF EXISTS cloud_capture_object_update;
+         DROP TRIGGER IF EXISTS cloud_capture_object_delete;
+         DROP TRIGGER IF EXISTS cloud_capture_visibility;
+         DROP TRIGGER IF EXISTS cloud_capture_collection_delete;
+         DROP TABLE IF EXISTS cloud_dirty;
+         DROP TABLE IF EXISTS cloud_rebuild;
+         DROP TABLE IF EXISTS cloud_file_errors;
+         DROP TABLE cloud_refs;
+         DROP TABLE cloud_inventory;
+         DROP TABLE cloud_coverage;
+         DROP TABLE cloud_rows;
+         UPDATE cloud_state SET token = NULL;
+         CREATE TABLE cloud_collection_view (id INTEGER PRIMARY KEY CHECK(id = 1), digest TEXT NOT NULL);
+         CREATE TABLE cloud_inventory (
+             key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
+             writer TEXT, bucket INTEGER, health INTEGER NOT NULL DEFAULT 0,
+             device TEXT, aliases INTEGER NOT NULL DEFAULT 0, unused_since INTEGER
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_inventory_writer ON cloud_inventory(writer, modified);
+         CREATE INDEX cloud_inventory_bucket ON cloud_inventory(bucket, key);
+         CREATE INDEX cloud_inventory_health ON cloud_inventory(health) WHERE health != 0;
+         CREATE TABLE cloud_file_usage (bytes INTEGER NOT NULL);
+         INSERT INTO cloud_file_usage VALUES (0);
+         CREATE TRIGGER cloud_file_usage_insert AFTER INSERT ON cloud_inventory
+         WHEN new.bucket IS NULL BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes + new.bytes;
+         END;
+         CREATE TRIGGER cloud_file_usage_update AFTER UPDATE OF bytes ON cloud_inventory
+         WHEN new.bucket IS NULL AND new.bytes != old.bytes BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes + (new.bytes - old.bytes);
+         END;
+         CREATE TRIGGER cloud_file_usage_delete AFTER DELETE ON cloud_inventory
+         WHEN old.bucket IS NULL BEGIN
+             UPDATE cloud_file_usage SET bytes = bytes - old.bytes;
+         END;
+         CREATE TABLE cloud_coverage (
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, bucket INTEGER NOT NULL, digest TEXT, own_digest TEXT, own INTEGER NOT NULL DEFAULT 0,
+             rescue INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, uid)
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_coverage_bucket ON cloud_coverage(bucket);
+         CREATE TABLE cloud_refs (
+             key TEXT NOT NULL REFERENCES cloud_inventory(key) ON DELETE CASCADE,
+             hash TEXT NOT NULL, PRIMARY KEY(key, hash)
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_refs_hash ON cloud_refs(hash);
+         CREATE TABLE cloud_rebuild (bucket INTEGER PRIMARY KEY);
+         CREATE TABLE cloud_dirty (
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, version TEXT NOT NULL,
+             PRIMARY KEY(kind, uid)
+         ) WITHOUT ROWID;
+         CREATE TRIGGER cloud_capture_object_insert AFTER INSERT ON library_objects
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT OR REPLACE INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)));
+         END;
+         CREATE TRIGGER cloud_capture_object_update AFTER UPDATE OF rev ON library_objects
+         WHEN new.rev != old.rev AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT OR REPLACE INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)));
+         END;
+         CREATE TRIGGER cloud_capture_object_delete AFTER DELETE ON library_objects
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT OR REPLACE INTO cloud_dirty VALUES(old.kind, old.uid, hex(randomblob(8)));
+         END;
+         CREATE TRIGGER cloud_capture_visibility AFTER UPDATE OF shared ON categories
+         WHEN new.shared != old.shared AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT OR REPLACE INTO cloud_dirty VALUES(0, new.sync_uid, hex(randomblob(8)));
+             INSERT OR REPLACE INTO cloud_dirty
+                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                 WHERE kind = 1 AND field = new.sync_uid;
+         END;
+         CREATE TRIGGER cloud_capture_collection_delete BEFORE DELETE ON categories
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT OR REPLACE INTO cloud_dirty
+                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                 WHERE kind = 1 AND field = old.sync_uid;
+         END;
+         CREATE TABLE cloud_rows (
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT NOT NULL, bucket INTEGER NOT NULL,
+             first INTEGER NOT NULL, last INTEGER NOT NULL, local INTEGER NOT NULL, present INTEGER NOT NULL,
+             selected INTEGER NOT NULL DEFAULT 0, needs INTEGER NOT NULL DEFAULT 1, over_limit INTEGER NOT NULL DEFAULT 0, hash TEXT, size INTEGER, PRIMARY KEY(kind, uid)
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_rows_bucket ON cloud_rows(bucket, selected, uid);
+         CREATE INDEX cloud_rows_file_bucket ON cloud_rows(bucket, size, uid) WHERE hash IS NOT NULL;
+         CREATE INDEX cloud_rows_hash ON cloud_rows(hash) WHERE hash IS NOT NULL;
+         CREATE INDEX cloud_rows_relay ON cloud_rows(last) WHERE needs AND present AND NOT local;
+         CREATE INDEX cloud_rows_needs ON cloud_rows(bucket) WHERE needs;
+         CREATE INDEX cloud_coverage_rescue ON cloud_coverage(rescue) WHERE rescue = 1;
+         CREATE TRIGGER cloud_work_covered AFTER INSERT ON cloud_coverage BEGIN
+             UPDATE cloud_rows SET needs = (digest IS NOT new.digest OR (new.own AND digest IS NOT new.own_digest))
+                WHERE (kind, uid) = (new.kind, new.uid);
+         END;
+         CREATE TRIGGER cloud_work_recovered AFTER UPDATE ON cloud_coverage BEGIN
+             UPDATE cloud_rows SET needs = (digest IS NOT new.digest OR (new.own AND digest IS NOT new.own_digest))
+                WHERE (kind, uid) = (new.kind, new.uid);
+         END;
+         CREATE TRIGGER cloud_work_uncovered AFTER DELETE ON cloud_coverage BEGIN
+             UPDATE cloud_rows SET needs = 1 WHERE (kind, uid) = (old.kind, old.uid);
+         END;
+         CREATE TABLE cloud_file_errors (
+             hash TEXT NOT NULL, direction INTEGER NOT NULL, attempts INTEGER NOT NULL,
+             retry INTEGER NOT NULL, corrupt INTEGER NOT NULL, PRIMARY KEY(hash, direction)
+         ) WITHOUT ROWID;
+         INSERT INTO cloud_dirty SELECT kind, uid, hex(randomblob(8)) FROM library_objects
+             WHERE EXISTS (SELECT 1 FROM cloud_state);",
+    ).db()
+}
+
+#[cfg(test)]
+#[test]
+fn upgrade_v22_preserves_writer_and_unfinished_publication() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    schema::migrate_to(&mut conn, 22).unwrap();
+    conn.execute_batch(
+        "INSERT INTO cloud_state(id, writer, token, device) VALUES (1, 'writer', 'old', 'device');
+         INSERT INTO cloud_writes VALUES ('pending', 2, 'digest', 'checksum', 0);",
+    )
+    .unwrap();
+    schema::migrate_to(&mut conn, 23).unwrap();
+    let (writer, token): (String, Option<String>) = conn
+        .query_row("SELECT writer, token FROM cloud_state", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((writer.as_str(), token), ("writer", None));
+    let checksum: String = conn
+        .query_row(
+            "SELECT checksum FROM cloud_writes WHERE key = 'pending' AND phase = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(checksum, "checksum");
+}
+
 #[derive(Clone, Debug)]
 pub struct CloudObject {
     pub key: String,
     pub bytes: u64,
     pub modified: i64,
+}
+
+pub struct CloudStateObject {
+    pub key: String,
+    pub bytes: u64,
+    pub modified: i64,
+    pub bucket: u8,
+    pub health: i8,
+    pub device: Option<String>,
+    pub aliases: i64,
 }
 
 pub struct CloudWrite {
@@ -55,22 +204,25 @@ pub struct CloudFileRow {
     pub hash: String,
     pub bytes: u64,
     pub record_backed_up: bool,
+    pub over_limit: bool,
 }
 
 impl SqliteStore {
     pub fn cloud_identity(&self) -> Result<(String, Option<String>)> {
-        let conn = self.lock();
+        let mut conn = self.lock();
         let sql = "SELECT writer, token FROM cloud_state";
         let read = |row: &Row<'_>| Ok((row.get(0)?, row.get(1)?));
         if let Some(state) = conn.query_row(sql, [], read).optional().db()? {
             return Ok(state);
         }
-        conn.execute(
-            "INSERT INTO cloud_state(id, writer) VALUES (1, lower(hex(randomblob(16))))",
-            [],
-        )
-        .db()?;
-        conn.query_row(sql, [], read).db()
+        let tx = conn.transaction().db()?;
+        tx.execute_batch(
+            "INSERT INTO cloud_state(id, writer) VALUES (1, lower(hex(randomblob(16))));
+             INSERT OR IGNORE INTO cloud_dirty SELECT kind, uid, hex(randomblob(8)) FROM library_objects;",
+        ).db()?;
+        let state = tx.query_row(sql, [], read).db()?;
+        tx.commit().db()?;
+        Ok(state)
     }
 
     pub fn cloud_bind_device(&self, device: &str) -> Result<bool> {
@@ -95,12 +247,6 @@ impl SqliteStore {
         Ok(prior.is_some())
     }
 
-    pub fn cloud_visibility_revision(&self) -> Result<i64> {
-        self.lock()
-            .query_row("SELECT view_rev FROM cloud_state", [], |r| r.get(0))
-            .db()
-    }
-
     pub fn cloud_rotate_writer(&self) -> Result<String> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
@@ -123,6 +269,23 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn cloud_collection_alias_digest(&self) -> Result<Option<String>> {
+        self.lock()
+            .query_row("SELECT digest FROM cloud_collection_view", [], |r| r.get(0))
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_set_collection_alias_digest(&self, digest: &str) -> Result<()> {
+        self.lock()
+            .execute(
+                "INSERT OR REPLACE INTO cloud_collection_view VALUES (1, ?1)",
+                [digest],
+            )
+            .db()?;
+        Ok(())
+    }
+
     pub fn cloud_inventory_reset(&self) -> Result<()> {
         self.lock()
             .execute("DELETE FROM cloud_inventory", [])
@@ -130,14 +293,176 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_object_put(&self, object: &CloudObject, writer: Option<&str>) -> Result<()> {
+    pub fn cloud_object_put(&self, object: &CloudObject, state: Option<(&str, u8)>) -> Result<()> {
+        let (writer, bucket) = state.unzip();
+        self.lock().execute(
+            "INSERT INTO cloud_inventory(key, bytes, modified, writer, bucket) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, modified = excluded.modified,
+               health = CASE WHEN bytes = excluded.bytes AND modified = excluded.modified THEN health ELSE 0 END,
+               unused_since = CASE WHEN modified = excluded.modified THEN unused_since END",
+            params![object.key, to_db(object.bytes), object.modified, writer, bucket],
+        ).db()?;
+        Ok(())
+    }
+
+    pub fn cloud_index_state(&self, key: &str, device: Option<&str>, aliases: i64) -> Result<()> {
         self.lock()
             .execute(
-                "INSERT INTO cloud_inventory(key, bytes, modified, writer) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, modified = excluded.modified,
-               writer = excluded.writer, unused_since = CASE WHEN modified = excluded.modified
-                                                             THEN unused_since END",
-                params![object.key, to_db(object.bytes), object.modified, writer],
+                "UPDATE cloud_inventory SET health = ?2, device = ?3, aliases = ?4 WHERE key = ?1",
+                params![key, if device.is_some() { 1 } else { -1 }, device, aliases],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_object_version(&self, key: &str) -> Result<Option<(u64, i64)>> {
+        self.lock()
+            .query_row(
+                "SELECT bytes, modified FROM cloud_inventory WHERE key = ?1",
+                [key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_object_health(&self, key: &str) -> Result<Option<i8>> {
+        self.lock()
+            .query_row(
+                "SELECT health FROM cloud_inventory WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_unreadable(&self) -> Result<bool> {
+        self.lock().query_row(
+            "SELECT EXISTS(SELECT 1 FROM cloud_inventory WHERE health != 1 AND bucket IS NOT NULL)", [], |r| r.get(0)
+        ).db()
+    }
+
+    pub fn cloud_bucket_objects(&self, bucket: u8, after: &str) -> Result<Option<CloudObject>> {
+        self.lock()
+            .query_row(
+                "SELECT key, bytes, modified FROM cloud_inventory
+             WHERE bucket = ?1 AND key > ?2 AND health = 1 ORDER BY key LIMIT 1",
+                params![bucket, after],
+                |r| {
+                    Ok(CloudObject {
+                        key: r.get(0)?,
+                        bytes: r.get(1)?,
+                        modified: r.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_inventory_marks(&self) -> Result<Vec<CloudStateObject>> {
+        let conn = self.lock();
+        let mut q = conn
+            .prepare(
+                "SELECT key, bytes, modified, bucket, health, device, aliases
+             FROM cloud_inventory WHERE bucket IS NOT NULL",
+            )
+            .db()?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(CloudStateObject {
+                    key: r.get(0)?,
+                    bytes: r.get(1)?,
+                    modified: r.get(2)?,
+                    bucket: r.get(3)?,
+                    health: r.get(4)?,
+                    device: r.get(5)?,
+                    aliases: r.get(6)?,
+                })
+            })
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    pub fn cloud_object_aliases(&self, key: &str) -> Result<i64> {
+        self.lock()
+            .query_row(
+                "SELECT aliases FROM cloud_inventory WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()
+            .db()
+            .map(|value| value.unwrap_or(0))
+    }
+
+    pub fn cloud_own_references(&self, key: &str, bucket: u8) -> Result<()> {
+        self.lock()
+            .execute(
+                "INSERT OR IGNORE INTO cloud_refs SELECT ?1, hash FROM cloud_rows
+                 WHERE bucket = ?2 AND selected AND hash IS NOT NULL",
+                params![key, bucket],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_mark_rebuild(&self, bucket: u8) -> Result<()> {
+        self.lock()
+            .execute("INSERT OR IGNORE INTO cloud_rebuild VALUES (?1)", [bucket])
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_rebuild_buckets(&self) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut q = conn
+            .prepare("SELECT bucket FROM cloud_rebuild ORDER BY bucket DESC")
+            .db()?;
+        let rows = q.query_map([], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    pub fn cloud_clear_rebuild(&self, bucket: u8) -> Result<()> {
+        self.lock()
+            .execute("DELETE FROM cloud_rebuild WHERE bucket = ?1", [bucket])
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_take_dirty(&self) -> Result<Option<(i64, String, String)>> {
+        self.lock()
+            .query_row(
+                "SELECT kind, uid, version FROM cloud_dirty ORDER BY kind, uid LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_ack_dirty(&self, kind: i64, uid: &str, version: &str) -> Result<()> {
+        self.lock()
+            .execute(
+                "DELETE FROM cloud_dirty WHERE (kind, uid, version) = (?1, ?2, ?3)",
+                params![kind, uid, version],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_dirty_pending(&self) -> Result<bool> {
+        self.lock()
+            .query_row("SELECT EXISTS(SELECT 1 FROM cloud_dirty)", [], |r| r.get(0))
+            .db()
+    }
+
+    pub fn cloud_forget_row(&self, kind: i64, uid: &str) -> Result<()> {
+        self.lock()
+            .execute(
+                "DELETE FROM cloud_rows WHERE (kind, uid) = (?1, ?2)",
+                params![kind, uid],
             )
             .db()?;
         Ok(())
@@ -245,31 +570,35 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_reset_coverage(&self) -> Result<()> {
+    pub fn cloud_reset_coverage(&self, bucket: u8) -> Result<()> {
         self.lock()
-            .execute_batch("DELETE FROM cloud_coverage; DELETE FROM cloud_refs;")
-            .db()
-    }
-
-    pub fn cloud_covered(&self, kind: i64, uid: &str, digest: &str) -> Result<()> {
-        self.lock()
-            .execute(
-                "INSERT INTO cloud_coverage(kind, uid, digest) VALUES (?1, ?2, ?3)
-             ON CONFLICT(kind, uid) DO UPDATE SET digest = excluded.digest",
-                params![kind, uid, digest],
-            )
+            .execute("DELETE FROM cloud_coverage WHERE bucket = ?1", [bucket])
             .db()?;
         Ok(())
     }
 
-    pub fn cloud_mark_owner(&self, kind: i64, uid: &str, own_digest: Option<&str>) -> Result<()> {
-        self.lock()
-            .execute(
-                "INSERT INTO cloud_coverage(kind, uid, own_digest, own, rescue)
-                 VALUES (?1, ?2, ?3, ?3 IS NOT NULL, ?3 IS NULL)
+    pub fn cloud_covered(&self, kind: i64, uid: &str, bucket: u8, digest: &str) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO cloud_coverage(kind, uid, bucket, digest) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(kind, uid) DO UPDATE SET digest = excluded.digest, bucket = excluded.bucket",
+            params![kind, uid, bucket, digest],
+        ).db()?;
+        Ok(())
+    }
+
+    pub fn cloud_mark_owner(
+        &self,
+        kind: i64,
+        uid: &str,
+        bucket: u8,
+        own_digest: Option<&str>,
+    ) -> Result<()> {
+        self.lock().execute(
+            "INSERT INTO cloud_coverage(kind, uid, bucket, own_digest, own, rescue)
+                 VALUES (?1, ?2, ?3, ?4, ?4 IS NOT NULL, ?4 IS NULL)
              ON CONFLICT(kind, uid) DO UPDATE SET own = max(own, excluded.own),
                  own_digest = coalesce(excluded.own_digest, own_digest), rescue = max(rescue, excluded.rescue)",
-            params![kind, uid, own_digest],
+            params![kind, uid, bucket, own_digest],
         ).db()?;
         Ok(())
     }
@@ -281,18 +610,70 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_reference(&self, hash: &str) -> Result<()> {
+    pub fn cloud_reference(&self, key: &str, hash: &str) -> Result<()> {
         self.lock()
-            .execute("INSERT OR IGNORE INTO cloud_refs VALUES (?1)", [hash])
+            .execute(
+                "INSERT OR IGNORE INTO cloud_refs VALUES (?1, ?2)",
+                params![key, hash],
+            )
             .db()?;
         Ok(())
     }
 
-    pub fn cloud_reset_scan(&self) -> Result<()> {
+    pub fn cloud_clear_refs(&self, key: &str) -> Result<()> {
         self.lock()
-            .execute("UPDATE cloud_rows SET present = 0 WHERE present = 1", [])
+            .execute("DELETE FROM cloud_refs WHERE key = ?1", [key])
             .db()?;
         Ok(())
+    }
+
+    pub fn cloud_commit_coverage(&self, bucket: u8) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let dropped = tx
+            .execute(
+                "UPDATE cloud_coverage AS c SET own = 0, own_digest = NULL
+             WHERE c.bucket = ?1 AND c.own AND NOT EXISTS (
+                SELECT 1 FROM cloud_rows r WHERE (r.kind, r.uid) = (c.kind, c.uid)
+                    AND r.bucket = ?1 AND r.selected)",
+                [bucket],
+            )
+            .db()?
+            != 0;
+        tx.execute(
+            "INSERT INTO cloud_coverage(kind, uid, bucket, digest, own_digest, own)
+             SELECT kind, uid, bucket, digest, digest, 1 FROM cloud_rows WHERE bucket = ?1 AND selected
+             ON CONFLICT(kind, uid) DO UPDATE SET digest = excluded.digest,
+                 own_digest = excluded.own_digest, own = 1", [bucket],
+        ).db()?;
+        tx.commit().db()?;
+        Ok(dropped)
+    }
+
+    pub fn cloud_refresh_counts(&self, bucket: u8) -> Result<(u64, u64)> {
+        self.lock()
+            .query_row(
+                "SELECT count(*), count(*) FILTER (WHERE c.digest = r.digest)
+             FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
+             WHERE r.bucket = ?1 AND r.kind = 1 AND r.hash IS NULL",
+                [bucket],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .db()
+    }
+
+    pub fn cloud_buckets_with_pending(&self, now: i64, flush: bool) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut q = conn
+            .prepare(
+                "SELECT DISTINCT r.bucket FROM cloud_rows r
+             LEFT JOIN cloud_coverage c USING(kind, uid)
+             WHERE r.needs AND (c.own OR r.local OR r.last <= ?1 - 300)
+               AND (?2 OR r.last <= ?1 - 10 OR r.first <= ?1 - 60)",
+            )
+            .db()?;
+        let rows = q.query_map(params![now, flush], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
     }
 
     pub fn cloud_track(
@@ -306,25 +687,31 @@ impl SqliteStore {
     ) -> Result<()> {
         let (hash, size) = file.unzip();
         self.lock().execute(
-            "INSERT INTO cloud_rows(kind, uid, digest, bucket, first, last, local, present, hash, size)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 1, ?7, ?8)
+            "INSERT INTO cloud_rows(kind, uid, digest, bucket, first, last, local, present, hash, size, needs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 1, ?7, ?8,
+                    NOT EXISTS(SELECT 1 FROM cloud_coverage WHERE (kind, uid, digest) = (?1, ?2, ?3)
+                            AND (NOT own OR own_digest = ?3)))
              ON CONFLICT(kind, uid) DO UPDATE SET
                  first = CASE WHEN digest IS NOT excluded.digest AND EXISTS (
                     SELECT 1 FROM cloud_coverage WHERE kind = ?1 AND uid = ?2 AND digest = cloud_rows.digest
                  ) THEN excluded.first ELSE first END,
                  last = CASE WHEN digest IS NOT excluded.digest THEN excluded.last ELSE last END,
                  digest = excluded.digest, bucket = excluded.bucket, local = excluded.local, present = 1,
-                 hash = excluded.hash, size = excluded.size",
+                 hash = excluded.hash, size = excluded.size, needs = excluded.needs",
             params![kind, row.uid, row.digest, bucket, now, local, hash, size.map(to_db)],
         ).db()?;
         Ok(())
     }
 
-    pub fn cloud_select(&self, now: i64, flush: bool, checked: bool) -> Result<()> {
+    pub fn cloud_select_bucket(
+        &self,
+        bucket: u8,
+        now: i64,
+        flush: bool,
+        checked: bool,
+    ) -> Result<()> {
         let mut conn = self.lock();
         let tx = conn.transaction().db()?;
-        tx.execute("DELETE FROM cloud_rows WHERE present = 0", [])
-            .db()?;
         tx.execute(
             "UPDATE cloud_rows AS r SET selected =
                  COALESCE((SELECT own OR rescue FROM cloud_coverage c
@@ -332,17 +719,93 @@ impl SqliteStore {
                  OR ((?2 OR r.first <= ?1 - 60 OR r.last <= ?1 - 10)
                     AND (r.local OR (?3 AND r.last <= ?1 - 300))
                     AND NOT EXISTS (SELECT 1 FROM cloud_coverage c
-                        WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest)))",
-            params![now, flush, checked],
+                        WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest)))
+                 WHERE r.bucket = ?4",
+            params![now, flush, checked, bucket],
         )
         .db()?;
         tx.commit().db()
     }
 
+    pub fn cloud_mark_blob(&self, key: &str, health: i8) -> Result<()> {
+        self.lock()
+            .execute(
+                "UPDATE cloud_inventory SET health = ?2 WHERE key = ?1 AND bucket IS NULL",
+                params![key, health],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_file_error(
+        &self,
+        hash: &str,
+        upload: bool,
+        now: i64,
+        corrupt: bool,
+    ) -> Result<()> {
+        self.lock()
+            .execute(
+                "INSERT INTO cloud_file_errors VALUES (?1, ?2, 1, ?3 + 5, ?4)
+             ON CONFLICT(hash, direction) DO UPDATE SET
+                retry = ?3 + min(300, 5 << min(attempts, 6)),
+                attempts = min(7, attempts + 1), corrupt = corrupt OR excluded.corrupt",
+                params![hash, upload, now, corrupt],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_file_retry_buckets(&self, now: i64, blob_prefix: &str) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT r.bucket FROM cloud_file_errors e
+             JOIN cloud_rows r ON r.hash = e.hash
+             LEFT JOIN cloud_inventory i ON i.key = ?2 || e.hash
+             WHERE e.retry <= ?1 AND (e.direction = 1 OR (i.health >= 0 AND i.bytes = r.size))",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![now, blob_prefix], |r| r.get(0))
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    pub fn cloud_file_buckets(&self, hash: &str) -> Result<Vec<u8>> {
+        let conn = self.lock();
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT bucket FROM cloud_rows WHERE hash = ?1")
+            .db()?;
+        let rows = stmt.query_map([hash], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
+    pub fn cloud_file_error_state(&self, hash: &str, upload: bool) -> Result<Option<(i64, bool)>> {
+        self.lock()
+            .query_row(
+                "SELECT retry, corrupt FROM cloud_file_errors WHERE hash = ?1 AND direction = ?2",
+                params![hash, upload],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .db()
+    }
+
+    pub fn cloud_clear_file_error(&self, hash: &str, upload: bool) -> Result<()> {
+        self.lock()
+            .execute(
+                "DELETE FROM cloud_file_errors WHERE hash = ?1 AND direction = ?2",
+                params![hash, upload],
+            )
+            .db()?;
+        Ok(())
+    }
+
     pub fn cloud_relay_due(&self, now: i64) -> Result<bool> {
         self.lock().query_row(
             "SELECT EXISTS(SELECT 1 FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
-              WHERE r.present AND NOT r.local AND r.last <= ?1 - 300
+              WHERE r.needs AND r.present AND NOT r.local AND r.last <= ?1 - 300
                 AND (c.uid IS NULL OR (NOT (c.own OR c.rescue) AND c.digest IS NOT r.digest)))",
             [now], |r| r.get(0),
         ).db()
@@ -387,20 +850,26 @@ impl SqliteStore {
             .db()
     }
 
-    pub fn cloud_next_file(&self, bytes: u64, after: &str) -> Result<Option<CloudFileRow>> {
+    pub fn cloud_next_file(
+        &self,
+        bucket: u8,
+        bytes: u64,
+        after: &str,
+    ) -> Result<Option<CloudFileRow>> {
         self.lock()
             .query_row(
                 "SELECT r.uid, hash, size, EXISTS(SELECT 1 FROM cloud_coverage c
-                 WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest))
-             FROM cloud_rows r WHERE hash IS NOT NULL AND (size, uid) > (?1, ?2)
+                 WHERE (c.kind, c.uid, c.digest) = (r.kind, r.uid, r.digest)), r.over_limit
+             FROM cloud_rows r WHERE bucket = ?3 AND hash IS NOT NULL AND (size, uid) > (?1, ?2)
              ORDER BY size, uid LIMIT 1",
-                params![to_db(bytes), after],
+                params![to_db(bytes), after, bucket],
                 |r| {
                     Ok(CloudFileRow {
                         uid: r.get(0)?,
                         hash: r.get(1)?,
                         bytes: r.get(2)?,
                         record_backed_up: r.get(3)?,
+                        over_limit: r.get(4)?,
                     })
                 },
             )
@@ -424,25 +893,9 @@ impl SqliteStore {
         ).optional().db()
     }
 
-    pub fn cloud_counts(&self) -> Result<(u64, u64)> {
+    pub fn cloud_file_bytes(&self) -> Result<u64> {
         self.lock()
-            .query_row(
-                "SELECT count(*), count(*) FILTER (WHERE c.digest = r.digest)
-             FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
-             WHERE r.kind = 1 AND r.hash IS NULL",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .db()
-    }
-
-    pub fn cloud_blob_bytes(&self, start: &str, end: &str) -> Result<u64> {
-        self.lock()
-            .query_row(
-                "SELECT coalesce(sum(bytes), 0) FROM cloud_inventory WHERE key > ?1 AND key < ?2",
-                params![start, end],
-                |r| r.get(0),
-            )
+            .query_row("SELECT bytes FROM cloud_file_usage", [], |r| r.get(0))
             .db()
     }
 
