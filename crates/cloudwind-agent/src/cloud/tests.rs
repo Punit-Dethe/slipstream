@@ -1118,6 +1118,102 @@ fn bad_state_objects_do_not_cover_records_or_block_good_shards() {
 }
 
 #[test]
+fn replacement_keeps_a_damaged_previous_object_even_when_listing_lags() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let shelf = shelf(dir.path(), 1);
+    let shared = cat(&shelf, "Shared");
+    let item = note(&shelf, &shared, "original");
+    let uid = shelf.cloud_item_uid(&item.id).unwrap().unwrap();
+    let mut engine = computer(shelf.clone(), &cloud, 1);
+    flush(&mut engine);
+    let shard = item_bucket(&uid);
+    let prior = cloud
+        .keys()
+        .into_iter()
+        .find(|key| StateKey::parse(key).is_some_and(|key| key.bucket == shard))
+        .unwrap();
+    cloud
+        .put(
+            &prior,
+            Upload {
+                bytes: 5,
+                reader: &mut Cursor::new(b"trash"),
+            },
+        )
+        .unwrap();
+    cloud.disorder(1, false, false);
+    shelf
+        .update_item(&item.id, Some("new title".into()), None)
+        .unwrap();
+    let uploads = cloud.uploads();
+    assert!(flush(&mut engine).unreadable_state);
+    assert!(cloud.keys().contains(&prior));
+    assert_eq!(cloud.uploads(), uploads + 1);
+}
+
+#[test]
+fn compressed_state_limits_total_decoded_bytes_even_with_valid_lines() {
+    use cloudwind_shelf_core::sqlite::{CloudRecord, LibraryCollection};
+    let writer = "a".repeat(32);
+    let write = "b".repeat(32);
+    let path = StateKey::path(&writer, COLLECTIONS, &write);
+    let key = StateKey::parse(&path).unwrap();
+    let mut records = tempfile::tempfile().unwrap();
+    for index in 0..8 {
+        let record = CloudRecord::Collection(Box::new(LibraryCollection {
+            uid: format!("{index:032x}"),
+            ..Default::default()
+        }));
+        serde_json::to_writer(&mut records, &record).unwrap();
+        records.write_all(b"\n").unwrap();
+    }
+    let mut body = write_state(&key, &writer, &mut records).unwrap();
+    read_state(&key, &mut body, |_| Ok(())).unwrap();
+    body.rewind().unwrap();
+    assert!(invalid_state(
+        &read_state_bounded(&key, body, 300, |_| Ok(())).unwrap_err()
+    ));
+}
+
+#[test]
+fn local_edits_replace_one_shard_and_idle_does_no_state_io() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let shelf = shelf(dir.path(), 1);
+    let shared = cat(&shelf, "Shared");
+    let item = note(&shelf, &shared, "edited");
+    let uid = shelf.cloud_item_uid(&item.id).unwrap().unwrap();
+    let shard = item_bucket(&uid);
+    for index in 0..128 {
+        let other = note(&shelf, &shared, &format!("unrelated {index}"));
+        if item_bucket(&shelf.cloud_item_uid(&other.id).unwrap().unwrap()) != shard {
+            break;
+        }
+    }
+    let mut engine = computer(shelf.clone(), &cloud, 1);
+    flush(&mut engine);
+    let unrelated = |keys: Vec<String>| {
+        keys.into_iter()
+            .filter(|key| StateKey::parse(key).is_some_and(|key| key.bucket != shard))
+            .collect::<Vec<_>>()
+    };
+    let before = unrelated(cloud.keys());
+    assert!(before.len() >= 2);
+    let uploads = cloud.uploads();
+    shelf
+        .update_item(&item.id, Some("new title".into()), None)
+        .unwrap();
+    flush(&mut engine);
+    assert_eq!(cloud.uploads(), uploads + 1);
+    assert_eq!(unrelated(cloud.keys()), before);
+    let reads = cloud.offsets().len();
+    engine.tick(Tick::default()).unwrap();
+    assert_eq!(cloud.offsets().len(), reads);
+    assert_eq!(cloud.uploads(), uploads + 1);
+}
+
+#[test]
 fn a_cross_shard_alias_rebuilds_both_shards_without_opening_the_rest() {
     use cloudwind_shelf_core::sqlite::CloudRecord;
 

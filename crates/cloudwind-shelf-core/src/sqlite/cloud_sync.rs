@@ -1,8 +1,54 @@
 use super::*;
 
-pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+pub(super) fn migrate_v22(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, category_aliases TEXT);
+        "CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK(id = 1), writer TEXT NOT NULL, token TEXT, device TEXT, view_rev INTEGER NOT NULL DEFAULT 0);
+         CREATE TRIGGER cloud_view_privacy AFTER UPDATE OF shared ON categories
+         WHEN old.shared != new.shared BEGIN UPDATE cloud_state SET view_rev = view_rev + 1; END;
+         CREATE TABLE cloud_inventory (
+             key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
+             writer TEXT, unused_since INTEGER
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_inventory_writer ON cloud_inventory(writer, modified);
+         CREATE TABLE cloud_writes (
+             key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, digest TEXT NOT NULL, checksum TEXT NOT NULL, phase INTEGER NOT NULL
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_writes_bucket ON cloud_writes(bucket);
+         CREATE TABLE cloud_coverage (
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT, own_digest TEXT, own INTEGER NOT NULL DEFAULT 0,
+             rescue INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, uid)
+         ) WITHOUT ROWID;
+         CREATE TABLE cloud_refs (hash TEXT PRIMARY KEY) WITHOUT ROWID;
+         CREATE TABLE cloud_rows (
+             kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT NOT NULL, bucket INTEGER NOT NULL,
+             first INTEGER NOT NULL, last INTEGER NOT NULL, local INTEGER NOT NULL, present INTEGER NOT NULL,
+             selected INTEGER NOT NULL DEFAULT 0, over_limit INTEGER NOT NULL DEFAULT 0, hash TEXT, size INTEGER, PRIMARY KEY(kind, uid)
+         ) WITHOUT ROWID;
+         CREATE INDEX cloud_rows_bucket ON cloud_rows(bucket, selected, uid);
+         CREATE INDEX cloud_rows_size ON cloud_rows(size, uid) WHERE hash IS NOT NULL;
+         CREATE INDEX cloud_rows_hash ON cloud_rows(hash) WHERE hash IS NOT NULL;",
+    ).db()
+}
+
+pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // Retain writer identity and in-flight writes. The inventory, coverage, and work
+    // queues can all be reconstructed from the library and a fresh cloud listing.
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS cloud_view_privacy;
+         DROP TRIGGER IF EXISTS cloud_capture_object_insert;
+         DROP TRIGGER IF EXISTS cloud_capture_object_update;
+         DROP TRIGGER IF EXISTS cloud_capture_object_delete;
+         DROP TRIGGER IF EXISTS cloud_capture_visibility;
+         DROP TRIGGER IF EXISTS cloud_capture_collection_delete;
+         DROP TABLE IF EXISTS cloud_dirty;
+         DROP TABLE IF EXISTS cloud_rebuild;
+         DROP TABLE IF EXISTS cloud_file_errors;
+         DROP TABLE cloud_refs;
+         DROP TABLE cloud_inventory;
+         DROP TABLE cloud_coverage;
+         DROP TABLE cloud_rows;
+         UPDATE cloud_state SET token = NULL;
+         CREATE TABLE cloud_collection_view (id INTEGER PRIMARY KEY CHECK(id = 1), digest TEXT NOT NULL);
          CREATE TABLE cloud_inventory (
              key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, modified INTEGER NOT NULL,
              writer TEXT, bucket INTEGER, health INTEGER NOT NULL DEFAULT 0,
@@ -11,10 +57,6 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          CREATE INDEX cloud_inventory_writer ON cloud_inventory(writer, modified);
          CREATE INDEX cloud_inventory_bucket ON cloud_inventory(bucket, key);
          CREATE INDEX cloud_inventory_health ON cloud_inventory(health) WHERE health != 0;
-         CREATE TABLE cloud_writes (
-             key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, digest TEXT NOT NULL, checksum TEXT NOT NULL, phase INTEGER NOT NULL
-         ) WITHOUT ROWID;
-         CREATE INDEX cloud_writes_bucket ON cloud_writes(bucket);
          CREATE TABLE cloud_coverage (
              kind INTEGER NOT NULL, uid TEXT NOT NULL, bucket INTEGER NOT NULL, digest TEXT, own_digest TEXT, own INTEGER NOT NULL DEFAULT 0,
              rescue INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, uid)
@@ -80,8 +122,37 @@ pub(super) fn migrate(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          CREATE TABLE cloud_file_errors (
              hash TEXT NOT NULL, direction INTEGER NOT NULL, attempts INTEGER NOT NULL,
              retry INTEGER NOT NULL, corrupt INTEGER NOT NULL, PRIMARY KEY(hash, direction)
-         ) WITHOUT ROWID;",
+         ) WITHOUT ROWID;
+         INSERT INTO cloud_dirty SELECT kind, uid, hex(randomblob(8)) FROM library_objects
+             WHERE EXISTS (SELECT 1 FROM cloud_state);",
     ).db()
+}
+
+#[cfg(test)]
+#[test]
+fn upgrade_v22_preserves_writer_and_unfinished_publication() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    schema::migrate_to(&mut conn, 22).unwrap();
+    conn.execute_batch(
+        "INSERT INTO cloud_state(id, writer, token, device) VALUES (1, 'writer', 'old', 'device');
+         INSERT INTO cloud_writes VALUES ('pending', 2, 'digest', 'checksum', 0);",
+    )
+    .unwrap();
+    schema::migrate_to(&mut conn, 23).unwrap();
+    let (writer, token): (String, Option<String>) = conn
+        .query_row("SELECT writer, token FROM cloud_state", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((writer.as_str(), token), ("writer", None));
+    let checksum: String = conn
+        .query_row(
+            "SELECT checksum FROM cloud_writes WHERE key = 'pending' AND phase = 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(checksum, "checksum");
 }
 
 #[derive(Clone, Debug)]
@@ -185,13 +256,17 @@ impl SqliteStore {
 
     pub fn cloud_collection_alias_digest(&self) -> Result<Option<String>> {
         self.lock()
-            .query_row("SELECT category_aliases FROM cloud_state", [], |r| r.get(0))
+            .query_row("SELECT digest FROM cloud_collection_view", [], |r| r.get(0))
+            .optional()
             .db()
     }
 
     pub fn cloud_set_collection_alias_digest(&self, digest: &str) -> Result<()> {
         self.lock()
-            .execute("UPDATE cloud_state SET category_aliases = ?1", [digest])
+            .execute(
+                "INSERT OR REPLACE INTO cloud_collection_view VALUES (1, ?1)",
+                [digest],
+            )
             .db()?;
         Ok(())
     }

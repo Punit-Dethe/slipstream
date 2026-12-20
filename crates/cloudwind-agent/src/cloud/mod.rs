@@ -13,7 +13,7 @@ pub use store::{
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{self, Read, Seek, Write},
+    io::{self, BufWriter, Read, Seek, Write},
     sync::Arc,
 };
 
@@ -352,22 +352,18 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             let mut aliases = 0;
             let outcome = (|| -> anyhow::Result<String> {
                 let file = File::open(self.cached_state(&object)?)?;
-                let (device, _) = read_state(&state, file, |record| {
+                self.shelf.cloud_clear_refs(&row.key)?;
+                read_state(&state, file, |record| {
                     self.shelf.cloud_validate(&record)?;
                     aliases |= alias_buckets(&record);
+                    if let Some((hash, _)) = content_file(&record) {
+                        self.shelf.cloud_reference(&row.key, hash)?;
+                    }
                     Ok(())
-                })?;
-                Ok(device)
+                })
             })();
             match outcome {
                 Ok(device) => {
-                    self.shelf.cloud_clear_refs(&row.key)?;
-                    read_state(&state, File::open(self.cache_path(&row.key))?, |record| {
-                        if let Some((hash, _)) = content_file(&record) {
-                            self.shelf.cloud_reference(&row.key, hash)?;
-                        }
-                        Ok(())
-                    })?;
                     self.shelf
                         .cloud_index_state(&row.key, Some(&device), aliases)?;
                     row.health = 1;
@@ -583,7 +579,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 &mut target,
             )? != object.bytes
             {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+                return Err(invalid().into());
             }
 
             target.persist(&path)?;
@@ -604,11 +600,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             source: self.store.get(&write.key, 0)?,
             digest: Sha256::new(),
         };
-        let (_, actual) = read_state(&key, &mut body, |_| Ok(()))?;
-        anyhow::ensure!(
-            actual == write.digest && format!("{:x}", body.digest.finalize()) == write.checksum,
-            "cloud state failed read-back verification"
-        );
+        read_state(&key, &mut body, |_| Ok(()))?;
+        if format!("{:x}", body.digest.finalize()) != write.checksum {
+            return Err(invalid().into());
+        }
         Ok(())
     }
 
@@ -622,20 +617,12 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     }
                     Err(err) if missing(&err) => {}
                     Err(err) if invalid_state(&err) => {
-                        if self.shelf.cloud_object_health(&write.key)?.is_some() {
-                            self.shelf.cloud_index_state(&write.key, None, 0)?;
-                        }
+                        self.invalidate_write(&write)?;
                         self.shelf.cloud_drop_write(&write.key)?;
-                        self.shelf.cloud_mark_rebuild(write.bucket)?;
                     }
                     Err(err) => return Err(err),
                 },
-                2 => {
-                    if self.shelf.cloud_object_health(&write.key)? != Some(-1) {
-                        self.remove_object(&write.key)?;
-                    }
-                    self.shelf.cloud_drop_write(&write.key)?;
-                }
+                2 => self.abandon_write(&write)?,
                 _ => {}
             }
         }
@@ -686,7 +673,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 }
             }
             after.clear();
-            let mut records = tempfile::tempfile()?;
+            let mut records = BufWriter::new(tempfile::tempfile()?);
+            let mut line = Vec::new();
             let mut aliases = 0;
             while let Some(row) = self.shelf.cloud_next_selected(bucket, &after)? {
                 let kind = i64::from(bucket != COLLECTIONS);
@@ -699,10 +687,16 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     anyhow::bail!("library changed while preparing cloud state");
                 }
                 aliases |= alias_buckets(&record);
-                serde_json::to_writer(&mut records, &record)?;
+                line.clear();
+                serde_json::to_writer(&mut line, &record)?;
+                if line.len() as u64 >= LINE_BYTES {
+                    return Err(invalid().into());
+                }
+                records.write_all(&line)?;
                 records.write_all(b"\n")?;
                 after = row.uid;
             }
+            let mut records = records.into_inner().map_err(|err| err.into_error())?;
             let mut key = pending.filter(|write| write.digest == digest).map_or_else(
                 || StateKey::path(writer, bucket, &format!("{:032x}", random::<u128>())),
                 |write| write.key.clone(),
@@ -753,9 +747,17 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 checksum,
                 phase: 0,
             };
-            self.verify_write(&write)?;
             self.shelf
                 .cloud_object_put(&object, Some((writer, bucket)))?;
+            match self.verify_write(&write) {
+                Ok(()) => {}
+                Err(err) if invalid_state(&err) => {
+                    self.invalidate_write(&write)?;
+                    self.shelf.cloud_drop_write(&write.key)?;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            }
             self.shelf
                 .cloud_index_state(&write.key, Some(&self.device), aliases)?;
             self.shelf.cloud_own_references(&write.key, bucket)?;
@@ -773,8 +775,28 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     }
 
     fn abandon_write(&mut self, write: &CloudWrite) -> anyhow::Result<()> {
-        self.remove_object(&write.key)?;
+        // The inventory can lag a damaged or foreign replacement at the same key.
+        if self.shelf.cloud_object_health(&write.key)? != Some(-1) {
+            match self.verify_write(write) {
+                Ok(()) => self.remove_object(&write.key)?,
+                Err(err) if missing(&err) => self.remove_object(&write.key)?,
+                Err(err) if invalid_state(&err) => self.invalidate_write(write)?,
+                Err(err) => return Err(err),
+            }
+        }
         self.shelf.cloud_drop_write(&write.key)?;
+        Ok(())
+    }
+
+    fn invalidate_write(&mut self, write: &CloudWrite) -> anyhow::Result<()> {
+        // A checksum mismatch can also indicate a valid foreign replacement.
+        // Exclude the object until its current contents are indexed.
+        let aliases = self.shelf.cloud_object_aliases(&write.key)?;
+        self.expand_deleted_aliases(write.bucket, aliases)?;
+        self.shelf.cloud_index_state(&write.key, None, 0)?;
+        self.shelf.cloud_mark_rebuild(write.bucket)?;
+        self.full = true;
+        self.dirty = true;
         Ok(())
     }
 
@@ -789,28 +811,44 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         let writes = self.shelf.cloud_writes()?;
         let mut verified = [false; 65];
         for write in writes.iter().filter(|write| write.phase == 1) {
-            self.verify_write(write)?;
-            verified[usize::from(write.bucket)] = true;
+            match self.verify_write(write) {
+                Ok(()) => verified[usize::from(write.bucket)] = true,
+                Err(err) if files::network_down(&err) => return Err(err),
+                Err(_) => {}
+            }
         }
         for key in std::mem::take(&mut self.takeover) {
             let state = StateKey::parse(&key).ok_or_else(invalid)?;
             let mut safe = true;
-            let (device, _) = read_state(&state, File::open(self.cache_path(&key))?, |record| {
-                let kind = kind(&record);
-                let current = self.shelf.cloud_record(kind, record.uid())?;
-                safe &= match current {
-                    Some(local) => {
-                        verified[usize::from(bucket(&local))]
-                            && self.shelf.cloud_selected(
-                                kind,
-                                local.uid(),
-                                &fingerprint(&local)?,
-                            )?
-                    }
-                    None => false,
-                };
-                Ok(())
-            })?;
+            let outcome = (|| {
+                read_state(&state, self.store.get(&key, 0)?, |record| {
+                    self.shelf.cloud_validate(&record)?;
+                    let kind = kind(&record);
+                    let current = self.shelf.cloud_record(kind, record.uid())?;
+                    safe &= match current {
+                        Some(local) => {
+                            verified[usize::from(bucket(&local))]
+                                && self.shelf.cloud_selected(
+                                    kind,
+                                    local.uid(),
+                                    &fingerprint(&local)?,
+                                )?
+                        }
+                        None => false,
+                    };
+                    Ok(())
+                })
+            })();
+            let device = match outcome {
+                Ok(device) => device,
+                Err(err) if files::network_down(&err) => return Err(err),
+                Err(err) if invalid_state(&err) || missing(&err) => {
+                    self.full = true;
+                    self.dirty = true;
+                    continue;
+                }
+                Err(_) => continue,
+            };
             if safe
                 && (removed.is_some_and(|ids| ids.contains(&device))
                     || self
@@ -818,8 +856,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                         .cloud_writer_modified(state.writer)?
                         .is_some_and(|modified| modified <= now.saturating_sub(SILENT)))
             {
+                let aliases = self.shelf.cloud_object_aliases(&key)?;
                 self.remove_object(&key)?;
                 self.shelf.cloud_mark_rebuild(state.bucket)?;
+                self.expand_deleted_aliases(state.bucket, aliases)?;
             }
         }
         Ok(())

@@ -12,7 +12,7 @@ use crate::{
 
 /// The schema version this build writes. Databases with a higher version are refused (a newer
 /// Cloudwind created them), lower versions are migrated step by step.
-pub const SCHEMA_VERSION: i32 = 22;
+pub const SCHEMA_VERSION: i32 = 23;
 
 /// `meta` key: `"1"` when the FTS5 index exists, `"0"` when this SQLite lacks FTS5 (search then
 /// uses the `instr()` fallback).
@@ -409,7 +409,8 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
         }
         20 => super::peer_feed::migrate(tx).db()?,
         21 => super::library_sync_schema::migrate(tx)?,
-        22 => super::cloud_sync::migrate(tx)?,
+        22 => super::cloud_sync::migrate_v22(tx)?,
+        23 => super::cloud_sync::migrate_v23(tx)?,
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(
                 "unknown shelf schema step {step}"
@@ -422,25 +423,33 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
 fn backfill_color_search(tx: &Transaction<'_>) -> Result<()> {
     use crate::kind::{color_search_terms, SEARCH_SEP};
 
-    let mut select = tx.prepare(
-        "SELECT seq, text FROM items
+    let mut select = tx
+        .prepare(
+            "SELECT seq, text FROM items
          WHERE seq > ?1 AND kind = 'color' AND ptype = 'hex' AND text IS NOT NULL
          ORDER BY seq LIMIT 128",
-    ).db()?;
-    let mut update = tx.prepare(
-        "UPDATE items SET search_body = search_body || ?1 || ?2 WHERE seq = ?3",
-    ).db()?;
+        )
+        .db()?;
+    let mut update = tx
+        .prepare("UPDATE items SET search_body = search_body || ?1 || ?2 WHERE seq = ?3")
+        .db()?;
     let mut after = i64::MIN;
     loop {
-        let batch = select.query_map([after], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-        }).db()?.collect::<rusqlite::Result<Vec<_>>>().db()?;
+        let batch = select
+            .query_map([after], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .db()?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .db()?;
         if batch.is_empty() {
             break;
         }
         for (seq, value) in batch {
             if let Some(terms) = color_search_terms(&value) {
-                update.execute(rusqlite::params![SEARCH_SEP.to_string(), terms, seq]).db()?;
+                update
+                    .execute(rusqlite::params![SEARCH_SEP.to_string(), terms, seq])
+                    .db()?;
             }
             after = seq;
         }

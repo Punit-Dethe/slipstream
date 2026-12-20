@@ -10,7 +10,8 @@ use sha2::{Digest, Sha256};
 
 const HEADER_BYTES: u64 = 4096;
 // JSON control characters can expand to six bytes; allow rich formats and metadata too.
-const LINE_BYTES: u64 = 6 * cloudwind_shelf_core::DEFAULT_MAX_TEXT_BYTES as u64 + 2 * 1024 * 1024;
+pub(super) const LINE_BYTES: u64 =
+    6 * cloudwind_shelf_core::DEFAULT_MAX_TEXT_BYTES as u64 + 2 * 1024 * 1024;
 pub const STATE_BYTES: u64 = 256 * 1024 * 1024;
 
 pub const STATE: &str = "slipstream/v1/state/";
@@ -22,6 +23,13 @@ pub const COLLECTIONS: u8 = 64;
 
 pub fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid cloud object")
+}
+
+fn decode_error(err: io::Error) -> io::Error {
+    match err.kind() {
+        io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => invalid(),
+        _ => err,
+    }
 }
 
 pub fn hex(value: &str, len: usize) -> bool {
@@ -164,15 +172,24 @@ pub fn write_state(key: &StateKey<'_>, device: &str, records: &mut File) -> io::
 pub fn read_state(
     key: &StateKey<'_>,
     input: impl Read,
+    visit: impl FnMut(CloudRecord) -> anyhow::Result<()>,
+) -> anyhow::Result<String> {
+    read_state_bounded(key, input, STATE_BYTES, visit)
+}
+
+pub(super) fn read_state_bounded(
+    key: &StateKey<'_>,
+    input: impl Read,
+    limit: u64,
     mut visit: impl FnMut(CloudRecord) -> anyhow::Result<()>,
-) -> anyhow::Result<(String, String)> {
-    let mut reader = BufReader::new(GzDecoder::new(BufReader::new(input)).take(STATE_BYTES + 1));
+) -> anyhow::Result<String> {
+    let mut reader = BufReader::new(GzDecoder::new(BufReader::new(input)).take(limit + 1));
     let mut line = Vec::new();
     if reader
         .by_ref()
         .take(HEADER_BYTES)
         .read_until(b'\n', &mut line)
-        .map_err(|_| invalid())?
+        .map_err(decode_error)?
         == 0
         || !line.ends_with(b"\n")
     {
@@ -186,7 +203,6 @@ pub fn read_state(
     {
         return Err(invalid().into());
     }
-    let mut digest = Sha256::new();
     let mut previous = String::new();
     loop {
         line.clear();
@@ -194,7 +210,7 @@ pub fn read_state(
             .by_ref()
             .take(LINE_BYTES)
             .read_until(b'\n', &mut line)
-            .map_err(|_| invalid())?
+            .map_err(decode_error)?
             == 0
         {
             break;
@@ -206,14 +222,13 @@ pub fn read_state(
         if bucket(&record) != key.bucket || record.uid() <= previous.as_str() {
             return Err(invalid().into());
         }
-        digest.update(fingerprint(&record)?);
         record.uid().clone_into(&mut previous);
         visit(record)?;
     }
     // Read through the gzip trailer and reject trailing bytes.
     let decoded = reader.into_inner();
-    if decoded.limit() <= 1 || !decoded.into_inner().into_inner().fill_buf()?.is_empty() {
+    if decoded.limit() == 0 || !decoded.into_inner().into_inner().fill_buf()?.is_empty() {
         return Err(invalid().into());
     }
-    Ok((header.device, format!("{:x}", digest.finalize())))
+    Ok(header.device)
 }
