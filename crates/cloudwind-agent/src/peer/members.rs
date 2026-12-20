@@ -60,13 +60,17 @@ pub(super) struct Stamp(pub String);
 
 impl Stamp {
     fn valid(&self, by: &str) -> bool {
+        self.valid_version() && self.0.get(18..) == by.get(..16)
+    }
+
+    fn valid_version(&self) -> bool {
         let Some((ms, rest)) = self.0.split_once('-') else {
             return false;
         };
         let Some((counter, owner)) = rest.split_once('-') else {
             return false;
         };
-        valid_hex(ms, 12) && valid_hex(counter, 4) && by.get(..16) == Some(owner)
+        valid_hex(ms, 12) && valid_hex(counter, 4) && valid_hex(owner, 16)
     }
 
     fn clock(&self) -> u64 {
@@ -138,7 +142,7 @@ impl Member {
             Kind::Phone => matches!(self.os.as_str(), "android" | "ios"),
         };
         os && valid_key(self.kind, &self.id, &self.key)
-            && self.added.t.valid(&self.added.by)
+            && self.added.t.valid_version()
             && valid_hex(&self.added.by, 64)
     }
 
@@ -153,7 +157,7 @@ impl Member {
     fn valid_grant(&self, grant: &Attestation, signer: &Self) -> bool {
         signer.kind == Kind::Computer
             && grant.by == signer.id
-            && grant.t.valid(&grant.by)
+            && grant.t.valid_version()
             && signer.verify(
                 addition_input(&self.id, self.kind, &grant.t).as_bytes(),
                 &grant.sig,
@@ -171,7 +175,7 @@ impl Member {
         {
             return;
         }
-        if grant.t > self.added.t {
+        if (&grant.t, &grant.by) > (&self.added.t, &self.added.by) {
             std::mem::swap(&mut self.added, &mut grant);
         }
         if grant.by == self.added.by || grant.by.is_empty() {
@@ -718,6 +722,12 @@ impl Members {
                         .ok_or_else(|| anyhow::anyhow!("removed"))?;
                     return Ok((existing.clone(), false));
                 }
+                ensure!(data.records[&signer.id].live(), "removed");
+                if let Some(existing) = data.records.get(&id) {
+                    ensure!(existing.live(), "removed");
+                    data.upgrades.insert(legacy_id.into(), id);
+                    return Ok((existing.clone(), true));
+                }
             }
             restore_self(data, signer, now)?;
             import_joined(data, signer, now, records, &id)?;
@@ -806,13 +816,17 @@ fn restore_self(data: &mut Data, key: &LocalKey, now: u64) -> Result<()> {
 
 fn sign_add(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
     let t = data.stamp(&key.id, now);
+    member.keep_grant(sign_admission(key, member, t)?);
+    Ok(())
+}
+
+fn sign_admission(key: &LocalKey, member: &Member, t: Stamp) -> Result<Attestation> {
     let sig = key.sign(addition_input(&member.id, member.kind, &t).as_bytes())?;
-    member.keep_grant(Attestation {
+    Ok(Attestation {
         by: key.id.clone(),
         t,
         sig,
-    });
-    Ok(())
+    })
 }
 
 fn sign_profile(data: &mut Data, key: &LocalKey, now: u64, member: &mut Member) -> Result<()> {
@@ -922,30 +936,24 @@ fn import_joined(
         }
         data.observe(&member.added.t, now);
         let profile_valid = valid_profile(member, &offered) || valid_profile(member, &data.records);
-        let accepted = grant(
-            data,
-            key,
-            now,
-            member.kind,
-            member.os.clone(),
-            member.key.clone(),
-            if profile_valid {
-                member.name.v.clone()
-            } else {
-                "Device".into()
-            },
-            if profile_valid {
-                member.addrs.clone()
-            } else {
-                Vec::new()
-            },
-            if profile_valid { member.port } else { 0 },
-            if profile_valid {
-                member.push.clone()
-            } else {
-                None
-            },
-        )?;
+        let previous = data.records.get(&member.id);
+        ensure!(
+            data.records.len() < LIMIT || previous.is_some(),
+            "device group is full"
+        );
+        let mut accepted = member.clone();
+        accepted.added = sign_admission(key, member, member.added.t.clone())?;
+        accepted.grants.clear();
+        accepted.removed = previous.and_then(|local| local.removed.clone());
+        if let Some(local) = previous {
+            for older in local.admissions() {
+                accepted.keep_grant(older.clone());
+            }
+        }
+        if !profile_valid {
+            blank_profile(&mut accepted);
+        }
+        sign_profile(data, key, now, &mut accepted)?;
         data.records.insert(accepted.id.clone(), accepted);
     }
     Ok(())
@@ -969,8 +977,23 @@ fn resign_orphans(data: &mut Data, key: &LocalKey, now: u64) -> Result<BTreeSet<
         .collect();
     let mut changed = BTreeSet::new();
     for mut record in orphans {
-        data.observe(&record.added.t, now);
-        sign_add(data, key, now, &mut record)?;
+        if let Some((index, _)) = record
+            .grants
+            .iter()
+            .enumerate()
+            .filter(|(_, grant)| {
+                grant.t == record.added.t && data.records.get(&grant.by).is_some_and(Member::live)
+            })
+            .max_by_key(|(_, grant)| &grant.by)
+        {
+            std::mem::swap(&mut record.added, &mut record.grants[index]);
+        } else {
+            let approval = sign_admission(key, &record, record.added.t.clone())?;
+            let previous = std::mem::replace(&mut record.added, approval);
+            record.grants.retain(|grant| grant.by != key.id);
+            record.grants.push(previous);
+        }
+        record.grants.sort_by(|a, b| a.by.cmp(&b.by));
         // If the removed computer supplied the profile, retain that authenticated snapshot.
         if record
             .profile

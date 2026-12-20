@@ -110,6 +110,86 @@ fn group_merges_in_seeded_random_order_and_removed_issuers_keep_their_devices() 
 }
 
 #[test]
+fn transferring_or_importing_an_admission_cannot_undo_a_removal() {
+    let (_a, a) = computer("A");
+    let (_b, b) = computer("B");
+    let (_c, c) = computer("C");
+    let (_d, d) = computer("D");
+    for other in [&a, &c, &d] {
+        connect(other, &b);
+    }
+    let (_, public) = phone();
+    let admitted = b
+        .join_phone(public, "ios".into(), "Phone".into(), None, &[], None)
+        .unwrap();
+    for other in [&a, &c, &d] {
+        other.merge(&b.key.id, &b.list()).unwrap();
+    }
+    let before = a.data.lock().unwrap().clone();
+    a.remove(&admitted.id).unwrap();
+
+    let (_e, e) = computer("E");
+    connect(&e, &b);
+    let imported = e.get(&admitted.id).unwrap();
+    a.merge(&b.key.id, &e.list()).unwrap();
+    assert!(!a.get(&admitted.id).unwrap().live());
+    assert_eq!(imported.added.t, admitted.added.t);
+
+    c.remove(&b.key.id).unwrap();
+    d.remove(&b.key.id).unwrap();
+    let from_c = c.get(&admitted.id).unwrap();
+    let from_d = d.get(&admitted.id).unwrap();
+    assert_eq!(from_c.added.t, admitted.added.t);
+    assert_eq!(from_d.added.t, admitted.added.t);
+    a.merge(&c.key.id, &c.list()).unwrap();
+    assert!(!a.get(&admitted.id).unwrap().live());
+
+    let mut cd = before.clone();
+    let mut dc = before;
+    for (data, first, second) in [(&mut cd, &from_c, &from_d), (&mut dc, &from_d, &from_c)] {
+        merge_records(data, std::slice::from_ref(first), now_ms());
+        merge_records(data, std::slice::from_ref(second), now_ms());
+    }
+    assert!(cd.records[&admitted.id] == dc.records[&admitted.id]);
+    assert_eq!(cd.records[&admitted.id].admissions().count(), 3);
+}
+
+#[test]
+fn legacy_upgrade_and_profile_attestation_do_not_readmit_a_phone() {
+    let (_a, a) = computer("A");
+    let (_, public) = phone();
+    let admitted = a
+        .join_phone(
+            public.clone(),
+            "ios".into(),
+            "Phone".into(),
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+    a.update_phone(&admitted.id, Some("Renamed".into()), None)
+        .unwrap();
+    assert_eq!(a.get(&admitted.id).unwrap().added.t, admitted.added.t);
+    a.remove(&admitted.id).unwrap();
+    assert!(a
+        .join_phone(
+            public.clone(),
+            "ios".into(),
+            "Phone".into(),
+            None,
+            &[],
+            Some("legacy")
+        )
+        .is_err());
+    assert!(!a.get(&admitted.id).unwrap().live());
+    assert!(a
+        .join_phone(public, "ios".into(), "Phone".into(), None, &[], None)
+        .unwrap()
+        .live());
+}
+
+#[test]
 fn fixture_records_digests_and_session_signatures() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/device_group.json");
     if std::env::var_os("SLIPSTREAM_WRITE_DEVICE_GROUP_FIXTURES").is_some() {
