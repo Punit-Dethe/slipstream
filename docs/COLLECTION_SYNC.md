@@ -29,8 +29,8 @@ clean-room rule applies: do not read CrossPaste's source.
   (`it-<seq>-<12 hex>`), otherwise random. Local ids never change, so phones are unaffected.
 - Clip feed entries carry the item's `uid`, so an item that was first received as a clip and is later put in a collection on the source
   updates the same item here.
-- **First merge.** A collection with an unknown uid and the same name (trimmed, case-insensitive) as a local shared one is the same
-  collection. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
+- **First merge.** An unknown collection can match one unambiguous local shared collection by its current name (trimmed,
+  case-insensitive). A distinct local identity already recorded on any replica prevents an automatic merge. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
   uid and remember the other as an alias, so every computer ends up with the same choice and old references still resolve.
 
 ## Versions and merging
@@ -101,12 +101,12 @@ delete, and traffic stops.
   membership change revives an item. A newer name or color change revives a collection.
   Membership edits never change the collection's own clock. An item added to a concurrently
   deleted collection falls back to History until another shared membership applies.
-- Independently created same-name collections match on their original trimmed, case-insensitive
-  name. This identity survives renames and three-way relay. A rename onto an existing name
-  leaves two collections, and names have no database uniqueness constraint. Seeded collections
-  participate in the same rule. Built-in shelf tabs are outside this model. A computer keeps
-  its own Grain routing preference through a rename or alias. A new Grain collection created
-  after deletion has a fresh identity.
+- A collection renamed before group contact matches its current name. If Ideas is renamed
+  to Work and a new Ideas is created, another matching Ideas joins the current Ideas. Names have
+  no uniqueness constraint. Collections already kept side by side on a replica carry distinct
+  local identities. When a name or a proposed alias is ambiguous, replicas keep the collections.
+  Seeded collections participate in the same rule. Built-in shelf tabs stay local. A computer
+  keeps its Grain routing through a rename or alias. Recreating Grain after deletion gets a new uid.
 - Matching, aliases and field stamps are independent of local row ids. Legacy ids keep their
   local value and get a random uid. A History clip with the same feed uid is promoted in place.
   Even after leaving shared collections, a History row follows local retention. Undo cancels a
@@ -120,17 +120,18 @@ delete, and traffic stops.
   separate `withdrawn` field keeps stale edits from reintroducing the payload while the item is
   protected. Unprotect writes a newer withdrawal field with `false`. Other devices may retain a
   local file referenced by a private item.
-- The library cursor epoch changes on database reopen. A restart or rollback to a backup
-  therefore forces a merge snapshot. The stored HLC continues from the last known time within
-  that database. An accepted in-window peer stamp advances it after a restore or a backward
-  clock adjustment. A far-future stamp still wins its field and never moves the local clock
-  forward. A normal-clock editor can continue changing other fields immediately.
-- Library v1 pages can include `aliases`, `keys` (first-merge identities), `meta_t` (creation
+- Each database session records its starting and ending library revision. Older cursors stay
+  incremental across an ordinary restart. A backup that lacks a later session or ended before a
+  cursor's revision forces a merge snapshot, even if new writes have since passed that revision.
+  Closed sessions age out with the computer delete records. The HLC continues from the stored
+  time and accepts in-window peer time after a restore or a backward clock adjustment. A
+  far-future stamp wins its field without moving the receiver's clock forward.
+- Library v1 pages can include `aliases`, `keys` (unambiguous normalized names), `sources` (local collection identities), `meta_t` (creation
   metadata stamp), and `withdrawn`. Deletes and withdrawals can omit payload fields. A receiver
   keeps fields for unknown category uids until the category arrives. This also covers revisions
   that move across a snapshot boundary while it is being paged.
 
 The [shared merge fixtures](fixtures/collection_merge.json) contain a starting page, an
 ordered list of received pages, and the expected retained fields and HLC state for each case.
-Initialize the fixture clock at zero and apply the starting page before the trace. The Rust
+Use replica id `01234567890123456789012345678901` and initialize the fixture clock at zero and apply the starting page before the trace. The Rust
 store also verifies the counts of projected collection, visible item, and History rows.
