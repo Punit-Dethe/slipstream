@@ -69,3 +69,12 @@ Not decided yet: private-category UX details. Clipboard, shared categories and p
   content-free FCM data message through a stateless Cloudflare Worker relay (`relay/`, `slipstream-wake`),
   only when the phone isn't already connected. Items still move only over the LAN; no accounts. The relay
   URL is optional, and Instant receive and the 15-minute check stay as fallbacks. Setup: docs/PUSH_WAKE_SETUP.md.
+
+## Decisions (2026-12-20, from the owner)
+
+- **One group of devices, not pairs.** A device joins once and syncs with all the others, can come and go at any time, and first
+  receives everything there is. No main PC. Contract: docs/DEVICE_GROUP.md.
+- **Collections are the most important thing to sync**, across computers and phones. Contract: docs/COLLECTION_SYNC.md.
+- **The most recent action wins**, as if every device had been online on one timeline, whatever order they reconnect in.
+- **Live clipboard syncs between computers only**, not to phones.
+- Behaviour is matched to CrossPaste, but its code (AGPL) is never copied.

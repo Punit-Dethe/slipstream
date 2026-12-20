@@ -31,7 +31,7 @@ Measured on **Windows x64** with every feature enabled on a **2,000-item library
 - **Edges & Styles:** Mount to the **Top, Bottom, Left, or Right** edge of any monitor (opens on the monitor under your cursor). Choose **Docked** (flush with the screen edge) or **Floating** (detached with rounded corners).
 - **Themes & Sizes:** **Dark**, **Light**, or **Match system** theme for the Shelf; **5 Shelf size tiers** (`XS`, `S`, `M`, `L`, `XL`), **4 card sizes** (`Small`, `Medium`, `Default`, `Large`), and live **text size** & **weight** controls.
 - **Multi-monitor & mixed DPI:** Full per-monitor DPI scaling and high-refresh-rate animation pacing across Windows, macOS, and Linux.
-- **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, mark a collection **Private** (never synced to phones), or assign dedicated shortcuts.
+- **Collections:** Built-in **Favorites**, **Quick Send**, **All**, and **Grain** lanes plus unlimited custom collections. Drag pills to reorder, right-click to pick from 6 muted or vivid colours, mark a collection **Private** (never synced to your other devices), or assign dedicated shortcuts.
 - **Search & type filters:** Start typing as soon as the Shelf opens to search across text, titles, links, and filenames. Filter by **Text, Code, Links, Images, Videos, Files, and Colours**.
 - **Multi-select & drag anywhere:** Single-click selects a card; `Ctrl+click` or `Shift+click` selects multiple cards to copy or drag out together in on-screen order (images, videos, and files drop as real files; text, links, and colours drop as text).
 
@@ -118,20 +118,34 @@ Slipstream is designed to keep sensitive data safe without getting in your way:
   - Payloads are sealed with OS-backed encryption (**Windows DPAPI**, **macOS Keychain + ChaCha20-Poly1305**, **Linux Secret Service / `0600` key + ChaCha20-Poly1305**).
 - **OS unlock (Windows Hello / Touch ID):** Optionally require biometric/PIN unlock before revealing or copying a secret, with a convenient **60-second unlock session** so you aren't prompted repeatedly.
 - **Auto-expiry & Keep:** Concealed secrets auto-delete on schedule (`15m`, `1h`, `24h`, or `Never`) unless you explicitly mark one **Keep**. You can also manually **Protect / Unprotect** any clip.
-- **Never leaked over LAN or disk:** Concealed secrets are excluded from phone collection sync, copied with OS transient/concealed clipboard hints, and protected Quick Send payloads are kept off disk.
+- **Never leaked over LAN or disk:** Concealed secrets are never synced to your other computers or phones, copied with OS transient/concealed clipboard hints, and protected Quick Send payloads are kept off disk.
 - **Excluded apps:** Built-in password managers (1Password, Bitwarden, KeePass, KeePassXC, LastPass, etc.) are skipped automatically, and you can add any additional apps under **Settings → Clipboard → Excluded apps**.
 
 ---
 
-## Phone Transfer, Shared Collections & Android Push Wake
+## Your Devices
+
+Join a computer or phone **once** and it syncs with all your other devices. There is no main computer, account or server; everything travels directly over your local network.
+
+- **Joining:** A computer joins with a 6-digit code from any of your computers, a phone by scanning a computer's QR code. A new device first receives all shared collections and adds its own. Joining never deletes anything.
+- **Collections everywhere:** Shared collections and their items stay the same on every computer and phone: adding, editing, renaming, moving, starring and deleting. Mark a collection **Private** to keep it on one computer.
+- **Offline changes:** Changes made while devices are apart are merged when they next meet. The most recent action wins, whatever order the devices reconnect in. Delete an item on one device and edit it later on another, and the edit is kept.
+- **Live clipboard between computers:** What you copy on one computer is added to the others' history and clipboard. Choose text, links, images and files separately, set a file size limit (default 512 MB), or turn it off. Phones don't take part.
+- **Quick Send to any device:** Send to a chosen computer or phone.
+- **Leaving and removing:** Remove a lost device from any other device, or leave from the device itself. It stops syncing and keeps its own copy of the items.
+
+Phones reach each other through a computer, so changes between two phones wait until one of your computers is on.
+
+---
+
+## Phone Transfer & Android Push Wake
 
 - **Quick Send:** Drag any file, image, video, text, or link to the screen edge and drop onto **Quick Send** — or drag any existing Shelf card straight to the Quick Send box that slides in on the opposite side.
 - **Batch transfers:** Sending many files shows a single calm progress notch on desktop and one grouped notification on Android.
 - **Offline queueing & resume:** If your phone is offline or leaves Wi-Fi, items queue locally (up to 7 days) and resume automatically using HTTP Range when it reconnects.
 - **Auto-expiring Quick Send arrivals:** Items received from your phone appear in the **Quick Send** tab with an expiry countdown (`1h`–`7d`, default `24h`). Click **Save** (or drag onto **All** / any collection) to keep permanently.
-- **Two-way shared collections:** Custom collections sync two ways over pinned TLS on your home Wi-Fi (mark any collection **Private** to keep it PC-only; clipboard history always stays local on your computer).
 - **Android push wake (no always-on background service):** Sending from your PC sends a tiny stateless wake signal through Firebase Cloud Messaging to wake a closed Android app immediately into a short-lived transfer service, then exits — giving instant delivery without background battery drain. Only a wake ping passes through the relay; your files and clips always travel directly over your home Wi-Fi.
-- **iPhone (iOS 17+):** Native SwiftUI companion app with QR pairing, two-way Wi-Fi transfer, shared collections, and a Share-sheet extension (sideloaded via Sideloadly; standalone IPA included if your free Apple ID can't sign the Share extension).
+- **iPhone (iOS 17+):** Native SwiftUI companion app with QR pairing, two-way Wi-Fi transfer, collections shared with all your devices, and a Share-sheet extension (sideloaded via Sideloadly; standalone IPA included if your free Apple ID can't sign the Share extension).
 
 ---
 

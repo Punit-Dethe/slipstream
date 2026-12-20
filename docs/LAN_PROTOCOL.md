@@ -1,5 +1,9 @@
 # Cloudwind LAN protocol
 
+> Devices that joined "Your devices" use the keys and sessions of [DEVICE_GROUP.md](DEVICE_GROUP.md) and sync collections as described in
+> [COLLECTION_SYNC.md](COLLECTION_SYNC.md). Computer-to-computer discovery, pairing and live clipboard are in [DEVICE_SYNC.md](DEVICE_SYNC.md).
+> The transfer routes below apply to every phone; the pairing token is for older apps.
+
 The phone connects over HTTPS with the PC certificate fingerprint pinned from the pairing QR. The routes below are relative to `/lan/v1` and use `Authorization: Bearer <lan_token>` (except `POST /pair`). Use the same paired token for planning, transfers, acknowledgements, and event cursors. Shelf and Outbox routes require a Shelf-enabled PC build.
 
 ## Identity and address discovery
