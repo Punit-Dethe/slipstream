@@ -278,7 +278,7 @@ impl Drive {
             self.resolve_creation(FOLDER_KEY, &reservation.id, result)?
         };
         let mut reader = Cursor::new(README);
-        self.create(
+        match self.create(
             README_KEY,
             "Read me.txt",
             "text/plain",
@@ -287,7 +287,11 @@ impl Drive {
                 bytes: README.len() as u64,
                 reader: &mut reader,
             },
-        )?;
+        ) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
         *cached = Some(folder.id.clone());
         Ok(folder.id)
     }
@@ -629,15 +633,24 @@ impl Drive {
         start: &str,
     ) -> http::Result<Option<Changes<'a>>> {
         let tip = self.stage_changes(start, &scan)?;
-        if !scan.finish_changes(previous, &tip).map_err(db)? {
+        if !scan.prepare_changes(previous).map_err(db)? {
             return Ok(None);
         }
+        let previous = previous.map(str::to_owned);
+        let commit_tip = tip.clone();
         Ok(Some(Changes {
             token: tip,
             full: previous.is_none(),
-            entries: Box::new(rows(scan).map(|row| {
-                row.map(|(key, object)| object.map_or(Change::Delete(key), Change::Put))
-            })),
+            entries: Box::new(
+                rows(scan, move |scan| {
+                    scan.commit_changes(previous.as_deref(), &commit_tip)
+                        .map_err(db)
+                        .map(|_| ())
+                })
+                .map(|row| {
+                    row.map(|(key, object)| object.map_or(Change::Delete(key), Change::Put))
+                }),
+            ),
         }))
     }
 }
@@ -724,7 +737,7 @@ impl ObjectStore for Drive {
         let scan = self.index.scan().map_err(db)?;
         self.stage_listing(prefix, &scan)?;
         scan.finish_list().map_err(db)?;
-        Ok(Box::new(rows(scan).filter_map(|row| {
+        Ok(Box::new(rows(scan, |_| Ok(())).filter_map(|row| {
             row.map(|(_, object)| object).transpose()
         })))
     }
@@ -887,14 +900,22 @@ struct DriveChange {
     file: Option<File>,
 }
 
-fn rows(scan: Scan<'_>) -> impl Iterator<Item = io::Result<(String, Option<Object>)>> + '_ {
+fn rows<'a>(
+    scan: Scan<'a>,
+    mut on_complete: impl FnMut(&Scan<'a>) -> io::Result<()> + 'a,
+) -> impl Iterator<Item = io::Result<(String, Option<Object>)>> + 'a {
     let mut after = String::new();
     let mut rows = VecDeque::new();
     let mut finished = false;
     std::iter::from_fn(move || {
         if rows.is_empty() && !finished {
             match scan.batch(&after).map_err(db) {
-                Ok(batch) if batch.is_empty() => finished = true,
+                Ok(batch) if batch.is_empty() => {
+                    finished = true;
+                    if let Err(error) = on_complete(&scan) {
+                        return Some(Err(error));
+                    }
+                }
                 Ok(batch) => rows = batch.into(),
                 Err(error) => {
                     finished = true;

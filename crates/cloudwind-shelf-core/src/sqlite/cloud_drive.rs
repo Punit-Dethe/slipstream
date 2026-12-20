@@ -203,12 +203,10 @@ impl Scan<'_> {
         Ok(())
     }
 
-    pub fn finish_changes(&self, previous: Option<&str>, tip: &str) -> Result<bool> {
+    pub fn prepare_changes(&self, previous: Option<&str>) -> Result<bool> {
         let account = &self.index.account;
         let mut conn = self.index.shelf.lock();
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .db()?;
+        let tx = conn.transaction().db()?;
         if let Some(previous) = previous {
             let current: Option<String> = tx
                 .query_row(
@@ -229,6 +227,72 @@ impl Scan<'_> {
             )
             .db()?;
             tx.execute(
+                "INSERT OR IGNORE INTO temp.drive_results(scan, key)
+                 SELECT scan, key FROM temp.drive_scan WHERE scan = ?1 AND key IS NOT NULL",
+                [&self.id],
+            )
+            .db()?;
+            tx.execute(
+                "UPDATE temp.drive_results AS r SET (bytes, modified) = (
+                     SELECT bytes, modified FROM drive_objects
+                     WHERE account = ?2 AND key = r.key
+                       AND id NOT IN (SELECT id FROM temp.drive_scan WHERE scan = ?1)
+                     ORDER BY id LIMIT 1
+                 ) WHERE scan = ?1",
+                params![self.id, account],
+            )
+            .db()?;
+            tx.execute(
+                "UPDATE temp.drive_results AS r SET (bytes, modified) = (
+                     SELECT bytes, modified FROM temp.drive_scan
+                     WHERE scan = ?1 AND key = r.key
+                     ORDER BY id LIMIT 1
+                 ) WHERE scan = ?1
+                   AND EXISTS (SELECT 1 FROM temp.drive_scan WHERE scan = ?1 AND key = r.key)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM drive_objects
+                       WHERE account = ?2 AND key = r.key
+                         AND id NOT IN (SELECT id FROM temp.drive_scan WHERE scan = ?1)
+                         AND id < (SELECT min(id) FROM temp.drive_scan
+                                   WHERE scan = ?1 AND key = r.key)
+                   )",
+                params![self.id, account],
+            )
+            .db()?;
+        } else {
+            tx.execute(
+                "INSERT INTO temp.drive_results
+                 SELECT scan, key, bytes, modified FROM temp.drive_scan s
+                 WHERE scan = ?1 AND key IS NOT NULL
+                   AND id = (SELECT min(id) FROM temp.drive_scan
+                             WHERE scan = s.scan AND key = s.key)",
+                [&self.id],
+            )
+            .db()?;
+        }
+        tx.commit().db()?;
+        Ok(true)
+    }
+
+    pub fn commit_changes(&self, previous: Option<&str>, tip: &str) -> Result<bool> {
+        let account = &self.index.account;
+        let mut conn = self.index.shelf.lock();
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .db()?;
+        if let Some(previous) = previous {
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT token FROM drive_checkpoints WHERE account = ?1",
+                    [account],
+                    |row| row.get(0),
+                )
+                .optional()
+                .db()?;
+            if current.as_deref() != Some(previous) {
+                return Ok(false);
+            }
+            tx.execute(
                 "DELETE FROM drive_objects WHERE account = ?1
                  AND id IN (SELECT id FROM temp.drive_scan WHERE scan = ?2)",
                 params![account, self.id],
@@ -243,20 +307,6 @@ impl Scan<'_> {
              SELECT ?1, id, key, bytes, modified FROM temp.drive_scan
              WHERE scan = ?2 AND key IS NOT NULL",
             params![account, self.id],
-        )
-        .db()?;
-        tx.execute(
-            "INSERT OR IGNORE INTO temp.drive_results(scan, key)
-             SELECT scan, key FROM temp.drive_scan WHERE scan = ?1 AND key IS NOT NULL",
-            [&self.id],
-        )
-        .db()?;
-        tx.execute(
-            "UPDATE temp.drive_results AS r SET (bytes, modified) = (
-                 SELECT bytes, modified FROM drive_objects
-                 WHERE account = ?2 AND key = r.key ORDER BY id LIMIT 1
-             ) WHERE scan = ?1",
-            params![self.id, account],
         )
         .db()?;
         tx.execute(
