@@ -171,6 +171,9 @@ records and blob ranges incrementally.
   listing, search by app properties, download and the change feed (each visible within about 0.7 s), and each can change and delete the other's files.
   So access belongs to the project, not to the client id, and phones can use their own normal sign-in. Android is expected to behave the same but has no client id yet: check it first there.
 
+- **Real Drive run, 2026-12-21** (`examples/drive_probe.rs`, two computers with empty libraries): backing up a collection, a note and a 3 MB file took 3.5 s;
+  the second computer saw the note after 2.8 s and downloaded the selected file in 3.5 s; an edit and a deletion each reached the other computer in about 17 s while both asked to
+  sync every half second. Why it is 17 s and not 3 s is not known yet. A "sync now" request pauses file transfers, so the app asks for it only after something the user did, never on a timer.
 ## Signing in, your devices and other people's computers
 
 - **Signing in with Google is a way in of its own.** Install Slipstream, choose "Sign in with Google", and the collections appear, with no other device switched on or nearby.

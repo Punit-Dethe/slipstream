@@ -366,9 +366,10 @@ fn share(
     );
     a.insert_with_status(file.in_category(Some(collection)), false)?;
 
+    // Asking to sync now pauses file transfers so small changes go first, as the app will.
+    first.tick(flush)?;
     until("Backed up a collection, a note and a 3 MB file", || {
-        first.tick(flush)?;
-        Ok(first.status().backed_up == 2)
+        Ok(first.tick(Tick::default())?.backed_up == 2)
     })?;
     until("A second, empty computer received the note", || {
         second.tick(flush)?;
@@ -429,7 +430,7 @@ fn until(what: &str, mut done: impl FnMut() -> anyhow::Result<bool>) -> anyhow::
     let start = Instant::now();
     while !done()? {
         anyhow::ensure!(start.elapsed() < VISIBILITY_WAIT, "Timed out: {what}");
-        thread::sleep(Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(500));
     }
     println!("{what}: {:.1} s", start.elapsed().as_secs_f64());
     Ok(())
