@@ -70,6 +70,8 @@ struct DeviceMember: Codable, Equatable, Identifiable {
         let message = Data(additionMessage.utf8)
         if let cert = SecCertificateCreateWithData(nil, bytes as CFData),
            let key = SecCertificateCopyKey(cert) {
+            guard let attributes = SecKeyCopyAttributes(key) as? [String: Any],
+                  attributes[kSecAttrKeySizeInBits as String] as? Int == 256 else { return false }
             return SecKeyVerifySignature(key, .ecdsaSignatureMessageX962SHA256, message as CFData, sig as CFData, nil)
         }
         guard let key = try? P256.Signing.PublicKey(derRepresentation: bytes),

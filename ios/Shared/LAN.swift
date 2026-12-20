@@ -368,6 +368,7 @@ struct Enrollment: Decodable {
         }
         var result = pairing
         result.group = true
+        result.authorizationID = UUID()
         result.offer = nil
         result.deviceID = identity.id
         result.key = nil
@@ -580,6 +581,7 @@ final class LAN {
         if existing.records[identity.id]?.live == true, existing.records[pairing.fingerprint]?.live == true {
             var result = pairing
             result.group = true
+            result.authorizationID = UUID()
             result.deviceID = identity.id
             result.key = nil
             result.token = nil
@@ -1206,6 +1208,7 @@ actor Discovery {
                 guard let token = reply.lan_token, !token.isEmpty else {
                     throw LANError(status: 0, code: "invalid_receipt")
                 }
+                if pairing.storageID == SharedConfig.retainedLibrary { pairing.storageID = UUID() }
                 pairing.token = token
             }
             pairing.deviceID = pairing.deviceID ?? reply.device_id

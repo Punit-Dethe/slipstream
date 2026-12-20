@@ -745,7 +745,14 @@ struct ItemDetail: View {
     @State private var expandedReading = false
     @State private var copiedFeedback = false
 
-    private var current: Clip? { clip.flatMap { model.shelf.items[$0.id] ?? $0 } }
+    @State private var editingTitle = false
+    @State private var draftTitle = ""
+
+    private var current: Clip? {
+        clip.flatMap { original in
+            model.shelf.items[original.id] ?? (model.hasLocalLibrary ? nil : original)
+        }
+    }
     private var bodyText: String? { text ?? current?.text ?? received?.item.text }
     private var link: URL? {
         if let current, current.kind == "link" { return current.link }
@@ -765,8 +772,13 @@ struct ItemDetail: View {
     }
     private var isRichText: Bool { current.map(isRichTextClip) == true }
     private var isColor: Bool { current?.kind == "color" && swatch(current?.color) != nil }
+    private var hasUnloadedText: Bool {
+        guard let current else { return false }
+        return current.has_file && bodyText == nil && ["text", "code", "link", "color"].contains(current.kind)
+    }
     private var isFileHero: Bool {
-        !isMedia && !isColor && link == nil && (current?.kind == "file" || (bodyText == nil && (file != nil || current?.has_file == true)))
+        !hasUnloadedText && !isMedia && !isColor && link == nil
+            && (current?.kind == "file" || (bodyText == nil && (file != nil || current?.has_file == true)))
     }
     private var isLongText: Bool {
         guard let bodyText else { return false }
@@ -876,9 +888,15 @@ struct ItemDetail: View {
                                 .accessibilityLabel(current.favorite ? "Remove Favorite" : "Add Favorite")
                         }
                         Menu {
-                            if isLongText || (current.has_file && bodyText != nil && text == nil) {
+                            if isLongText || hasUnloadedText || (current.has_file && bodyText != nil && text == nil) {
                                 Button(expandedReading ? "Collapse Reader" : "Read Full", systemImage: "doc.plaintext") {
                                     toggleReadMode()
+                                }
+                            }
+                            if model.hasLocalLibrary {
+                                Button("Edit Title", systemImage: "pencil") {
+                                    draftTitle = current.custom_title ?? ""
+                                    editingTitle = true
                                 }
                             }
                             Button("Delete", systemImage: "trash", role: .destructive) { deleting = true }
@@ -903,6 +921,19 @@ struct ItemDetail: View {
                 guard let current, current.has_thumb, isMedia,
                       let url = try? await model.clipFile(current, thumbnail: true) else { return }
                 thumbnail = UIImage(contentsOfFile: url.path)
+            }
+            .onChange(of: current?.id) { _, id in
+                if clip != nil, id == nil { dismiss() }
+            }
+            .alert("Edit Title", isPresented: $editingTitle) {
+                TextField("Title", text: $draftTitle)
+                Button("Save") {
+                    guard let current else { return }
+                    let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let value: Any = title.isEmpty ? NSNull() : title
+                    model.edit(path(current, "update"), ["title": value])
+                }
+                Button("Cancel", role: .cancel) {}
             }
             .confirmationDialog("Delete this item?", isPresented: $deleting, titleVisibility: .visible) {
                 if let current {
@@ -1159,6 +1190,16 @@ struct ItemDetail: View {
         if let link {
             Button { openURL(link) } label: {
                 Label("Open Link", systemImage: "arrow.up.right")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.white)
+            .foregroundStyle(.black)
+        } else if hasUnloadedText {
+            Button { toggleReadMode() } label: {
+                Label("Read Full", systemImage: "doc.plaintext")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)

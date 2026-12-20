@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import SwiftUI
@@ -79,6 +80,8 @@ final class ShelfModel: ObservableObject {
 
     private func open(_ pairing: Pairing) {
         self.pairing = pairing
+        library = nil
+        displayedRevision = nil
         connectionState = .offline
         do {
             let disk = try Disk(pairing: pairing)
@@ -122,6 +125,10 @@ final class ShelfModel: ObservableObject {
     func onForegroundActive() {
         guard active, demo == nil, pairing != nil else { return }
         if usesGroup {
+            if PairingStore.load()?.group != true {
+                forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
+                return
+            }
             refreshLocalLibrary()
             nudgeGroup()
             return
@@ -375,24 +382,31 @@ final class ShelfModel: ObservableObject {
     func clipFile(_ clip: Clip, thumbnail: Bool = false) async throws -> URL {
         guard let disk else { throw LANError(status: 0, code: "offline") }
         if let library, let hash = clip.blobHash, !thumbnail {
-            if let task = downloadTasks[hash] { return try await task.value }
-            let computers = computersForSending.compactMap { groupLAN[$0.id] }
-            let task = Task { try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
-            downloadTasks[hash] = task
-            defer { downloadTasks[hash] = nil }
-            do { return try await task.value }
-            catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
+            let file: URL
+            if let task = downloadTasks[hash] { file = try await task.value }
+            else {
+                let computers = computersForSending.compactMap { groupLAN[$0.id] }
+                let task = Task { try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
+                downloadTasks[hash] = task
+                defer { downloadTasks[hash] = nil }
+                do { file = try await task.value }
+                catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
+            }
+            return try library.namedBlob(file, for: clip, hash: hash)
         }
-        let version = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(clip.id))
+        let legacyID = try library?.legacyID(for: clip.syncUID ?? clip.id) ?? clip.id
+        let version = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(legacyID))
             .appendingPathComponent(String(clip.updated))
         let name = safeName(clip.name ?? (clip.has_file && clip.text != nil ? "Note.txt" : "Item"))
         let target = version.appendingPathComponent(thumbnail ? "thumbnail" : name)
         if FileManager.default.fileExists(atPath: target.path) { return target }
-        guard let lan else { throw LANError(status: 0, code: "offline") }
+        guard let lan = lan ?? pairing.flatMap({ groupLAN[$0.fingerprint] }) else {
+            throw LANError(status: 0, code: "offline")
+        }
         try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
         let partial = version.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: partial) }
-        try await lan.download("shelf/items/\(wireEncode(clip.id))/\(thumbnail ? "thumb" : "file")",
+        try await lan.download("shelf/items/\(wireEncode(legacyID))/\(thumbnail ? "thumb" : "file")",
                                to: partial, expectedSize: thumbnail ? nil : clip.size)
         if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: partial, to: target) }
         return target
@@ -499,16 +513,7 @@ final class ShelfModel: ObservableObject {
                 let (lan, updated) = try await discovery.connect(current, name: phoneName, manual: forceManual, mdnsHints: hints)
                 try Task.checkCancellation()
                 self.lan = lan
-                if let upgraded = try await lan.upgrade() {
-                    try Task.checkCancellation()
-                    try PairingStore.save(upgraded)
-                    open(upgraded)
-                    lan.session.invalidateAndCancel()
-                    self.lan = nil
-                    loop = nil
-                    reconcileGroupLinks()
-                    return
-                }
+                if try await upgradeLegacyConnection(lan, disk: disk) { return }
                 connectionState = .connected
                 multiCategory = lan.multiCategory
                 if updated != current {
@@ -554,7 +559,7 @@ final class ShelfModel: ObservableObject {
                     let hadQueued = ((try? disk.queued().isEmpty) == false)
                     do {
                         let errors = try await Transfers.drain(disk, over: lan, isCurrent: {
-                            PairingStore.load()?.storageID == lan.pairing.storageID
+                            lan.pairing.matchesConnection(PairingStore.load())
                         }) { self.progress = $0 }
                         if let first = errors.first { message = first }
                         if hadQueued { forceShelf = true }
@@ -677,6 +682,23 @@ final class ShelfModel: ObservableObject {
         progress = nil
     }
 
+    private func upgradeLegacyConnection(_ lan: LAN, disk: Disk) async throws -> Bool {
+        // Legacy uploads must finish before their remaining jobs are imported as stamped writes.
+        guard let lock = disk.drainLock() else { return false }
+        defer { close(lock) }
+        guard let upgraded = try await lan.upgrade() else { return false }
+        try Task.checkCancellation()
+        let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
+        try store.migrate()
+        try PairingStore.save(upgraded)
+        open(upgraded)
+        lan.session.invalidateAndCancel()
+        self.lan = nil
+        loop = nil
+        reconcileGroupLinks()
+        return true
+    }
+
     private func pullShelf(_ disk: Disk, lan: LAN) async throws {
         repeat {
             var query = ["wait": "0"]
@@ -721,6 +743,8 @@ final class ShelfModel: ObservableObject {
         groupLAN.values.forEach { $0.session.invalidateAndCancel() }
         downloadTasks.values.forEach { $0.cancel() }
         links.removeAll()
+        linkPolls.removeAll()
+        linkWakes.removeAll()
         groupLAN.removeAll()
         deviceStates.removeAll()
     }
@@ -766,17 +790,19 @@ final class ShelfModel: ObservableObject {
                 attempt = 0
                 var event: LANEvent?
                 var exchangedDigest: String?
+                var lastExchange = Date.distantPast
                 while !Task.isCancelled {
                     var current = try group.load()
                     guard let own = pairing.deviceID, current.records[own]?.live == true else {
                         throw LANError(status: 401, code: "removed")
                     }
-                    if exchangedDigest != current.digest {
+                    if exchangedDigest != current.digest || Date().timeIntervalSince(lastExchange) >= 15 {
                         let sentDigest = current.digest
                         current = try await lan.exchangeDevices(group, force: exchangedDigest != nil)
                         try Task.checkCancellation()
                         // An edit made while the exchange was in flight still needs to be sent.
                         exchangedDigest = sentDigest
+                        lastExchange = Date()
                         if current != devices {
                             devices = current
                             reconcileGroupLinks()
@@ -789,7 +815,7 @@ final class ShelfModel: ObservableObject {
                     refreshLocalLibrary()
                     do {
                         let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
-                            PairingStore.load()?.storageID == pairing.storageID
+                            pairing.matchesConnection(PairingStore.load())
                         }) { self.progress = $0 }
                         if let failure = failures.first { message = failure }
                     } catch let error as LANError where [409, 423].contains(error.status) {}
@@ -825,17 +851,6 @@ final class ShelfModel: ObservableObject {
                         await groupSleep(id, seconds: 0.5)
                     }
                     linkPolls[id] = nil
-                    // A list may change remotely without its library or outbox changing.
-                    if let sent = exchangedDigest, let credential = try? await lan.sessionCredentials(),
-                       credential.members != sent || Date().timeIntervalSince(started) >= 5 {
-                        let remote = try await lan.exchangeDevices(group, force: true)
-                        try Task.checkCancellation()
-                        if remote != devices {
-                            devices = remote
-                            reconcileGroupLinks()
-                            nudgeGroup(except: id)
-                        }
-                    }
                 }
             } catch let error as LANError where error.code == "removed" {
                 if !Task.isCancelled { forgetGroup(error.localizedDescription) }
@@ -873,8 +888,28 @@ final class ShelfModel: ObservableObject {
 
     func removeDevice(_ id: String) {
         guard let disk, let own = pairing?.deviceID, id != own else { return }
+        let group = GroupStore(disk: disk)
+        // Give the last computer the removal while the connection still has a valid session.
+        if devices.computers.count == 1, devices.computers.first?.id == id {
+            guard let lan = groupLAN[id] else {
+                message = "Connect to this computer before removing it."
+                return
+            }
+            Task {
+                do {
+                    var proposal = try group.load()
+                    proposal.remove(id, writer: own)
+                    _ = try await lan.sendDevices(proposal, store: group)
+                    devices = try group.change { $0.remove(id, writer: own) }
+                    reconcileGroupLinks()
+                } catch let error as LANError where error.code == "removed" {
+                    forgetGroup(error.localizedDescription)
+                } catch { message = error.localizedDescription }
+            }
+            return
+        }
         do {
-            devices = try GroupStore(disk: disk).change { $0.remove(id, writer: own) }
+            devices = try group.change { $0.remove(id, writer: own) }
             reconcileGroupLinks()
             nudgeGroup()
         } catch { message = error.localizedDescription }

@@ -104,6 +104,7 @@ struct LibraryStore {
         var legacyCollections: [String: String] = [:]
         var legacyItems: [String: String] = [:]
         var imported: Set<String> = []
+        var hiddenHistory: Set<String>? = nil
     }
 
     let disk: Disk
@@ -153,10 +154,38 @@ struct LibraryStore {
 
     func shelf() throws -> Shelf {
         let db = try LibraryDatabase(url)
-        return try db.transaction { try state(db, metadata: metadata(db)).shelf() }
+        return try db.transaction {
+            let meta = try metadata(db)
+            return project(try state(db, metadata: meta), meta: meta)
+        }
+    }
+
+    private func project(_ state: LibraryState, meta: Metadata) -> Shelf {
+        func localIDs(_ legacy: [String: String], index: LibraryIndex) -> [String: String] {
+            legacy.sorted(by: { $0.key < $1.key }).reduce(into: [:]) { result, entry in
+                let uid = index.resolve(entry.value)
+                if result[uid] == nil { result[uid] = entry.key }
+            }
+        }
+        var shelf = state.shelf(collectionIDs: localIDs(meta.legacyCollections, index: state.collectionIndex),
+                                itemIDs: localIDs(meta.legacyItems, index: state.itemIndex))
+        let hidden = Set((meta.hiddenHistory ?? []).map(state.itemIndex.resolve))
+        shelf.items = shelf.items.filter { _, clip in
+            !clip.effectiveCategories.isEmpty || !hidden.contains(clip.syncUID ?? clip.id)
+        }
+        return shelf
     }
 
     func revision() throws -> Int64 { try metadata(LibraryDatabase(url)).revision }
+
+    func legacyID(for uid: String) throws -> String? {
+        let db = try LibraryDatabase(url)
+        return try db.transaction {
+            let meta = try metadata(db)
+            let state = try state(db, metadata: meta)
+            return meta.legacyItems.first(where: { state.itemIndex.resolve($0.value) == uid })?.key
+        }
+    }
 
     func apply(_ page: LibraryPage, from computer: String, since: String?) throws -> Bool {
         guard page.v == 1 else { throw LANError(status: 0, code: "incompatible") }
@@ -241,9 +270,26 @@ struct LibraryStore {
 
     func confirm(_ hash: String) throws {
         let pending = awaiting(hash)
-        guard FileManager.default.fileExists(atPath: pending.path) else { return }
-        try keep(hash, file: pending, pending: false)
-        try? FileManager.default.removeItem(at: pending)
+        let target = blob(hash)
+        let files = FileManager.default
+        guard files.fileExists(atPath: pending.path) else { return }
+        try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try files.linkItem(at: pending, to: target) }
+        catch { if !files.fileExists(atPath: target.path) { throw error } }
+        try? files.removeItem(at: pending)
+    }
+
+    func namedBlob(_ file: URL, for clip: Clip, hash: String) throws -> URL {
+        let name = safeName(clip.name ?? (["text", "link", "color"].contains(clip.kind) ? "Note.txt" : "Item"))
+        let target = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(clip.id))
+            .appendingPathComponent(hash).appendingPathComponent(name)
+        let files = FileManager.default
+        try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if !files.fileExists(atPath: target.path) {
+            do { try files.linkItem(at: file, to: target) }
+            catch { if !files.fileExists(atPath: target.path) { throw error } }
+        }
+        return target
     }
 
     func migrate() throws {
@@ -307,7 +353,7 @@ struct LibraryStore {
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
         try update { state, meta, _ in
             _ = try apply(mutation, state: &state, meta: &meta, time: milliseconds(now), historical: false)
-            return state.shelf()
+            return project(state, meta: meta)
         }
     }
 
@@ -321,7 +367,7 @@ struct LibraryStore {
                 try importJob(job, state: &state, meta: &meta, historical: false)
                 meta.imported.insert(job.id)
             }
-            return state.shelf()
+            return project(state, meta: meta)
         }
         try? FileManager.default.removeItem(at: disk.jobDirectory(job.id))
         return shelf
@@ -382,7 +428,17 @@ struct LibraryStore {
         case "items":
             let id = state.itemIndex.resolve(meta.legacyItems[raw] ?? raw)
             var row = LibraryItem(uid: id)
-            if deleting { row.deleted = Field(v: true, t: stamp) }
+            if deleting {
+                let inLibrary = (state.items[id]?.membership ?? [:]).contains { uid, field in
+                    field.v && state.collections[uid]?.visible == true
+                }
+                if !historical && !inLibrary {
+                    if meta.hiddenHistory == nil { meta.hiddenHistory = [] }
+                    meta.hiddenHistory?.insert(id)
+                    return nil
+                }
+                row.deleted = Field(v: true, t: stamp)
+            }
             if let favorite = body["favorite"] as? Bool { row.favorite = Field(v: favorite, t: stamp) }
             let title = body["title"] ?? body["custom_title"]
             if title != nil { row.title = Field(v: title as? String, t: stamp) }

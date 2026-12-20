@@ -109,6 +109,12 @@ struct Pairing: Codable, Equatable {
     var addresses: [String]
     var storageID = UUID()
     var group: Bool? = nil
+    var authorizationID: UUID? = nil
+
+    func matchesConnection(_ other: Pairing?) -> Bool {
+        guard let other else { return false }
+        return storageID == other.storageID && group == other.group && authorizationID == other.authorizationID
+    }
 
     var bearer: String? {
         if let token, !token.isEmpty { return token }

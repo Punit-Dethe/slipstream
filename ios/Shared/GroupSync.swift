@@ -5,7 +5,7 @@ extension DeviceMember {
     func endpoint(for group: Pairing) -> Pairing {
         Pairing(fingerprint: id, port: (1...65535).contains(port) ? port : 47615, deviceID: group.deviceID,
                 pcName: name.v, addresses: addrs.filter { Subnet.parse($0).map(Subnet.local) == true },
-                storageID: group.storageID, group: true)
+                storageID: group.storageID, group: true, authorizationID: group.authorizationID)
     }
 }
 
@@ -23,7 +23,7 @@ extension LAN {
         let response = try JSONDecoder().decode(DeviceExchange.self, from: data)
         try Task.checkCancellation()
         let list = try store.change { current in
-            guard PairingStore.load()?.storageID == pairing.storageID else { throw CancellationError() }
+            guard pairing.matchesConnection(PairingStore.load()) else { throw CancellationError() }
             current.merge(response.members, sender: pairing.fingerprint)
         }
         if !leaving, let own = pairing.deviceID, list.records[own]?.live != true {
@@ -96,7 +96,8 @@ enum GroupSync {
                 bytes += size
                 itemEnd += 1
             }
-            let page = LibraryPage(cursor: "", full: sent == 0 && collectionOffset == 0 && itemOffset == 0,
+            let cursor = "\(store.replica).\(revision).\(collectionEnd + itemEnd)"
+            let page = LibraryPage(cursor: cursor, full: sent == 0 && collectionOffset == 0 && itemOffset == 0,
                 more: collectionEnd < collections.count || itemEnd < items.count,
                 collections: Array(collections[collectionOffset..<collectionEnd]), items: Array(items[itemOffset..<itemEnd]))
             let data = try await lan.payload("peer/library", method: "POST", body: JSONEncoder().encode(page))
@@ -129,7 +130,7 @@ enum GroupSync {
 
     private static func current(_ lan: LAN) throws {
         try Task.checkCancellation()
-        guard let pairing = PairingStore.load(), pairing.group == true, pairing.storageID == lan.pairing.storageID else {
+        guard lan.pairing.matchesConnection(PairingStore.load()) else {
             throw CancellationError()
         }
     }
@@ -173,7 +174,7 @@ enum GroupSync {
                         try? files.removeItem(at: partial)
                         offset = 0
                     }
-                    try await lan.download("peer/blob/\(hash)", query: ["item": clip.id],
+                    try await lan.download("peer/blob/\(hash)", query: ["item": clip.syncUID ?? clip.id],
                                            to: partial, offset: offset, etag: hash, expectedSize: clip.size)
                 }
                 guard verified() else {

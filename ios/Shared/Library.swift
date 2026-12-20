@@ -112,6 +112,13 @@ struct LibraryContent: Codable, Equatable {
         return sha256
     }
 
+    var html: String? {
+        guard let formats, case .object(let values) = formats,
+              let html = values["html"], case .string(let encoded) = html,
+              let data = Data(base64Encoded: encoded), data.count <= 1024 * 1024 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     var identity: String? {
         if let text { return "\(kind)/text:\(hex(SHA256.hash(data: Data(text.utf8))))" }
         if let hash { return "\(kind)/blob:\(hash)" }
@@ -168,7 +175,8 @@ struct LibraryItem: Codable, Equatable {
         withdrawn = newest(withdrawn, other.withdrawn)
         for (category, field) in other.membership ?? [:] {
             if membership == nil { membership = [:] }
-            membership?[category] = newest(membership?[category], field)
+            let previous = membership?[category]
+            membership?[category] = newest(previous, field)
         }
         keys = joined(keys, other.keys)
         aliases = joined(aliases, other.aliases, excluding: uid)
@@ -346,24 +354,30 @@ struct LibraryState {
         itemIndex.insert(uid, aliases: result.aliases, keys: result.suppressed ? nil : result.keys)
     }
 
-    func shelf() -> Shelf {
+    func shelf(collectionIDs: [String: String] = [:], itemIDs: [String: String] = [:]) -> Shelf {
         var view = Shelf()
         for row in collections.values where row.visible {
             guard let name = row.name else { continue }
-            view.categories[row.uid] = Category(id: row.uid, name: name.v, color: row.color?.v,
+            let id = collectionIDs[row.uid] ?? row.sources?[replica] ?? row.uid
+            view.categories[id] = Category(id: id, name: name.v, color: row.color?.v,
                 order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()))
         }
         for row in items.values where !row.suppressed {
             guard let content = row.content?.v else { continue }
-            let categories = (row.membership ?? [:]).filter { $0.value.v && view.categories[$0.key] != nil }.keys.sorted()
+            let categories = (row.membership ?? [:]).filter { $0.value.v }.keys.compactMap { uid -> String? in
+                let id = collectionIDs[uid] ?? collections[uid]?.sources?[replica] ?? uid
+                return view.categories[id] == nil ? nil : id
+            }.sorted()
             let size = max(0, content.size ?? Int64(content.text?.utf8.count ?? 0))
-            view.items[row.uid] = Clip(id: row.uid, kind: content.kind, category: categories.first,
+            let id = itemIDs[row.uid] ?? row.uid
+            let html = content.html
+            view.items[id] = Clip(id: id, kind: content.kind, category: categories.first,
                 text: content.text, custom_title: row.title?.v, url: content.kind == "link" ? content.text : nil,
                 color: content.kind == "color" ? content.text : nil, name: content.name, mime: content.mime,
-                source: row.origin ?? row.app, size: size, created: row.created ?? 0,
+                source: row.origin ?? row.app, rich_html: html, size: size, created: row.created ?? 0,
                 updated: stampMillis(row.content?.t), favorite: row.favorite?.v ?? false,
                 has_file: content.hash != nil || ["file", "image"].contains(content.kind),
-                has_thumb: false, categories: categories, blobHash: content.hash)
+                has_thumb: false, has_rich: html != nil, categories: categories, blobHash: content.hash, syncUID: row.uid)
         }
         return view
     }

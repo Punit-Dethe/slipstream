@@ -24,6 +24,7 @@ struct Clip: Codable, Identifiable {
     var has_rich: Bool?
     var categories: [String]? = nil
     var blobHash: String? = nil
+    var syncUID: String? = nil
 
     var effectiveCategories: [String] {
         let multi = unique((categories ?? [])
@@ -150,7 +151,7 @@ struct Inbox: Codable {
         let listed = Set(listing.map(\.id))
         if listing.count < 100 {
             let removed = pending.filter { ($0.computer ?? originalComputer) == (computer ?? originalComputer) && !listed.contains($0.id) }
-            let ids = Set(removed.map(\.id))
+            let ids = computer == nil ? approved.subtracting(listed).union(removed.map(\.id)) : Set(removed.map(\.id))
             pending.removeAll { ids.contains($0.id) }
             approved.subtract(ids)
         }

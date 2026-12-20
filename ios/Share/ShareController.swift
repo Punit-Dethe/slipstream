@@ -131,6 +131,7 @@ private struct ShareScreen: View {
                             try await lan.exchangeDevices(GroupStore(disk: disk))
                             _ = try await GroupSync.sync(library, with: lan)
                         } catch let failure as LANError where failure.code == "removed" {
+                            guard paired.matchesConnection(PairingStore.load()) else { throw CancellationError() }
                             SharedConfig.retainedLibrary = local.storageID
                             try PairingStore.clear()
                             try GroupStore(disk: disk).clear()
@@ -155,10 +156,11 @@ private struct ShareScreen: View {
                     let lan = try await GroupSync.firstComputer(paired)
                     if paired.group == true { SharedConfig.lastComputer = lan.pairing.fingerprint }
                     let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
-                        PairingStore.load()?.storageID == paired.storageID
+                        paired.matchesConnection(PairingStore.load())
                     })
                     if let failure = failures.first { error = failure }
                 } catch let failure as LANError where failure.code == "removed" {
+                    guard paired.matchesConnection(PairingStore.load()) else { throw CancellationError() }
                     SharedConfig.retainedLibrary = local.storageID
                     try PairingStore.clear()
                     try GroupStore(disk: disk).clear()
