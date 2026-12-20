@@ -491,7 +491,8 @@ impl Drive {
         if file.id != id || file.trashed || !self.matches(&file, key) {
             return Err(invalid("Google Drive returned unexpected upload metadata"));
         }
-        self.index.upload_complete(key, id).map_err(db)?;
+        let bytes = if key == FOLDER_KEY { 0 } else { file.bytes()? };
+        self.index.upload_complete(key, id, bytes).map_err(db)?;
         Ok(file)
     }
 
@@ -851,14 +852,31 @@ impl ObjectStore for Drive {
 
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         check_key(key)?;
-        if let Some((id, length)) = self.index.first_object(key).map_err(db)? {
-            if offset > 0 && offset >= length {
-                return Ok(Box::new(io::empty()));
+        let mut tried = None;
+        if let Some(row) = self.index.reservation(key).map_err(db)? {
+            if row.complete {
+                if let Some(length) = row.bytes {
+                    if offset > 0 && offset >= length {
+                        return Ok(Box::new(io::empty()));
+                    }
+                    match self.download(&row.id, length, offset) {
+                        Ok(reader) => return Ok(reader),
+                        Err(error) if error.status(404) => tried = Some(row.id),
+                        Err(error) => return Err(error.into()),
+                    }
+                }
             }
-            match self.download(&id, length, offset) {
-                Ok(reader) => return Ok(reader),
-                Err(error) if error.status(404) => {}
-                Err(error) => return Err(error.into()),
+        }
+        if let Some((id, length)) = self.index.first_object(key).map_err(db)? {
+            if tried.as_deref() != Some(id.as_str()) {
+                if offset > 0 && offset >= length {
+                    return Ok(Box::new(io::empty()));
+                }
+                match self.download(&id, length, offset) {
+                    Ok(reader) => return Ok(reader),
+                    Err(error) if error.status(404) => {}
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         let file = self.winner(key)?.ok_or(io::ErrorKind::NotFound)?;

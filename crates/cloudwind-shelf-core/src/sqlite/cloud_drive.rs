@@ -13,17 +13,32 @@ pub(super) fn migrate(conn: &Connection) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS drive_uploads (
              account TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL,
-             session BLOB, complete INTEGER NOT NULL DEFAULT 0,
+             session BLOB, complete INTEGER NOT NULL DEFAULT 0, bytes INTEGER,
              PRIMARY KEY(account, key)
          ) WITHOUT ROWID;",
     )
-    .db()
+    .db()?;
+    let has_bytes: bool = conn
+        .query_row(
+            "SELECT 1 FROM pragma_table_info('drive_uploads') WHERE name = 'bytes'",
+            [],
+            |_| Ok(true),
+        )
+        .optional()
+        .db()?
+        .unwrap_or(false);
+    if !has_bytes {
+        conn.execute("ALTER TABLE drive_uploads ADD COLUMN bytes INTEGER", [])
+            .db()?;
+    }
+    Ok(())
 }
 
 pub struct Reservation {
     pub id: String,
     pub session: Option<Vec<u8>>,
     pub complete: bool,
+    pub bytes: Option<u64>,
 }
 
 pub struct Index {
@@ -122,13 +137,13 @@ impl Index {
         Ok(())
     }
 
-    pub fn upload_complete(&self, key: &str, id: &str) -> Result<()> {
+    pub fn upload_complete(&self, key: &str, id: &str, bytes: u64) -> Result<()> {
         self.shelf
             .lock()
             .execute(
-                "UPDATE drive_uploads SET complete = 1, session = NULL
+                "UPDATE drive_uploads SET complete = 1, session = NULL, bytes = ?4
                  WHERE account = ?1 AND key = ?2 AND id = ?3",
-                params![self.account, key, id],
+                params![self.account, key, id, to_db(bytes)],
             )
             .db()?;
         Ok(())
@@ -157,13 +172,15 @@ impl Index {
 
 fn reservation(conn: &Connection, account: &str, key: &str) -> Result<Option<Reservation>> {
     conn.query_row(
-        "SELECT id, session, complete FROM drive_uploads WHERE account = ?1 AND key = ?2",
+        "SELECT id, session, complete, bytes FROM drive_uploads
+         WHERE account = ?1 AND key = ?2",
         params![account, key],
         |row| {
             Ok(Reservation {
                 id: row.get(0)?,
                 session: row.get(1)?,
                 complete: row.get(2)?,
+                bytes: row.get(3)?,
             })
         },
     )
