@@ -895,7 +895,7 @@ mod tests {
 
     /// Answer one request with a canned response.
     fn serve(status: &str, body: &str) -> Api {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let api = Api::new(format!("http://{}", listener.local_addr().unwrap()));
         let response = format!(
@@ -904,9 +904,19 @@ mod tests {
             body.len()
         );
         thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0u8; 4096]);
-            let _ = stream.write_all(response.as_bytes());
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            // Read the whole request: closing with unread bytes resets the connection.
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 2 {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let _ = reader.get_mut().write_all(response.as_bytes());
         });
         api
     }
