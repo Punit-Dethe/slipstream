@@ -180,7 +180,7 @@ fn populate_send_fake(w: &MainWindow) {
             title: "Q4-architecture-deck.pdf".into(),
             target_name: "Pixel 9 Pro".into(),
             size_text: "14.2 MB".into(),
-            status_text: "Downloading to phone · 64%".into(),
+            status_text: "Sending · 64%".into(),
             sending: true,
             progress: 0.64,
         },
@@ -188,9 +188,9 @@ fn populate_send_fake(w: &MainWindow) {
             id: "out-2".into(),
             kind_label: "LINK".into(),
             title: "https://slint.dev/releases/1.19".into(),
-            target_name: "Work Phone".into(),
+            target_name: "Work Laptop".into(),
             size_text: "32 B".into(),
-            status_text: "Queued · waiting for phone".into(),
+            status_text: "Queued · waiting for Work Laptop".into(),
             sending: false,
             progress: 0.08,
         },
@@ -298,17 +298,34 @@ fn populate_devices_fake(w: &MainWindow) {
     d.set_pair_code(sample_code.into());
     d.set_pair_qr(render_qr_image(sample_code, 4));
     d.set_pair_error("".into());
+
+    let c = w.global::<ComputersState>();
+    c.set_available(true);
+    c.set_this_name("Studio PC".into());
+    c.set_this_os("Windows".into());
+    c.set_can_leave(true);
+    c.set_has_other_computers(true);
+    c.set_connected_count(2);
+    c.set_devices(ModelRc::new(VecModel::from(vec![
+        computer_device("Studio Mac", "Connected", "green", "macOS", ""),
+        phone_device("Pixel 9 Pro", "Connected", "green", "Android", false),
+    ])));
 }
 
-fn computer(name: &str, status: &str, tone: &str, detail: &str) -> ComputerView {
-    ComputerView {
+fn computer_device(name: &str, status: &str, tone: &str, detail: &str, note: &str) -> DeviceView {
+    DeviceView {
         id: name.into(),
+        kind: "computer".into(),
         name: name.into(),
         status: status.into(),
         tone: tone.into(),
         detail: detail.into(),
+        note: note.into(),
         connected: tone == "green",
         needs_pairing: status == "Pair again",
+        legacy: false,
+        from_devices_api: false,
+        can_remove: true,
         sync_collections: true,
         allow_send: true,
         allow_receive: true,
@@ -316,86 +333,145 @@ fn computer(name: &str, status: &str, tone: &str, detail: &str) -> ComputerView 
     }
 }
 
-/// Computers on the Send page: pairing, mixed states and sync settings.
+fn phone_device(name: &str, status: &str, tone: &str, detail: &str, legacy: bool) -> DeviceView {
+    DeviceView {
+        id: name.into(),
+        kind: "phone".into(),
+        name: name.into(),
+        status: status.into(),
+        tone: tone.into(),
+        detail: detail.into(),
+        note: if legacy {
+            "Update the app to sync with all your devices".into()
+        } else {
+            "".into()
+        },
+        connected: tone == "green",
+        needs_pairing: false,
+        legacy,
+        from_devices_api: false,
+        can_remove: true,
+        ..Default::default()
+    }
+}
+
+/// Unified "Your devices" scenes on the Send page.
 fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     let shot = |name: &str, height: f32| render_window_to_png(window, 820.0, height, &out.join(name));
     window.set_page("send".into());
     window.global::<DevicesState>().set_pair_panel_open(false);
     let s = window.global::<ComputersState>();
     s.set_available(true);
-    shot("20_computers_none.png", 620.0)?;
-
-    s.set_step("list".into());
-    shot("21_computers_searching.png", 620.0)?;
-    let nearby = |name: &str, os: &str| NearbyComputerView {
-        id: name.into(),
-        name: name.into(),
-        os: os.into(),
-    };
-    s.set_nearby(ModelRc::new(VecModel::from(vec![
-        nearby("Studio Mac", "macOS"),
-        nearby("Work Laptop", "Windows"),
-        nearby("Living room", "Linux"),
-    ])));
-    shot("22_computers_nearby.png", 620.0)?;
-    s.set_step("address".into());
-    s.set_address("192.168.1.20".into());
-    s.set_pair_error(
-        "Couldn't reach 192.168.1.20. Check that both computers are on the same network and that a \
-         firewall isn't blocking Slipstream. On Windows, the network must be set to Private."
-            .into(),
-    );
-    shot("23_computers_address_unreachable.png", 660.0)?;
-
-    s.set_pair_name("Studio Mac".into());
-    s.set_pair_error("".into());
-    s.set_pair_countdown("Expires in 1:52".into());
-    s.set_step("code".into());
-    shot("24_computers_code_empty.png", 620.0)?;
-    s.set_pair_code("4821".into());
-    shot("25_computers_code_entry.png", 620.0)?;
-    s.set_pair_code("".into());
-    s.set_pair_error("Wrong code. 4 tries left.".into());
-    shot("26_computers_wrong_code.png", 620.0)?;
-    s.set_pair_countdown("".into());
-    s.set_pair_error("This code has expired.".into());
-    s.set_pair_action("Get a new code".into());
-    shot("27_computers_expired.png", 620.0)?;
-
+    s.set_this_name("Studio PC".into());
+    s.set_this_os("Windows".into());
+    s.set_add_mode("".into());
     s.set_step("".into());
+    s.set_incoming_code("".into());
+    s.set_incoming_also_joining("".into());
+    s.set_pair_also_joining("".into());
+    s.set_expanded_device_id("".into());
+    s.set_confirm_remove_id("".into());
+    s.set_confirm_leave(false);
+    s.set_sync_on(true);
+
+    // 1. Only this device
+    populate_send_empty(window);
+    s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
+    s.set_can_leave(false);
+    s.set_has_other_computers(false);
+    s.set_connected_count(0);
+    shot("20_devices_only_this.png", 640.0)?;
+
+    // 2. Mixed list collapsed (connected first, then others by last seen)
+    populate_send_fake(window);
+    let mut mac = computer_device(
+        "Studio Mac",
+        "Connected",
+        "green",
+        "macOS",
+        "Not receiving clipboard",
+    );
+    mac.send_note = "Studio Mac isn't receiving right now".into();
+
+    let mut laptop = computer_device(
+        "Work Laptop",
+        "Offline",
+        "neutral",
+        "Windows · last seen 5 min ago",
+        "Clipboard off",
+    );
+    laptop.allow_send = false;
+    laptop.allow_receive = false;
+
+    let mixed = vec![
+        mac,
+        phone_device("Punit's iPhone", "Connected", "green", "iOS", false),
+        laptop,
+        phone_device("Pixel 9 Pro", "Offline", "neutral", "Android · last seen 2 h ago", false),
+    ];
+    s.set_devices(ModelRc::new(VecModel::from(mixed)));
+    s.set_can_leave(true);
+    s.set_has_other_computers(true);
+    s.set_connected_count(2);
+    shot("21_devices_mixed_collapsed.png", 920.0)?;
+
+    // 3. One computer expanded (3 switches + per-switch note + Remove button)
+    s.set_expanded_device_id("Studio Mac".into());
+    shot("22_devices_computer_expanded.png", 1040.0)?;
+
+    // 4. Remove confirmation (inside expanded Work Laptop)
+    s.set_expanded_device_id("Work Laptop".into());
+    s.set_confirm_remove_id("Work Laptop".into());
+    shot("23_devices_remove_confirm.png", 1040.0)?;
+    s.set_confirm_remove_id("".into());
+    s.set_expanded_device_id("".into());
+
+    // 4b. Leave confirmation (in this device row)
+    s.set_confirm_leave(true);
+    shot("24_devices_leave_confirm.png", 760.0)?;
+    s.set_confirm_leave(false);
+
+    // 5. Legacy phone
+    s.set_devices(ModelRc::new(VecModel::from(vec![
+        computer_device("Studio Mac", "Connected", "green", "macOS", ""),
+        phone_device(
+            "Old iPhone",
+            "Offline",
+            "neutral",
+            "iOS · last seen 1 day ago",
+            true,
+        ),
+    ])));
+    s.set_connected_count(1);
+    shot("25_devices_legacy_phone.png", 760.0)?;
+
+    // 6. Add-device choice (Computer vs Phone)
+    s.set_add_mode("choose".into());
+    shot("26_devices_add_choice.png", 760.0)?;
+
+    // 7. Also-joining on outgoing code entry
+    s.set_add_mode("computer".into());
+    s.set_step("code".into());
+    s.set_pair_name("Studio Mac".into());
+    s.set_pair_code("4821".into());
+    s.set_pair_countdown("Expires in 1:52".into());
+    s.set_pair_error("".into());
+    s.set_pair_action("".into());
+    s.set_pair_also_joining("Also joining: iPhone, Work Laptop".into());
+    shot("27_devices_also_joining_code.png", 760.0)?;
+
+    // 8. Also-joining on incoming pair card
+    s.set_add_mode("".into());
+    s.set_step("".into());
+    s.set_pair_also_joining("".into());
     s.set_incoming_name("Work Laptop".into());
     s.set_incoming_code("482 193".into());
     s.set_incoming_countdown("Expires in 1:37".into());
-    shot("28_computers_incoming.png", 620.0)?;
+    s.set_incoming_also_joining("Also joining: iPhone, Studio Mac".into());
+    shot("28_devices_also_joining_incoming.png", 760.0)?;
     s.set_incoming_code("".into());
-
-    let mut refusing = computer("Studio Mac", "Connected", "green", "macOS");
-    refusing.send_note = "Studio Mac isn't receiving right now".into();
-    let mut one_way = computer("Work Laptop", "Offline", "neutral", "Windows · last seen 5 min ago");
-    one_way.allow_receive = false;
-    s.set_computers(ModelRc::new(VecModel::from(vec![
-        refusing,
-        one_way,
-        computer("Living room", "Pair again", "red", "Linux"),
-        computer("Reception", "Needs update", "neutral", "Update Slipstream on Reception"),
-        computer(
-            "A computer with a really long name that has to be cut",
-            "Connecting…",
-            "neutral",
-            "Windows",
-        ),
-    ])));
-    s.set_confirm_unpair_id("Work Laptop".into());
-    shot("29_computers_paired.png", 1240.0)?;
-    s.set_confirm_unpair_id("".into());
-    s.set_sync_on(false);
-    s.set_computers(ModelRc::new(VecModel::from(vec![computer(
-        "Studio Mac",
-        "Sync is off",
-        "neutral",
-        "macOS",
-    )])));
-    shot("30_computers_sync_off.png", 620.0)
+    s.set_incoming_also_joining("".into());
+    Ok(())
 }
 
 fn populate_settings_fake(w: &MainWindow) {
@@ -519,9 +595,11 @@ fn main() -> anyhow::Result<()> {
     // Send collapsed (default) and Send with expanded big QR
     window.set_page("send".into());
     window.global::<DevicesState>().set_pair_panel_open(false);
-    render_window_to_png(&window, 820.0, 720.0, &out.join("02_send_light.png"))?;
+    window.global::<ComputersState>().set_add_mode("".into());
+    render_window_to_png(&window, 820.0, 760.0, &out.join("02_send_light.png"))?;
     window.global::<DevicesState>().set_pair_panel_open(true);
-    render_window_to_png(&window, 820.0, 720.0, &out.join("03_send_qr_light.png"))?;
+    window.global::<ComputersState>().set_add_mode("phone".into());
+    render_window_to_png(&window, 820.0, 760.0, &out.join("03_send_qr_light.png"))?;
 
     // Dark Mode captures
     window.global::<DesktopTheme>().set_dark(true);
@@ -532,7 +610,8 @@ fn main() -> anyhow::Result<()> {
     render_window_to_png(&window, 820.0, 990.0, &out.join("09_shelf_dark.png"))?;
     window.set_page("send".into());
     window.global::<DevicesState>().set_pair_panel_open(true);
-    render_window_to_png(&window, 820.0, 720.0, &out.join("10_send_qr_dark.png"))?;
+    window.global::<ComputersState>().set_add_mode("phone".into());
+    render_window_to_png(&window, 820.0, 760.0, &out.join("10_send_qr_dark.png"))?;
 
     if settings_only {
         return Ok(());

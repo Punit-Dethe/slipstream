@@ -1008,7 +1008,7 @@ impl PreviewView {
                 Some(value) => (
                     true,
                     std::mem::take(&mut value.0),
-                    "Saving encrypts the new value again on this PC.".to_owned(),
+                    "Saving encrypts the new value again on this device.".to_owned(),
                     false,
                 ),
                 None => (

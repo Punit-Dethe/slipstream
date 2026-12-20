@@ -1212,7 +1212,7 @@ impl Host {
             } else {
                 controller.show_toast_kind(
                     cloudwind_shelf_ui::ToastKind::Error,
-                    "Pair your phone to send",
+                    "Add a device to send",
                 );
             }
             controller.set_mode(ShelfMode::Normal);

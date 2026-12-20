@@ -2259,7 +2259,7 @@ impl DesktopWindow {
         }
         if target == "quick-send" {
             let Some(device) = self.controller.selected_device() else {
-                self.show_drop_error("Pair your phone to send");
+                self.show_drop_error("Add a device to send");
                 return;
             };
             let alias = self.ui().get_selected_device_alias().to_string();

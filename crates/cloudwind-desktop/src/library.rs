@@ -867,7 +867,7 @@ impl Library {
                 ),
                 "history" | "all" => ("Nothing copied yet", "Copy something and it shows up here.".to_owned()),
                 "favorites" => ("No favorites yet", "Star an item to keep it here.".to_owned()),
-                "quick_send" => ("Nothing from your devices", "Items your phone sends land here.".to_owned()),
+                "quick_send" => ("Nothing from your devices", "Items sent from your devices land here.".to_owned()),
                 _ => ("This category is empty", "Right-click an item and choose Move to category.".to_owned()),
             }
         };
@@ -1689,7 +1689,7 @@ impl Library {
             move |b| b.post(&format!("/api/shelf/categories/{}/shared", backend::encode(&id)), &body),
             move |l, res| match res {
                 Ok(_) => {
-                    l.toast(if private { "Only on this computer" } else { "Shared with your phones and computers" });
+                    l.toast(if private { "Only on this device" } else { "Shared with your devices" });
                     l.load_overview();
                 }
                 Err(e) => l.error_toast(error_text(&e)),

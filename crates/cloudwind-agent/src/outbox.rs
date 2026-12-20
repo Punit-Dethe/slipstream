@@ -1673,7 +1673,7 @@ impl Outbox {
             }
         }
         if targets.is_empty() {
-            bail!("No target phone selected");
+            bail!("No target device selected");
         }
 
         // Expire stale items before enforcing per-device caps.
@@ -1807,7 +1807,7 @@ impl Outbox {
 
         let mut state = self.lock();
         if self.inner.stop.load(Ordering::Acquire) {
-            bail!("Phone outbox is shutting down");
+            bail!("Outbox is shutting down");
         }
         #[cfg(feature = "shelf")]
         if private_bytes > 0 {
@@ -1825,7 +1825,7 @@ impl Outbox {
             let (cur_items, cur_bytes) = state.device_usage(dev_id);
             if cur_items.saturating_add(added_count) > max_items {
                 bail!(
-                    "Outbox limit reached for this phone (max {max_items} pending items). \
+                    "Outbox limit reached for this device (max {max_items} pending items). \
                      Wait for pending items to deliver or cancel some first."
                 );
             }
@@ -1837,7 +1837,7 @@ impl Outbox {
             }
             if cur_bytes.saturating_add(added_bytes) > max_bytes {
                 bail!(
-                    "Outbox storage limit reached for this phone (max {} queued). \
+                    "Outbox storage limit reached for this device (max {} queued). \
                      Wait for pending items to deliver or cancel some first.",
                     format_cap_bytes(max_bytes)
                 );

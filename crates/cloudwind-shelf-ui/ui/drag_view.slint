@@ -175,13 +175,19 @@ export component QuickSendBox inherits Rectangle {
             text:
                 root.send-status.active ? (
                     root.send-status.is-error ? root.send-status.detail :
-                    root.send-status.queued ? (root.send-status.detail == "" ? "when phone checks in" : root.send-status.detail) :
+                    root.send-status.queued ? (
+                        root.send-status.detail == ""
+                            ? (root.send-status.target-alias == "" ? "waiting to connect" : "waiting for " + root.send-status.target-alias)
+                            : root.send-status.detail
+                    ) :
                     root.send-status.target-alias == "" ? "" :
                     "to " + root.send-status.target-alias
                 ) :
-                !root.has-sendable-device ? "Pair your phone to send" :
+                !root.has-sendable-device ? "Add a device to send" :
                 root.qs-hot ? "Drop to send" :
-                root.selected-device-awaits-checkin ? "when phone checks in" :
+                root.selected-device-awaits-checkin ? (
+                    root.selected-device-alias == "" ? "waiting to connect" : "waiting for " + root.selected-device-alias
+                ) :
                 "to " + root.selected-device-alias;
             color: root.qs-hot ? Theme.accent : Theme.ink-2;
             font-family: Theme.font-sans;

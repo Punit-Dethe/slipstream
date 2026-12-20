@@ -588,7 +588,12 @@ pub fn build_send_status(target_alias: &str, progress: &SendProgress) -> SendSta
     let alias = elide_one_line(&full_alias, SEND_ALIAS_MAX_CHARS);
     let headline = |prefix: &str, a: &str, bare: &str| with_alias(prefix, a, bare);
     let (state_label, reason, is_error, is_done) = match &progress.state {
-        SendState::Queued => ("Waiting for phone…".to_owned(), "", false, false),
+        SendState::Queued => (
+            headline("Waiting for", &alias, "Waiting") + "…",
+            "",
+            false,
+            false,
+        ),
         SendState::Sending => (
             headline("Dropping to", &alias, "Dropping") + "…",
             "",
@@ -726,7 +731,7 @@ pub fn empty_state_copy(
         ),
         ActiveTab::QuickSend => (
             "No Quick Send items".to_owned(),
-            "Files and notes sent from your phone appear here with automatic expiry.".to_owned(),
+            "Files and notes sent from your devices appear here with automatic expiry.".to_owned(),
         ),
         ActiveTab::History => (
             "No items yet".to_owned(),
@@ -1427,6 +1432,27 @@ mod send_status_tests {
         assert_eq!(s.detail.as_str(), "", "no item or byte listing");
         let bare = build_send_status("  ", &progress(SendState::Done));
         assert_eq!(bare.state_label.as_str(), "Sent");
+    }
+
+    #[test]
+    fn queued_send_uses_device_name_never_hardcoded_phone() {
+        let q = SendProgress {
+            state: SendState::Queued,
+            bytes_sent: 0,
+            bytes_total: 4_000,
+            items_done: 0,
+            items_total: 1,
+        };
+        let pc = build_send_status("Work Laptop", &q);
+        assert_eq!(pc.state_label.as_str(), "Waiting for Work Laptop…");
+        assert!(!pc.state_label.to_lowercase().contains("phone"));
+        assert!(!pc.full_text.to_lowercase().contains("phone"));
+
+        let mobile = build_send_status("Pixel 8", &q);
+        assert_eq!(mobile.state_label.as_str(), "Waiting for Pixel 8…");
+
+        let bare = build_send_status("   ", &q);
+        assert_eq!(bare.state_label.as_str(), "Waiting…");
     }
 
     #[test]

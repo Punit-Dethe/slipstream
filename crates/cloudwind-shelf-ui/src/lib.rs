@@ -3059,7 +3059,7 @@ impl ControllerState {
                 .and_then(|id| devices.iter().find(|d| &d.id == id && d.can_send()))
                 .cloned()
             else {
-                st.show_toast(window, "Pair your phone to send");
+                st.show_toast(window, "Add a device to send");
                 return;
             };
             let store = st.api.store();
@@ -3261,7 +3261,7 @@ impl ControllerState {
             let mut st = state_rc.borrow_mut();
             st.sync_devices(window);
             let Some(dev_id) = st.selected_device.clone() else {
-                st.show_toast(window, "Pair your phone to send");
+                st.show_toast(window, "Add a device to send");
                 return;
             };
             let alias = window.get_selected_device_alias().to_string();
@@ -4830,9 +4830,9 @@ impl ShelfController {
                             s.show_toast(
                                 &w,
                                 if next_shared {
-                                    "Shared with your phones and computers"
+                                    "Shared with your devices"
                                 } else {
-                                    "Only on this computer"
+                                    "Only on this device"
                                 },
                             );
                         }

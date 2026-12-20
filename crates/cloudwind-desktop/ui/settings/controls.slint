@@ -185,6 +185,7 @@ export component StatusPill inherits Rectangle {
     height: 22px;
     border-radius: 11px;
     background: root.tone == "green" ? DesktopTheme.green-tint
+        : root.tone == "blue" ? DesktopTheme.tile-blue-bg
         : root.tone == "red" ? DesktopTheme.danger-bg
         : DesktopTheme.recessed-bg;
     border-width: 1px;
@@ -211,6 +212,7 @@ export component StatusPill inherits Rectangle {
             text: root.text;
             overflow: elide;
             color: root.tone == "green" ? DesktopTheme.green
+                : root.tone == "blue" ? DesktopTheme.tile-blue-fg
                 : root.tone == "red" ? DesktopTheme.danger-fg
                 : DesktopTheme.ink-2;
             font-family: Theme.font-sans;

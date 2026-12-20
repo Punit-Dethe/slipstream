@@ -4,6 +4,7 @@ import { ComboBox } from "std-widgets.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { ThisDeviceCard, DevicesState } from "devices.slint";
+import { ComputersState } from "computers.slint";
 import {
     SectionHeader,
     SurfaceCard,
@@ -821,8 +822,8 @@ export component SettingsPage inherits Rectangle {
                 padding-top: 8px;
 
                 HomeContinuityHero {
-                    phone-online: DevicesState.phone-online;
-                    phone-count: DevicesState.paired-phones.length;
+                    phone-online: ComputersState.connected-count > 0 || DevicesState.phone-online;
+                    phone-count: ComputersState.devices.length;
                 }
 
                 VerticalLayout {
@@ -837,7 +838,7 @@ export component SettingsPage inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "Seamless clipboard and file continuity across your PC and phone.";
+                        text: "Seamless clipboard and file continuity across your devices.";
                         color: DesktopTheme.ink-2;
                         font-family: Theme.font-sans;
                         font-size: 13px;
@@ -854,7 +855,7 @@ export component SettingsPage inherits Rectangle {
 
                         HomeStatTile {
                             label: "THIS DEVICE";
-                            value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This PC";
+                            value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
                             sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
                             accent-dot: true;
                             clicked => { SettingsState.category = "General"; }
@@ -870,13 +871,15 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         HomeStatTile {
-                            label: "PHONES";
-                            value: DevicesState.paired-phones.length > 0
-                                ? (DevicesState.paired-phones.length + (DevicesState.paired-phones.length == 1 ? " paired" : " paired"))
-                                : "Not paired";
-                            sub: DevicesState.phone-online ? "Online now" : DevicesState.paired-phones.length > 0 ? "Tap to manage" : "Scan QR to connect";
-                            green-dot: DevicesState.phone-online;
-                            clicked => { root.open-send(DevicesState.paired-phones.length == 0); }
+                            label: "YOUR DEVICES";
+                            value: ComputersState.devices.length > 0
+                                ? (ComputersState.devices.length + 1) + " devices"
+                                : "Only this device";
+                            sub: ComputersState.connected-count > 0
+                                ? (ComputersState.connected-count + " connected")
+                                : ComputersState.devices.length > 0 ? "Click to manage" : "Add a computer or phone";
+                            green-dot: ComputersState.connected-count > 0;
+                            clicked => { root.open-send(ComputersState.devices.length == 0); }
                         }
 
                         VerticalLayout {
@@ -904,11 +907,11 @@ export component SettingsPage inherits Rectangle {
                     padding-top: 2px;
 
                     PillButton {
-                        label: DevicesState.paired-phones.length > 0 ? "Manage phones" : "Pair a phone";
+                        label: ComputersState.devices.length > 0 ? "Manage devices" : "Add a device";
                         variant: "primary";
                         btn-height: 32px;
                         hpad: 16px;
-                        clicked => { root.open-send(DevicesState.paired-phones.length == 0); }
+                        clicked => { root.open-send(ComputersState.devices.length == 0); }
                     }
 
                     if SettingsState.shelf-available: PillButton {
@@ -1602,7 +1605,7 @@ export component SettingsPage inherits Rectangle {
                                 Hairline { }
                                 SettingRow {
                                     title: "Paste latest local item";
-                                    subtitle: "Paste the most recent item copied on this PC";
+                                    subtitle: "Paste the most recent item copied on this device";
                                     ShortcutKey {
                                         y: (parent.height - self.height) / 2;
                                         label: SettingsState.paste-latest-local-label;
