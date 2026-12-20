@@ -1787,6 +1787,40 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn cloud_validate(&self, record: &CloudRecord) -> Result<()> {
+        match record {
+            CloudRecord::Collection(record) => {
+                category_fields(record)?;
+            }
+            CloudRecord::Item(record) => {
+                item_fields(&self.lock(), record, true)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn cloud_dirty_record(&self, kind: i64, uid: &str) -> Result<CloudRow> {
+        let conn = self.lock();
+        let local = conn
+            .query_row(
+                "SELECT COALESCE((SELECT substr(f.stamp, 19) = library_state.device
+               FROM library_fields f, library_state WHERE f.kind = ?1 AND f.uid = ?2
+               AND f.stamp != '' ORDER BY f.stamp DESC LIMIT 1), 0)",
+                params![kind, uid],
+                |r| r.get(0),
+            )
+            .db()?;
+        Ok(CloudRow {
+            uid: uid.into(),
+            record: cloud_wire_record(&conn, kind, uid.into())?,
+            local,
+        })
+    }
+
+    pub fn cloud_collection_uid(&self, uid: &str) -> Result<String> {
+        canonical(&self.lock(), CATEGORY, uid)
+    }
+
     pub fn cloud_record(&self, kind: i64, uid: &str) -> Result<Option<CloudRecord>> {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
