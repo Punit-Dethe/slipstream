@@ -65,6 +65,20 @@ impl Index {
             .db()
     }
 
+    pub fn ids(&self, key: &str, after: &str) -> Result<Vec<String>> {
+        let conn = self.shelf.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id FROM drive_objects WHERE account = ?1 AND key = ?2 AND id > ?3
+             ORDER BY id LIMIT 64",
+            )
+            .db()?;
+        let ids = stmt
+            .query_map(params![self.account, key, after], |row| row.get(0))
+            .db()?;
+        ids.collect::<rusqlite::Result<_>>().db()
+    }
+
     pub fn reservation(&self, key: &str) -> Result<Option<Reservation>> {
         reservation(&self.shelf.lock(), &self.account, key)
     }
