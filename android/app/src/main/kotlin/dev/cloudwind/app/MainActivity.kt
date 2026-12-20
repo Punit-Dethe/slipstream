@@ -95,11 +95,13 @@ import dev.cloudwind.app.ui.ClipDetailSheet
 import dev.cloudwind.app.ui.ClipsFilter
 import dev.cloudwind.app.ui.ClipsGridScreen
 import dev.cloudwind.app.ui.CloudwindDesignTheme
+import dev.cloudwind.app.ui.DeviceSheet
 import dev.cloudwind.app.ui.HomePcSheet
 import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.InsetCard
 import dev.cloudwind.app.ui.PillPrimaryButton
 import dev.cloudwind.app.ui.PillSecondaryButton
+import dev.cloudwind.app.ui.SendTargetSheet
 import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.ShelfHomeScreen
 import dev.cloudwind.app.ui.springClickable
@@ -185,7 +187,10 @@ fun formatBytes(b: Long): String = when {
 fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     val ui by vm.state.collectAsState()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The collections stay usable when this phone is no longer one of the user's devices.
+    var browsing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(ui.paired) {
+        if (ui.paired) browsing = false
         if (ui.paired) onRequestNotificationsIfNeeded()
     }
     // Refresh once on resume, then react immediately to in-process data change notifications
@@ -221,13 +226,13 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     }
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
-        ui.paired -> ClipboardFirstHost(vm, ui)
-        else -> Pairing(vm, ui)
+        ui.paired || browsing && ui.shelfCategories.isNotEmpty() -> ClipboardFirstHost(vm, ui, onPair = { browsing = false })
+        else -> Pairing(vm, ui, onBrowse = { browsing = true })
     }
 }
 
 @Composable
-fun Pairing(vm: MainViewModel, ui: UiState) {
+fun Pairing(vm: MainViewModel, ui: UiState, onBrowse: () -> Unit) {
     val ctx = LocalContext.current
     PairingScreen(
         ui = ui,
@@ -238,6 +243,7 @@ fun Pairing(vm: MainViewModel, ui: UiState) {
                 .addOnFailureListener { vm.message("Couldn't open the scanner. You can paste the code instead.") }
         },
         onPair = vm::pair,
+        onBrowse = onBrowse,
     )
 }
 
@@ -246,6 +252,7 @@ fun PairingScreen(
     ui: UiState,
     onScan: () -> Unit,
     onPair: (String) -> Unit,
+    onBrowse: () -> Unit = {},
 ) {
     val col = CwTheme.colors
     var pasted by remember { mutableStateOf("") }
@@ -326,7 +333,11 @@ fun PairingScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Unpaired from $revokedFrom · Scan a new code to reconnect",
+                    text = if (ui.sharedCollections) {
+                        "This phone was removed from your devices. Scan the code on any of your computers to join again. Your collections are still here."
+                    } else {
+                        "Unpaired from $revokedFrom · Scan a new code to reconnect"
+                    },
                     fontSize = 12.5.sp,
                     lineHeight = 17.sp,
                     color = col.amber,
@@ -373,6 +384,18 @@ fun PairingScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+
+        if (ui.sharedCollections && ui.shelfCategories.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onBrowse)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "Show my collections", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = col.ink2)
+            }
+        }
 
         // Quiet manual paste disclosure
         Box(
@@ -560,6 +583,7 @@ private fun fileUriFor(ctx: Context, file: java.io.File): Uri =
 fun ClipboardFirstHost(
     vm: MainViewModel,
     ui: UiState,
+    onPair: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -573,6 +597,8 @@ fun ClipboardFirstHost(
     var homePcSheetOpen by remember { mutableStateOf(false) }
     var toastText by remember { mutableStateOf<String?>(null) }
     var pendingPickerCategoryId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openDevice by remember { mutableStateOf<DeviceRow?>(null) }
+    var sendingTo by remember { mutableStateOf<Pair<List<SendTarget>, List<Uri>>?>(null) }
     var oversizedCategoryPick by remember { mutableStateOf<Triple<String, Long, List<Uri>>?>(null) }
 
     fun showToast(msg: String) {
@@ -583,6 +609,12 @@ fun ClipboardFirstHost(
         }
     }
 
+    fun quickSend(uris: List<Uri>) {
+        if (!ui.paired) return onPair()
+        val choices = vm.sendChoices()
+        if (choices.isEmpty()) vm.quickSendPickedFiles(uris) { msg -> showToast(msg) } else sendingTo = choices to uris
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
@@ -590,7 +622,7 @@ fun ClipboardFirstHost(
         pendingPickerCategoryId = null
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
         if (targetCategoryId == null) {
-            vm.quickSendPickedFiles(uris) { msg -> showToast(msg) }
+            quickSend(uris)
         } else {
             val catName = ui.shelfCategories.firstOrNull { it.id == targetCategoryId }?.name ?: "collection"
             vm.addPickedFilesToCategory(targetCategoryId, catName, uris) { outcome ->
@@ -616,8 +648,8 @@ fun ClipboardFirstHost(
 
     val homeActions = rememberHomeActions(vm, onToast = ::showToast)
 
-    BackHandler(enabled = route != MainRoute.Home) {
-        route = MainRoute.Home
+    BackHandler(enabled = route != MainRoute.Home || !ui.paired) {
+        if (route != MainRoute.Home) route = MainRoute.Home else onPair()
     }
 
     Box(Modifier.fillMaxSize().background(col.bgApp)) {
@@ -665,7 +697,8 @@ fun ClipboardFirstHost(
                     showToast("Syncing with ${ui.pcName.ifBlank { "PC" }}…")
                     vm.syncShelfNow { msg -> showToast(msg) }
                 },
-                onOpenHomePc = { homePcSheetOpen = true },
+                onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
+                onOpenDevice = { openDevice = it },
                 onOpenNotifications = homeActions.notificationSettings,
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
@@ -860,6 +893,37 @@ fun ClipboardFirstHost(
             )
         }
 
+        // ---- One of the user's devices (opened from Settings) ----
+        val device = openDevice?.let { open -> ui.devices.firstOrNull { it.id == open.id } }
+        if (device != null) {
+            DeviceSheet(
+                device = device,
+                onDismiss = { openDevice = null },
+                onRemove = {
+                    if (device.thisPhone) {
+                        vm.unpair()
+                        showToast("Leaving your devices…")
+                    } else {
+                        vm.removeDevice(device.id)
+                        showToast("Removed ${device.name}")
+                    }
+                },
+            )
+        }
+
+        // ---- Quick Send with several computers in reach ----
+        val sending = sendingTo
+        if (sending != null) {
+            SendTargetSheet(
+                computers = sending.first,
+                onPick = { target ->
+                    sendingTo = null
+                    vm.quickSendPickedFiles(sending.second, target) { msg -> showToast(msg) }
+                },
+                onDismiss = { sendingTo = null },
+            )
+        }
+
         // ---- Category >50 MB Quick Send Fallback Sheet ----
         val oversized = oversizedCategoryPick
         if (oversized != null) {
@@ -868,7 +932,7 @@ fun ClipboardFirstHost(
                 sizeBytes = oversized.second,
                 onQuickSendInstead = {
                     oversizedCategoryPick = null
-                    vm.quickSendPickedFiles(oversized.third) { msg -> showToast(msg) }
+                    quickSend(oversized.third)
                 },
                 onDismiss = { oversizedCategoryPick = null },
             )

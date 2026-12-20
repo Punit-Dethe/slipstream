@@ -17,20 +17,52 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /**
  * Lightweight in-process change notifications so the foreground UI reacts immediately to mutations
  * from sync loops, Share sheet, and on-demand workers without unconditional idle polling.
  */
+object ShelfLists {
+    val collectionOrder: Comparator<ShelfCategory> = compareBy<ShelfCategory> { it.order }.thenBy { it.name.lowercase() }
+    val itemOrder: Comparator<ShelfItem> = compareByDescending<ShelfItem> { it.created }.thenByDescending { it.updated }
+
+    /** Puts [changed] into the ordered [list] and takes out [removed], without sorting the rest again. */
+    fun <T> updated(list: List<T>, changed: List<T>, removed: Set<String>, order: Comparator<T>, id: (T) -> String): List<T> {
+        if (changed.isEmpty() && removed.isEmpty()) return list
+        val out = changed.mapTo(HashSet(removed), id)
+        val added = changed.sortedWith(order)
+        val result = ArrayList<T>(list.size + added.size)
+        var next = 0
+        for (entry in list) {
+            if (id(entry) in out) continue
+            while (next < added.size && order.compare(added[next], entry) < 0) result.add(added[next++])
+            result.add(entry)
+        }
+        while (next < added.size) result.add(added[next++])
+        return result
+    }
+}
+
 object DataChangeBus {
     private val shelfSeq = AtomicLong(0L)
     private val outboxSeq = AtomicLong(0L)
 
     private val _shelfVersion = MutableStateFlow(0L)
     private val _outboxVersion = MutableStateFlow(0L)
+    private val _localEdits = MutableStateFlow(0L)
+    private val _devicesVersion = MutableStateFlow(0L)
 
     val shelfVersion: StateFlow<Long> = _shelfVersion.asStateFlow()
     val outboxVersion: StateFlow<Long> = _outboxVersion.asStateFlow()
+
+    /** Moves when this phone has something to tell the user's other devices. */
+    val localEdits: StateFlow<Long> = _localEdits.asStateFlow()
+    /** Moves when a device joined, left, changed its name, or became reachable or unreachable. */
+    val devicesVersion: StateFlow<Long> = _devicesVersion.asStateFlow()
+
+    fun notifyLocalEdit() = _localEdits.update { it + 1 }
+    fun notifyDevicesChanged() = _devicesVersion.update { it + 1 }
 
     fun notifyShelfChanged() {
         _shelfVersion.value = shelfSeq.incrementAndGet()

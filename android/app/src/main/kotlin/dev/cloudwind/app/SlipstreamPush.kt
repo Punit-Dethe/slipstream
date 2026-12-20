@@ -21,6 +21,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPushRegistration
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.MemberPush
 import dev.cloudwind.core.SlipstreamWake
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -337,6 +338,39 @@ object SlipstreamPush {
         )
     }
 
+    /** This phone is one of the user's devices now; its registration is part of its own entry in their list. */
+    internal fun onJoined(ctx: Context, deviceId: String) {
+        val sp = prefs(ctx)
+        if (sp.getString(KEY_DEVICE_ID, null) != deviceId || sp.getInt(KEY_PC_VERSION, -1) != SlipstreamWake.PROTOCOL_VERSION) {
+            sp.edit().putString(KEY_DEVICE_ID, deviceId).putInt(KEY_PC_VERSION, SlipstreamWake.PROTOCOL_VERSION).remove(KEY_SYNCED).apply()
+        }
+        ensureRegistered(ctx)
+    }
+
+    /**
+     * The registration for the own entry. Only switched-off notifications withdraw it; while a new
+     * token or ticket is still on its way the entry keeps [current].
+     */
+    internal fun memberPush(ctx: Context, current: MemberPush?): MemberPush? {
+        if (!firebaseReady) return current
+        if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) return null
+        val wanted = desiredRegistration(ctx) ?: return current
+        if (current?.fcm_token == wanted.fcm_token && current.ticket == wanted.ticket) return current
+        return MemberPush(wanted.fcm_token, wanted.ticket, System.currentTimeMillis() / 1000)
+    }
+
+    /** A computer has the own entry with [push], and passes it on to the others. */
+    internal fun onDevicesTold(ctx: Context, push: MemberPush?) {
+        if (!firebaseReady) return
+        val sp = prefs(ctx)
+        val desired = desiredRegistration(ctx)
+        if (desired?.fcm_token != push?.fcm_token || desired?.ticket != push?.ticket) return
+        val key = desired?.let { SlipstreamWake.registrationKey(sp.getString(KEY_DEVICE_ID, null), it) }
+        if (sp.getString(KEY_SYNCED, null) == key) return
+        sp.edit().apply { if (key == null) remove(KEY_SYNCED) else putString(KEY_SYNCED, key) }.apply()
+        if (key != null) setProblem(ctx, null)
+    }
+
     /** After `POST /pair`: remember the PC's capability and whether it stored what we sent. */
     fun onPaired(ctx: Context, deviceId: String, pcVersion: Int, sent: LanPushRegistration?, stored: Boolean) {
         prefs(ctx).edit().apply {
@@ -360,7 +394,7 @@ object SlipstreamPush {
         deviceId: String? = null,
         pcHasRegistration: Boolean? = null,
     ) {
-        if (!firebaseReady) return
+        if (!firebaseReady || client.computerId != null) return
         val sp = prefs(ctx)
         if (pcVersion != null || deviceId != null || pcHasRegistration != null) {
             val synced = sp.getString(KEY_SYNCED, null)
@@ -388,6 +422,14 @@ object SlipstreamPush {
 
     internal fun syncNow(ctx: Context, client: LanClient): SyncOutcome {
         if (!firebaseReady) return SyncOutcome.SYNCED
+        if (client.computerId != null) return try {
+            YourDevices.exchange(ctx, client)
+            SyncOutcome.SYNCED
+        } catch (e: LanRevoked) {
+            throw e
+        } catch (_: IOException) {
+            SyncOutcome.RETRY
+        }
         val sp = prefs(ctx)
         val pcVer = sp.getInt(KEY_PC_VERSION, -1)
         if (pcVer in 0 until SlipstreamWake.PROTOCOL_VERSION) return SyncOutcome.UNSUPPORTED
@@ -568,8 +610,8 @@ class SlipstreamPushSyncWorker(context: Context, params: WorkerParameters) : Cor
 
         val lan = try {
             LanSession.obtain(ctx)
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return@withContext Result.success()
         } ?: run {
             Log.i(TAG, "sync: PC not found on this network; will retry")
@@ -585,8 +627,8 @@ class SlipstreamPushSyncWorker(context: Context, params: WorkerParameters) : Cor
                     if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
                 }
             }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             Result.success()
         }
     }

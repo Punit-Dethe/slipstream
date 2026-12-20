@@ -133,6 +133,16 @@ class Settings(context: Context) {
         }
 
 
+    /** The computer with the older protocol whose collections are still shown after it has ended the pairing. */
+    var earlierComputer: String?
+        get() = sp.getString("earlier_computer", null)
+        set(v) = sp.edit().apply { if (v == null) remove("earlier_computer") else putString("earlier_computer", v) }.apply()
+
+    /** Computers by how recently the user sent something to them. */
+    var sendTargets: List<String>
+        get() = sp.getString("send_targets", null)?.split(',').orEmpty()
+        set(v) = sp.edit().putString("send_targets", v.take(16).joinToString(",")).apply()
+
     /** Opt-in Hybrid Instant Receive (`connectedDevice` foreground service on home Wi-Fi). Default off. */
     var instantReceiveEnabled: Boolean
         get() = sp.getBoolean("instant_receive_enabled", false)

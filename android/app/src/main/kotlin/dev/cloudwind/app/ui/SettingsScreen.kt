@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.BuildConfig
+import dev.cloudwind.app.DeviceRow
 import dev.cloudwind.app.PushWakeStatus
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ConnectionState
@@ -63,7 +64,7 @@ internal fun pushWakeSettingsFootnote(status: PushWakeStatus, problem: String? =
 /**
  * Clipboard-first Settings screen:
  *  - Device name (sent on every LAN request as X-Cloudwind-Device-Name)
- *  - Home PC pairing info & sync trigger
+ *  - Your devices (or the one paired PC) & sync trigger
  *  - Notifications
  *  - Appearance (Dark / Light)
  *  - About
@@ -78,6 +79,7 @@ fun SettingsScreen(
     onOpenHomePc: () -> Unit,
     onOpenNotifications: () -> Unit,
     onSetInstantReceive: (Boolean) -> Unit = {},
+    onOpenDevice: (DeviceRow) -> Unit = {},
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
@@ -151,43 +153,11 @@ fun SettingsScreen(
             }
         }
 
-        // ---- Paired PC ----
+        // ---- Your devices, or the paired PC ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel(ui.pcName.ifBlank { "Home PC" })
+            SectionLabel(if (ui.devices.isEmpty()) ui.pcName.ifBlank { "Home PC" } else "Your Devices")
             InsetCard {
-                val connState = ui.connectionState
-                val pcState = when (connState) {
-                    ConnectionState.CONNECTED -> "Connected"
-                    ConnectionState.CONNECTING -> "Connecting…"
-                    ConnectionState.OFFLINE -> "Offline"
-                    ConnectionState.NEEDS_PAIRING -> "Needs pairing"
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp)
-                        .clickable(onClick = onOpenHomePc)
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IosIconTile(col.slateTile) { PcTileIcon(Color.White) }
-                        Text(ui.pcName.ifBlank { "PC Pairing" }, fontSize = 16.sp, color = col.ink1)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = if (connState == ConnectionState.CONNECTED && !ui.pcHost.isNullOrBlank()) ui.pcHost else pcState,
-                            fontSize = 15.5.sp,
-                            color = when (connState) {
-                                ConnectionState.CONNECTED -> col.green
-                                ConnectionState.CONNECTING -> col.blue
-                                else -> col.ink2
-                            },
-                        )
-                        ChevronIcon(col.ink3, Modifier.size(12.dp))
-                    }
-                }
+                if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
                 Hairline(indent = 58.dp)
                 Row(
                     modifier = Modifier
@@ -327,6 +297,79 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(10.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun DeviceRows(devices: List<DeviceRow>, onOpen: (DeviceRow) -> Unit) {
+    val col = CwTheme.colors
+    devices.forEachIndexed { idx, device ->
+        if (idx > 0) Hairline(indent = 58.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clickable { onOpen(device) }
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IosIconTile(col.slateTile) { if (device.computer) PcTileIcon(Color.White) else PhoneTileIcon(Color.White) }
+            Text(
+                text = device.name,
+                fontSize = 16.sp,
+                color = col.ink1,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = device.stateText,
+                    fontSize = 15.5.sp,
+                    color = if (device.connected) col.green else col.ink2,
+                )
+                ChevronIcon(col.ink3, Modifier.size(12.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PairedPcRow(ui: UiState, onOpenHomePc: () -> Unit) {
+    val col = CwTheme.colors
+    val connState = ui.connectionState
+    val pcState = when (connState) {
+        ConnectionState.CONNECTED -> "Connected"
+        ConnectionState.CONNECTING -> "Connecting…"
+        ConnectionState.OFFLINE -> "Offline"
+        ConnectionState.NEEDS_PAIRING -> "Needs pairing"
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .clickable(onClick = onOpenHomePc)
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            IosIconTile(col.slateTile) { PcTileIcon(Color.White) }
+            Text(ui.pcName.ifBlank { "PC Pairing" }, fontSize = 16.sp, color = col.ink1)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = if (connState == ConnectionState.CONNECTED && !ui.pcHost.isNullOrBlank()) ui.pcHost else pcState,
+                fontSize = 15.5.sp,
+                color = when (connState) {
+                    ConnectionState.CONNECTED -> col.green
+                    ConnectionState.CONNECTING -> col.blue
+                    else -> col.ink2
+                },
+            )
+            ChevronIcon(col.ink3, Modifier.size(12.dp))
         }
     }
 }

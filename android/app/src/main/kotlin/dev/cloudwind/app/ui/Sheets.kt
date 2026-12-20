@@ -1,19 +1,24 @@
 package dev.cloudwind.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -32,17 +37,75 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.cloudwind.app.DeviceRow
 import dev.cloudwind.app.HomeActions
+import dev.cloudwind.app.SendTarget
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ConnectionState
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomePcSheet(
     ui: UiState,
     a: HomeActions,
     onDismiss: () -> Unit,
-) {
+) = BottomSheet(onDismiss) {
+    HomePcSheetContent(ui, onDismiss, onDisconnect = {
+        onDismiss()
+        a.unpair()
+    })
+}
+
+/** One of the user's devices: its state, and leaving or removing it. */
+@Composable
+fun DeviceSheet(device: DeviceRow, onDismiss: () -> Unit, onRemove: () -> Unit) = BottomSheet(onDismiss) {
+    DeviceSheetContent(device, onDismiss) {
+        onDismiss()
+        onRemove()
+    }
+}
+
+/** Asks which computer gets a Quick Send when several can be reached. */
+@Composable
+internal fun SendTargetSheet(computers: List<SendTarget>, onPick: (SendTarget) -> Unit, onDismiss: () -> Unit) = BottomSheet(onDismiss) {
+    SendTargetList(computers, onPick)
+}
+
+@Composable
+internal fun SendTargetList(computers: List<SendTarget>, onPick: (SendTarget) -> Unit) {
+    val col = CwTheme.colors
+    Text("Send to", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
+    InsetCard(modifier = Modifier.heightIn(max = 280.dp), containerColor = col.sheetSurface) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            computers.forEachIndexed { idx, computer ->
+                if (idx > 0) Hairline(indent = 50.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clickable { onPick(computer) }
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    PcTileIcon(col.ink2, Modifier.size(20.dp))
+                    Text(
+                        text = computer.name,
+                        fontSize = 16.sp,
+                        color = col.ink1,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    ChevronIcon(col.ink3, Modifier.size(12.dp))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     val col = CwTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -67,12 +130,8 @@ fun HomePcSheet(
                 .navigationBarsPadding()
                 .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            HomePcSheetContent(ui, onDismiss, onDisconnect = {
-                onDismiss()
-                a.unpair()
-            })
-        }
+            content = content,
+        )
     }
 }
 
@@ -173,6 +232,49 @@ private fun HomePcSheetContent(
             SheetFullButton(
                 text = "Disconnect This Phone",
                 onClick = { confirmDisconnect = true },
+                bg = col.sheetSurface,
+                fg = col.red,
+            )
+            SheetFullButton(text = "Done", onClick = onDismiss, bg = col.fillSecondary, fg = col.ink1)
+        }
+    }
+}
+
+@Composable
+private fun DeviceSheetContent(device: DeviceRow, onDismiss: () -> Unit, onRemove: () -> Unit) {
+    val col = CwTheme.colors
+    var confirm by remember { mutableStateOf(false) }
+    CenteredSheetHeader(
+        title = device.name,
+        subtitle = device.stateText,
+        icon = {
+            SheetIconBadge(col.slateTile) {
+                if (device.computer) PcTileIcon(Color.White, Modifier.size(30.dp)) else PhoneTileIcon(Color.White, Modifier.size(30.dp))
+            }
+        },
+    )
+    if (confirm) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = if (device.thisPhone) {
+                    "This phone stops sharing collections with your devices. Your collections stay on it, and you can join again by scanning the code on any of your computers."
+                } else {
+                    "${device.name} stops sharing collections with your devices. What it already has stays on it."
+                },
+                fontSize = 13.5.sp,
+                lineHeight = 18.5.sp,
+                color = col.ink2,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            SheetFullButton(text = if (device.thisPhone) "Leave" else "Remove", onClick = onRemove, bg = col.redTint, fg = col.red)
+            SheetFullButton(text = "Cancel", onClick = { confirm = false }, bg = col.fillSecondary, fg = col.ink1)
+        }
+    } else {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SheetFullButton(
+                text = if (device.thisPhone) "Leave Your Devices" else "Remove From Your Devices",
+                onClick = { confirm = true },
                 bg = col.sheetSurface,
                 fg = col.red,
             )

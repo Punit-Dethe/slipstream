@@ -71,7 +71,7 @@ object FromPcNotifications {
     private fun activityIntent(ctx: Context, intent: Intent, notifId: Int, slot: Int): PendingIntent =
         PendingIntent.getActivity(ctx, notifId * 4 + slot, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-    fun show(ctx: Context, e: ReceivedEntry, alert: Boolean) {
+    fun show(ctx: Context, e: ReceivedEntry, alert: Boolean, from: String? = null) {
         try {
             Notifications.ensureChannel(ctx)
             val id = OutboxActions.notificationId(e.id)
@@ -92,7 +92,7 @@ object FromPcNotifications {
                     b.setContentIntent(view).addAction(0, FromPcAction.VIEW.label, view)
                 }
                 else -> {
-                    val pcLabel = Settings(ctx).pcName ?: "your PC"
+                    val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
                     val text = e.text.orEmpty()
                     val shown = if (text.length > 2000) text.take(2000) + "…" else text
                     b.setContentTitle(if (e.kind == Outbox.LINK) "Link from $pcLabel" else "Text from $pcLabel")
@@ -150,12 +150,12 @@ object FromPcNotifications {
      * Prompt shown for PC -> phone outbox files larger than 100 MB instead of auto-downloading.
      * Returns false when it couldn't be shown (notifications off), so the caller asks again next time.
      */
-    fun showLargeFilePrompt(ctx: Context, item: OutboxItem): Boolean {
+    fun showLargeFilePrompt(ctx: Context, item: OutboxItem, from: String? = null): Boolean {
         if (!enabled(ctx)) return false
         return try {
             Notifications.ensureChannel(ctx)
             val id = OutboxActions.notificationId(item.id)
-            val pcLabel = Settings(ctx).pcName ?: "your PC"
+            val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
             val name = ReceivedNaming.sanitize(item.name)
             val download = downloadIntent(ctx, item.id, id)
             val n = NotificationCompat.Builder(ctx, CHANNEL)
@@ -177,10 +177,10 @@ object FromPcNotifications {
     }
 
     /** Shown once per item after repeated failures to save it (or immediately on integrity failure). */
-    fun showFailure(ctx: Context, noSpace: Boolean, integrityError: Boolean = false) {
+    fun showFailure(ctx: Context, noSpace: Boolean, integrityError: Boolean = false, from: String? = null) {
         try {
             Notifications.ensureChannel(ctx)
-            val pcLabel = Settings(ctx).pcName ?: "your PC"
+            val pcLabel = from ?: Settings(ctx).pcName ?: "your PC"
             val body = when {
                 noSpace -> "Your phone is low on space (at least 128 MB free required). Free some up and it will try again."
                 integrityError -> "The downloaded file didn't match the PC's checksum or size and was deleted. Try sending it again."

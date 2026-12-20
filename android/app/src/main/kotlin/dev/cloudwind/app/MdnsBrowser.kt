@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.annotation.RequiresApi
 import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.MdnsDiscovery
+import dev.cloudwind.core.MdnsEndpoint
 import java.io.Closeable
 import java.net.InetAddress
 import java.util.concurrent.ExecutorService
@@ -36,6 +37,8 @@ internal class MdnsBrowser(
     private val network: Network? = null,
     private val onEndpoint: (LanEndpoint) -> Unit,
     private val onUnavailable: () -> Unit = {},
+    private val groupEndpoint: ((MdnsEndpoint) -> Unit)? = null,
+    private val acceptsDevice: (String) -> Boolean = { false },
 ) : Closeable {
     private val app = context.applicationContext
     private val nsdManager: NsdManager? = try {
@@ -98,6 +101,16 @@ internal class MdnsBrowser(
         }
     }
 
+    private fun resolvePin(info: NsdServiceInfo): String? = if (groupEndpoint == null) {
+        pinnedFingerprint.takeIf { MdnsDiscovery.matchesPinnedFingerprint(info.attributes, it) }
+    } else {
+        MdnsDiscovery.parseTxtId(info.attributes)?.takeIf(acceptsDevice)
+    }
+
+    private fun publish(endpoint: MdnsEndpoint) {
+        groupEndpoint?.invoke(endpoint) ?: onEndpoint(LanEndpoint(endpoint.host, endpoint.port))
+    }
+
     /** Starts browsing. Returns false if mDNS could not be started (caller continues without mDNS). */
     fun start(): Boolean {
         if (closed.get() || !started.compareAndSet(false, true)) return false
@@ -106,7 +119,7 @@ internal class MdnsBrowser(
             close()
             return false
         }
-        if (MdnsDiscovery.normalizeFingerprint(pinnedFingerprint) == null) {
+        if (groupEndpoint == null && MdnsDiscovery.normalizeFingerprint(pinnedFingerprint) == null) {
             onUnavailable()
             close()
             return false
@@ -226,17 +239,17 @@ internal class MdnsBrowser(
                 if (closed.get()) return
                 val endpoints = MdnsDiscovery.resolveEndpoints(
                     attributes = resolved.attributes,
-                    pinnedFingerprint = pinnedFingerprint,
+                    pinnedFingerprint = resolvePin(resolved),
                     port = resolved.port,
                     addresses = resolved.hostAddresses,
                 )
                 if (endpoints.isNotEmpty()) {
                     for (ep in endpoints) {
                         if (closed.get()) break
-                        onEndpoint(LanEndpoint(ep.host, ep.port))
+                        publish(ep)
                     }
                 } else if (resolved.attributes.isNotEmpty() &&
-                    !MdnsDiscovery.matchesPinnedFingerprint(resolved.attributes, pinnedFingerprint)
+                    resolvePin(resolved) == null
                 ) {
                     // Another PC on the LAN: stop watching this non-matching instance.
                     unregisterInfoCallbackApi34(name)
@@ -323,13 +336,13 @@ internal class MdnsBrowser(
                         val addresses: List<InetAddress> = listOfNotNull(resolved.host)
                         val endpoints = MdnsDiscovery.resolveEndpoints(
                             attributes = resolved.attributes,
-                            pinnedFingerprint = pinnedFingerprint,
+                            pinnedFingerprint = resolvePin(resolved),
                             port = resolved.port,
                             addresses = addresses,
                         )
                         for (ep in endpoints) {
                             if (closed.get()) break
-                            onEndpoint(LanEndpoint(ep.host, ep.port))
+                            publish(ep)
                         }
                     }
                     synchronized(lock) {

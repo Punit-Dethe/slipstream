@@ -14,6 +14,7 @@ import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
@@ -26,7 +27,10 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +78,10 @@ data class UiState(
     val pcMultiCategory: Boolean = false,
     val revokedByPc: Boolean = false,
     val revokedPcName: String = "",
+    /** The user's devices, this phone first. Empty with a computer that has the older protocol. */
+    val devices: List<DeviceRow> = emptyList(),
+    /** The collections are the user's own here, not the mirror of one paired PC. */
+    val sharedCollections: Boolean = false,
 ) {
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
     val connectionState: ConnectionState
@@ -87,6 +95,17 @@ data class UiState(
         pcOnNetwork = state == ConnectionState.CONNECTED,
         connectionStateOverride = state,
     )
+}
+
+/** One line of "Your devices". */
+data class DeviceRow(val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean) {
+    /** Phones only ever connect to computers, so nothing is known about another phone's state. */
+    val stateText: String get() = when {
+        thisPhone -> "This phone"
+        !computer -> "Phone"
+        connected -> "Connected"
+        else -> "Offline"
+    }
 }
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -103,6 +122,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var fromPcStamp = -1L
     @Volatile private var observedOutboxVersion = -1L
     @Volatile private var observedShelfVersion = -1L
+    /** How far the lists on screen follow the shared library; 0 reads everything. */
+    private var shownRevision = 0L
+    private val shelfRefresh = Any()
 
     /**
      * PC status lives in [Settings] and changes from workers / LAN sessions; react to those writes
@@ -137,6 +159,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         settings.addChangeListener(statusListener)
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(DataChangeBus.devicesVersion, DeviceLinks.online) { _, online -> online }.collect { online ->
+                val list = YourDevices.current(app)
+                val rows = list?.devices.orEmpty()
+                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in online, it.isComputer) }
+                    .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
+                _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
+            }
+        }
         refresh()
     }
 
@@ -151,6 +182,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Wakes any offline reconnect backoff immediately when the app returns to the foreground. */
     fun onForegroundResumed() {
+        DeviceLinks.nudge()
         val cur = _state.value
         if (cur.paired && cur.connectionState == ConnectionState.OFFLINE) {
             reconnectNudge.trySend(Unit)
@@ -207,7 +239,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Skips SQLite reads and thumbnail filesystem stats when [DataChangeBus.shelfVersion] hasn't moved
      * unless [force] is true.
      */
-    fun refreshShelf(force: Boolean = false) {
+    fun refreshShelf(force: Boolean = false) = synchronized(shelfRefresh) {
         val curVersion = DataChangeBus.shelfVersion.value
         val curPcOnNetwork = settings.pcOnNetwork
         val curPcName = settings.pcName.orEmpty()
@@ -223,20 +255,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             prev.deviceName == curDeviceName &&
             prev.pcHost == curHost
         ) {
-            return
+            return@synchronized
         }
         val app = getApplication<Application>()
-        val mirror = shelfDb.readEffectiveMirror()
-        val cats = mirror.categories.values.sortedWith(compareBy<ShelfCategory> { it.order }.thenBy { it.name.lowercase() })
-        val items = mirror.items.values.sortedWith(compareByDescending<ShelfItem> { it.created }.thenByDescending { it.updated })
-        val pending = shelfDb.pendingCount()
+        val cats: List<ShelfCategory>
+        val items: List<ShelfItem>
+        /** The items whose picture may be new. */
+        val news: List<ShelfItem>
+        var knownThumbs = prev.shelfThumbPaths
+        if (shelfDb.library.active) {
+            val view = shelfDb.library.viewSince(shownRevision)
+            shownRevision = view.rev
+            val oldItems = if (view.full) emptyList() else prev.shelfItems
+            cats = ShelfLists.updated(
+                if (view.full) emptyList() else prev.shelfCategories, view.collections, view.removedCollections.keys, ShelfLists.collectionOrder, ShelfCategory::id,
+            )
+            items = ShelfLists.updated(oldItems, view.items, view.removedItems.keys, ShelfLists.itemOrder, ShelfItem::id)
+            news = view.items
+            val gone = view.removedItems.keys
+            if (gone.isNotEmpty()) knownThumbs = knownThumbs - gone
+        } else {
+            shownRevision = 0
+            val mirror = shelfDb.readEffectiveMirror()
+            cats = mirror.categories.values.sortedWith(ShelfLists.collectionOrder)
+            items = mirror.items.values.sortedWith(ShelfLists.itemOrder)
+            news = items
+        }
+        val pending = shelfDb.unsentCount
         val quarantined = shelfDb.listQuarantinedOps()
         val syncedAt = shelfDb.lastSyncedAtMs
         val unsupported = shelfDb.pcUnsupported
         val recents = shelfDb.recentCategoryOrder()
-        val knownThumbs = prev.shelfThumbPaths
         val thumbs = HashMap<String, String>()
-        for (item in items) {
+        for (item in news) {
             if (item.has_thumb && item.id !in knownThumbs) {
                 ShelfCache.existingThumbPath(app, item.id)?.let { thumbs[item.id] = it }
             }
@@ -246,11 +297,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 shelfCategories = cats,
                 shelfItems = items,
+                sharedCollections = shelfDb.library.active,
                 shelfPendingCount = pending,
                 quarantinedOps = quarantined,
                 shelfLastSyncedAtMs = syncedAt,
                 shelfUnsupported = unsupported,
-                shelfThumbPaths = if (thumbs.isEmpty()) it.shelfThumbPaths else it.shelfThumbPaths + thumbs,
+                shelfThumbPaths = (if (knownThumbs === prev.shelfThumbPaths) it.shelfThumbPaths else it.shelfThumbPaths.filterKeys { id -> id in knownThumbs }) + thumbs,
                 recentCategoryIds = recents,
                 deviceName = curDeviceName,
                 pcHost = curHost,
@@ -329,6 +381,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     setConnectionState(ConnectionState.NEEDS_PAIRING)
                     return@coroutineScope
                 }
+                if (store.hasGroup()) {
+                    followDevices(app)
+                    if (store.hasGroup()) delay(5_000)
+                    continue
+                }
 
                 val localNet = withContext(Dispatchers.IO) { Device.localNetwork(app) }
                 if (localNet == null) {
@@ -356,8 +413,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             shouldStop = { loopJob?.isActive == false },
                         )
                     }
-                } catch (_: LanRevoked) {
-                    withContext(Dispatchers.IO) { RevocationHandler.handleRevoked(app) }
+                } catch (e: LanRevoked) {
+                    withContext(Dispatchers.IO) { RevocationHandler.handleRevoked(app, e) }
                     onRevokedInUi()
                     return@coroutineScope
                 }
@@ -376,6 +433,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 backoffAttempt = 0
+                if (obtained.computerId != null) continue
                 setConnectionState(ConnectionState.CONNECTED)
                 withContext(Dispatchers.IO) { refreshShelf() }
 
@@ -411,6 +469,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             networkObserver.cancel()
             replayJob.cancel()
             networkNudge.close()
+        }
+    }
+
+    /** While the app is open, every computer that can be reached is linked and tells what is new. */
+    private suspend fun followDevices(app: Application) = coroutineScope {
+        val status = launch {
+            DeviceLinks.online.collectLatest { online ->
+                if (online.isEmpty()) {
+                    setConnectionState(ConnectionState.CONNECTING)
+                    delay(CONNECTING_MS)
+                }
+                setConnectionState(if (online.isEmpty()) ConnectionState.OFFLINE else ConnectionState.CONNECTED)
+            }
+        }
+        try {
+            DeviceLinks.hold(app, onScreen = true)
+        } finally {
+            status.cancel()
+            // What no computer has yet is sent as soon as one can be reached.
+            withContext(NonCancellable + Dispatchers.IO) { if (shelfDb.unsentCount > 0) OutboxScheduler.checkSoon(app) }
         }
     }
 
@@ -465,6 +543,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Watch for network switches while connected so we reconnect immediately.
                 launch {
                     networkNudge.receive()
+                    finishWith(ConnectedExit.NETWORK_CHANGED)
+                }
+
+                // The computer was updated and has taken this phone among the user's devices.
+                launch {
+                    DataChangeBus.devicesVersion.first { store.hasGroup() }
                     finishWith(ConnectedExit.NETWORK_CHANGED)
                 }
 
@@ -630,14 +714,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             settings.deviceName = name
+            if (store.hasGroup()) {
+                YourDevices.refreshOwn(app)
+                refreshShelf()
+                return@launch
+            }
             LanSession.invalidate()
             refreshShelf()
             // Immediately propagate the new X-Cloudwind-Device-Name via a lightweight LAN hello,
             // even while the foreground long-poll holds ShelfSyncManager.syncLock.
             try {
                 LanSession.obtain(app)
-            } catch (_: LanRevoked) {
-                RevocationHandler.handleRevoked(app)
+            } catch (e: LanRevoked) {
+                RevocationHandler.handleRevoked(app, e)
                 onRevokedInUi()
                 return@launch
             }
@@ -717,7 +806,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun moveQuarantinedToCategory(opId: Long, newCategoryId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.requeueQuarantinedOpToCategory(opId, newCategoryId)
+            try {
+                shelfDb.requeueQuarantinedOpToCategory(opId, newCategoryId)
+            } catch (_: IOException) {
+                // The collection or the file is gone: the edit keeps waiting for a decision.
+            }
             refreshShelf()
             replayNudge.trySend(Unit)
             OutboxScheduler.checkSoon(getApplication())
@@ -764,12 +857,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The computers to choose from before a Quick Send; empty when there is nothing to choose. */
+    internal fun sendChoices(): List<SendTarget> = SendTargets.choices(getApplication(), DeviceLinks.online.value)
+
     /** Sends picked files through the same Quick Send pipeline as the system Share sheet. */
-    fun quickSendPickedFiles(uris: List<Uri>, onResult: (String) -> Unit = {}) {
+    fun quickSendPickedFiles(uris: List<Uri>, target: SendTarget? = null, onResult: (String) -> Unit = {}) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                SendPipeline.quickSendUris(getApplication(), uris)
+                SendPipeline.quickSendUris(getApplication(), uris, target = target)
             }
             if (outcome != QuickSendOutcome.Empty) {
                 onResult(outcome.toastMessage())
@@ -842,7 +938,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             refreshFromPc()
             refreshShelf()
-            val paired = store.hasPairing() && store.loadPairing() != null
+            val app = getApplication<Application>()
+            val paired = YourDevices.current(app) != null || store.loadPairing() != null
             val pcOnline = settings.pcOnNetwork
             _state.update { cur ->
                 val nextConn = when {
@@ -869,7 +966,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val enrolled = try {
+            val enrollment = try {
                 withContext(Dispatchers.IO) {
                     LanSession.tryEnrollAtPair(app, p, settings.effectiveDeviceName())
                 }
@@ -890,6 +987,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return@launch
             }
+            val enrolled = when (enrollment) {
+                LanSession.Enrollment.Joined -> {
+                    SlipstreamPush.ensureRegistered(app)
+                    _state.update { it.copy(busy = false) }
+                    refresh()
+                    return@launch
+                }
+                is LanSession.Enrollment.Single -> enrollment.pairing
+                LanSession.Enrollment.TooOld -> {
+                    val pc = p.pcName ?: "that computer"
+                    _state.update { it.copy(busy = false, message = "Update Slipstream on $pc first. The version there can't share collections between several devices.") }
+                    return@launch
+                }
+                LanSession.Enrollment.Unreachable -> {
+                    val first = withContext(Dispatchers.IO) {
+                        !store.hasPairing() && !shelfDb.library.active && settings.earlierComputer == null && !settings.revokedByPc
+                    }
+                    if (!first) {
+                        _state.update { it.copy(busy = false, message = "Couldn't reach ${p.pcName ?: "that computer"}. Connect this phone to the same Wi-Fi and scan again.") }
+                        return@launch
+                    }
+                    p
+                }
+            }
             withContext(Dispatchers.IO) {
                 val preserveDeviceName = settings.deviceName
                 store.savePairing(enrolled)
@@ -906,6 +1027,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 settings.pcName = enrolled.pcName
                 settings.revokedByPc = false
                 settings.revokedPcName = null
+                settings.earlierComputer = null
                 if (preserveDeviceName != null) settings.deviceName = preserveDeviceName
             }
             SlipstreamPush.ensureRegistered(app)
@@ -917,6 +1039,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun unpair() {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
+            if (store.hasGroup()) {
+                // The collections belong to the user, so they stay on this phone.
+                RevocationHandler.leave(app)
+                refreshShelf()
+                return@launch
+            }
             InstantReceiveService.stop(app)
             SlipstreamWakeService.stop(app)
             SlipstreamPush.onUnpaired(app)
@@ -933,7 +1061,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Takes a lost or unused device off the list of all devices. */
+    fun removeDevice(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            YourDevices.remove(app, id)
+        }
+    }
+
     private companion object {
+        const val CONNECTING_MS = 6_000L
         val STATUS_KEYS = setOf("pc_on_network", "pc_name", "pc_multi_category", "last_lan_host", "revoked_by_pc", "revoked_pc_name", "instant_receive_enabled")
     }
 }

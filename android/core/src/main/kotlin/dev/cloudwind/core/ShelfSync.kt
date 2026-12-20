@@ -442,13 +442,25 @@ fun LanClient.fetchShelfFile(
     onEtag: (String) -> Unit = {},
 ): ShelfFileFetch {
     require(id.isNotBlank()) { "blank item id" }
+    return fetchFile("/lan/v1/shelf/items/${ShelfSync.urlEncode(id)}/file", offset, sink, shouldStop, onBytes, ifRange, onEtag)
+}
+
+internal fun LanClient.fetchFile(
+    path: String,
+    offset: Long,
+    sink: (append: Boolean) -> OutputStream,
+    shouldStop: () -> Boolean,
+    onBytes: (total: Long) -> Unit,
+    ifRange: String?,
+    onEtag: (String) -> Unit = {},
+): ShelfFileFetch {
     val formattedIfRange = if (offset > 0) Outbox.formatIfRangeEtag(ifRange) else null
     val headers = auth + ("Accept-Encoding" to "identity") +
         listOfNotNull(
             Outbox.rangeHeader(offset)?.let { "Range" to it },
             formattedIfRange?.let { "If-Range" to it },
         )
-    val r = http.exchange("GET", "/lan/v1/shelf/items/${ShelfSync.urlEncode(id)}/file", headers)
+    val r = http.exchange("GET", path, headers)
     r.use {
         val responseEtag = r.header("etag")?.trim()?.takeIf { it.isNotEmpty() }
         val headerSha = Outbox.normalizeSha256(r.header("x-cloudwind-sha256"))

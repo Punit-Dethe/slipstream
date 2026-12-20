@@ -1,14 +1,25 @@
 package dev.cloudwind.app
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import android.os.StatFs
+import dev.cloudwind.core.Crypto
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.LibraryFiles
+import dev.cloudwind.core.LocalOriginal
 import dev.cloudwind.core.Outbox
+import dev.cloudwind.core.SharedLibrary
 import dev.cloudwind.core.ShelfFileFetch
+import dev.cloudwind.core.ShelfSync
 import dev.cloudwind.core.ShelfThumbFetch
+import dev.cloudwind.core.StagedFile
+import dev.cloudwind.core.UploadInterrupted
+import dev.cloudwind.core.fetchLibraryBlob
 import dev.cloudwind.core.fetchShelfFile
 import dev.cloudwind.core.fetchShelfThumb
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -26,6 +37,10 @@ sealed interface ShelfFileResult {
 object ShelfCache {
     private const val THUMB_MAX_BYTES = 20L * 1024 * 1024 // 20 MiB
     private const val FILE_MAX_BYTES = 64L * 1024 * 1024 // 64 MiB
+    private const val TEXT_NAME = "clip.txt"
+    private const val THUMB_PIXELS = 640
+    /** Larger images are only loaded when the user opens them. */
+    private const val THUMB_SOURCE_MAX_BYTES = 8L * 1024 * 1024
     private const val STALE_PART_MS = 24L * 60L * 60L * 1000L // 24 hours
 
     private val inFlightThumbs = ConcurrentHashMap.newKeySet<String>()
@@ -56,28 +71,91 @@ object ShelfCache {
         if (PendingShelfOp.isPendingId(itemId)) return null
         if (!inFlightThumbs.add(itemId)) return null
         try {
+            val library = ShelfDb(ctx).library
+            if (library.active) return sharedThumb(ctx, library, itemId)
             val lan = LanSession.obtain(ctx) ?: return null
-            return when (val r = lan.fetchShelfThumb(itemId)) {
-                is ShelfThumbFetch.Found -> {
-                    val dst = thumbFile(ctx, itemId)
-                    val tmp = File(dst.parentFile, "${dst.name}.tmp")
-                    tmp.writeBytes(r.bytes)
-                    if (!tmp.renameTo(dst)) {
-                        dst.writeBytes(r.bytes)
-                        tmp.delete()
-                    }
-                    pruneDir(thumbDir(ctx), THUMB_MAX_BYTES)
-                    dst.absolutePath
-                }
-                ShelfThumbFetch.NotFound -> null
-            }
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
+            return (lan.fetchShelfThumb(itemId) as? ShelfThumbFetch.Found)?.let { saveThumb(ctx, itemId, it.bytes) }
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
             return null
         } catch (_: IOException) {
             return null
         } finally {
             inFlightThumbs.remove(itemId)
+        }
+    }
+
+    private fun saveThumb(ctx: Context, itemId: String, bytes: ByteArray): String {
+        val dst = thumbFile(ctx, itemId)
+        val tmp = File(dst.parentFile, "${dst.name}.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(dst)) {
+            dst.writeBytes(bytes)
+            tmp.delete()
+        }
+        pruneDir(thumbDir(ctx), THUMB_MAX_BYTES)
+        return dst.absolutePath
+    }
+
+    /**
+     * Only the computer an image was added on has a small version of it. Otherwise the image itself
+     * is loaded, if it is not large, and scaled here.
+     */
+    private fun sharedThumb(ctx: Context, library: SharedLibrary, itemId: String): String? {
+        val item = library.item(itemId) ?: return null
+        val hash = item.sha256 ?: return null
+        val here = library.original(hash)?.let { File(it.path) }?.takeIf(File::isFile)
+            ?: cachedContent(ctx, hash)
+        if (here == null) {
+            for (lan in DeviceLinks.connected(ctx)) {
+                val found = try {
+                    lan.fetchShelfThumb(item.id) as? ShelfThumbFetch.Found
+                } catch (e: LanRevoked) {
+                    throw e
+                } catch (_: IOException) {
+                    null
+                }
+                if (found != null) return saveThumb(ctx, itemId, found.bytes)
+            }
+            if (item.size > THUMB_SOURCE_MAX_BYTES) return null
+        }
+        val source = here ?: (fetchFullFileResult(ctx, item.id, item.name, item.size, hash) as? ShelfFileResult.Ready)?.file ?: return null
+        return scaled(source)?.let { saveThumb(ctx, itemId, it) }
+    }
+
+    private fun scaled(source: File): ByteArray? = try {
+        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            val largest = maxOf(info.size.width, info.size.height)
+            if (largest > THUMB_PIXELS) {
+                val scale = THUMB_PIXELS.toFloat() / largest
+                decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+            }
+        }
+        ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            bitmap.recycle()
+            out.toByteArray()
+        }
+    } catch (_: IOException) {
+        null // Not an image this phone can read.
+    }
+
+    /** Shared files are kept by content, so it does not matter which computer or item they came with. */
+    private fun cachedContent(ctx: Context, sha256: String): File? =
+        fileDir(ctx).listFiles { f -> f.name.startsWith("$sha256-") }?.firstOrNull { it.length() > 0 }
+
+    /** A computer has confirmed this original, so from now on it is an ordinary cached file. */
+    fun adoptOriginal(ctx: Context, original: LocalOriginal) {
+        val source = File(original.path)
+        val item = ShelfDb(ctx).library.item(original.uid)
+        val isFile = item?.kind == ShelfSync.KIND_FILE || item?.kind == ShelfSync.KIND_IMAGE
+        val name = ReceivedNaming.sanitize(if (isFile) item?.name ?: original.uid else TEXT_NAME)
+        val target = File(fileDir(ctx), "${original.sha256}-$name")
+        if (original.size > FILE_MAX_BYTES || !source.renameTo(target)) source.delete()
+        else {
+            target.setLastModified(System.currentTimeMillis())
+            pruneDir(fileDir(ctx), FILE_MAX_BYTES, keep = target)
         }
     }
 
@@ -94,9 +172,17 @@ object ShelfCache {
         expectedSha256: String? = null,
         shouldStop: () -> Boolean = { false },
     ): ShelfFileResult {
+        val library = ShelfDb(ctx).library
+        val hash = Outbox.normalizeSha256(expectedSha256)
+        val shared = hash != null && library.active
+        if (shared) {
+            library.original(hash!!)?.let { File(it.path) }?.takeIf(File::isFile)?.let { return ShelfFileResult.Ready(named(ctx, it, hash, displayName)) }
+        }
         val dir = fileDir(ctx)
+        val key = if (shared) hash!! else safeKey(itemId)
         val safeName = ReceivedNaming.sanitize(displayName ?: itemId)
-        val dst = File(dir, "${safeKey(itemId)}-$safeName")
+        val dst = File(dir, "$key-$safeName")
+        if (shared && !dst.exists()) cachedContent(ctx, hash!!)?.renameTo(dst)
         if (dst.exists()) {
             val cachedCheck = DownloadIntegrity.verifyFile(dst, expectedSize, expectedSha256)
             if (cachedCheck is DownloadIntegrity.VerifyResult.Ok && (expectedSize > 0L || dst.length() > 0L)) {
@@ -106,8 +192,8 @@ object ShelfCache {
             dst.delete()
         }
 
-        val part = File(dir, "${safeKey(itemId)}.part")
-        val etagFile = File(dir, "${safeKey(itemId)}.part.etag")
+        val part = File(dir, "$key.part")
+        val etagFile = File(dir, "$key.part.etag")
         val normExpectedSha = Outbox.normalizeSha256(expectedSha256)
         val storedEtag = try { etagFile.takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() } } catch (_: IOException) { null }
         var offset = if (part.exists()) part.length() else 0L
@@ -130,18 +216,13 @@ object ShelfCache {
             }
         }
 
-        val lan = try {
-            LanSession.obtain(ctx) ?: return ShelfFileResult.Failed("Couldn't reach PC to download file")
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
-            return ShelfFileResult.Failed("This phone was unpaired from the PC")
-        }
-
         fun download(lanClient: LanClient, start: Long, ifRange: String?): ShelfFileFetch = try {
-            lanClient.fetchShelfFile(
+            val sink = { append: Boolean -> FileOutputStream(part, append) }
+            if (shared) lanClient.fetchLibraryBlob(itemId, hash!!, start, sink, shouldStop)
+            else lanClient.fetchShelfFile(
                 id = itemId,
                 offset = start,
-                sink = { append -> FileOutputStream(part, append) },
+                sink = sink,
                 shouldStop = shouldStop,
                 ifRange = ifRange,
                 onEtag = { tag -> try { etagFile.writeText(tag) } catch (_: IOException) {} },
@@ -155,36 +236,42 @@ object ShelfCache {
             throw e
         }
 
-        val initialIfRange = if (offset > 0L) Outbox.formatIfRangeEtag(storedEtag ?: normExpectedSha) else null
-        var res = try {
-            download(lan, offset, initialIfRange)
-        } catch (_: LanRevoked) {
-            RevocationHandler.handleRevoked(ctx)
-            return ShelfFileResult.Failed("This phone was unpaired from the PC")
-        } catch (_: IOException) {
-            return ShelfFileResult.Failed("Couldn't reach PC to download file")
-        }
-        if (res == ShelfFileFetch.RangeRejected) {
+        /** Continues what another computer may have begun, as the content is the same. */
+        fun from(lan: LanClient): ShelfFileFetch {
+            offset = if (part.exists()) part.length() else 0L
+            val ifRange = if (offset > 0L) Outbox.formatIfRangeEtag(storedEtag ?: normExpectedSha) else null
+            val first = download(lan, offset, ifRange)
+            if (first != ShelfFileFetch.RangeRejected) return first
             part.delete()
             etagFile.delete()
-            if (expectedSize > 0L && !DownloadIntegrity.hasEnoughSpace(availableBytes(dir), expectedSize)) {
-                pruneDir(dir, maxBytes = 0L)
-                if (!DownloadIntegrity.hasEnoughSpace(availableBytes(dir), expectedSize)) {
-                    return ShelfFileResult.Failed("Not enough free space on this phone")
-                }
-            }
-            res = try {
-                download(lan, 0L, null)
-            } catch (_: LanRevoked) {
-                RevocationHandler.handleRevoked(ctx)
-                return ShelfFileResult.Failed("This phone was unpaired from the PC")
-            } catch (_: IOException) {
-                return ShelfFileResult.Failed("Couldn't reach PC to download file")
-            }
+            return download(lan, 0L, null)
         }
-        return when (res) {
+
+        var res: ShelfFileFetch? = null
+        try {
+            if (shared) {
+                DeviceLinks.eachReachable(ctx, shouldStop) { lan ->
+                    val got = try { from(lan) } catch (e: LanRevoked) { throw e } catch (_: UploadInterrupted) { return@eachReachable false } catch (_: IOException) { null }
+                    // One that lacks the file says so; another may have it.
+                    if (got != null && (res == null || got is ShelfFileFetch.Done)) res = got
+                    got !is ShelfFileFetch.Done
+                }
+            } else {
+                res = LanSession.obtain(ctx)?.let(::from)
+            }
+        } catch (e: LanRevoked) {
+            RevocationHandler.handleRevoked(ctx, e)
+            return ShelfFileResult.Failed(if (shared) "This phone is no longer one of your devices" else "This phone was unpaired from the PC")
+        } catch (_: IOException) {
+            res = null
+        }
+        return when (val got = res) {
+            null -> ShelfFileResult.Failed(
+                if (!shared) "Couldn't reach PC to download file"
+                else "None of your computers could send this file right now",
+            )
             is ShelfFileFetch.Done -> {
-                val resSha = Outbox.normalizeSha256(res.sha256)
+                val resSha = Outbox.normalizeSha256(got.sha256)
                 if (normExpectedSha != null && resSha != null && normExpectedSha != resSha) {
                     part.delete()
                     etagFile.delete()
@@ -214,15 +301,30 @@ object ShelfCache {
                 }
             }
             ShelfFileFetch.Gone -> {
-                part.delete()
-                etagFile.delete()
-                ShelfFileResult.Failed("File is no longer available on your PC")
+                if (!shared) {
+                    part.delete()
+                    etagFile.delete()
+                }
+                ShelfFileResult.Failed(if (shared) "None of your computers here has this file" else "File is no longer available on your PC")
             }
             ShelfFileFetch.RangeRejected -> {
                 part.delete()
                 etagFile.delete()
                 ShelfFileResult.Failed("Download couldn't resume; please try again")
             }
+        }
+    }
+
+    /** An original has a random name on disk; whoever opens or shares it sees the real one. */
+    private fun named(ctx: Context, original: File, sha256: String, displayName: String?): File {
+        val name = ReceivedNaming.sanitize(displayName ?: return original)
+        val link = File(fileDir(ctx), "$sha256-$name")
+        if (link.length() == original.length() && link.isFile) return link
+        return try {
+            original.copyTo(link, overwrite = true)
+        } catch (_: IOException) {
+            link.delete()
+            original
         }
     }
 
@@ -238,7 +340,7 @@ object ShelfCache {
 
     /** Fetches the full UTF-8 text of a truncated (>64 KiB) text/code item on demand. */
     fun fetchFullText(ctx: Context, itemId: String, expectedSize: Long, expectedSha256: String? = null): String? {
-        val f = fetchFullFile(ctx, itemId, "clip.txt", expectedSize, expectedSha256) ?: return null
+        val f = fetchFullFile(ctx, itemId, TEXT_NAME, expectedSize, expectedSha256) ?: return null
         return try {
             f.readText(Charsets.UTF_8)
         } catch (_: Exception) {
@@ -256,7 +358,8 @@ object ShelfCache {
     fun clearPartials(ctx: Context) {
         deleteIncompleteFilesIn(thumbDir(ctx))
         deleteIncompleteFilesIn(fileDir(ctx))
-        stageDir(ctx).deleteRecursively()
+        // Once files are shared, this holds the only copies of what was added on the phone.
+        if (!ShelfDb(ctx).library.active) stageDir(ctx).deleteRecursively()
     }
 
     internal fun deleteIncompleteFilesIn(dir: File): Int {
@@ -322,4 +425,25 @@ object ShelfCache {
             if (f.delete()) total -= len
         }
     }
+}
+
+/** Files and long texts of which this phone has the only copy. They are not a cache and never pruned. */
+internal class ShelfFiles(private val ctx: Context) : LibraryFiles {
+    override fun save(sha256: String, bytes: ByteArray): String {
+        val file = File(ShelfCache.stageDir(ctx), "text-$sha256")
+        if (file.length() != bytes.size.toLong()) {
+            val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) throw IOException("Couldn't keep the text on this phone")
+        }
+        return file.absolutePath
+    }
+
+    override fun inspect(path: String): StagedFile? = try {
+        File(path).inputStream().use { Crypto.hash(it) }.let { (sha256, size) -> StagedFile(sha256, size) }
+    } catch (_: IOException) {
+        null
+    }
+
+    override fun delete(path: String) { File(path).delete() }
 }

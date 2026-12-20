@@ -68,8 +68,17 @@ class SecureStore(context: Context) {
     }
 
     /** Fast checks for stored credentials without decrypting them. */
-    fun hasPairing(): Boolean = sp.contains("lan_fp") && sp.contains("lan_port") && (sp.contains("pair_token") || sp.contains("lan_token"))
+    fun hasPairing(): Boolean = hasGroup() || sp.contains("lan_fp") && sp.contains("lan_port") && (sp.contains("pair_token") || sp.contains("lan_token"))
 
+    fun hasGroup(): Boolean = sp.contains("device_group")
+    internal fun loadGroup(): ByteArray? = get("device_group")
+    internal fun saveGroup(value: ByteArray): Boolean = sp.edit().apply { putEncrypted("device_group", value) }.commit()
+    internal fun clearLegacyPairing() {
+        sp.edit().remove("lan_fp").remove("lan_port").remove("pair_token").remove("lan_token")
+            .remove("device_id").remove("pc_name").remove("lan_addrs").commit()
+    }
+
+    /** The pairing with one computer that has the older protocol. */
     fun loadPairing(): Pairing? = readStoredPairing(::get)
 
     fun migrateLegacyLanToken() {

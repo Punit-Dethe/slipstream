@@ -22,6 +22,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -67,6 +68,7 @@ import dev.cloudwind.app.ui.InsetCard
 import dev.cloudwind.app.ui.PillPrimaryButton
 import dev.cloudwind.app.ui.PillSecondaryButton
 import dev.cloudwind.app.ui.PlusIcon
+import dev.cloudwind.app.ui.SendTargetList
 import dev.cloudwind.app.ui.parseHexColor
 import dev.cloudwind.core.ShelfCategory
 import kotlinx.coroutines.Dispatchers
@@ -100,11 +102,19 @@ class SendToPcActivity : ComponentActivity() {
         when (ShareDestination.forComponent(intent.component?.className)) {
             ShareDestination.QUICK_SEND -> lifecycleScope.launch {
                 val ctx = applicationContext
-                val message = withContext(Dispatchers.IO) {
-                    SendPipeline.quickSendUris(ctx, uris, mimeHint, sharedText).toastMessage()
+                suspend fun send(target: SendTarget?) {
+                    val message = withContext(Dispatchers.IO) {
+                        SendPipeline.quickSendUris(ctx, uris, mimeHint, sharedText, target).toastMessage()
+                    }
+                    Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
+                    finish()
                 }
-                Toast.makeText(ctx, message, Toast.LENGTH_SHORT).show()
-                finish()
+                val choices = withContext(Dispatchers.IO) { SendTargets.choices(ctx) }
+                if (choices.isEmpty()) send(null) else setContent {
+                    CloudwindDesignTheme(dark = true) {
+                        SendTargetHost(choices, onPick = { lifecycleScope.launch { send(it) } }, onDismiss = { finish() })
+                    }
+                }
             }
             ShareDestination.CATEGORY -> setContent {
                 CloudwindDesignTheme(dark = true) {
@@ -125,11 +135,33 @@ class SendToPcActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun SendTargetHost(computers: List<SendTarget>, onPick: (SendTarget) -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    fun close(then: () -> Unit) {
+        if (done) return
+        done = true
+        scope.launch {
+            visible = false
+            delay(180L)
+            then()
+        }
+    }
+    BackHandler { close(onDismiss) }
+    ShareSheetFrame(visible, onClose = { close(onDismiss) }) {
+        SendTargetList(computers, onPick = { close { onPick(it) } })
+    }
+}
+
 private sealed interface AddPhase {
     data object Pick : AddPhase
     data object Creating : AddPhase
     data class Saving(val categoryName: String) : AddPhase
     data object QuickSending : AddPhase
+    data class Choosing(val computers: List<SendTarget>) : AddPhase
     data class TooLarge(val fileName: String, val sizeBytes: Long) : AddPhase
     data object NotPaired : AddPhase
     data class Error(val message: String) : AddPhase
@@ -168,7 +200,7 @@ private fun AddToCategorySheetHost(
 
     LaunchedEffect(Unit) {
         visible = true
-        if (SecureStore(ctx).loadPairing() == null) {
+        if (!withContext(Dispatchers.IO) { SendPipeline.hasCollections(ctx) }) {
             phase = AddPhase.NotPaired
             return@LaunchedEffect
         }
@@ -190,14 +222,14 @@ private fun AddToCategorySheetHost(
                 }
             }
             val db = ShelfDb(ctx)
-            val mirror = db.readEffectiveMirror()
+            val (collections, sizes) = db.collectionSizes()
             val recents = db.recentCategoryOrder()
-            categories = mirror.categories.values.sortedWith(
+            categories = collections.sortedWith(
                 compareByDescending<ShelfCategory> { recents[it.id] ?: 0L }
                     .thenBy { it.order }
                     .thenBy { it.name.lowercase() },
             )
-            itemCounts = mirror.items.values.groupingBy { it.category }.eachCount()
+            itemCounts = sizes
             null
         }
         if (oversized != null) {
@@ -205,11 +237,18 @@ private fun AddToCategorySheetHost(
         }
     }
 
-    fun quickSendInstead() {
+    fun quickSendInstead(target: SendTarget? = null) {
         phase = AddPhase.QuickSending
         scope.launch {
+            if (target == null) {
+                val choices = withContext(Dispatchers.IO) { SendTargets.choices(ctx) }
+                if (choices.isNotEmpty()) {
+                    phase = AddPhase.Choosing(choices)
+                    return@launch
+                }
+            }
             val outcome = withContext(Dispatchers.IO) {
-                SendPipeline.quickSendUris(ctx, uris, mimeHint, sharedText)
+                SendPipeline.quickSendUris(ctx, uris, mimeHint, sharedText, target)
             }
             when (outcome) {
                 is QuickSendOutcome.Queued, is QuickSendOutcome.PartialError -> {
@@ -252,6 +291,204 @@ private fun AddToCategorySheetHost(
         }
     }
 
+    ShareSheetFrame(visible, onClose = { closeSmoothly() }) {
+        when (val state = phase) {
+            AddPhase.Pick -> {
+                Text("Add to category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
+                val preview = when {
+                    uris.size > 1 -> "${uris.size} items selected"
+                    uris.size == 1 -> SendNaming.shortDisplayName(uris.first().lastPathSegment ?: "Shared item", 36)
+                    else -> sharedText.orEmpty().trim()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(col.bgCard)
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = preview,
+                        fontSize = 13.5.sp,
+                        color = col.ink2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                InsetCard(
+                    modifier = Modifier.heightIn(max = 280.dp),
+                ) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if (categories.isEmpty()) {
+                            Text(
+                                text = "No categories yet — create one below.",
+                                fontSize = 14.5.sp,
+                                color = col.ink2,
+                                modifier = Modifier.padding(16.dp),
+                            )
+                        } else {
+                            categories.forEachIndexed { idx, cat ->
+                                if (idx > 0) Hairline(indent = 50.dp)
+                                val cnt = itemCounts[cat.id] ?: 0
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .clickable { submitToCategory(cat) }
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(20.dp))
+                                    Text(
+                                        text = cat.name,
+                                        fontSize = 16.sp,
+                                        color = col.ink1,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (cnt > 0) {
+                                        Text(cnt.toString(), fontSize = 14.5.sp, color = col.ink2)
+                                    }
+                                    ChevronIcon(col.ink3, Modifier.size(12.dp))
+                                }
+                            }
+                        }
+                        Hairline(indent = 50.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .clickable { phase = AddPhase.Creating }
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            PlusIcon(col.blue, Modifier.size(15.dp))
+                            Text("New category", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
+                        }
+                    }
+                }
+            }
+
+            AddPhase.Creating -> {
+                Text("New category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    placeholder = { Text("Category name", color = col.ink3) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = col.blue,
+                        unfocusedBorderColor = col.hairline,
+                        focusedTextColor = col.ink1,
+                        unfocusedTextColor = col.ink1,
+                    ),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PillSecondaryButton(
+                        text = "Back",
+                        onClick = { phase = AddPhase.Pick },
+                        modifier = Modifier.weight(1f),
+                    )
+                    PillPrimaryButton(
+                        text = "Create & Add",
+                        enabled = newName.trim().isNotEmpty(),
+                        onClick = {
+                            submitToCategory(newCategoryName = newName.trim())
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            is AddPhase.Saving -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
+                    Text("Adding to ${state.categoryName}…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+                }
+            }
+
+            AddPhase.QuickSending -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
+                    Text("Queueing Quick Send…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+                }
+            }
+
+            is AddPhase.Choosing -> SendTargetList(state.computers, onPick = { quickSendInstead(it) })
+
+            is AddPhase.TooLarge -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Too large for a category", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.amber)
+                    Text(
+                        text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your PC.",
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = col.ink2,
+                        textAlign = TextAlign.Center,
+                    )
+                    PillPrimaryButton(
+                        text = "Quick Send to PC instead",
+                        onClick = { quickSendInstead() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    PillSecondaryButton(
+                        text = "Cancel",
+                        onClick = { closeSmoothly() },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+
+            AddPhase.NotPaired -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Not paired", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
+                    Text("Open Slipstream to pair your PC first.", fontSize = 14.sp, color = col.ink2)
+                    PillPrimaryButton("Open Slipstream", onClick = onOpenApp, modifier = Modifier.fillMaxWidth())
+                }
+            }
+
+            is AddPhase.Error -> {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Couldn't add clip", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.red)
+                    Text(state.message, fontSize = 14.sp, color = col.ink2, textAlign = TextAlign.Center)
+                    PillSecondaryButton("Close", onClick = { closeSmoothly() }, modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareSheetFrame(visible: Boolean, onClose: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val col = CwTheme.colors
     val scrimAlpha by animateFloatAsState(
         targetValue = if (visible) 0.44f else 0f,
         animationSpec = tween(200, easing = FastOutSlowInEasing),
@@ -265,7 +502,8 @@ private fun AddToCategorySheetHost(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-            ) { closeSmoothly() },
+                onClick = onClose,
+            ),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
@@ -302,195 +540,7 @@ private fun AddToCategorySheetHost(
                         .background(col.hairline),
                 )
 
-                when (val state = phase) {
-                    AddPhase.Pick -> {
-                        Text("Add to category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
-                        val preview = when {
-                            uris.size > 1 -> "${uris.size} items selected"
-                            uris.size == 1 -> SendNaming.shortDisplayName(uris.first().lastPathSegment ?: "Shared item", 36)
-                            else -> sharedText.orEmpty().trim()
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(col.bgCard)
-                                .padding(12.dp),
-                        ) {
-                            Text(
-                                text = preview,
-                                fontSize = 13.5.sp,
-                                color = col.ink2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        InsetCard(
-                            modifier = Modifier.heightIn(max = 280.dp),
-                        ) {
-                            Column(Modifier.verticalScroll(rememberScrollState())) {
-                                if (categories.isEmpty()) {
-                                    Text(
-                                        text = "No categories yet — create one below.",
-                                        fontSize = 14.5.sp,
-                                        color = col.ink2,
-                                        modifier = Modifier.padding(16.dp),
-                                    )
-                                } else {
-                                    categories.forEachIndexed { idx, cat ->
-                                        if (idx > 0) Hairline(indent = 50.dp)
-                                        val cnt = itemCounts[cat.id] ?: 0
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(52.dp)
-                                                .clickable { submitToCategory(cat) }
-                                                .padding(horizontal = 16.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                        ) {
-                                            FolderFilledIcon(parseHexColor(cat.color, col.blue), Modifier.size(20.dp))
-                                            Text(
-                                                text = cat.name,
-                                                fontSize = 16.sp,
-                                                color = col.ink1,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (cnt > 0) {
-                                                Text(cnt.toString(), fontSize = 14.5.sp, color = col.ink2)
-                                            }
-                                            ChevronIcon(col.ink3, Modifier.size(12.dp))
-                                        }
-                                    }
-                                }
-                                Hairline(indent = 50.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(50.dp)
-                                        .clickable { phase = AddPhase.Creating }
-                                        .padding(horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                ) {
-                                    PlusIcon(col.blue, Modifier.size(15.dp))
-                                    Text("New category", fontSize = 15.5.sp, fontWeight = FontWeight.Medium, color = col.blue)
-                                }
-                            }
-                        }
-                    }
-
-                    AddPhase.Creating -> {
-                        Text("New category", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = col.ink1)
-                        OutlinedTextField(
-                            value = newName,
-                            onValueChange = { newName = it },
-                            singleLine = true,
-                            placeholder = { Text("Category name", color = col.ink3) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = col.blue,
-                                unfocusedBorderColor = col.hairline,
-                                focusedTextColor = col.ink1,
-                                unfocusedTextColor = col.ink1,
-                            ),
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            PillSecondaryButton(
-                                text = "Back",
-                                onClick = { phase = AddPhase.Pick },
-                                modifier = Modifier.weight(1f),
-                            )
-                            PillPrimaryButton(
-                                text = "Create & Add",
-                                enabled = newName.trim().isNotEmpty(),
-                                onClick = {
-                                    submitToCategory(newCategoryName = newName.trim())
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-
-                    is AddPhase.Saving -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
-                            Text("Adding to ${state.categoryName}…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                        }
-                    }
-
-                    AddPhase.QuickSending -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            CircularProgressIndicator(color = col.blue, strokeWidth = 2.5.dp, modifier = Modifier.size(36.dp))
-                            Text("Queueing Quick Send…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                        }
-                    }
-
-                    is AddPhase.TooLarge -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text("Too large for a category", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.amber)
-                            Text(
-                                text = "“${SendNaming.shortDisplayName(state.fileName, 34)}” (${formatBytes(state.sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your PC.",
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                                color = col.ink2,
-                                textAlign = TextAlign.Center,
-                            )
-                            PillPrimaryButton(
-                                text = "Quick Send to PC instead",
-                                onClick = { quickSendInstead() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            PillSecondaryButton(
-                                text = "Cancel",
-                                onClick = { closeSmoothly() },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-
-                    AddPhase.NotPaired -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text("Not paired", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.ink1)
-                            Text("Open Slipstream to pair your PC first.", fontSize = 14.sp, color = col.ink2)
-                            PillPrimaryButton("Open Slipstream", onClick = onOpenApp, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-
-                    is AddPhase.Error -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Text("Couldn't add clip", fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = col.red)
-                            Text(state.message, fontSize = 14.sp, color = col.ink2, textAlign = TextAlign.Center)
-                            PillSecondaryButton("Close", onClick = { closeSmoothly() }, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
+                content()
 
                 Spacer(Modifier.height(6.dp))
             }

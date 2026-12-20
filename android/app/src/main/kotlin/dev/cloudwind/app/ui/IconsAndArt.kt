@@ -246,6 +246,16 @@ fun PcTileIcon(tint: Color, modifier: Modifier = Modifier.size(17.dp)) {
     }
 }
 
+@Composable
+fun PhoneTileIcon(tint: Color, modifier: Modifier = Modifier.size(17.dp)) {
+    Canvas(modifier) {
+        val s = size.minDimension / 24f
+        val stroke = Stroke(2.0f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(tint, Offset(6f * s, 2.5f * s), Size(12f * s, 19f * s), CornerRadius(2.6f * s, 2.6f * s), style = stroke)
+        drawLine(tint, Offset(10.5f * s, 18f * s), Offset(13.5f * s, 18f * s), 2.0f * s, StrokeCap.Round)
+    }
+}
+
 // ==================== Cached WebP Preview Renderer + Fallback Artwork ====================
 
 /** Bounded in-memory LRU cache for decoded 320px WebP thumbnails so the 4-column grid scrolls smoothly. */
