@@ -1,4 +1,4 @@
-# Cloud backup and sync (design v1, not built yet)
+# Cloud backup and sync (design v2, not built yet)
 
 Google Drive first; any S3-compatible store (R2, B2, MinIO) later behind the same small interface. The cloud does two jobs:
 
@@ -7,20 +7,22 @@ Google Drive first; any S3-compatible store (R2, B2, MinIO) later behind the sam
 
 It is optional. Without it everything works on the LAN as today.
 
-## The main idea: the cloud is a mailbox, not a second brain
+## The main idea: every device leaves its current state in the cloud
 
 Every device keeps its own full copy of the collections and already merges changes by the time of the action, whatever the order, repetition or
 route ([COLLECTION_SYNC.md](COLLECTION_SYNC.md)). The cloud adds a route, not a rule:
 
-- A device writes **its changes** to the cloud as new files, in the same page format it sends over the LAN.
-- Every other device reads them and merges them with the same code.
-- **No file is ever edited**, so two devices can never overwrite each other. Drive has no "write only if unchanged", so a design with
-  one shared database file or one editable file per item would lose changes.
+- Each device has its own folder in the cloud with the **current state** of the items it contributed, in small files. Only that device writes there.
+- Every other device reads those files and merges them with the code that already merges LAN pages.
+- **No file has two writers**, so two devices can never overwrite each other. Drive has no "write only if unchanged", so one shared
+  database file or one editable file per item would lose changes.
+- **State, not history.** There is no log of changes to number, replay, compact or clean up. An old name or text is simply no longer there, which also
+  means deleted text really leaves the cloud.
 
 | Case | What happens |
 | --- | --- |
 | A change arrives over the LAN and later from the cloud | The second arrival changes nothing |
-| PC 1 uploaded an item, PC 2 edits it | PC 2 writes a small change with a newer time. Everyone merges to the edit |
+| PC 1 uploaded an item, PC 2 edits it | PC 2 writes its newer version to its own folder. Everyone merges to the edit, and PC 1 updates its own copy |
 | Two devices edit while apart | Same result as on the LAN: the later action wins, per field |
 | Deleted on one device, edited later on another | Same as on the LAN: the edit is kept |
 | The cloud is months old and a device returns | It merges; nothing is replaced wholesale |
@@ -60,8 +62,9 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 - **Collections:** after 10 seconds without further changes, at most 60 seconds after the first. An item added and deleted within that time never leaves.
 - **All (phase 3):** a clip is uploaded once it is 10 minutes old. Most cleaning up happens before that.
 - **Going to sleep, shutting down, or a phone app closing:** upload small changes at once if possible; otherwise at the next start.
-- **No double uploads:** the device where the change was made uploads it. Another device that has the change uploads it only if it is still missing
-  from the cloud after 5 minutes (the first one was switched off). Should both do it, nothing breaks.
+- **Few double uploads:** the device where the change was made uploads it. A device that got the change over the LAN waits 5 minutes and uploads it only if the cloud
+  still lacks it (the first one was switched off). Should both do it, nothing breaks.
+- An item counts as **backed up** only when its record and its file are both in the cloud. Settings shows how many are waiting and which are over the limit.
 
 ## When devices look
 
@@ -73,7 +76,8 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 ## Deleting
 
 - Deleting from a collection deletes it everywhere, including the cloud. The time rule above decides conflicts.
-- The file itself is removed from the cloud 7 days after the last item using it is gone, in case it returns through an undo or a later edit.
+- The text is gone from the cloud with the next upload of each device that had published it. The file is removed 30 days after the last item using it is gone, in case it
+  returns through an undo or a later edit on a device that was offline.
 - **All (phase 3):** deleting a clip, or Clear, removes it from the backup too: people delete things because they want them gone. Automatic
   clean-up by age or count does **not**; the backup has its own age limit (default 90 days). That backup is kept per computer, to look things up
   and restore. It does not fill the other devices' All.
@@ -96,25 +100,31 @@ Computers keep downloading files up to a size (default 512 MB, today's setting) 
 
 ```
 slipstream/v1/
-  log/<device>/<number>.json.gz      changes by one device, numbered without gaps, never edited
-  snap/<time>-<device>.json.gz       everything merged so far + which log numbers it includes
-  blob/<sha256>                      file content, never edited
-  thumb/<sha256>                     thumbnail of that file
-  hist/<device>/…                    phase 3
+  state/<writer>/collections.json.gz     this device's version of all shared collections
+  state/<writer>/items-<00..3f>.json.gz  the items it contributed, in 64 files by hash of the item's uid
+  blob/<sha256>                          file content, never edited
+  thumb/<sha256>                         thumbnail of that file
+  hist/<writer>/…                        phase 3
 ```
 
-- A log file holds one library page (COLLECTION_SYNC.md "Wire") with a header: format version, device id, number, `enc` (reserved).
-- A device writes only under its own id, so numbers never clash. A retry uses the same pre-generated Drive id, so it cannot duplicate.
-- Readers keep one number per device. A gap means "not visible yet" (Drive lists with a delay): wait, and after 10 minutes read the newest snapshot.
-- **Snapshots** keep it small: after 200 log files or 5 MB, the uploading device writes one. Logs it includes are deleted 7 days later. Two devices doing so at the
-  same time is harmless. Delete records stay in snapshots for 365 days.
-- A new device reads the newest snapshot, then the later logs, then thumbnails as cards are shown.
-- Blobs carry their hash as the name and are checked after download. If an item refers to a blob that is missing and this device has
-  the file, it uploads it again. That covers every race with clean-up.
-- To know what is missing, each device remembers, per object, the stamps of the fields it has seen in the cloud.
+- A state file holds library records (COLLECTION_SYNC.md "Wire") with a header: format version, writer, write id, `enc` (reserved). Changing one item rewrites one
+  file: about 12 KB for a library of 5,000 text items. The number of files does not grow with use.
+- **What a device publishes:** its own changes, and changes it received that the cloud lacks. It remembers per record the library revision at which it last saw an
+  identical record in the cloud; a record with a newer revision is missing there. Once it has published a record it keeps its copy current, so nobody's folder
+  holds on to deleted or protected text.
+- **Reading:** ask which files changed, then merge by uid across all folders first, collections before items, and only then let an unknown collection join a local one by
+  name. Joining while half of the folders are unread could match an outdated name.
+- **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
+  that finds a file gone lists again.
+- **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored
+  backup, cloned disk), it treats the folder as another device's, takes a new writer id and publishes there what is missing.
+- **Folders of removed devices, or ones not updated for 180 days:** another device publishes whatever only that folder holds, checks it by reading it back, then deletes the folder.
+  A device that returns after that publishes again what is missing. This keeps outdated copies from outliving the delete records, which last 365 days.
+- A new device reads all folders, then thumbnails as cards are shown.
+- Blobs carry their hash as the name and are checked after download. A device that has the file of a live item uploads it again if it is missing in the cloud.
 
-**Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix, after)`, `delete(key)`, `usage()`. Nothing else, no locks, no conditional
-writes, so S3 fits as it is (`list` with `start-after`). Uploads are resumable and streamed in 8 MB pieces; a file is never held in memory.
+**Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix)`, `changed(token)`, `delete(key)`, `usage()`. No locks and no conditional writes. On S3, `changed` is a
+listing compared with the last one. Uploads are resumable and streamed in 8 MB pieces; neither a file nor the library is ever held in memory whole.
 
 ## Google Drive specifics (checked 2026-12-20)
 
@@ -123,6 +133,7 @@ writes, so S3 fits as it is (`list` with `start-after`). Uploads are resumable a
 - A visible folder, not the hidden app-data folder: that one is erased when someone disconnects the app from their Drive, and people could
   not see what fills their storage. The folder contains a readme saying not to edit it. Files are found by app properties, not by folder, so
   moving or renaming it does no harm.
+- Take the change token first, then list everything, then continue from that token, so nothing uploaded in between is skipped.
 - The API is free at our size: per minute 1,000,000 units per project and 325,000 per user, no daily request limit. Back off on 403/429.
 - Sign-in: desktop uses the system browser with a loopback address and PKCE, iPhone the system sign-in sheet, Android Google Play services.
   Tokens are kept in the operating system's protected storage. The consent screen must be published: in "Testing" sign-ins expire after 7 days.
@@ -134,6 +145,8 @@ writes, so S3 fits as it is (`list` with `start-after`). Uploads are resumable a
 
 - Each device signs in to Google itself, so a computer never hands its Google access to another device.
 - Signing in to the same Google account is enough to sync collections through the cloud. Direct LAN access, live clipboard and Quick Send still need joining once.
+- So the Google account is trusted for collections: whoever has it can read, change or erase what is in the cloud, and the devices would merge it. Erasing cloud files never deletes
+  anything on a device.
 - Removing a device stops LAN sync at once and signs it out of Google when it hears about the removal. A stolen device that stays offline keeps its access until the
   user revokes it in their Google account; the removal screen must say so and link there.
 - Turning the cloud off asks: keep the backup, or delete it from Drive.
@@ -150,20 +163,27 @@ Files travel over TLS and Google encrypts its disks, but Google, or someone in t
 ## Order of work
 
 0. **Proof** with a real Google project: sign-in on three platforms, shared visibility, listing delay, resumable upload, quota errors.
-1. **Computers:** engine against a fake store, then Drive; collections, files, thumbnails, snapshots; the "not here" states; Settings.
+1. **Computers:** engine against a fake store, then Drive; collections, files, thumbnails; the "not here" states; Settings.
 2. **Phones:** same format, shared test fixtures, away-from-home use.
 3. **All** as an optional backup.
 4. Quick Send through the cloud. Then S3-compatible stores.
 
 ## Must hold (tests)
 
-- Random runs with three computers and a phone, each step using LAN, cloud or neither, with duplicated, delayed and reordered listings, interrupted uploads, concurrent snapshots and
-  clean-up, and a full restore on a new device: all end equal, nothing is lost except by an explicit delete, and uploads stop.
+- Random runs with three computers and a phone, each step using LAN, cloud or neither, with duplicated, delayed and reordered listings, interrupted uploads, crashes between any two steps, a restored
+  database, clean-up of old folders, and a full restore on a new device: all end equal, nothing is lost except by an explicit delete, and uploads stop.
+- An old name or text in a folder that lags behind never joins two collections or items on a fresh restore.
+- After a delete or protection has reached every device, the text is nowhere in the cloud.
 - A change received over the LAN that is already in the cloud causes no upload.
 - Private, concealed and protected items never reach the store interface.
 - Idle memory does not grow with the size of the library or of a file.
 
 ## What this asks of the sync being built now
 
-Nothing has to be undone. Pages, per-field stamps, aliases and delete records are reused as they are. One addition is needed on computers: show an item whose file
+Nothing has to be undone. Records, per-field stamps, aliases and delete records are reused as they are; LAN cursors stay separate from what the cloud has. One addition is needed on computers: show an item whose file
 is not here, instead of hiding it until the download finishes.
+
+## Changes from design v1
+
+A review on 2026-12-20 broke the first version, which stored numbered change files and snapshots: replaying an old page joined two collections by an outdated name (reproduced
+in a test), two snapshots made at the same time could each delete the other's only copy, and a restored database could reuse a number. Storing state removes all three.
