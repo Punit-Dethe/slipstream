@@ -249,6 +249,14 @@ fn extra_cases() -> Vec<Value> {
             vec![c(joined_elsewhere)],
         ),
         run(
+            "text saved again after an edit is an item of its own",
+            starting(),
+            vec![
+                i(json!({"uid":ITEM_UID,"content":field(json!({"kind":"text","text":"edited"}),4)})),
+                i(item(ITEM_B, CAT, "body", 5)),
+            ],
+        ),
+        run(
             "items wait for a collection that joins a local one",
             page(vec![category(OTHER, "Ideas", 1)], vec![]),
             vec![
@@ -321,7 +329,8 @@ fn collection_merge_fixtures() {
     assert_eq!(cases[15]["expected"]["collection_count"], 3);
     assert_eq!(cases[16]["expected"]["collection_count"], 1);
     assert_eq!(cases[16]["expected"]["visible_item_count"], 3);
-    assert_eq!(cases[17]["expected"]["visible_item_count"], 1);
+    assert_eq!(cases[17]["expected"]["visible_item_count"], 2);
+    assert_eq!(cases[18]["expected"]["visible_item_count"], 1);
     let fixture = json!({"v":1,"writer":"0000000000000001","cases":cases});
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/collection_merge.json");

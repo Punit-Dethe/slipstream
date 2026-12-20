@@ -1145,3 +1145,53 @@ fn same_names_made_while_apart_end_up_the_same_everywhere() {
         }
     }
 }
+
+#[test]
+fn text_saved_again_after_an_edit_stays_an_item_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b, c) = (
+        make(dir.path(), 1),
+        make(dir.path(), 2),
+        make(dir.path(), 3),
+    );
+    let ideas = cat(&a, "Ideas");
+    let texts = |s: &SqliteStore| -> Vec<String> {
+        shown(s)
+            .1
+            .into_values()
+            .map(|item| item.0)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    };
+    let first = text(&a, &ideas, "draft");
+    transfer(&a, &b, "a", 500);
+    a.update_item(&first.id, Some("final".into()), None)
+        .unwrap();
+    // On the same device, and on one that has already seen the edit.
+    text(&a, &ideas, "draft");
+    transfer(&a, &b, "a", 1);
+    transfer(&b, &a, "b", 1);
+    for device in [&a, &b] {
+        assert_eq!(texts(device), ["draft", "final"]);
+    }
+    let second = text(&a, &ideas, "note");
+    transfer(&a, &b, "a", 500);
+    a.update_item(&second.id, Some("note 2".into()), None)
+        .unwrap();
+    transfer(&a, &b, "a", 500);
+    let there = local(&b, "categories", &uid_of(&a, "categories", &ideas.0));
+    text(&b, &CategoryId(there), "note");
+    for (from, to, name) in [
+        (&b, &a, "b"),
+        (&a, &c, "a"),
+        (&b, &c, "b"),
+        (&c, &a, "c"),
+        (&a, &b, "a"),
+    ] {
+        transfer(from, to, name, 1);
+    }
+    for device in [&a, &b, &c] {
+        assert_eq!(texts(device), ["draft", "final", "note", "note 2"]);
+    }
+}

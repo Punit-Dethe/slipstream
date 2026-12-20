@@ -73,7 +73,7 @@ live in memory only, and die with a removal.
 Errors: `401 unknown_device`, `removed`, `session_expired` (get a new session), `bad_signature`.
 
 - `POST /lan/v1/mesh/members` `{"members":[…]}` → `{"members":[…]}`: both sides merge. Done after a session starts when the digests differ, and
-  whenever the list changes. `digest` = SHA-256 over the UTF-8 lines `<id> <newest stamp in the record>\n` sorted by id,
+  whenever the list changes. `digest` = SHA-256 over the UTF-8 lines `<id> <newest stamp in the record, not counting grants>\n` sorted by id,
   including the final LF. Hex digests use lowercase.
 - Computers may use `/peer/*`, `/outbox*`, `/file`, `/quick`. Phones may use everything phones use today plus `/peer/library` and
   `/peer/blob?item=`. The clip feed is for computers only.

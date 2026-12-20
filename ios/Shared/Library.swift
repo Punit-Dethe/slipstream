@@ -263,6 +263,8 @@ struct LibraryIndex {
         for key in identities ?? [] { keys[key]?.remove(uid) }
     }
 
+    func holders(_ key: String) -> Set<String> { keys[key] ?? [] }
+
     func candidates(_ uid: String, aliases: [String]?, keys identities: [String]?) -> Set<String> {
         var result = Set(([uid] + (aliases ?? [])).map(resolve))
         for key in identities ?? [] { result.formUnion(keys[key] ?? []) }
@@ -403,8 +405,15 @@ struct LibraryState {
             let keys = (incoming.membership ?? [:]).filter { $0.value.v }.keys.map { "\($0)/\(identity)" }.sorted()
             if !keys.isEmpty { incoming.keys = keys }
         }
-        let matches = itemIndex.candidates(row.uid, aliases: row.aliases,
-            keys: !incoming.suppressed && (known == nil || remapping) ? incoming.keys : nil)
+        // Keys also remember earlier content. Only what both items hold now counts, or saving a text again
+        // would replace the item that was made from it and edited.
+        var matches = itemIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
+        if !incoming.suppressed, known == nil || remapping,
+           let identity = newest(known?.content, incoming.content)?.v.identity {
+            for key in incoming.keys ?? [] where key.hasSuffix("/\(identity)") {
+                matches.formUnion(itemIndex.holders(key).filter { items[$0]?.content?.v.identity == identity })
+            }
+        }
         let uid = matches.min() ?? row.uid
         let priorAtUID = items[uid]
         var result = LibraryItem(uid: uid)

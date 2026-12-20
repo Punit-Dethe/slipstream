@@ -32,6 +32,8 @@ clean-room rule applies: do not read CrossPaste's source.
 - **First merge.** An unknown collection can match one unambiguous local shared collection by its current name (trimmed,
   case-insensitive). A distinct local identity already recorded on any replica prevents a match by name. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
   uid and remember the other as an alias, so every computer ends up with the same choice and old references still resolve.
+- "The same content" means what both items hold now. `keys` also remember earlier content and must not match by it: text that was saved,
+  edited and then saved again in its original form is two items.
 - **Received aliases always apply**, also to collections that are kept side by side here: another device has already joined them, and
   refusing would leave the devices different for good. In `sources` the greater uid wins per device, so the order of exchange does not matter.
 - Items can arrive before their collection, also when that collection then joins a local one. They wait and appear with it. Items with

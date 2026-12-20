@@ -529,12 +529,19 @@ fn category_matches(conn: &Connection, name: &str) -> Result<Vec<String>> {
     Ok(matching)
 }
 
+/// What an item holds now, in the form its keys end with. Keys also remember earlier content, and
+/// matching by that would replace an edited item when its original text is saved again.
+fn content_key(fields: &Fields) -> Result<Option<String>> {
+    Ok(get::<LibraryContent>(fields, "content")?
+        .and_then(|c| membership_key(&c.v.kind, c.v.text.as_deref(), c.v.sha256.as_deref())))
+}
+
 fn join_identity(
     conn: &Connection,
     kind: i64,
     received: &str,
     old_uids: &[String],
-    match_keys: &[String],
+    (match_keys, content): (&[String], Option<&str>),
     category: Option<&LibraryCollection>,
     events: &mut Vec<ShelfEvent>,
 ) -> Result<Option<(String, bool)>> {
@@ -584,13 +591,20 @@ fn join_identity(
             .prepare_cached("SELECT uid FROM library_keys WHERE kind = ?1 AND key = ?2")
             .db()?;
         for key in match_keys {
+            let Some(content) = content.filter(|c| key.split_once('/').is_some_and(|k| k.1 == *c))
+            else {
+                continue;
+            };
             for row in q
                 .query_map(params![kind, key], |r| r.get::<_, String>(0))
                 .db()?
             {
                 let uid = row.db()?;
                 let values = fields(conn, kind, &uid)?;
-                if !deleted(&values) && !withdrawn(&values) {
+                if !deleted(&values)
+                    && !withdrawn(&values)
+                    && content_key(&values)?.as_deref() == Some(content)
+                {
                     group.insert(uid);
                 }
             }
@@ -1696,8 +1710,15 @@ impl SqliteStore {
         for c in &page.collections {
             let incoming = category_fields(c)?;
             advance_clock(&tx, &incoming, now)?;
-            let Some((uid, identity)) =
-                join_identity(&tx, CATEGORY, &c.uid, &c.aliases, &[], Some(c), &mut events)?
+            let Some((uid, identity)) = join_identity(
+                &tx,
+                CATEGORY,
+                &c.uid,
+                &c.aliases,
+                (&[], None),
+                Some(c),
+                &mut events,
+            )?
             else {
                 continue;
             };
@@ -1732,12 +1753,16 @@ impl SqliteStore {
                 });
                 keys.clear();
             }
+            let newest = [&previous, &incoming]
+                .into_iter()
+                .max_by_key(|f| f.get("content").map(|c| (&c.t, &c.v)));
+            let content = newest.map(content_key).transpose()?.flatten();
             let Some((uid, identity)) = join_identity(
                 &tx,
                 ITEM,
                 &item.uid,
                 &item.aliases,
-                &keys,
+                (&keys, content.as_deref()),
                 None,
                 &mut events,
             )?
@@ -1794,8 +1819,10 @@ impl SqliteStore {
             if !merged.is_empty() && !deleted(&merged) && !withdrawn(&merged) {
                 // The same content in two collections that became one is one item.
                 let same = keys(&tx, ITEM, &uid)?;
+                let content = content_key(&merged)?;
+                let same = (same.as_slice(), content.as_deref());
                 if let Some((joined, true)) =
-                    join_identity(&tx, ITEM, &uid, &[], &same, None, &mut events)?
+                    join_identity(&tx, ITEM, &uid, &[], same, None, &mut events)?
                 {
                     uid = joined;
                     merged = fields(&tx, ITEM, &uid)?;

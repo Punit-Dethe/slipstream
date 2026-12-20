@@ -256,13 +256,14 @@ internal class LibraryChange(
             }
         }
         incoming.values.forEach { observe(it.t) }
-        val previous = db.fields(ITEM, db.canonical(ITEM, entry.uid))["withdrawn"]
+        val known = db.fields(ITEM, db.canonical(ITEM, entry.uid))
+        val previous = known["withdrawn"]
         val withdrawal = incoming["withdrawn"]?.takeIf { newer(it, previous) } ?: previous
         if (withdrawal?.v == "true") {
             incoming.keys.retainAll { isMember(it) || it == "deleted" || it == "withdrawn" }
             keys = emptySet()
         }
-        val (uid, joined) = joinItem(entry.uid, entry.aliases, keys)
+        val (uid, joined) = joinItem(entry.uid, entry.aliases, keys, content(if (newerContent(incoming, known)) incoming else known))
         val current = db.fields(ITEM, uid)
         if (mergeInto(ITEM, uid, current, incoming) || joined) {
             if (withdrawn(current)) {
@@ -277,6 +278,8 @@ internal class LibraryChange(
         }
         return uid
     }
+
+    private fun newerContent(next: Map<String, Field<String>>, old: Fields) = next["content"]?.let { newer(it, old["content"]) } == true
 
     private fun joinCollection(entry: LibraryCollection): Pair<String, Boolean> {
         val original = db.canonical(CATEGORY, entry.uid)
@@ -326,12 +329,17 @@ internal class LibraryChange(
         ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }
     }
 
-    private fun joinItem(id: String, aliases: List<String>, keys: Set<String>): Pair<String, Boolean> {
+    /**
+     * [keys] also remember earlier content. Only what both items hold now counts, or saving a text again
+     * would replace the item that was made from it and edited.
+     */
+    private fun joinItem(id: String, aliases: List<String>, keys: Set<String>, now: LibraryContent?): Pair<String, Boolean> {
         val group = sortedSetOf(db.canonical(ITEM, id))
         aliases.mapTo(group) { db.canonical(ITEM, it) }
         for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
-            if (uid in group) continue
+            if (uid in group || now == null || matchKey(key.substring(0, 32), now) != key) continue
             val other = db.fields(ITEM, uid)
+            if (content(other)?.let { matchKey(key.substring(0, 32), it) } != key) continue
             if (!withdrawn(other) && (!deleted(other) || deletedInMirror(uid))) group += uid
         }
         val uid = group.first()
@@ -533,7 +541,7 @@ internal class LibraryChange(
             var current = db.fields(ITEM, uid)
             if (current.isNotEmpty() && !deleted(current) && !withdrawn(current)) {
                 // The same content in two collections that became one is one item.
-                val (same, joined) = joinItem(uid, emptyList(), db.itemKeys(uid).toSet())
+                val (same, joined) = joinItem(uid, emptyList(), db.itemKeys(uid).toSet(), content(current))
                 if (joined) {
                     uid = same
                     current = db.fields(ITEM, uid)
