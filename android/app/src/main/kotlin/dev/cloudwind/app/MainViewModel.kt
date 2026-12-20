@@ -1027,6 +1027,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 settings.pcName = enrolled.pcName
                 settings.revokedByPc = false
                 settings.revokedPcName = null
+                settings.earlierComputer = null
                 if (preserveDeviceName != null) settings.deviceName = preserveDeviceName
             }
             SlipstreamPush.ensureRegistered(app)

@@ -102,10 +102,10 @@ internal object YourDevices {
         if (!db.library.active || earlier != null) {
             db.joinLibrary(state.own, earlier)
             earlier?.let { OutboxStore(ctx).assignOwner(it) }
-            SlipstreamPush.onJoined(ctx, state.own)
             settings.earlierComputer = null
             secure.clearLegacyPairing()
         }
+        SlipstreamPush.onJoined(ctx, state.own)
         db.library.mirrorSource?.let { if (state.computer(it) == null) db.library.mirrorSourceGone() }
     }
 

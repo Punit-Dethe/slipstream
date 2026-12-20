@@ -25,11 +25,14 @@ object RevocationHandler {
     private val counter = AtomicLong(0L)
     private val _events = MutableStateFlow(0L)
     val events: StateFlow<Long> = _events
+    /** The computers answer a leaving phone as one that was removed. */
+    @Volatile private var leaving = false
 
     fun handleRevoked(context: Context, cause: LanRevoked? = null) {
         val app = context.applicationContext
         // The earlier token ends when this phone joins the devices. Late answers to it mean nothing.
         val removed = cause?.removed == true
+        if (leaving) return
         if (removed != SecureStore(app).hasGroup()) return
         val settings = Settings(app)
         if (!removed) settings.earlierComputer = SecureStore(app).loadPairing()?.lanFingerprint?.lowercase()
@@ -48,7 +51,11 @@ object RevocationHandler {
 
     /** The user takes this phone off the list. It tells the computers it reaches; the rest learn it from them. */
     internal fun leave(context: Context) {
-        val app = context.applicationContext
+        leaving = true
+        try { leaveDevices(context.applicationContext) } finally { leaving = false }
+    }
+
+    private fun leaveDevices(app: Context) {
         val state = YourDevices.current(app) ?: return
         val farewell = YourDevices.remove(app, state.own)
         if (farewell != null) {

@@ -900,7 +900,10 @@ fun ClipboardFirstHost(
                 device = device,
                 onDismiss = { openDevice = null },
                 onRemove = {
-                    if (device.thisPhone) vm.unpair() else {
+                    if (device.thisPhone) {
+                        vm.unpair()
+                        showToast("Leaving your devices…")
+                    } else {
                         vm.removeDevice(device.id)
                         showToast("Removed ${device.name}")
                     }
