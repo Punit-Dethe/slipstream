@@ -222,15 +222,15 @@ class LanClient(
         try { json.decodeFromString(LanErrorBody.serializer(), body).error?.trim()?.takeIf { it.isNotEmpty() } } catch (_: Exception) { null }
 
     /** Only `removed` ends a membership; `device_revoked` is about a token of the older protocol. */
-    private fun revocation(code: Int, body: String): LanRevoked? = when (parseErrorCode(body).takeIf { code == 401 }) {
+    private fun revocation(code: Int, body: String, signedIn: Boolean = true): LanRevoked? = when (parseErrorCode(body).takeIf { code == 401 }) {
         "removed" -> LanRevoked(removed = true)
-        "device_revoked" -> if (session == null) LanRevoked() else null
+        "device_revoked" -> if (session == null && signedIn) LanRevoked() else null
         else -> null
     }
 
-    internal fun throwAuthError(code: Int, body: String): Nothing {
+    internal fun throwAuthError(code: Int, body: String, signedIn: Boolean = true): Nothing {
         val err = parseErrorCode(body)
-        revocation(code, body)?.let { throw it }
+        revocation(code, body, signedIn)?.let { throw it }
         if (code == 401 && err == "invalid_pair_token") throw LanInvalidPairToken()
         throw LanUnauthorized(err ?: "unauthorized")
     }

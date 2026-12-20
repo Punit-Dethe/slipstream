@@ -189,7 +189,7 @@ internal fun LanClient.exchangeText(method: String, path: String, payload: Strin
         if (bytes == null) emptyList() else listOf("Content-Type" to "application/json")
     val response = http.exchange(method, "/lan/v1$path", headers, bytes?.size?.toLong() ?: -1, body = bytes?.let { data -> { it.write(data) } })
     val text = response.text()
-    if (response.code == 401) throwAuthError(response.code, text)
+    if (response.code == 401) throwAuthError(response.code, text, signedIn)
     return response.code to text
 }
 
