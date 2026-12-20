@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.QuarantinedShelfOp
+import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
+import dev.cloudwind.core.ConnectionState
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.clipType
@@ -85,10 +87,21 @@ private val LAST_SYNC_FULL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPat
 fun connectionButtonContentDescription(
     connected: Boolean,
     pcName: String,
+): String = connectionButtonContentDescription(
+    state = if (connected) ConnectionState.CONNECTED else ConnectionState.OFFLINE,
+    pcName = pcName,
+)
+
+fun connectionButtonContentDescription(
+    state: ConnectionState,
+    pcName: String,
 ): String {
-    if (!connected) return "Not connected"
     val clean = pcName.trim()
-    return if (clean.isNotEmpty()) "Connected to $clean" else "Connected to PC"
+    return when (state) {
+        ConnectionState.CONNECTED -> if (clean.isNotEmpty()) "Connected to $clean" else "Connected to PC"
+        ConnectionState.CONNECTING -> if (clean.isNotEmpty()) "Connecting to $clean" else "Connecting to PC"
+        ConnectionState.OFFLINE, ConnectionState.NEEDS_PAIRING -> "Not connected"
+    }
 }
 
 fun formatLastSyncDateTime(
@@ -119,11 +132,15 @@ fun connectionPopoverModel(
     zoneId: ZoneId = ZoneId.systemDefault(),
     locale: Locale = Locale.getDefault(),
 ): ConnectionPopoverModel {
+    val state = ui.connectionState
+    val isConnected = state == ConnectionState.CONNECTED
+    val isConnecting = state == ConnectionState.CONNECTING
     val cleanPcName = ui.pcName.trim()
     val hasPcName = cleanPcName.isNotEmpty()
     val title = when {
         hasPcName -> cleanPcName
-        ui.pcOnNetwork -> "Connected"
+        isConnected -> "Connected"
+        isConnecting -> "Connecting…"
         else -> "Not connected"
     }
     val editWord = if (ui.shelfPendingCount == 1) "edit" else "edits"
@@ -131,8 +148,9 @@ fun connectionPopoverModel(
         ui.shelfUnsupported -> ConnectionTone.WARNING to (
             if (hasPcName) "Update Slipstream on $cleanPcName" else "Update Slipstream on your PC"
             )
-        ui.pcOnNetwork && ui.shelfPendingCount > 0 -> ConnectionTone.SYNCING to "Syncing ${ui.shelfPendingCount} $editWord…"
-        ui.pcOnNetwork -> ConnectionTone.CONNECTED to (if (hasPcName) "Connected on home Wi-Fi" else "On home Wi-Fi")
+        isConnected && ui.shelfPendingCount > 0 -> ConnectionTone.SYNCING to "Syncing ${ui.shelfPendingCount} $editWord…"
+        isConnected -> ConnectionTone.CONNECTED to (if (hasPcName) "Connected on home Wi-Fi" else "On home Wi-Fi")
+        isConnecting -> ConnectionTone.SYNCING to (if (hasPcName) "Connecting to $cleanPcName…" else "Connecting…")
         ui.shelfPendingCount > 0 -> ConnectionTone.WARNING to "Not connected · ${ui.shelfPendingCount} pending"
         hasPcName -> ConnectionTone.DISCONNECTED to "Not connected"
         else -> ConnectionTone.DISCONNECTED to "Waiting on home Wi-Fi"
@@ -142,7 +160,7 @@ fun connectionPopoverModel(
         statusText = statusText,
         tone = tone,
         lastSyncText = formatLastSyncDateTime(ui.shelfLastSyncedAtMs, nowMs, zoneId, locale),
-        actionLabel = if (ui.pcOnNetwork) "Sync now" else "Reconnect",
+        actionLabel = if (isConnected) "Sync now" else "Reconnect",
     )
 }
 
@@ -172,12 +190,14 @@ fun ShelfHomeScreen(
         ui.shelfCategories.filter { it.isExcludedFromAll }.mapTo(HashSet()) { it.id }
     }
     val allVisibleItems = remember(ui.shelfItems, excludedCatIds) {
-        if (excludedCatIds.isEmpty()) ui.shelfItems else ui.shelfItems.filterNot { it.category in excludedCatIds }
+        if (excludedCatIds.isEmpty()) ui.shelfItems else ui.shelfItems.filterNot {
+            ShelfMirrorEngine.isExcludedFromAll(it, excludedCatIds)
+        }
     }
     val allCount = allVisibleItems.size
     val favCount = ui.shelfItems.count { it.favorite }
     val fromPcCount = ui.fromPc.size + ui.pendingFromPc.size
-    val countsByCat = ui.shelfItems.groupingBy { it.category }.eachCount()
+    val countsByCat = remember(ui.shelfItems) { ShelfMirrorEngine.categoryCounts(ui.shelfItems) }
     val countsByKind = allVisibleItems.groupingBy { it.clipType }.eachCount()
 
     val orderedTypes = listOf(
@@ -424,8 +444,11 @@ internal fun ConnectionStatusButton(
 ) {
     val col = CwTheme.colors
     var expanded by remember { mutableStateOf(false) }
+    val state = ui.connectionState
+    val isConnected = state == ConnectionState.CONNECTED
+    val isConnecting = state == ConnectionState.CONNECTING
     val buttonDescription = connectionButtonContentDescription(
-        connected = ui.pcOnNetwork,
+        state = state,
         pcName = ui.pcName,
     )
 
@@ -449,11 +472,11 @@ internal fun ConnectionStatusButton(
                 contentAlignment = Alignment.Center,
             ) {
                 PcTileIcon(
-                    tint = if (ui.pcOnNetwork) col.ink1 else col.slateTile,
+                    tint = if (isConnected || isConnecting) col.ink1 else col.slateTile,
                     modifier = Modifier.size(17.dp),
                 )
             }
-            if (ui.pcOnNetwork) {
+            if (isConnected || isConnecting) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -463,7 +486,7 @@ internal fun ConnectionStatusButton(
                         .background(col.bgApp)
                         .padding(1.5.dp)
                         .clip(CircleShape)
-                        .background(col.greenSolid),
+                        .background(if (isConnected) col.greenSolid else col.blue),
                 )
             }
         }

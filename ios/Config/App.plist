@@ -24,6 +24,10 @@
     <string>$(SLIPSTREAM_APP_GROUP)</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Slipstream connects to your paired PC to sync categories and transfer items.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_slipstream._tcp</string>
+    </array>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

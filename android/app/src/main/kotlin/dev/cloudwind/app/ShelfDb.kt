@@ -16,7 +16,7 @@ import java.util.UUID
  * offline pending-operations queue, and recently-picked categories for the Share sheet.
  */
 class ShelfDb(context: Context) :
-    SQLiteOpenHelper(context.applicationContext, "shelf.db", null, 4),
+    SQLiteOpenHelper(context.applicationContext, "shelf.db", null, 5),
     ShelfOpStore {
 
     private val appCtx = context.applicationContext
@@ -68,6 +68,16 @@ class ShelfDb(context: Context) :
         db.execSQL("CREATE INDEX items_created ON items(created DESC)")
 
         db.execSQL(
+            """CREATE TABLE item_categories (
+                item_id TEXT NOT NULL,
+                category_id TEXT NOT NULL,
+                sort_idx INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (item_id, category_id)
+            )""",
+        )
+        db.execSQL("CREATE INDEX item_categories_cat ON item_categories(category_id)")
+
+        db.execSQL(
             """CREATE VIRTUAL TABLE items_fts USING fts4(
                 item_id,
                 content,
@@ -82,6 +92,8 @@ class ShelfDb(context: Context) :
                 client_id TEXT,
                 target_id TEXT,
                 category_id TEXT,
+                add_category_id TEXT,
+                remove_category_id TEXT,
                 kind TEXT,
                 text TEXT,
                 name TEXT,
@@ -120,6 +132,23 @@ class ShelfDb(context: Context) :
             db.execSQL("ALTER TABLE items ADD COLUMN custom_title TEXT")
             db.execSQL("ALTER TABLE items ADD COLUMN has_rich INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE items ADD COLUMN rich_html TEXT")
+        }
+        if (oldVersion < 5) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS item_categories (
+                    item_id TEXT NOT NULL,
+                    category_id TEXT NOT NULL,
+                    sort_idx INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (item_id, category_id)
+                )""",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS item_categories_cat ON item_categories(category_id)")
+            db.execSQL(
+                """INSERT OR IGNORE INTO item_categories(item_id, category_id, sort_idx)
+                   SELECT id, category, 0 FROM items WHERE category IS NOT NULL AND category != ''""",
+            )
+            db.execSQL("ALTER TABLE pending_ops ADD COLUMN add_category_id TEXT")
+            db.execSQL("ALTER TABLE pending_ops ADD COLUMN remove_category_id TEXT")
         }
     }
 
@@ -164,24 +193,28 @@ class ShelfDb(context: Context) :
 
     fun applyChanges(changes: ShelfChanges, syncedAtMs: Long = System.currentTimeMillis()) {
         val db = writableDatabase
+        val removedItems = LinkedHashSet<String>()
         db.beginTransaction()
         try {
             if (changes.full) {
                 db.delete("categories", null, null)
                 db.delete("items", null, null)
+                db.delete("item_categories", null, null)
                 db.delete("items_fts", null, null)
             }
             for (catId in changes.deleted.categories) {
-                deleteCategoryLocked(db, catId)
+                deleteCategoryLocked(db, catId, if (changes.full) null else removedItems)
             }
             for (itemId in changes.deleted.items) {
                 deleteItemLocked(db, itemId)
+                if (!changes.full) removedItems.add(itemId)
             }
             for (cat in changes.categories) {
                 upsertCategoryLocked(db, cat)
             }
             for (item in changes.items) {
                 upsertItemLocked(db, item)
+                removedItems.remove(item.id)
             }
             if (changes.cursor.isNotBlank()) {
                 val cv = ContentValues().apply {
@@ -203,6 +236,9 @@ class ShelfDb(context: Context) :
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+        for (itemId in removedItems) {
+            ShelfCache.deleteItemFiles(appCtx, itemId)
         }
         DataChangeBus.notifyShelfChanged()
     }
@@ -226,6 +262,15 @@ class ShelfDb(context: Context) :
                 cats[cat.id] = cat
             }
         }
+        val memberships = HashMap<String, MutableList<String>>()
+        db.rawQuery(
+            "SELECT item_id, category_id FROM item_categories ORDER BY item_id ASC, sort_idx ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                memberships.getOrPut(c.getString(0)) { ArrayList(2) }.add(c.getString(1))
+            }
+        }
         val items = LinkedHashMap<String, ShelfItem>()
         db.rawQuery(
             """SELECT id, category, kind, text, title, custom_title, url, color, name, mime, size, favorite,
@@ -235,7 +280,7 @@ class ShelfDb(context: Context) :
             null,
         ).use { c ->
             while (c.moveToNext()) {
-                val item = readItem(c)
+                val item = readItem(c, memberships)
                 items[item.id] = item
             }
         }
@@ -294,17 +339,22 @@ class ShelfDb(context: Context) :
         } finally {
             db.endTransaction()
         }
+        ShelfCache.deleteItemFiles(appCtx, id)
         DataChangeBus.notifyShelfChanged()
     }
 
     override fun deleteCategoryLocal(id: String) {
         val db = writableDatabase
+        val removedItems = LinkedHashSet<String>()
         db.beginTransaction()
         try {
-            deleteCategoryLocked(db, id)
+            deleteCategoryLocked(db, id, removedItems)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+        for (itemId in removedItems) {
+            ShelfCache.deleteItemFiles(appCtx, itemId)
         }
         DataChangeBus.notifyShelfChanged()
     }
@@ -322,9 +372,11 @@ class ShelfDb(context: Context) :
     }
 
     private fun upsertItemLocked(db: SQLiteDatabase, item: ShelfItem) {
+        val memberships = item.effectiveCategories
+        val primaryCategory = memberships.firstOrNull() ?: item.category
         val cv = ContentValues().apply {
             put("id", item.id)
-            put("category", item.category)
+            put("category", primaryCategory)
             put("kind", item.kind)
             if (item.text != null) put("text", item.text) else putNull("text")
             if (item.title != null) put("title", item.title) else putNull("title")
@@ -346,6 +398,16 @@ class ShelfDb(context: Context) :
         }
         db.insertWithOnConflict("items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
 
+        db.delete("item_categories", "item_id=?", arrayOf(item.id))
+        memberships.forEachIndexed { idx, catId ->
+            val mcv = ContentValues().apply {
+                put("item_id", item.id)
+                put("category_id", catId)
+                put("sort_idx", idx)
+            }
+            db.insertWithOnConflict("item_categories", null, mcv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+
         db.delete("items_fts", "item_id=?", arrayOf(item.id))
         val searchable = listOfNotNull(item.custom_title, item.text, item.title, item.url, item.name, item.source, item.color)
             .joinToString(" ")
@@ -358,41 +420,69 @@ class ShelfDb(context: Context) :
 
     private fun deleteItemLocked(db: SQLiteDatabase, id: String) {
         db.delete("items", "id=?", arrayOf(id))
+        db.delete("item_categories", "item_id=?", arrayOf(id))
         db.delete("items_fts", "item_id=?", arrayOf(id))
     }
 
-    private fun deleteCategoryLocked(db: SQLiteDatabase, categoryId: String) {
+    private fun deleteCategoryLocked(
+        db: SQLiteDatabase,
+        categoryId: String,
+        removedItemsOut: MutableSet<String>? = null,
+    ) {
         db.delete("categories", "id=?", arrayOf(categoryId))
-        val itemIds = db.rawQuery("SELECT id FROM items WHERE category=?", arrayOf(categoryId)).use { c ->
-            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        val affectedIds = LinkedHashSet<String>()
+        db.rawQuery("SELECT item_id FROM item_categories WHERE category_id=?", arrayOf(categoryId)).use { c ->
+            while (c.moveToNext()) affectedIds.add(c.getString(0))
         }
-        for (id in itemIds) {
-            deleteItemLocked(db, id)
+        db.rawQuery("SELECT id FROM items WHERE category=?", arrayOf(categoryId)).use { c ->
+            while (c.moveToNext()) affectedIds.add(c.getString(0))
+        }
+        db.delete("item_categories", "category_id=?", arrayOf(categoryId))
+        for (id in affectedIds) {
+            val nextPrimary = db.rawQuery(
+                "SELECT category_id FROM item_categories WHERE item_id=? ORDER BY sort_idx ASC LIMIT 1",
+                arrayOf(id),
+            ).use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+            if (nextPrimary == null) {
+                deleteItemLocked(db, id)
+                removedItemsOut?.add(id)
+            } else {
+                val cv = ContentValues().apply { put("category", nextPrimary) }
+                db.update("items", cv, "id=?", arrayOf(id))
+            }
         }
     }
 
-    private fun readItem(c: Cursor) = ShelfItem(
-        id = c.getString(0),
-        category = c.getString(1),
-        kind = c.getString(2),
-        text = if (c.isNull(3)) null else c.getString(3),
-        title = if (c.isNull(4)) null else c.getString(4),
-        custom_title = if (c.isNull(5)) null else c.getString(5),
-        url = if (c.isNull(6)) null else c.getString(6),
-        color = if (c.isNull(7)) null else c.getString(7),
-        name = if (c.isNull(8)) null else c.getString(8),
-        mime = if (c.isNull(9)) null else c.getString(9),
-        size = c.getLong(10),
-        favorite = c.getInt(11) == 1,
-        source = if (c.isNull(12)) null else c.getString(12),
-        created = c.getLong(13),
-        updated = c.getLong(14),
-        has_file = c.getInt(15) == 1,
-        has_thumb = c.getInt(16) == 1,
-        has_rich = c.getInt(17) == 1,
-        rich_html = if (c.isNull(18)) null else c.getString(18),
-        sha256 = if (c.isNull(19)) null else c.getString(19),
-    )
+    private fun readItem(c: Cursor, memberships: Map<String, List<String>>): ShelfItem {
+        val id = c.getString(0)
+        val cats = memberships[id]?.takeIf { it.isNotEmpty() }
+        val primary = cats?.first() ?: c.getString(1)
+        return ShelfItem(
+            id = id,
+            category = primary,
+            categories = cats,
+            kind = c.getString(2),
+            text = if (c.isNull(3)) null else c.getString(3),
+            title = if (c.isNull(4)) null else c.getString(4),
+            custom_title = if (c.isNull(5)) null else c.getString(5),
+            url = if (c.isNull(6)) null else c.getString(6),
+            color = if (c.isNull(7)) null else c.getString(7),
+            name = if (c.isNull(8)) null else c.getString(8),
+            mime = if (c.isNull(9)) null else c.getString(9),
+            size = c.getLong(10),
+            favorite = c.getInt(11) == 1,
+            source = if (c.isNull(12)) null else c.getString(12),
+            created = c.getLong(13),
+            updated = c.getLong(14),
+            has_file = c.getInt(15) == 1,
+            has_thumb = c.getInt(16) == 1,
+            has_rich = c.getInt(17) == 1,
+            rich_html = if (c.isNull(18)) null else c.getString(18),
+            sha256 = if (c.isNull(19)) null else c.getString(19),
+        )
+    }
 
     // ==================== Pending Operations Queue ====================
 
@@ -437,16 +527,25 @@ class ShelfDb(context: Context) :
         return clientId
     }
 
-    fun enqueueUpdateItem(itemId: String, favorite: Boolean? = null, categoryId: String? = null) {
+    fun enqueueUpdateItem(
+        itemId: String,
+        favorite: Boolean? = null,
+        categoryId: String? = null,
+        addCategoryId: String? = null,
+        removeCategoryId: String? = null,
+    ) {
         val cv = ContentValues().apply {
             put("op_type", OP_UPDATE_ITEM)
             put("target_id", itemId)
             if (favorite != null) put("favorite", if (favorite) 1 else 0) else putNull("favorite")
             if (categoryId != null) put("category_id", categoryId) else putNull("category_id")
+            if (addCategoryId != null) put("add_category_id", addCategoryId) else putNull("add_category_id")
+            if (removeCategoryId != null) put("remove_category_id", removeCategoryId) else putNull("remove_category_id")
             put("created_at", System.currentTimeMillis())
         }
         writableDatabase.insert("pending_ops", null, cv)
         if (categoryId != null) recordRecentCategory(categoryId)
+        if (addCategoryId != null) recordRecentCategory(addCategoryId)
         DataChangeBus.notifyShelfChanged()
     }
 
@@ -512,6 +611,8 @@ class ShelfDb(context: Context) :
         val fav = if (c.isNull(11)) null else (c.getInt(11) == 1)
         val stagedPath = if (c.isNull(12)) null else c.getString(12)
         val createdAt = c.getLong(13)
+        val addCategoryId = if (c.isNull(14)) null else c.getString(14)
+        val removeCategoryId = if (c.isNull(15)) null else c.getString(15)
 
         return when (type) {
             OP_ADD_TEXT -> if (clientId != null && categoryId != null && kind != null && text != null) {
@@ -521,7 +622,7 @@ class ShelfDb(context: Context) :
                 PendingShelfOp.AddFileItem(opId, clientId, categoryId, kind, name, mime ?: "application/octet-stream", size, stagedPath, createdAt)
             } else null
             OP_UPDATE_ITEM -> if (targetId != null) {
-                PendingShelfOp.UpdateItem(opId, targetId, fav, categoryId, createdAt)
+                PendingShelfOp.UpdateItem(opId, targetId, fav, categoryId, createdAt, addCategoryId, removeCategoryId)
             } else null
             OP_DELETE_ITEM -> if (targetId != null) {
                 PendingShelfOp.DeleteItem(opId, targetId, createdAt)
@@ -541,7 +642,8 @@ class ShelfDb(context: Context) :
 
     override fun listPendingOps(): List<PendingShelfOp> =
         readableDatabase.rawQuery(
-            """SELECT id, op_type, client_id, target_id, category_id, kind, text, name, mime, size, color, favorite, staged_path, created_at
+            """SELECT id, op_type, client_id, target_id, category_id, kind, text, name, mime, size, color, favorite, staged_path, created_at,
+                      add_category_id, remove_category_id
                FROM pending_ops
                WHERE state=?
                ORDER BY id ASC""",
@@ -557,7 +659,7 @@ class ShelfDb(context: Context) :
     override fun listQuarantinedOps(): List<QuarantinedShelfOp> =
         readableDatabase.rawQuery(
             """SELECT id, op_type, client_id, target_id, category_id, kind, text, name, mime, size, color, favorite, staged_path, created_at,
-                      quarantine_reason, error_message
+                      add_category_id, remove_category_id, quarantine_reason, error_message
                FROM pending_ops
                WHERE state=?
                ORDER BY created_at DESC, id DESC""",
@@ -566,8 +668,8 @@ class ShelfDb(context: Context) :
             buildList {
                 while (c.moveToNext()) {
                     val op = readPendingOp(c) ?: continue
-                    val reason = QuarantineReason.fromWire(if (c.isNull(14)) null else c.getString(14))
-                    val err = if (c.isNull(15)) null else c.getString(15)
+                    val reason = QuarantineReason.fromWire(if (c.isNull(16)) null else c.getString(16))
+                    val err = if (c.isNull(17)) null else c.getString(17)
                     val staged = (op as? PendingShelfOp.AddFileItem)?.let { File(it.stagedPath).exists() } ?: true
                     add(QuarantinedShelfOp(op = op, reason = reason, error = err, stagedFileExists = staged))
                 }
@@ -637,7 +739,10 @@ class ShelfDb(context: Context) :
 
     /** Every payload column of [op] (unused ones null) for an in-place rewrite. */
     private fun opValues(op: PendingShelfOp) = ContentValues().apply {
-        for (col in arrayOf("client_id", "target_id", "category_id", "kind", "text", "name", "mime", "color", "favorite", "staged_path")) {
+        for (col in arrayOf(
+            "client_id", "target_id", "category_id", "add_category_id", "remove_category_id",
+            "kind", "text", "name", "mime", "color", "favorite", "staged_path",
+        )) {
             putNull(col)
         }
         put("size", 0L)
@@ -665,6 +770,8 @@ class ShelfDb(context: Context) :
                 put("target_id", op.itemId)
                 if (op.favorite != null) put("favorite", if (op.favorite) 1 else 0)
                 if (op.categoryId != null) put("category_id", op.categoryId)
+                if (op.addCategoryId != null) put("add_category_id", op.addCategoryId)
+                if (op.removeCategoryId != null) put("remove_category_id", op.removeCategoryId)
             }
             is PendingShelfOp.DeleteItem -> {
                 put("op_type", OP_DELETE_ITEM)
@@ -728,6 +835,14 @@ class ShelfDb(context: Context) :
                 arrayOf(newCategoryId, oldCategoryId, STATE_PENDING),
             )
             db.execSQL(
+                "UPDATE pending_ops SET add_category_id=? WHERE add_category_id=? AND state=?",
+                arrayOf(newCategoryId, oldCategoryId, STATE_PENDING),
+            )
+            db.execSQL(
+                "UPDATE pending_ops SET remove_category_id=? WHERE remove_category_id=? AND state=?",
+                arrayOf(newCategoryId, oldCategoryId, STATE_PENDING),
+            )
+            db.execSQL(
                 "UPDATE pending_ops SET target_id=? WHERE target_id=? AND state=? AND op_type IN (?, ?)",
                 arrayOf(newCategoryId, oldCategoryId, STATE_PENDING, OP_UPDATE_CAT, OP_DELETE_CAT),
             )
@@ -779,6 +894,7 @@ class ShelfDb(context: Context) :
             db.delete("sync_meta", null, null)
             db.delete("categories", null, null)
             db.delete("items", null, null)
+            db.delete("item_categories", null, null)
             db.delete("items_fts", null, null)
             db.delete("pending_ops", null, null)
             db.delete("recent_categories", null, null)

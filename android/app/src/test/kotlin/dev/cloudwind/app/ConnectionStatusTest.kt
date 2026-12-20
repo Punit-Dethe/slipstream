@@ -4,6 +4,7 @@ import dev.cloudwind.app.ui.ConnectionTone
 import dev.cloudwind.app.ui.connectionButtonContentDescription
 import dev.cloudwind.app.ui.connectionPopoverModel
 import dev.cloudwind.app.ui.formatLastSyncDateTime
+import dev.cloudwind.core.ConnectionState
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
@@ -141,5 +142,24 @@ class ConnectionStatusTest {
         )
         assertEquals("Update Slipstream on Studio PC", unsupported.statusText)
         assertEquals(ConnectionTone.WARNING, unsupported.tone)
+
+        val connecting = connectionPopoverModel(
+            ui = UiState(paired = true, pcName = "Studio PC", shelfLastSyncedAtMs = syncedToday)
+                .withConnectionState(ConnectionState.CONNECTING),
+            nowMs = now,
+            zoneId = utc,
+            locale = Locale.US,
+        )
+        assertEquals("Studio PC", connecting.title)
+        assertEquals("Connecting to Studio PC…", connecting.statusText)
+        assertEquals(ConnectionTone.SYNCING, connecting.tone)
+        assertEquals("Reconnect", connecting.actionLabel)
+
+        assertEquals("Connecting to Studio PC", connectionButtonContentDescription(ConnectionState.CONNECTING, "Studio PC"))
+        assertEquals("Connecting to PC", connectionButtonContentDescription(ConnectionState.CONNECTING, ""))
+        assertEquals("Not connected", connectionButtonContentDescription(ConnectionState.NEEDS_PAIRING, "Studio PC"))
+        assertEquals(ConnectionState.NEEDS_PAIRING, UiState().connectionState)
+        assertEquals(ConnectionState.OFFLINE, UiState(paired = true).connectionState)
+        assertEquals(ConnectionState.CONNECTED, UiState(paired = true, pcOnNetwork = true).connectionState)
     }
 }

@@ -310,7 +310,7 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             MAX_POST_BODY
         }
     };
-    let body = if method == "POST" && content_len > 0 && content_len <= max_body {
+    let body = zeroize::Zeroizing::new(if method == "POST" && content_len > 0 && content_len <= max_body {
         let mut buf = vec![0u8; content_len];
         if reader.read_exact(&mut buf).is_ok() {
             buf
@@ -319,7 +319,7 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
         }
     } else {
         Vec::new()
-    };
+    });
     drop(reader);
 
     let local_app = stream
@@ -327,6 +327,11 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
         .is_ok_and(|addr| is_local_app_request(host.as_deref(), origin.as_deref(), addr.port()));
     if !local_app {
         write_response(&mut stream, "403 Forbidden", "application/json; charset=utf-8", br#"{"error":"forbidden_origin"}"#);
+        return;
+    }
+    #[cfg(feature = "shelf")]
+    if let Some(route) = path.strip_prefix("/api/peers").filter(|route| route.is_empty() || route.starts_with('/')) {
+        crate::peer::handle_local(&mut stream, runtime, method, route, &body);
         return;
     }
     #[cfg(feature = "shelf")]
@@ -609,7 +614,10 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                     .map(|h| h.0)
                     .map_err(|e| e.to_string())
             } else if let Some(outbox) = runtime.outbox.get() {
-                let targets: Result<Vec<String>, String> = if let Some(pd) = runtime.paired_devices() {
+                let targets: Result<Vec<String>, String> = if req.device_id.starts_with("peer:") {
+                    runtime.peers.get().filter(|peers| peers.quick_target(&req.device_id))
+                        .map(|_| vec![req.device_id.clone()]).ok_or_else(|| "Target computer not found".into())
+                } else if let Some(pd) = runtime.paired_devices() {
                     let records = pd.list();
                     if records.is_empty() {
                         Err("No paired phone".into())

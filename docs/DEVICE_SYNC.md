@@ -1,5 +1,8 @@
 # Device sync (PC ↔ PC clipboard), contract v1
 
+> Membership, joining and authentication are defined by [DEVICE_GROUP.md](DEVICE_GROUP.md), which wins over the token and per-pair
+> parts below (`token-i2a`/`token-a2i`, stored bearer tokens, `/peer/unpair`).
+
 Copy on one computer, paste on another. Windows, macOS and Linux Slipstream installs on the same LAN find each other,
 pair with a 6-digit code and share new clipboard items in real time. No server, no account.
 
@@ -44,16 +47,20 @@ All calls are I → A over TLS pinned to A's id (for a typed address: the id pre
 2. `POST /lan/v1/peer/pair/exchange` `{"session","msg":"<base64 SPAKE2 message>"}` → `{"msg":"<base64>"}`.
 3. `POST /lan/v1/peer/pair/confirm` `{"session","mac":"<base64>"}` → `{"mac":"<base64>"}`, or
    `403 {"error":"wrong_code","attempts_left":N}`. I must check A's MAC before trusting A.
-   A repeated correct confirm within the session returns the same answer (lost-reply retry).
+   A repeated correct confirm within the session returns the same answer (lost-reply retry) until the pair is revoked.
 4. `POST /lan/v1/peer/pair/cancel` `{"session"}` → `204`. Either screen can cancel.
 
 - SPAKE2 (`spake2` crate, Ed25519 group), password = the code. Identities: initiator `slipstream-peer/1|i|<I id>`, acceptor
   `slipstream-peer/1|a|<A id>`; I uses the id it *saw* in TLS, A uses its *own* id, so a man in the middle fails.
 - Keys, all 32 bytes: `HMAC-SHA256(K, label || 0x00 || session)` with labels `confirm-i`, `confirm-a`, `token-i2a`, `token-a2i`.
-  `mac = HMAC-SHA256(confirm-x, SHA-256(I id | A id | msg I | msg A))` (ids as ASCII hex). Constant-time compare.
-- The two tokens are the bearer tokens for each direction. They are derived, never sent.
-- Limits: code lives 120 s; one exchange per attempt, 5 attempts per session; one session at a time; 5 sessions per
-  10 minutes from the network; after 10 wrong codes overall, refuse until someone opens the Devices page on A.
+  The session is its 32 ASCII lowercase hex characters. `mac = HMAC-SHA256(confirm-x, SHA-256(I id || A id || msg I || msg A))`,
+  using concatenation without separators, ids as ASCII lowercase hex and raw SPAKE2 messages. Compare MACs in constant time.
+- Pair payloads use standard padded base64 for SPAKE2 messages and MACs. Each derived token is encoded as 64 lowercase hex
+  characters for the bearer header. The tokens are never sent during pairing.
+- Limits: code lives 120 s; one exchange per attempt, 5 attempts per session; one session at a time; 5 incoming starts across
+  the network per rolling 10 minutes. After 10 wrong codes overall, refuse until someone opens the Devices page on A.
+  Opening starts a 15-second browse lease. Polling extends that lease, and a new lease clears the wrong-code lock.
+  Identical retries of an in-flight exchange return the same exchange reply. An expired session returns `410 expired`.
 - Codes and key material are zeroized when the session ends.
 
 Peers are stored in `<state_dir>/peers.json`, with the same file protection as the LAN private key:
@@ -63,7 +70,8 @@ works on phone routes unless a route below says so. Pairing again with a known i
 
 ## Connection
 
-Every request after pairing uses `Authorization: Bearer <token>`, and the peer must also be the one that token belongs to.
+Every request after pairing uses `Authorization: Bearer <token>`. The receiver looks up the peer from the inbound token hash and
+uses that record as the caller's identity. Outgoing connections pin the destination's TLS certificate and verify its handshake signature.
 
 - `POST /lan/v1/peer/hello` `{"v":1,"name","os","port","addrs":[…],"accepts":bool,"sends":bool,"collections":bool,"feed_cursor":"…"|null}`
   → the same object for the answering side. `accepts`/`sends` are the caller's current permissions towards the callee,
@@ -71,13 +79,13 @@ Every request after pairing uses `Authorization: Bearer <token>`, and the peer m
 - One link thread per peer, only while sync is on. States: `connecting`, `connected`, `offline`, `needs_pairing`
   (`401`, or the id no longer matches at every address), `incompatible` (`v` not supported), `paused` (sync off).
 - Address order: fresh mDNS, last good, remaining stored. Connect timeout 1.5 s for the first, then race the rest.
-- While connected, the feed long poll is the heartbeat; without one (`sends:false`), say hello every 60 s.
+- While connected, the feed long poll is the heartbeat. Without a poll for clipboard or collection activity, say hello every 60 s.
 - Retry after failure: 0.5 s doubling to 60 s, with jitter. Retry **immediately** when mDNS resolves the peer, the local
   address set changes, the machine wakes, or the peer contacts us.
 - One-way networks (firewall): a peer that cannot be dialled but contacted us in the last 60 s counts as `connected`.
 - `POST /lan/v1/peer/bye` → `204`: best effort on exit or when sync is switched off; the receiver shows offline at once.
 - `POST /lan/v1/peer/unpair` → `204`: both sides forget each other. If the peer is offline, its next call gets
-  `401 device_revoked` and it shows `needs_pairing`.
+  `401 device_revoked` and it shows `needs_pairing`. The 64 most recently revoked token hashes are retained on disk.
 
 ## Clip feed
 
@@ -119,8 +127,7 @@ per database, `seq` only grows. A receiver stores one cursor per source.
 - `clips=0` omits clip entries and leaves the clip cursor alone. The optional `library=<last tip>` ends the wait
   when the authorized collection feed's tip differs and includes the current `library` in the answer.
 - `GET /lan/v1/peer/blob/<sha256>?seq=<seq>` with `Range: bytes=N-` → `200`/`206`, `ETag`. Served only for an entry this
-  peer may receive. `404` if the file changed or is gone. Transports without a Range header setter can send
-  `range=bytes=N-` in the query.
+  peer may receive. `404` if the file changed or is gone.
 - Parked peer listeners have their own limit (one per peer, 8 in total) and never use up phone slots.
 
 ### Push (the receiver cannot dial us)
@@ -172,6 +179,8 @@ Same loopback and Origin checks as the other local endpoints.
   errors `unreachable`, `pairing_busy`, `pairing_locked`, `incompatible`, `self`.
 - `POST /api/peers/pair/<session>/code` `{"code"}` → `{"peer":{…}}`; errors `wrong_code` (with `attempts_left`), `expired`, `unreachable`.
 - `POST /api/peers/pair/<session>/cancel` → `204` (either role).
+  Cancel on the initiator also sends a best-effort remote cancel. Cancel on the acceptor ends the incoming session immediately
+  and the initiator sees `expired` on its next exchange or confirm.
 - `POST /api/peers/<id>` `{"allow_send"?,"allow_receive"?,"sync_collections"?}` → the peer. `POST /api/peers/<id>/unpair` → the `GET` payload.
 - `POST /api/peers/settings` with any subset of the settings → the settings.
 
