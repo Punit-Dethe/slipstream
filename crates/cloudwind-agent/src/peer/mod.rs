@@ -5,6 +5,9 @@
 //! [`PeerFeed`] and knows nothing about addresses, pairing or retries.
 #![allow(dead_code)] // Until both halves are wired up in `lib.rs`.
 
+#[cfg(feature = "shelf")]
+pub(crate) mod library;
+
 use std::{io::Read, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +114,16 @@ pub(crate) trait PeerConn: Send + Sync {
         body: PeerBody<'_>,
         idle: Duration,
     ) -> Result<PeerResponse, PeerError>;
+    /// Resume a blob request. Implementations with header support can send a standard Range;
+    /// the library route also understands an offset on connections using the default.
+    fn request_range(&self, path: &str, offset: u64, idle: Duration) -> Result<PeerResponse, PeerError> {
+        if offset == 0 {
+            self.request("GET", path, PeerBody::Empty, idle)
+        } else {
+            let separator = if path.contains('?') { '&' } else { '?' };
+            self.request("GET", &format!("{path}{separator}offset={offset}"), PeerBody::Empty, idle)
+        }
+    }
     fn stopped(&self) -> bool;
     /// Sleep that returns early (`true`) when the link stops.
     fn wait_stopped(&self, dur: Duration) -> bool;

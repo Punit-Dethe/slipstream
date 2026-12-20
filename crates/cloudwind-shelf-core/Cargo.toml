@@ -10,7 +10,7 @@ license.workspace = true
 fake = []
 # `sqlite::SqliteStore`: the persistent `ItemStore` (bundled SQLite with FTS5). The agent's
 # `shelf` feature enables this.
-sqlite = ["dep:rusqlite", "dep:tempfile", "dep:cloudwind-core"]
+sqlite = ["dep:rusqlite", "dep:tempfile", "dep:cloudwind-core", "dep:serde_json", "dep:base64"]
 # `linkmeta::LinkPreviewer`: opt-in link previews (page title + og:image) fetched over HTTP(S)
 # with `ureq`. Nothing is fetched unless the user enabled link previews.
 linkmeta = ["dep:serde_json", "dep:ureq", "dep:url"]
@@ -22,6 +22,7 @@ png = "0.18"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", optional = true }
 sha2 = "0.10"
+base64 = { version = "0.22", optional = true }
 thiserror = "2"
 anyhow = "1"
 zeroize = "1"

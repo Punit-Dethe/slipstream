@@ -12,7 +12,7 @@ use crate::{
 
 /// The schema version this build writes. Databases with a higher version are refused (a newer
 /// Cloudwind created them), lower versions are migrated step by step.
-pub const SCHEMA_VERSION: i32 = 19;
+pub const SCHEMA_VERSION: i32 = 21;
 
 /// `meta` key: `"1"` when the FTS5 index exists, `"0"` when this SQLite lacks FTS5 (search then
 /// uses the `instr()` fallback).
@@ -407,6 +407,18 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
             )
             .db()?;
         }
+        20 => tx.execute_batch(
+            "ALTER TABLE items ADD COLUMN sync_uid TEXT;
+             UPDATE items SET sync_uid = CASE
+                 WHEN id GLOB 'it-[0-9]*-*'
+                  AND length(id) > 16
+                  AND substr(id, 4, length(id) - 16) NOT GLOB '*[^0-9]*'
+                  AND substr(id, -13, 1) = '-'
+                  AND substr(id, -12) NOT GLOB '*[^0-9a-fA-F]*'
+                 THEN id ELSE lower(hex(randomblob(16))) END;
+             CREATE UNIQUE INDEX items_sync_uid ON items(sync_uid) WHERE sync_uid IS NOT NULL;",
+        ).db()?,
+        21 => super::library_sync_schema::migrate(tx)?,
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(
                 "unknown shelf schema step {step}"

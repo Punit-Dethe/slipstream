@@ -1,0 +1,1239 @@
+//! Mergeable shared collections. The replicated fields persist independently of the local shelf
+//! rows, which are a projection and may be missing, private, or awaiting a verified blob.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{self, Cursor, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use super::library_sync_schema::{CATEGORY, ITEM};
+use super::*;
+use crate::SourceApp;
+
+pub const LIBRARY_PAGE_LIMIT: usize = 500;
+pub const LIBRARY_INLINE_LIMIT: usize = 64 * 1024;
+const RETENTION: i64 = 365 * 24 * 60 * 60 * 1000;
+const CLOCK_SKEW: i64 = 24 * 60 * 60 * 1000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamped<T> {
+    pub v: T,
+    pub t: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryContent {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub formats: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryCollection {
+    pub uid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<Stamped<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Stamped<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<Stamped<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<Stamped<bool>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryItem {
+    pub uid: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content: Option<Stamped<LibraryContent>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Stamped<Option<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<Stamped<bool>>,
+    #[serde(default, rename = "in", skip_serializing_if = "BTreeMap::is_empty")]
+    pub memberships: BTreeMap<String, Stamped<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<Stamped<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub withdrawn: Option<Stamped<bool>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_t: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LibraryPage {
+    pub v: u32,
+    pub cursor: String,
+    pub full: bool,
+    pub more: bool,
+    pub collections: Vec<LibraryCollection>,
+    pub items: Vec<LibraryItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LibraryPending {
+    pub uid: String,
+    pub sha256: String,
+    pub size: u64,
+    pub kind: String,
+    pub name: Option<String>,
+}
+
+pub trait LibraryBlobReader: Read + Seek + Send {}
+impl<T: Read + Seek + Send> LibraryBlobReader for T {}
+
+pub struct LibraryBlob {
+    pub body: Box<dyn LibraryBlobReader>,
+    pub size: u64,
+}
+
+type Fields = BTreeMap<String, Stamped<String>>;
+
+fn bad_page() -> ShelfError {
+    ShelfError::InvalidInput("invalid library page".into())
+}
+
+fn json<T: Serialize>(value: &T) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| bad_page())
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
+    serde_json::from_str(value).map_err(|_| bad_page())
+}
+
+fn get<T: serde::de::DeserializeOwned>(fields: &Fields, field: &str) -> Result<Option<Stamped<T>>> {
+    fields.get(field).map(|s| {
+        Ok(Stamped { v: decode(&s.v)?, t: s.t.clone() })
+    }).transpose()
+}
+
+fn put<T: Serialize>(fields: &mut Fields, name: &str, val: Option<&Stamped<T>>) -> Result<()> {
+    if let Some(s) = val {
+        stamp_parts(&s.t).ok_or_else(bad_page)?;
+        fields.insert(name.into(), Stamped { v: json(&s.v)?, t: s.t.clone() });
+    }
+    Ok(())
+}
+
+fn hex(s: &str, len: usize) -> bool {
+    s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn item_uid(s: &str) -> bool {
+    hex(s, 32) || s.strip_prefix("it-").and_then(|s| s.split_once('-')).is_some_and(|(seq, suffix)| {
+        !seq.is_empty() && seq.len() <= 20 && seq.bytes().all(|b| b.is_ascii_digit())
+            && suffix.len() == 12 && suffix.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+fn stamp_parts(stamp: &str) -> Option<(i64, i64)> {
+    let (ms, rest) = stamp.split_once('-')?;
+    let (counter, device) = rest.split_once('-')?;
+    if !(hex(ms, 12) && hex(counter, 4) && hex(device, 16)) {
+        return None;
+    }
+    Some((i64::from_str_radix(ms, 16).ok()?, i64::from_str_radix(counter, 16).ok()?))
+}
+
+fn advance_clock(conn: &Connection, fields: &Fields, now: i64) -> Result<()> {
+    let max = fields.values().filter_map(|s| stamp_parts(&s.t))
+        .filter(|&(ms, _)| ms <= now + CLOCK_SKEW).max();
+    if let Some((ms, counter)) = max {
+        conn.execute("UPDATE library_state SET millis = ?1, counter = ?2
+                      WHERE (millis, counter) < (?1, ?2)", params![ms, counter]).db()?;
+    }
+    Ok(())
+}
+
+fn fields(conn: &Connection, kind: i64, uid: &str) -> Result<Fields> {
+    let mut q = conn.prepare_cached(
+        "SELECT field, value, stamp FROM library_fields WHERE kind = ?1 AND uid = ?2",
+    ).db()?;
+    let rows = q.query_map(params![kind, uid], |r| {
+        Ok((r.get(0)?, Stamped { v: r.get(1)?, t: r.get(2)? }))
+    }).db()?;
+    rows.collect::<rusqlite::Result<_>>().db()
+}
+
+fn named_rows(conn: &Connection, sql: &str, kind: i64, uid: &str) -> Result<Vec<String>> {
+    let mut q = conn.prepare_cached(sql).db()?;
+    let rows = q.query_map(params![kind, uid], |r| r.get(0)).db()?;
+    rows.collect::<rusqlite::Result<_>>().db()
+}
+
+fn aliases(conn: &Connection, kind: i64, uid: &str) -> Result<Vec<String>> {
+    named_rows(conn, "SELECT alias FROM library_aliases WHERE kind = ?1 AND uid = ?2 ORDER BY alias", kind, uid)
+}
+
+fn keys(conn: &Connection, kind: i64, uid: &str) -> Result<Vec<String>> {
+    named_rows(conn, "SELECT key FROM library_keys WHERE kind = ?1 AND uid = ?2 ORDER BY key", kind, uid)
+}
+
+fn canonical(conn: &Connection, kind: i64, uid: &str) -> Result<String> {
+    Ok(conn.query_row("SELECT uid FROM library_aliases WHERE kind = ?1 AND alias = ?2",
+                      params![kind, uid], |r| r.get(0)).optional().db()?
+       .unwrap_or_else(|| uid.to_owned()))
+}
+
+fn private(conn: &Connection, uid: &str) -> Result<bool> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM categories WHERE sync_uid = ?1 AND shared = 0)",
+                   [uid], |r| r.get(0)).db()
+}
+
+fn local_id(conn: &Connection, kind: i64, uid: &str) -> Result<Option<String>> {
+    let sql = if kind == CATEGORY { "SELECT id FROM categories WHERE sync_uid = ?1" }
+              else { "SELECT id FROM items WHERE sync_uid = ?1" };
+    conn.query_row(sql, [uid], |r| r.get(0)).optional().db()
+}
+
+fn object(conn: &Connection, kind: i64, uid: &str) -> Result<bool> {
+    Ok(conn.execute("INSERT OR IGNORE INTO library_objects(kind, uid, rev) VALUES (?1, ?2, 0)",
+                    params![kind, uid]).db()? != 0)
+}
+
+fn merge_fields(conn: &Connection, kind: i64, uid: &str, incoming: &Fields) -> Result<bool> {
+    let mut changed = false;
+    let mut merge = conn.prepare_cached(
+        "INSERT INTO library_fields(kind, uid, field, value, stamp) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp
+         WHERE (excluded.stamp, excluded.value) > (stamp, value)",
+    ).db()?;
+    for (name, f) in incoming {
+        changed |= merge.execute(params![kind, uid, name, f.v, f.t]).db()? != 0;
+    }
+    Ok(changed)
+}
+
+fn mark_revision(conn: &Connection, kind: i64, uid: &str, removed: bool) -> Result<()> {
+    conn.execute_batch("UPDATE library_state SET rev = rev + 1;").db()?;
+    conn.execute("UPDATE library_objects SET rev = (SELECT rev FROM library_state),
+                  removed_at = CASE WHEN ?3 THEN COALESCE(removed_at, ?4) END
+                  WHERE kind = ?1 AND uid = ?2",
+                 params![kind, uid, removed, now_ms_db()]).db()?;
+    Ok(())
+}
+
+fn deleted(fields: &Fields) -> bool {
+    fields.get("deleted").is_some_and(|d| d.v == "true" &&
+        fields.iter().all(|(name, value)| matches!(name.as_str(), "deleted" | "origin" | "app" | "created" | "withdrawn")
+            || value.t <= d.t))
+}
+
+fn deleted_collection(fields: &Fields) -> bool {
+    fields.get("deleted").is_some_and(|d| d.v == "true" &&
+        ["name", "color"].iter().all(|name| fields.get(*name).is_none_or(|f| f.t <= d.t)))
+}
+
+fn withdrawn(fields: &Fields) -> bool {
+    fields.get("withdrawn").is_some_and(|s| s.v == "true")
+}
+
+fn is_member(field: &str) -> bool {
+    hex(field, 32)
+}
+
+fn queue_category(conn: &Connection, uid: &str) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO temp.library_project(uid)
+         SELECT uid FROM library_fields WHERE kind = 1 AND field = ?1 AND value = 'true'",
+        [uid],
+    ).db()?;
+    Ok(())
+}
+
+fn rekey_category(conn: &Connection, uid: &str, old: &str) -> Result<()> {
+    queue_category(conn, old)?;
+    conn.execute(
+        "INSERT INTO library_fields(kind, uid, field, value, stamp)
+         SELECT 1, uid, ?1, value, stamp FROM library_fields WHERE kind = 1 AND field = ?2
+         ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value, stamp = excluded.stamp
+         WHERE (excluded.stamp, excluded.value) > (stamp, value)", params![uid, old],
+    ).db()?;
+    conn.execute("DELETE FROM library_fields WHERE kind = 1 AND field = ?1", [old]).db()?;
+    conn.execute(
+        "INSERT OR IGNORE INTO library_keys(kind, key, uid)
+         SELECT kind, ?1 || substr(key, 33), uid FROM library_keys
+         WHERE kind = 1 AND key >= ?2 || '/' AND key < ?2 || '0'", params![uid, old],
+    ).db()?;
+    conn.execute("DELETE FROM library_keys WHERE kind = 1 AND key >= ?1 || '/' AND key < ?1 || '0'", [old]).db()?;
+    conn.execute_batch("UPDATE library_state SET rev = rev + 1;
+        UPDATE library_objects SET rev = (SELECT rev FROM library_state)
+        WHERE kind = 1 AND uid IN (SELECT uid FROM temp.library_project);").db()?;
+    Ok(())
+}
+
+fn remove_memberships(conn: &Connection, id: &str, kept: &BTreeSet<String>) -> Result<bool> {
+    let mut changed = false;
+    let current: Vec<String> = {
+        let mut q = conn.prepare_cached("SELECT category_id FROM item_categories WHERE item_id = ?1").db()?;
+        let rows = q.query_map([id], |r| r.get(0)).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()?
+    };
+    for cat in current {
+        if !kept.contains(&cat) {
+            changed |= conn.execute("DELETE FROM item_categories WHERE item_id = ?1 AND category_id = ?2",
+                                    params![id, cat]).db()? != 0;
+        }
+    }
+    changed |= conn.execute(
+        "UPDATE items SET category = (SELECT min(category_id) FROM item_categories WHERE item_id = ?1),
+         hidden_from_history = CASE WHEN EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1)
+                                    THEN hidden_from_history ELSE 0 END
+         WHERE id = ?1 AND (category IS NOT (SELECT min(category_id) FROM item_categories WHERE item_id = ?1))
+           AND (category IS NULL OR NOT EXISTS (SELECT 1 FROM item_categories WHERE item_id = ?1 AND category_id = items.category))",
+        [id],
+    ).db()? != 0;
+    Ok(changed)
+}
+
+fn detach_category(conn: &Connection, id: &str, replacement: Option<&str>, events: &mut Vec<ShelfEvent>) -> Result<()> {
+    if let Some(target) = replacement {
+        conn.execute("INSERT OR IGNORE INTO item_categories(item_id, category_id, added_at)
+                      SELECT item_id, ?2, added_at FROM item_categories WHERE category_id = ?1",
+                     params![id, target]).db()?;
+        conn.execute("UPDATE meta SET value = ?2 WHERE key = 'grain_category' AND value = ?1",
+                     params![id, target]).db()?;
+    }
+    {
+        let mut q = conn.prepare_cached("SELECT item_id FROM item_categories WHERE category_id = ?1
+                                        UNION SELECT id FROM items WHERE category = ?1").db()?;
+        for row in q.query_map([id], |r| r.get(0)).db()? {
+            events.push(ShelfEvent::Changed(ItemId(row.db()?)));
+        }
+    }
+    conn.execute("DELETE FROM item_categories WHERE category_id = ?1", [id]).db()?;
+    conn.execute("UPDATE items SET category = (SELECT min(category_id) FROM item_categories WHERE item_id = items.id),
+                    hidden_from_history = CASE WHEN EXISTS (SELECT 1 FROM item_categories WHERE item_id = items.id)
+                                          THEN hidden_from_history ELSE 0 END WHERE category = ?1", [id]).db()?;
+    conn.execute("DELETE FROM categories WHERE id = ?1", [id]).db()?;
+    events.push(ShelfEvent::CountsChanged);
+    Ok(())
+}
+
+fn join_identity(
+    conn: &Connection, kind: i64, received: &str, old_uids: &[String], match_keys: &[String],
+    events: &mut Vec<ShelfEvent>,
+) -> Result<Option<(String, bool)>> {
+    let original = canonical(conn, kind, received)?;
+    if kind == CATEGORY && private(conn, &original)? {
+        return Ok(None);
+    }
+    let mut group = BTreeSet::from([original]);
+    for alias in old_uids {
+        let uid = canonical(conn, kind, alias)?;
+        if kind != CATEGORY || !private(conn, &uid)? {
+            group.insert(uid);
+        }
+    }
+    // Match only when learning a new identity. Publish the union so the same equivalence
+    // relation survives disconnected delivery and old references.
+    let mut q = conn.prepare_cached("SELECT uid FROM library_keys WHERE kind = ?1 AND key = ?2").db()?;
+    for key in match_keys {
+        for row in q.query_map(params![kind, key], |r| r.get::<_, String>(0)).db()? {
+            let uid = row.db()?;
+            if kind != CATEGORY || !private(conn, &uid)? {
+                let values = fields(conn, kind, &uid)?;
+                let removed = if kind == CATEGORY { deleted_collection(&values) } else { deleted(&values) };
+                if !removed && !withdrawn(&values) {
+                    group.insert(uid);
+                }
+            }
+        }
+    }
+    let uid = group.first().cloned().ok_or_else(bad_page)?;
+    let mut changed = object(conn, kind, &uid)?;
+    for other in group.iter().skip(1) {
+        if let Some(old_id) = local_id(conn, kind, other)? {
+            let table = if kind == CATEGORY { "categories" } else { "items" };
+            match local_id(conn, kind, &uid)? {
+                None => {
+                    conn.execute(&format!("UPDATE {table} SET sync_uid = ?1 WHERE id = ?2"),
+                                 params![uid, old_id]).db()?;
+                }
+                Some(id) if kind == CATEGORY => detach_category(conn, &old_id, Some(&id), events)?,
+                Some(_) => {
+                    // Keep the extra local row as History. Private memberships and the owned file
+                    // still belong to it. The canonical row gets all replicated memberships.
+                    let retained = private_memberships(conn, &old_id)?;
+                    remove_memberships(conn, &old_id, &retained)?;
+                    conn.execute("UPDATE items SET sync_uid = lower(hex(randomblob(16))) WHERE id = ?1",
+                                 [&old_id]).db()?;
+                    events.push(ShelfEvent::Changed(ItemId(old_id)));
+                }
+            }
+        }
+        merge_fields(conn, kind, &uid, &fields(conn, kind, other)?)?;
+        conn.execute("UPDATE library_aliases SET uid = ?1 WHERE kind = ?2 AND uid = ?3", params![uid, kind, other]).db()?;
+        conn.execute("INSERT OR IGNORE INTO library_keys(kind, key, uid)
+                      SELECT kind, key, ?1 FROM library_keys WHERE kind = ?2 AND uid = ?3",
+                     params![uid, kind, other]).db()?;
+        if kind == CATEGORY {
+            rekey_category(conn, &uid, other)?;
+        } else {
+            conn.execute("INSERT OR IGNORE INTO library_pending(peer, uid) SELECT peer, ?1 FROM library_pending WHERE uid = ?2",
+                         params![uid, other]).db()?;
+            conn.execute("DELETE FROM library_pending WHERE uid = ?1", [other]).db()?;
+        }
+        conn.execute("DELETE FROM library_objects WHERE kind = ?1 AND uid = ?2", params![kind, other]).db()?;
+        conn.execute("INSERT INTO library_aliases(kind, alias, uid) VALUES (?1, ?2, ?3)",
+                     params![kind, other, uid]).db()?;
+        changed = true;
+    }
+    for key in match_keys {
+        changed |= conn.execute("INSERT OR IGNORE INTO library_keys(kind, key, uid) VALUES (?1, ?2, ?3)",
+                                params![kind, key, uid]).db()? != 0;
+    }
+    Ok(Some((uid, changed)))
+}
+
+fn private_memberships(conn: &Connection, id: &str) -> Result<BTreeSet<String>> {
+    let mut q = conn.prepare_cached(
+        "SELECT category_id FROM item_categories JOIN categories ON categories.id = category_id
+         WHERE item_id = ?1 AND shared = 0",
+    ).db()?;
+    let rows = q.query_map([id], |r| r.get(0)).db()?;
+    rows.collect::<rusqlite::Result<_>>().db()
+}
+
+fn project_category(conn: &Connection, uid: &str, fields: &Fields, events: &mut Vec<ShelfEvent>) -> Result<()> {
+    let id = local_id(conn, CATEGORY, uid)?;
+    if deleted_collection(fields) {
+        queue_category(conn, uid)?;
+        if let Some(id) = id {
+            detach_category(conn, &id, None, events)?;
+        }
+        return Ok(());
+    }
+    let Some(name) = get::<String>(fields, "name")? else { return Ok(()) };
+    let color = get::<Option<String>>(fields, "color")?.and_then(|c| c.v);
+    let order = get::<u32>(fields, "order")?.map_or(0, |o| o.v);
+    let changed = if let Some(id) = id {
+        conn.execute(
+            "UPDATE categories SET name = ?2, color = ?3, position = ?4
+             WHERE id = ?1 AND shared = 1 AND (name, color, position) IS NOT (?2, ?3, ?4)",
+            params![id, name.v, color, order],
+        ).db()?
+    } else {
+        let id = format!("cat-{}", sync::random_hex(conn, 8).db()?);
+        conn.execute("INSERT INTO categories(id, sync_uid, name, color, position) VALUES (?1, ?2, ?3, ?4, ?5)",
+                     params![id, uid, name.v, color, order]).db()?;
+        queue_category(conn, uid)?;
+        1
+    };
+    if changed != 0 {
+        events.push(ShelfEvent::CountsChanged);
+    }
+    Ok(())
+}
+
+fn format_bytes(encoded: &str) -> Result<Vec<u8>> {
+    STANDARD.decode(encoded).map_err(|_| bad_page())
+}
+
+fn hex_bytes(encoded: &str) -> Result<Vec<u8>> {
+    if encoded.len() % 2 != 0 {
+        return Err(bad_page());
+    }
+    encoded.as_bytes().chunks_exact(2).map(|pair| {
+        let s = std::str::from_utf8(pair).map_err(|_| bad_page())?;
+        u8::from_str_radix(s, 16).map_err(|_| bad_page())
+    }).collect()
+}
+
+fn stored_content(content: &LibraryContent) -> Result<LibraryContent> {
+    let mut c = content.clone();
+    for value in c.formats.values_mut() {
+        *value = format_bytes(value)?.iter().map(|b| format!("{b:02x}")).collect();
+    }
+    Ok(c)
+}
+
+fn output_content(mut c: LibraryContent) -> Result<LibraryContent> {
+    for value in c.formats.values_mut() {
+        *value = STANDARD.encode(hex_bytes(value)?);
+    }
+    if let Some(text) = &c.text {
+        if text.len() > LIBRARY_INLINE_LIMIT {
+            c.size = Some(text.len() as u64);
+            c.sha256 = Some(format!("{:x}", Sha256::digest(text.as_bytes())));
+            c.text = None;
+        }
+    }
+    Ok(c)
+}
+
+fn content_kind(s: &str) -> bool {
+    matches!(s, "text" | "link" | "color" | "image" | "file")
+}
+
+fn validate_content(c: &LibraryContent) -> Result<()> {
+    if !content_kind(&c.kind)
+        || c.text.as_ref().is_some_and(|s| s.len() > LIBRARY_INLINE_LIMIT)
+        || c.sha256.as_ref().is_some_and(|h| !hex(h, 64))
+        || c.name.as_ref().is_some_and(|s| s.len() > 4096)
+        || c.mime.as_ref().is_some_and(|s| s.len() > 255)
+        || c.formats.keys().any(|k| k != "html" && k != "rtf")
+        || c.formats.values().map(String::len).sum::<usize>() > 1_398_112
+        || (matches!(c.kind.as_str(), "image" | "file") && c.text.is_some())
+    {
+        return Err(bad_page());
+    }
+    Ok(())
+}
+
+fn category_fields(page: &LibraryCollection) -> Result<Fields> {
+    let mut result = Fields::new();
+    if !hex(&page.uid, 32) || page.aliases.iter().any(|a| !hex(a, 32))
+        || page.keys.iter().any(|key| key.len() > 4096)
+        || page.name.as_ref().is_some_and(|n| n.v.trim().is_empty() || n.v.len() > 4096)
+        || page.color.as_ref().and_then(|c| c.v.as_deref()).is_some_and(|c| crate::normalize_category_color(c).is_none())
+    {
+        return Err(bad_page());
+    }
+    put(&mut result, "name", page.name.as_ref())?;
+    put(&mut result, "color", page.color.as_ref())?;
+    put(&mut result, "order", page.order.as_ref())?;
+    put(&mut result, "deleted", page.deleted.as_ref())?;
+    Ok(result)
+}
+
+fn membership_key(kind: &str, text: Option<&str>, hash: Option<&str>) -> Option<String> {
+    if matches!(kind, "image" | "file") {
+        hash.map(|hash| format!("{kind}/sha256:{hash}"))
+    } else if let Some(text) = text {
+        Some(format!("{kind}/text:{:x}", Sha256::digest(text.as_bytes())))
+    } else {
+        hash.map(|hash| format!("{kind}/text:{hash}"))
+    }
+}
+
+fn item_fields(conn: &Connection, item: &LibraryItem) -> Result<(Fields, Vec<String>)> {
+    if !item_uid(&item.uid) || item.aliases.iter().any(|a| !item_uid(a))
+        || item.title.as_ref().and_then(|v| v.v.as_ref()).is_some_and(|s| s.len() > 4096)
+        || item.keys.iter().any(|key| key.len() > 128)
+    {
+        return Err(bad_page());
+    }
+    let mut result = Fields::new();
+    let mut match_keys = BTreeSet::new();
+    for k in &item.keys {
+        let (cat, key) = k.split_once('/').ok_or_else(bad_page)?;
+        if !hex(cat, 32) {
+            return Err(bad_page());
+        }
+        let cat = canonical(conn, CATEGORY, cat)?;
+        if !private(conn, &cat)? {
+            match_keys.insert(format!("{cat}/{key}"));
+        }
+    }
+    let fingerprint = item.content.as_ref().and_then(|c| membership_key(&c.v.kind, c.v.text.as_deref(), c.v.sha256.as_deref()));
+    for (cat, member) in &item.memberships {
+        if !hex(cat, 32) {
+            return Err(bad_page());
+        }
+        let cat = canonical(conn, CATEGORY, cat)?;
+        if !private(conn, &cat)? {
+            if result.get(&cat).is_none_or(|prev| (&prev.t, prev.v == "true") < (&member.t, member.v)) {
+                put(&mut result, &cat, Some(member))?;
+            }
+            if item.keys.is_empty() && member.v {
+                if let Some(key) = &fingerprint {
+                    match_keys.insert(format!("{cat}/{key}"));
+                }
+            }
+        }
+    }
+    if let Some(c) = &item.content {
+        validate_content(&c.v)?;
+        let content = Stamped { v: stored_content(&c.v)?, t: c.t.clone() };
+        put(&mut result, "content", Some(&content))?;
+    }
+    put(&mut result, "title", item.title.as_ref())?;
+    put(&mut result, "favorite", item.favorite.as_ref())?;
+    put(&mut result, "deleted", item.deleted.as_ref())?;
+    put(&mut result, "withdrawn", item.withdrawn.as_ref())?;
+    if let Some(t) = item.meta_t.as_ref().or_else(|| item.content.as_ref().map(|c| &c.t)) {
+        put(&mut result, "origin", item.origin.as_ref().map(|v| Stamped { v, t: t.clone() }).as_ref())?;
+        put(&mut result, "app", item.app.as_ref().map(|v| Stamped { v, t: t.clone() }).as_ref())?;
+        put(&mut result, "created", item.created.as_ref().map(|v| Stamped { v, t: t.clone() }).as_ref())?;
+    }
+    Ok((result, match_keys.into_iter().collect()))
+}
+
+
+fn available_payload(conn: &Connection, item: Option<&Item>, c: &LibraryContent,
+                     completed: Option<(&str, &Path)>) -> Result<Option<Payload>> {
+    if let Some(text) = &c.text {
+        return Ok(Some(match c.kind.as_str() {
+            "text" => Payload::Text(text.clone()),
+            "link" => Payload::Url(text.clone()),
+            "color" => Payload::Hex(text.clone()),
+            _ => return Err(bad_page()),
+        }));
+    }
+    let (Some(hash), Some(size)) = (c.sha256.as_deref(), c.size) else { return Ok(None) };
+    if !matches!(c.kind.as_str(), "image" | "file") {
+        let Some((_, path)) = completed.filter(|(digest, _)| *digest == hash) else {
+            if let Some(item) = item {
+                if let Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) = &item.payload {
+                    if text.len() as u64 == size && format!("{:x}", Sha256::digest(text.as_bytes())) == hash {
+                        return Ok(Some(item.payload.clone()));
+                    }
+                }
+            }
+            return Ok(None);
+        };
+        if size > crate::DEFAULT_MAX_TEXT_BYTES as u64 {
+            return Err(bad_page());
+        }
+        let text = std::fs::read_to_string(path).map_err(ShelfError::from)?;
+        return Ok(Some(match c.kind.as_str() {
+            "text" => Payload::Text(text),
+            "link" => Payload::Url(text),
+            "color" => Payload::Hex(text),
+            _ => return Err(bad_page()),
+        }));
+    }
+    let path = if let Some((_, path)) = completed.filter(|(digest, _)| *digest == hash) {
+        Some(path.to_owned())
+    } else if let Some(Item { payload: Payload::File { path, sha256: Some(existing), .. }, .. }) = item {
+        (existing.eq_ignore_ascii_case(hash) && path.metadata().is_ok_and(|m| m.len() == size)).then(|| path.clone())
+    } else {
+        None
+    };
+    let path = match path {
+        Some(path) => Some(path),
+        None => {
+            let mut q = conn.prepare_cached(
+                "SELECT file_path FROM items WHERE sha256 = ?1 AND file_size = ?2
+                 AND secret_concealed = 0 AND file_path IS NOT NULL LIMIT 16",
+            ).db()?;
+            let mut rows = q.query(params![hash, to_db(size)]).db()?;
+            let mut found = None;
+            while let Some(row) = rows.next().db()? {
+                let path = PathBuf::from(row.get::<_, String>(0).db()?);
+                if path.metadata().is_ok_and(|m| m.len() == size) {
+                    found = Some(path);
+                    break;
+                }
+            }
+            found
+        }
+    };
+    Ok(path.map(|path| Payload::File {
+        path,
+        name: c.name.clone().unwrap_or_else(|| "file".into()),
+        size,
+        mime: c.mime.clone().unwrap_or_else(|| "application/octet-stream".into()),
+        sha256: Some(hash.into()),
+    }))
+}
+
+fn apply_formats(conn: &Connection, id: &ItemId, c: &LibraryContent) -> Result<bool> {
+    let current: BTreeMap<String, String> = {
+        let mut q = conn.prepare_cached("SELECT format, lower(hex(data)) FROM item_formats WHERE item_id = ?1").db()?;
+        let rows = q.query_map([&id.0], |r| Ok((r.get(0)?, r.get(1)?))).db()?;
+        rows.collect::<rusqlite::Result<_>>().db()?
+    };
+    if current == c.formats {
+        return Ok(false);
+    }
+    conn.execute("DELETE FROM item_formats WHERE item_id = ?1", [&id.0]).db()?;
+    let mut q = conn.prepare_cached("INSERT INTO item_formats(item_id, format, data) VALUES (?1, ?2, ?3)").db()?;
+    for (name, value) in &c.formats {
+        q.execute(params![id.0, name, hex_bytes(value)?]).db()?;
+    }
+    Ok(true)
+}
+
+fn project_item(
+    conn: &Connection, uid: &str, fields: &Fields, completed: Option<(&str, &Path)>,
+    events: &mut Vec<ShelfEvent>,
+    removed: &mut Vec<PathBuf>,
+) -> Result<bool> {
+    let old = conn.prepare_cached(&format!("SELECT {COLS} FROM items WHERE sync_uid = ?1")).db()?
+        .query_row([uid], row_to_item).optional().db()?;
+    if old.as_ref().is_some_and(|i| i.secret_concealed) {
+        return Ok(false);
+    }
+    let mut cats = match &old {
+        Some(item) => private_memberships(conn, &item.id.0)?,
+        None => BTreeSet::new(),
+    };
+    if deleted(fields) || withdrawn(fields) {
+        if let Some(item) = old {
+            if cats.is_empty() {
+                let Item { payload, thumb, link_meta, .. } = item;
+                if let Payload::File { path, .. } = payload {
+                    removed.push(path);
+                }
+                removed.extend(thumb);
+                if let Some(link) = link_meta {
+                    removed.extend(link.image);
+                    removed.extend(link.favicon);
+                }
+                conn.prepare_cached("DELETE FROM items WHERE id = ?1").db()?.execute([&item.id.0]).db()?;
+                events.push(ShelfEvent::Removed(item.id));
+            } else if remove_memberships(conn, &item.id.0, &cats)? {
+                events.push(ShelfEvent::Changed(item.id));
+            }
+        }
+        return Ok(false);
+    }
+    let mut known_membership = false;
+    let mut waiting_category = false;
+    for (field, v) in fields {
+        if is_member(field) && v.v == "true" {
+            let category = canonical(conn, CATEGORY, field)?;
+            if let Some(id) = local_id(conn, CATEGORY, &category)? {
+                if !private(conn, &category)? {
+                    cats.insert(id);
+                    known_membership = true;
+                }
+            } else {
+                let tombstone = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = 0 AND uid = ?1 AND removed_at IS NOT NULL)",
+                    [&category], |r| r.get::<_, bool>(0),
+                ).db()?;
+                known_membership |= tombstone;
+                waiting_category |= !tombstone;
+            }
+        }
+    }
+    if !known_membership && cats.is_empty() {
+        if let Some(item) = old {
+            if remove_memberships(conn, &item.id.0, &cats)? {
+                events.push(ShelfEvent::Changed(item.id));
+            }
+        }
+        let blob = get::<LibraryContent>(fields, "content")?.is_some_and(|s| s.v.text.is_none() && s.v.sha256.is_some());
+        return Ok(waiting_category && blob);
+    }
+    let Some(content) = get::<LibraryContent>(fields, "content")? else { return Ok(false) };
+    let c = content.v;
+    let Some(payload) = available_payload(conn, old.as_ref(), &c, completed)? else {
+        return Ok(c.sha256.is_some() && c.size.is_some());
+    };
+    let title = get::<Option<String>>(fields, "title")?.and_then(|s| s.v);
+    let favorite = get::<bool>(fields, "favorite")?.is_some_and(|s| s.v);
+    let kind = match (c.kind.as_str(), c.mime.as_deref()) {
+        ("file", Some(mime)) if mime.starts_with("video/") => Kind::Video,
+        _ => kind_from_str(&c.kind).ok_or_else(bad_page)?,
+    };
+    let existed = old.is_some();
+    let (item, mut changed) = if let Some(mut item) = old {
+        let content_changed = item.payload != payload || item.kind != kind;
+        let rich_changed = apply_formats(conn, &item.id, &c)?;
+        if content_changed || item.custom_title != title || item.favorite != favorite || rich_changed {
+            item.payload = payload;
+            item.kind = kind;
+            item.custom_title = title;
+            item.favorite = favorite;
+            let col = Cols::of(&item)?;
+            conn.execute(
+                "UPDATE items SET kind = ?2, ptype = ?3, text = ?4, file_path = ?5, file_name = ?6,
+                    file_size = ?7, mime = ?8, sha256 = ?9, custom_title = ?10, favorite = ?11,
+                    dedupe_key = ?12, search_body = ?13, is_code = ?14, has_rich = ?15,
+                    starred_at = CASE WHEN ?11 THEN COALESCE(starred_at, ?16) END,
+                    thumb = CASE WHEN ?17 = 0 THEN thumb END,
+                    link_present = CASE WHEN ?17 THEN 0 ELSE link_present END,
+                    sync_touch = sync_touch + ?18
+                 WHERE id = ?1",
+                params![item.id.0, kind.as_str(), col.ptype, col.text, col.file_path, col.file_name,
+                        col.file_size, col.mime, col.sha256, item.custom_title, favorite,
+                        dedupe_key(&item.payload), search_body(&item), library::payload_is_code(&item.payload),
+                        !c.formats.is_empty(), now_ms_db(), content_changed, rich_changed],
+            ).db()?;
+            (item, true)
+        } else {
+            (item, false)
+        }
+    } else {
+        let mut origin = Origin::device(get::<String>(fields, "origin")?.map_or_else(|| "Computer".into(), |s| s.v));
+        if let Some(app) = get::<Option<String>>(fields, "app")?.and_then(|s| s.v) {
+            origin.app = Some(SourceApp { name: app, icon_png: None, key: None });
+        }
+        let item = insert_row(conn, NewItem {
+            kind, lane: Lane::Clipboard, payload, origin,
+            created_at: get::<u64>(fields, "created")?.map_or_else(crate::now_secs, |c| c.v / 1000),
+            expires_at: None, favorite, category: None, thumb: None, custom_title: title,
+            secret_kind: None, secret_concealed: false,
+        }, None)?;
+        conn.execute("UPDATE items SET sync_uid = ?1, has_rich = ?2 WHERE id = ?3",
+                     params![uid, !c.formats.is_empty(), item.id.0]).db()?;
+        apply_formats(conn, &item.id, &c)?;
+        (item, true)
+    };
+    for cat in &cats {
+        changed |= conn.prepare_cached(
+            "INSERT OR IGNORE INTO item_categories(item_id, category_id, added_at) VALUES (?1, ?2, ?3)",
+        ).db()?.execute(params![item.id.0, cat, now_ms_db()]).db()? != 0;
+    }
+    changed |= remove_memberships(conn, &item.id.0, &cats)?;
+    if changed {
+        events.push(if existed { ShelfEvent::Changed(item.id) } else { ShelfEvent::Added(item.id) });
+    }
+    Ok(false)
+}
+
+fn read_category(conn: &Connection, uid: String) -> Result<Option<LibraryCollection>> {
+    if private(conn, &uid)? {
+        return Ok(None);
+    }
+    let f = fields(conn, CATEGORY, &uid)?;
+    Ok(Some(LibraryCollection {
+        name: get(&f, "name")?, color: get(&f, "color")?, order: get(&f, "order")?,
+        deleted: get(&f, "deleted")?,
+        aliases: aliases(conn, CATEGORY, &uid)?, keys: keys(conn, CATEGORY, &uid)?, uid,
+    }))
+}
+
+fn read_item(conn: &Connection, uid: String) -> Result<Option<LibraryItem>> {
+    let f = fields(conn, ITEM, &uid)?;
+    let mut memberships = BTreeMap::new();
+    let mut any_shared = false;
+    let mut any_removed = false;
+    for (field, s) in &f {
+        if is_member(field) && !private(conn, field)? {
+            let present = s.v == "true";
+            any_shared |= present;
+            any_removed |= !present;
+            memberships.insert(field.clone(), Stamped { v: present, t: s.t.clone() });
+        }
+    }
+    let redacted = withdrawn(&f) || deleted(&f);
+    if !any_shared && !any_removed && !redacted {
+        return Ok(None);
+    }
+    let mut content = None;
+    if !redacted && any_shared {
+        if let Some(mut s) = get::<LibraryContent>(&f, "content")? {
+            if matches!(s.v.kind.as_str(), "file" | "image") && s.v.sha256.is_none() {
+                // A file originally stored by reference may never have had a digest. Only
+                // announce it if we can read it. Its absence cannot become a delete.
+                if let Some(item) = query_one(conn, "WHERE sync_uid = ?1", &[&uid])? {
+                    if let Payload::File { path, size, .. } = item.payload {
+                        if let Ok(mut file) = File::open(path) {
+                            let mut digest = Sha256::new();
+                            if io::copy(&mut file, &mut digest).is_ok_and(|read| read == size) {
+                                s.v.sha256 = Some(format!("{:x}", digest.finalize()));
+                            }
+                        }
+                    }
+                }
+                if s.v.sha256.is_none() {
+                    return Ok(None);
+                }
+            }
+            s.v = output_content(s.v)?;
+            content = Some(s);
+        }
+    }
+    let keys = if redacted { Vec::new() } else {
+        keys(conn, ITEM, &uid)?.into_iter()
+            .filter(|key| key.split_once('/').is_some_and(|(cat, _)| memberships.contains_key(cat)))
+            .collect()
+    };
+    Ok(Some(LibraryItem {
+        content,
+        title: if redacted { None } else { get(&f, "title")? },
+        favorite: if redacted { None } else { get(&f, "favorite")? },
+        memberships, deleted: get(&f, "deleted")?, withdrawn: get(&f, "withdrawn")?,
+        origin: if redacted { None } else { get::<String>(&f, "origin")?.map(|s| s.v) },
+        app: if redacted { None } else { get::<Option<String>>(&f, "app")?.and_then(|s| s.v) },
+        created: if redacted { None } else { get::<u64>(&f, "created")?.map(|s| s.v) },
+        meta_t: if redacted { None } else { f.get("origin").map(|s| s.t.clone()) },
+        aliases: aliases(conn, ITEM, &uid)?, keys, uid,
+    }))
+}
+
+fn prune(conn: &Connection, epoch: &str, now: i64) -> Result<bool> {
+    let removed = conn.execute("DELETE FROM library_objects WHERE removed_at < ?1", [now - RETENTION]).db()?;
+    if removed == 0 {
+        return Ok(false);
+    }
+    conn.execute("UPDATE library_state SET epoch = lower(hex(randomblob(8))) WHERE epoch = ?1", [epoch]).db()?;
+    Ok(true)
+}
+
+fn state(conn: &Connection) -> Result<(String, i64)> {
+    conn.query_row("SELECT epoch, rev FROM library_state", [], |r| Ok((r.get(0)?, r.get(1)?))).db()
+}
+
+fn cursor_token(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+#[derive(Clone, Copy)]
+struct Scan {
+    base: i64,
+    high: i64,
+    phase: i64,
+    uid: bool,
+}
+
+fn parse_since(since: Option<&str>, epoch: &str, rev: i64) -> Option<(Scan, String)> {
+    let mut tokens = since?.split('.');
+    if tokens.next()? != epoch {
+        return None;
+    }
+    let base = tokens.next()?.parse::<i64>().ok()?;
+    if !(0..=rev).contains(&base) {
+        return None;
+    }
+    let Some(high) = tokens.next() else {
+        return Some((Scan { base, high: rev, phase: CATEGORY, uid: false }, String::new()));
+    };
+    let high = high.parse().ok()?;
+    let phase = tokens.next()?.parse().ok()?;
+    let uid = tokens.next()?.to_owned();
+    if tokens.next().is_some() || !(base..=rev).contains(&high)
+        || !matches!(phase, CATEGORY | ITEM) || !(uid.is_empty() || item_uid(&uid))
+    {
+        return None;
+    }
+    Some((Scan { base, high, phase, uid: true }, uid))
+}
+
+impl SqliteStore {
+    /// Use the stable certificate fingerprint as the local HLC writer identity.
+    pub fn library_set_device(&self, id: &str) -> Result<()> {
+        if !hex(id, 64) {
+            return Err(bad_page());
+        }
+        self.lock().execute("UPDATE library_state SET device = ?1", [&id[..16]]).db()?;
+        Ok(())
+    }
+
+    pub fn library_tip(&self) -> Result<String> {
+        let (epoch, rev) = state(&self.lock())?;
+        Ok(format!("{epoch}.{rev}"))
+    }
+
+    pub fn library_changes(&self, since: Option<&str>, limit: usize) -> Result<LibraryPage> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let (mut epoch, mut rev) = state(&tx)?;
+        if prune(&tx, &epoch, now_ms_db())? {
+            (epoch, rev) = state(&tx)?;
+        }
+        let parsed = parse_since(since, &epoch, rev);
+        let full = parsed.is_none();
+        let (scan, last) = parsed.unwrap_or((Scan { base: 0, high: rev, phase: CATEGORY, uid: false }, String::new()));
+        let limit = limit.clamp(1, LIBRARY_PAGE_LIMIT);
+        let mut page = LibraryPage { v: 1, full, ..LibraryPage::default() };
+        let mut count = 0;
+        let mut bytes = 0;
+        let mut last_key = (scan.phase, last);
+        for kind in scan.phase..=ITEM {
+            let start = if kind == scan.phase && scan.uid { last_key.1.as_str() } else { "" };
+            let mut q = tx.prepare_cached(
+                "SELECT uid FROM library_objects WHERE kind = ?1 AND uid > ?2 AND rev > ?3 AND rev <= ?4
+                 ORDER BY uid",
+            ).db()?;
+            let mut rows = q.query(params![kind, start, scan.base, scan.high]).db()?;
+            while let Some(row) = rows.next().db()? {
+                let uid: String = row.get(0).db()?;
+                if count == limit {
+                    page.more = true;
+                    break;
+                }
+                if kind == CATEGORY {
+                    if let Some(category) = read_category(&tx, uid.clone())? {
+                        bytes += json(&category)?.len();
+                        if bytes > 4 * 1024 * 1024 && count > 0 {
+                            page.more = true;
+                            break;
+                        }
+                        page.collections.push(category);
+                    }
+                } else if let Some(item) = read_item(&tx, uid.clone())? {
+                    bytes += json(&item)?.len();
+                    if bytes > 4 * 1024 * 1024 && count > 0 {
+                        page.more = true;
+                        break;
+                    }
+                    page.items.push(item);
+                }
+                last_key = (kind, uid);
+                count += 1;
+            }
+            if page.more {
+                break;
+            }
+        }
+        page.cursor = if page.more {
+            format!("{epoch}.{}.{}.{}.{}", scan.base, scan.high, last_key.0, last_key.1)
+        } else {
+            page.more = scan.high < rev;
+            format!("{epoch}.{}", scan.high)
+        };
+        tx.commit().db()?;
+        Ok(page)
+    }
+
+    pub fn library_cursor(&self, peer: &str) -> Result<Option<String>> {
+        self.lock().query_row("SELECT cursor FROM library_source WHERE peer = ?1", [peer], |r| r.get(0))
+            .optional().db()
+    }
+
+    pub fn library_forget(&self, peer: &str) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        tx.execute("DELETE FROM library_source WHERE peer = ?1", [peer]).db()?;
+        tx.execute("DELETE FROM library_pending WHERE peer = ?1", [peer]).db()?;
+        tx.commit().db()
+    }
+
+    pub fn apply_library_page(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
+        self.merge_library_page(peer, page, true)
+    }
+
+    /// A dial-only member owns push progress. Reordered POSTs merge normally and do not
+    /// replace the independent pull cursor for that member.
+    pub fn apply_library_push(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
+        self.merge_library_page(peer, page, false)
+    }
+
+    fn merge_library_page(&self, peer: &str, page: &LibraryPage, remember_cursor: bool) -> Result<Vec<String>> {
+        if page.v != 1 || !cursor_token(&page.cursor) || page.collections.len() + page.items.len() > LIBRARY_PAGE_LIMIT {
+            return Err(bad_page());
+        }
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        tx.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS library_project (uid TEXT PRIMARY KEY) WITHOUT ROWID;
+             UPDATE library_state SET applying = 1;",
+        ).db()?;
+        let mut events = Vec::new();
+        let mut removed = Vec::new();
+        let now = now_ms_db();
+        let prior_rev = state(&tx)?.1;
+        for c in &page.collections {
+            let incoming = category_fields(c)?;
+            advance_clock(&tx, &incoming, now)?;
+            let match_keys = if c.keys.is_empty() && !deleted_collection(&incoming) {
+                c.name.as_ref().map(|s| s.v.trim().to_lowercase()).into_iter().collect()
+            } else { c.keys.clone() };
+            let Some((uid, identity)) = join_identity(&tx, CATEGORY, &c.uid, &c.aliases, &match_keys, &mut events)?
+            else { continue };
+            if merge_fields(&tx, CATEGORY, &uid, &incoming)? || identity {
+                let merged = fields(&tx, CATEGORY, &uid)?;
+                project_category(&tx, &uid, &merged, &mut events)?;
+                mark_revision(&tx, CATEGORY, &uid, deleted_collection(&merged))?;
+            }
+        }
+        let mut want = BTreeSet::new();
+        for item in &page.items {
+            let (mut incoming, mut keys) = item_fields(&tx, item)?;
+            advance_clock(&tx, &incoming, now)?;
+            let old_uid = canonical(&tx, ITEM, &item.uid)?;
+            let previous = fields(&tx, ITEM, &old_uid)?;
+            if !item.memberships.is_empty() && incoming.keys().all(|k| !is_member(k))
+                && previous.keys().all(|k| !is_member(k) || private(&tx, k).unwrap_or(true)) {
+                continue;
+            }
+            let withdrawal = previous.get("withdrawn").into_iter().chain(incoming.get("withdrawn"))
+                .max_by(|a, b| (&a.t, &a.v).cmp(&(&b.t, &b.v)));
+            if withdrawal.is_some_and(|s| s.v == "true") {
+                incoming.retain(|key, _| is_member(key) || matches!(key.as_str(), "deleted" | "withdrawn"));
+                keys.clear();
+            }
+            let Some((uid, identity)) = join_identity(&tx, ITEM, &item.uid, &item.aliases, &keys, &mut events)?
+            else { continue };
+            let changed = merge_fields(&tx, ITEM, &uid, &incoming)? || identity;
+            let merged = fields(&tx, ITEM, &uid)?;
+            if withdrawn(&merged) {
+                // Keep the withdrawal and membership stamps. Do not preserve data or
+                // fingerprints for a withdrawn clip, including stale payloads from a relay.
+                tx.execute("DELETE FROM library_fields WHERE kind = 1 AND uid = ?1
+                            AND field IN ('content', 'title', 'favorite', 'origin', 'app', 'created')", [&uid]).db()?;
+                tx.execute("DELETE FROM library_keys WHERE kind = 1 AND uid = ?1", [&uid]).db()?;
+            }
+            if changed {
+                mark_revision(&tx, ITEM, &uid, deleted(&merged))?;
+            }
+            let pending = project_item(&tx, &uid, &merged, None, &mut events, &mut removed)?;
+            if pending {
+                tx.execute("INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)", params![peer, uid]).db()?;
+                if let Some(hash) = get::<LibraryContent>(&merged, "content")?.and_then(|c| c.v.sha256) {
+                    want.insert(hash);
+                }
+            } else {
+                tx.execute("DELETE FROM library_pending WHERE uid = ?1", [&uid]).db()?;
+            }
+            tx.execute("DELETE FROM temp.library_project WHERE uid = ?1", [&uid]).db()?;
+        }
+        loop {
+            let uid: Option<String> = tx.query_row("SELECT uid FROM temp.library_project ORDER BY uid LIMIT 1", [], |r| r.get(0))
+                .optional().db()?;
+            let Some(uid) = uid else { break };
+            let merged = fields(&tx, ITEM, &uid)?;
+            if project_item(&tx, &uid, &merged, None, &mut events, &mut removed)? {
+                tx.execute("INSERT OR IGNORE INTO library_pending(peer, uid) VALUES (?1, ?2)", params![peer, uid]).db()?;
+            }
+            tx.execute("DELETE FROM temp.library_project WHERE uid = ?1", [&uid]).db()?;
+        }
+        tx.execute_batch("UPDATE library_state SET applying = 0;").db()?;
+        if remember_cursor {
+        tx.execute("INSERT INTO library_source(peer, cursor) VALUES (?1, ?2)
+                    ON CONFLICT(peer) DO UPDATE SET cursor = excluded.cursor",
+                   params![peer, page.cursor]).db()?;
+        }
+        let changed = state(&tx)?.1 != prior_rev;
+        tx.commit().db()?;
+        self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
+        if changed || !events.is_empty() {
+            events.push(ShelfEvent::CountsChanged);
+            self.emit(events);
+        }
+        Ok(want.into_iter().collect())
+    }
+
+    /// Returns pending records in canonical UID order so failed blobs do not block their neighbors.
+    pub fn library_pending(&self, peer: &str, after: &str, limit: usize) -> Result<Vec<LibraryPending>> {
+        let conn = self.lock();
+        let mut q = conn.prepare_cached(
+            "SELECT p.uid, f.value FROM library_pending p JOIN library_fields f
+             ON f.kind = 1 AND f.uid = p.uid AND f.field = 'content'
+             WHERE p.peer = ?1 AND p.uid > ?2 ORDER BY p.uid LIMIT ?3",
+        ).db()?;
+        let mut rows = q.query(params![peer, after, to_db_limit(limit.clamp(1, LIBRARY_PAGE_LIMIT))]).db()?;
+        let mut pending = Vec::new();
+        while let Some(row) = rows.next().db()? {
+            let c: LibraryContent = decode(&row.get::<_, String>(1).db()?)?;
+            if let (Some(sha256), Some(size)) = (c.sha256, c.size) {
+                pending.push(LibraryPending { uid: row.get(0).db()?, sha256, size, kind: c.kind, name: c.name });
+            }
+        }
+        Ok(pending)
+    }
+
+    pub fn library_pending_for_hash(&self, peer: &str, hash: &str, size: u64) -> Result<Vec<LibraryPending>> {
+        let conn = self.lock();
+        let mut q = conn.prepare_cached(
+            "SELECT p.uid, f.value FROM library_pending p JOIN library_fields f
+             ON f.kind = 1 AND f.uid = p.uid AND f.field = 'content'
+             WHERE p.peer = ?1 AND json_extract(f.value, '$.sha256') = ?2
+               AND json_extract(f.value, '$.size') = ?3 ORDER BY p.uid LIMIT 500",
+        ).db()?;
+        let mut rows = q.query(params![peer, hash, to_db(size)]).db()?;
+        let mut pending = Vec::new();
+        while let Some(row) = rows.next().db()? {
+            let c: LibraryContent = decode(&row.get::<_, String>(1).db()?)?;
+            pending.push(LibraryPending { uid: row.get(0).db()?, sha256: hash.to_owned(), size, kind: c.kind, name: c.name });
+        }
+        Ok(pending)
+    }
+
+    /// Writes and verifies an owned payload before projecting it. A concurrent edit can make
+    /// the download obsolete while it is being streamed.
+    pub fn library_complete(&self, pending: &LibraryPending, reader: &mut dyn Read) -> Result<bool> {
+        let (path, hash) = self.write_owned_file_from(pending.name.as_deref().unwrap_or("library"), reader, pending.size)?;
+        if hash != pending.sha256 {
+            self.discard_blob(&path);
+            return Ok(false);
+        }
+        let result = (|| {
+            let mut conn = self.lock();
+            let tx = conn.transaction().db()?;
+            let uid = canonical(&tx, ITEM, &pending.uid)?;
+            let current = fields(&tx, ITEM, &uid)?;
+            let content = get::<LibraryContent>(&current, "content")?;
+            if content.as_ref().and_then(|s| s.v.sha256.as_ref()) != Some(&hash) {
+                return Ok((false, false));
+            }
+            let mut events = Vec::new();
+            let mut removed = Vec::new();
+            tx.execute_batch("UPDATE library_state SET applying = 1;").db()?;
+            let still_pending = project_item(&tx, &uid, &current, Some((&hash, &path)), &mut events, &mut removed)?;
+            if !still_pending {
+                tx.execute("DELETE FROM library_pending WHERE uid = ?1", [&uid]).db()?;
+            }
+            tx.execute_batch("UPDATE library_state SET applying = 0;").db()?;
+            let keep_path = tx.query_row("SELECT EXISTS (SELECT 1 FROM items WHERE file_path = ?1)",
+                                         [path_str(&path)?], |r| r.get(0)).db()?;
+            tx.commit().db()?;
+            self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
+            if !events.is_empty() {
+                events.push(ShelfEvent::CountsChanged);
+                self.emit(events);
+            }
+            Ok((!still_pending, keep_path))
+        })();
+        if !matches!(result, Ok((_, true))) {
+            self.discard_blob(&path);
+        }
+        result.map(|(complete, _)| complete)
+    }
+
+    pub fn library_blob(&self, uid: &str, hash: &str, max: u64) -> Result<Option<LibraryBlob>> {
+        if !item_uid(uid) || !hex(hash, 64) {
+            return Ok(None);
+        }
+        let conn = self.lock();
+        let uid = canonical(&conn, ITEM, uid)?;
+        let Some(item) = query_one(&conn, "WHERE sync_uid = ?1 AND secret_concealed = 0 AND
+             EXISTS (SELECT 1 FROM item_categories JOIN categories ON categories.id = category_id
+                     WHERE item_id = items.id AND shared = 1)", &[&uid])? else { return Ok(None) };
+        drop(conn);
+        match item.payload {
+            Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => {
+                if s.len() <= LIBRARY_INLINE_LIMIT || s.len() as u64 > max || format!("{:x}", Sha256::digest(s.as_bytes())) != hash {
+                    return Ok(None);
+                }
+                Ok(Some(LibraryBlob { size: s.len() as u64, body: Box::new(Cursor::new(s.into_bytes())) }))
+            }
+            Payload::File { path, size, .. } => {
+                if size > max { return Ok(None) }
+                let Ok(mut file) = File::open(path) else { return Ok(None) };
+                let mut digest = Sha256::new();
+                if !io::copy(&mut file, &mut digest).is_ok_and(|read| read == size)
+                    || format!("{:x}", digest.finalize()) != hash {
+                    return Ok(None);
+                }
+                file.seek(SeekFrom::Start(0))?;
+                Ok(Some(LibraryBlob { size, body: Box::new(file) }))
+            }
+        }
+    }
+}
+
+
+#[cfg(test)]
+#[path = "library_sync_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "library_sync_fixtures.rs"]
+mod fixtures;

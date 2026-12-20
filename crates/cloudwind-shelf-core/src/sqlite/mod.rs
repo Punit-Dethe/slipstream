@@ -29,6 +29,9 @@
 
 mod grain;
 mod library;
+mod library_sync;
+mod library_sync_schema;
+pub use library_sync::*;
 mod maintenance;
 mod promotion;
 mod protect;
@@ -638,6 +641,7 @@ impl SqliteStore {
         conn.pragma_update(None, "synchronous", "NORMAL").db()?;
         let fts = schema::migrate(&mut conn)?;
         sync::ensure_triggers(&mut conn).db()?;
+    conn.execute("UPDATE library_state SET epoch = lower(hex(randomblob(8)))", []).db()?;
         schema::ensure_shelf_indexes(&conn)?;
         let store = Self {
             conn: Mutex::new(conn),
@@ -1692,7 +1696,7 @@ impl SqliteStore {
         let res = (|| -> rusqlite::Result<Vec<Category>> {
             let conn = self.lock();
             let mut st = conn.prepare(
-                "SELECT id, name, position, color FROM categories ORDER BY position, name",
+                "SELECT id, name, position, color FROM categories ORDER BY position, sync_uid, id",
             )?;
             let rows = st.query_map([], |r| {
                 Ok(Category {
@@ -1953,9 +1957,9 @@ fn insert_row_with_sealed(
         "INSERT INTO items (seq, id, kind, lane, ptype, text, file_path, file_name, file_size, mime,
             sha256, origin_device, app_name, source_icon_id, created_at, expires_at, favorite, category,
             thumb, link_present, link_title, link_image, link_fetched_at, dedupe_key, search_body,
-            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed)
+            external_id, is_code, app_key, grain_dictation_id, custom_title, secret_kind, secret_concealed, sync_uid)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+            ?19, 0, NULL, NULL, NULL, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?2)",
     )
     .db()?;
     insert
@@ -2180,6 +2184,7 @@ fn try_open_file(
     conn.pragma_update(None, "synchronous", "NORMAL").db()?;
     let fts = schema::migrate(&mut conn)?;
     sync::ensure_triggers(&mut conn).db()?;
+    conn.execute("UPDATE library_state SET epoch = lower(hex(randomblob(8)))", []).db()?;
     schema::ensure_shelf_indexes(&conn)?;
     // Secrets never auto-expire: clear any legacy expiry timers on existing concealed rows.
     // Check with a read query first so opening an already-migrated or read-only database
@@ -2871,7 +2876,7 @@ impl ItemStore for SqliteStore {
             let tx = conn.transaction().db()?;
             let ids = {
                 let mut stmt = tx
-                    .prepare("SELECT id FROM categories ORDER BY position, name")
+                    .prepare("SELECT id FROM categories ORDER BY position, sync_uid, id")
                     .db()?;
                 let rows = stmt.query_map([], |row| row.get(0).map(CategoryId)).db()?;
                 rows.collect::<rusqlite::Result<Vec<_>>>().db()?
