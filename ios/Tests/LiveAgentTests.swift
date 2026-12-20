@@ -125,6 +125,10 @@ final class LiveAgentTests: XCTestCase {
         XCTAssertTrue(syncedPCItem.isInCategory(syncedCat.id))
 
         _ = try store.add([.text("From phone to computer")], category: syncedCat.id)
+        let photo = disk.root.appendingPathComponent("from-phone.bin")
+        try Data(repeating: 7, count: 200_000).write(to: photo)
+        _ = try store.add([.file(photo, name: "from-phone.bin", mime: "application/octet-stream")], category: syncedCat.id)
+        XCTAssertEqual(try store.unsent().count, 1)
         let starBody = try JSONSerialization.data(withJSONObject: ["favorite": true])
         _ = try store.edit(Mutation(path: "shelf/items/\(wireEncode(syncedPCItem.id))/update", body: starBody))
         _ = try await GroupSync.sync(store, with: groupLAN, isCurrent: { true })
@@ -141,6 +145,8 @@ final class LiveAgentTests: XCTestCase {
 
         let fromPhoneOnPC = try XCTUnwrap(pcShelf.items.values.first { $0.text == "From phone to computer" })
         XCTAssertTrue(fromPhoneOnPC.isInCategory(pcCat.id))
+        XCTAssertEqual(pcShelf.items.values.first { $0.name == "from-phone.bin" }?.size, 200_000)
+        XCTAssertTrue(try store.unsent().isEmpty)
         let starredOnPC = try XCTUnwrap(pcShelf.items.values.first { $0.text == "From computer to phone" })
         XCTAssertTrue(starredOnPC.favorite)
 

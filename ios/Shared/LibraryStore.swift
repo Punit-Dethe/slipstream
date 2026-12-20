@@ -411,6 +411,21 @@ struct LibraryStore {
     func blob(_ hash: String) -> URL { disk.root.appendingPathComponent("blobs").appendingPathComponent(hash) }
     func awaiting(_ hash: String) -> URL { disk.root.appendingPathComponent("unsent").appendingPathComponent(hash) }
 
+    /// Items whose file no computer is known to have yet.
+    func unsent() throws -> [LibraryItem] {
+        let directory = disk.root.appendingPathComponent("unsent").path
+        let hashes = Set((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+        guard !hashes.isEmpty else { return [] }
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            return (engine.state?.items.values.map(\.wire) ?? [])
+                .filter { $0.content?.v.hash.map(hashes.contains) == true }.sorted { $0.uid < $1.uid }
+        }
+    }
+
     private func keep(_ hash: String, file: URL, pending: Bool) throws {
         let target = pending ? awaiting(hash) : blob(hash)
         let files = FileManager.default

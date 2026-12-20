@@ -120,7 +120,8 @@ struct LibraryCollection: Codable, Equatable {
         deleted = newest(deleted, other.deleted)
         aliases = joined(aliases, other.aliases, excluding: uid)
         if let otherSources = other.sources {
-            sources = (sources ?? [:]).merging(otherSources) { current, _ in current }
+            // The greater uid wins, so the order of exchange does not matter.
+            sources = (sources ?? [:]).merging(otherSources) { max($0, $1) }
         }
     }
 }
@@ -302,34 +303,26 @@ struct LibraryState {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
-        let incomingNames = Dictionary(grouping: page.collections.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
         for row in page.collections {
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]
             let key = row.name.map { Self.nameKey($0.v) }
             var matches = collectionIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
-            func compatible(_ left: LibraryCollection, _ right: LibraryCollection) -> Bool {
-                !(left.sources ?? [:]).contains { replica, uid in
-                    right.sources?[replica].map { $0 != uid } ?? false
-                }
-            }
-            if matches.compactMap({ collections[$0] }).contains(where: { !compatible($0, row) }) {
-                matches = [previous]
-            }
-            if matches.count == 1, known == nil, row.visible, let key,
-               incomingNames[key]?.count == 1 {
+            // Another device has joined the aliases. Refusing that here would leave the devices apart for good,
+            // so only a match by name looks at what was kept side by side. Without a key the sender saw several
+            // collections with this name and cannot say which one it is.
+            if known?.visible != true, let key, row.sources?.isEmpty != false || row.keys?.isEmpty == false {
                 let candidates = collections.values.filter { $0.visible && $0.name.map { Self.nameKey($0.v) } == key }
-                if candidates.count == 1, let other = candidates.first, compatible(other, row) {
+                let evidence = ([row] + matches.compactMap { collections[$0] }).compactMap(\.sources)
+                if candidates.count == 1, let other = candidates.first, !evidence.contains(where: { sources in
+                    sources.contains { replica, uid in other.sources?[replica].map { $0 != uid } ?? false }
+                }) {
                     matches.insert(other.uid)
                 }
             }
             var incoming = row
             incoming.aliases = nil
-            let rows = matches.compactMap { collections[$0] }.sorted { $0.uid < $1.uid }
-            if rows.indices.contains(where: { index in rows[..<index].contains { !compatible($0, rows[index]) } }) {
-                matches = [previous]
-            }
             let uid = min(matches.min() ?? row.uid, row.uid)
             var result = LibraryCollection(uid: uid)
             for id in matches {

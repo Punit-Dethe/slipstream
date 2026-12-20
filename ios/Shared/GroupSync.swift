@@ -113,8 +113,6 @@ enum GroupSync {
             try ensureCurrent(check)
             let wants = Set(ack.want.filter { matches($0, #"^[0-9a-f]{64}$"#) })
             try store.changeProgress(id) { $0.wants.formUnion(wants) }
-            let advertised = Set(page.items.compactMap { $0.content?.v.hash })
-            for hash in advertised.subtracting(wants) { try store.confirm(hash) }
             collectionOffset = collectionEnd
             itemOffset = itemEnd
         }
@@ -130,6 +128,27 @@ enum GroupSync {
                 try store.changeProgress(id) { $0.wants.remove(hash) }
             } catch let error as LANError where [403, 404, 405, 413, 422].contains(error.status) {
                 // Another computer may accept this file, or a later edit may make it available again.
+                continue
+            }
+        }
+        // A file added here stays until a computer has shown that it has all of it. Not asking for it is no proof:
+        // it can be over that computer's limit, or the collection private there.
+        for item in try store.unsent() {
+            guard let content = item.content?.v, let hash = content.hash else { continue }
+            let file = store.awaiting(hash)
+            let page = LibraryPage(cursor: "\(store.replica).\(revision).0", full: false, more: false,
+                                   collections: [], items: [item])
+            do {
+                let data = try await lan.payload("peer/library", method: "POST", body: encoder.encode(page))
+                if try JSONDecoder().decode(Ack.self, from: data).want.contains(hash) {
+                    try await upload(hash, file: file, via: lan)
+                } else {
+                    let last = max(0, (content.size ?? fileSize(file)) - 1)
+                    try await lan.data("peer/blob/\(hash)", query: ["item": item.uid, "offset": String(last)])
+                }
+                try ensureCurrent(check)
+                try store.confirm(hash)
+            } catch let error as LANError where [400, 403, 404, 405, 413, 416, 422].contains(error.status) {
                 continue
             }
         }

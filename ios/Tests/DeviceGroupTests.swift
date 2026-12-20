@@ -599,6 +599,57 @@ final class DeviceGroupTests: XCTestCase {
         }
     }
 
+    /// Devices make collections of the same name while apart, also several on one device.
+    func testSameNamesMadeWhileApartEndUpTheSameEverywhere() throws {
+        for seed in UInt64(1)...20 {
+            var random = seed &* 0x9E37_79B9_7F4A_7C15
+            func roll(_ sides: Int) -> Int {
+                random ^= random << 13
+                random ^= random >> 7
+                random ^= random << 17
+                return Int((random >> 16) % UInt64(sides))
+            }
+            func uid() -> String { (0..<4).map { _ in String(format: "%08x", roll(1 << 32)) }.joined() }
+            var devices = (1...4).map { LibraryState(replica: String(format: "%032x", $0)) }
+            func page(collections: [LibraryCollection] = [], items: [LibraryItem] = []) -> LibraryPage {
+                LibraryPage(cursor: "test", full: false, more: false, collections: collections, items: items)
+            }
+            func send(_ from: Int, _ to: Int) {
+                devices[to].apply(page(collections: devices[from].collections.values.sorted { $0.uid < $1.uid },
+                                       items: devices[from].items.values.map(\.wire).sorted { $0.uid < $1.uid }))
+            }
+            for step in 0..<40 {
+                let who = roll(devices.count)
+                let stamp = LibraryClock.at(1_700_000_000_000 + Int64(step), 0, String(format: "%016x", who + 1))
+                let visible = devices[who].collections.values.filter(\.visible).map(\.uid).sorted()
+                if visible.isEmpty || roll(3) == 0 {
+                    var row = LibraryCollection(uid: uid())
+                    row.name = Field(v: ["Ideas", "Work"][roll(2)], t: stamp)
+                    row.deleted = Field(v: false, t: stamp)
+                    row.sources = [devices[who].replica: row.uid]
+                    devices[who].apply(page(collections: [row]))
+                } else {
+                    var row = LibraryItem(uid: uid())
+                    row.content = Field(v: LibraryContent(kind: "text", text: "text \(roll(12))"), t: stamp)
+                    row.deleted = Field(v: false, t: stamp)
+                    row.membership = [visible[roll(visible.count)]: Field(v: true, t: stamp)]
+                    devices[who].apply(page(items: [row]))
+                }
+                let (from, to) = (roll(devices.count), roll(devices.count))
+                if roll(3) == 0, from != to { send(from, to) }
+            }
+            for _ in 0..<6 {
+                for from in devices.indices {
+                    for to in devices.indices where from != to { send(from, to) }
+                }
+            }
+            for device in devices.dropFirst() {
+                XCTAssertEqual(device.collections, devices[0].collections, "seed \(seed)")
+                XCTAssertEqual(device.items.mapValues(\.wire), devices[0].items.mapValues(\.wire), "seed \(seed)")
+            }
+        }
+    }
+
     func testRandomizedOfflineConvergenceWithContentEdits() throws {
         struct Random {
             var seed: UInt64
