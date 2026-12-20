@@ -68,8 +68,8 @@ mod harness {
         /// Path to `cloudwind` CLI binary (defaults to sibling of this example in target/release).
         #[arg(long)]
         init_exe: Option<PathBuf>,
-        /// Base loopback port pair for scratch profiles.
-        #[arg(long, default_value_t = 49700)]
+        /// Base loopback port pair for scratch profiles, below the ports Linux hands out by itself.
+        #[arg(long, default_value_t = 28700)]
         port_base: u16,
         /// Duration (seconds) of the settled closed-state idle wakeup measurement.
         #[arg(long, default_value_t = 60)]

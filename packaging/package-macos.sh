@@ -96,7 +96,13 @@ if [ -n "$dmg_out" ]; then
     cp -R "$app" "$dmg_stage/Slipstream.app"
     ln -s /Applications "$dmg_stage/Applications"
     rm -f "$dmg_out"
-    hdiutil create -volname "Slipstream" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out" >/dev/null
+    # hdiutil can fail with "Resource busy" while the system still indexes the new files.
+    attempt=1
+    until hdiutil create -volname "Slipstream" -srcfolder "$dmg_stage" -ov -format UDZO "$dmg_out" >/dev/null; do
+        [ "$attempt" -lt 5 ] || exit 1
+        attempt=$((attempt + 1))
+        sleep 5
+    done
     printf '%s\n' "$dmg_out"
 fi
 
