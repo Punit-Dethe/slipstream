@@ -452,7 +452,7 @@ final class DeviceGroupTests: XCTestCase {
             let cursorKey = "cursor-\(sourceName)"
             let previousPull = try target.progress(cursorKey).pull
             let after = previousPull.flatMap(Int64.init) ?? 0
-            let (tip, collections, items) = try source.outgoing(after: after)
+            let (tip, collections, items) = try source.everything(after: after)
             var cIdx = 0
             var iIdx = 0
             var chunk = 0
@@ -558,7 +558,7 @@ final class DeviceGroupTests: XCTestCase {
                 }
                 switch dice.roll(12) {
                 case 0:
-                    let (tip, cols, items) = try store.outgoing(after: 0)
+                    let (tip, cols, items) = try store.everything(after: 0)
                     late.append(("late-\(who)", LibraryPage(cursor: "\(tip)", full: true, more: false, collections: cols, items: items)))
                 case 1 where !late.isEmpty:
                     let (src, page) = late[dice.roll(late.count)]
@@ -761,7 +761,7 @@ final class DeviceGroupTests: XCTestCase {
         for id in [first, second] {
             _ = try store.edit(Mutation(path: "shelf/items/\(id)/update", body: body))
         }
-        let (_, _, items) = try store.outgoing(after: 0)
+        let (_, _, items) = try store.everything(after: 0)
         let edited = try XCTUnwrap(items.first { $0.uid == first })
         XCTAssertEqual(edited.content?.t, future)
         XCTAssertEqual(stampMillis(edited.favorite?.t), stampMillis(future) + 1)
@@ -791,7 +791,7 @@ final class DeviceGroupTests: XCTestCase {
             try store.edit(Mutation(path: "shelf/items/\(item)/update", body: JSONSerialization.data(withJSONObject: fields)))
         }
         _ = try edit(["add_category": second])
-        let shared = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        let shared = try XCTUnwrap(store.everything(after: 0).2.first)
         XCTAssertEqual(shared.content?.t, time)
         XCTAssertEqual(shared.title?.t, time)
         XCTAssertEqual(shared.membership?[first]?.t, time)
@@ -800,13 +800,13 @@ final class DeviceGroupTests: XCTestCase {
         _ = try edit(["remove_category": first])
         let titleView = try edit(["title": "Local History edit"])
         XCTAssertEqual(titleView.items[item]?.custom_title, "Local History edit")
-        let history = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        let history = try XCTUnwrap(store.everything(after: 0).2.first)
         XCTAssertNil(history.content)
         XCTAssertNil(history.title)
         XCTAssertEqual(history.membership?[first]?.v, false)
         XCTAssertEqual(history.membership?[second]?.v, false)
         _ = try edit(["add_category": first])
-        let promoted = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        let promoted = try XCTUnwrap(store.everything(after: 0).2.first)
         XCTAssertEqual(promoted.title?.v, "Local History edit")
         XCTAssertGreaterThan(promoted.title?.t ?? "", time)
         XCTAssertLessThan(promoted.title?.t ?? "", promoted.membership?[first]?.t ?? "")
@@ -849,6 +849,51 @@ final class DeviceGroupTests: XCTestCase {
             + #""withdrawn":{"v":false,"t":"\#(stamp(5))"}"#), now: 10)
         XCTAssertEqual(state.items[uid]?.content?.v.text, "public words")
         XCTAssertFalse(try XCTUnwrap(state.items[uid]).suppressed)
+    }
+
+    func testAnItemMovedBetweenCollectionsThatBecomeOneStaysInIt() throws {
+        let one = String(repeating: "1", count: 32), two = String(repeating: "2", count: 32)
+        let item = String(repeating: "3", count: 32)
+        let time = LibraryClock.at(1, 0, String(repeating: "a", count: 16)), moved = LibraryClock.at(2, 0, String(repeating: "a", count: 16))
+        for (from, to) in [(one, two), (two, one)] {
+            var state = LibraryState(replica: String(repeating: "b", count: 32))
+            state.apply(LibraryPage(cursor: "1", full: true, more: false,
+                collections: [LibraryCollection(uid: one, name: Field(v: "Ideas", t: time)), LibraryCollection(uid: two, name: Field(v: "Work", t: time))],
+                items: [Slipstream.LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "a"), t: time),
+                                               membership: [from: Field(v: false, t: moved), to: Field(v: true, t: moved)])]), now: 10)
+            state.apply(LibraryPage(cursor: "2", full: false, more: false,
+                collections: [LibraryCollection(uid: one, name: Field(v: "Ideas", t: time), aliases: [two])], items: []), now: 10)
+            XCTAssertEqual(state.items[item]?.membership, [one: Field(v: true, t: moved)])
+        }
+    }
+
+    func testOutgoingPagesAreBoundedAndComplete() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+        let time = LibraryClock.at(1, 0, writer), folder = String(repeating: "f", count: 32)
+        let items = (0..<25).map { index in
+            Slipstream.LibraryItem(uid: String(format: "%032x", index + 1),
+                content: Field(v: LibraryContent(kind: "text", text: "\(index) " + String(repeating: "x", count: 1_000)), t: time),
+                membership: [folder: Field(v: true, t: time)])
+        }
+        _ = try store.apply(LibraryPage(cursor: "1", full: true, more: false,
+            collections: [LibraryCollection(uid: folder, name: Field(v: "Work", t: time))], items: items), from: "pc", since: nil)
+        var rest = try store.outgoing(after: 0)
+        var seen: [String] = []
+        var pages = 0
+        while !rest.isEmpty {
+            let (collections, rows) = try store.nextPage(&rest, limit: 10, maxBytes: 5_000)
+            XCTAssertEqual(collections.contains { $0.uid == folder }, pages == 0)
+            XCTAssertLessThanOrEqual(rows.count, 4)
+            XCTAssertFalse(rows.isEmpty)
+            seen += rows.map(\.uid)
+            pages += 1
+        }
+        XCTAssertEqual(seen, items.map(\.uid))
+        XCTAssertTrue(try store.outgoing(after: rest.revision).isEmpty)
     }
 
     func testSessionRenewalAndRemoval() async throws {
@@ -901,7 +946,7 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(shelf.items.count, 2)
         XCTAssertEqual(shelf.items[item]?.favorite, true)
         XCTAssertTrue(try disk.queued().isEmpty)
-        let (_, _, rows) = try store.outgoing(after: 0)
+        let (_, _, rows) = try store.everything(after: 0)
         XCTAssertEqual(stampMillis(rows.first(where: { $0.uid == item })?.favorite?.t), 2_000)
         XCTAssertTrue(rows.contains { $0.content?.v.text == "Offline note" && stampMillis($0.content?.t) == 3_000 })
     }
@@ -1027,5 +1072,13 @@ final class DeviceGroupTests: XCTestCase {
         let profSig = try signer.sign(member.profileInput(stamp: profileStamp))
         member.profile = .init(by: signer.id, t: profileStamp, sig: profSig)
         return member
+    }
+}
+
+private extension LibraryStore {
+    func everything(after revision: Int64) throws -> (Int64, [LibraryCollection], [Slipstream.LibraryItem]) {
+        var rest = try outgoing(after: revision)
+        let (collections, items) = try nextPage(&rest, limit: .max, maxBytes: .max / 2)
+        return (rest.revision, collections, items)
     }
 }

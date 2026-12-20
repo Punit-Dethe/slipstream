@@ -89,6 +89,23 @@ private final class LibraryDatabase {
         return result
     }
 
+    func ids(_ kind: Int32, after revision: Int64) throws -> [String] {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, "SELECT id FROM records WHERE kind=? AND revision>? ORDER BY id", -1, &statement, nil) == SQLITE_OK,
+              let statement else { throw LANError(status: 0, code: "storage") }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int(statement, 1, kind)
+        sqlite3_bind_int64(statement, 2, revision)
+        var result: [String] = []
+        var status = sqlite3_step(statement)
+        while status == SQLITE_ROW {
+            if let text = sqlite3_column_text(statement, 0) { result.append(String(cString: text)) }
+            status = sqlite3_step(statement)
+        }
+        guard status == SQLITE_DONE else { throw LANError(status: 0, code: "storage") }
+        return result
+    }
+
     func put<T: Encodable>(_ value: T, kind: Int32, id: String, revision: Int64) throws {
         let data = try JSONEncoder().encode(value)
         try write("INSERT OR REPLACE INTO records(kind,id,revision,body) VALUES(?,?,?,?)",
@@ -395,16 +412,48 @@ struct LibraryStore {
         try engine.database().exec("DELETE FROM records WHERE kind=4")
     }
 
-    func outgoing(after revision: Int64) throws -> (Int64, [LibraryCollection], [LibraryItem]) {
+    /// What a computer has not been told since `revision`. Only the ids, so a first exchange needs no second copy of the library.
+    struct Outgoing {
+        let revision: Int64
+        fileprivate var collections, items: ArraySlice<String>
+        var isEmpty: Bool { collections.isEmpty && items.isEmpty }
+    }
+
+    func outgoing(after revision: Int64) throws -> Outgoing {
         engine.lock.lock()
         defer { engine.lock.unlock() }
         let db = try engine.database()
         return try db.transaction(writing: false) {
-            let tip = try metadata(db).revision
+            Outgoing(revision: try metadata(db).revision, collections: try db.ids(Self.collection, after: revision)[...],
+                     items: try db.ids(Self.item, after: revision)[...])
+        }
+    }
+
+    /// Takes the next page out of `rest`, collections first. A record changed meanwhile goes out as it is now, and once more later.
+    func nextPage(_ rest: inout Outgoing, limit: Int = 500, maxBytes: Int = 4 * 1024 * 1024) throws -> ([LibraryCollection], [LibraryItem]) {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
             let decoder = JSONDecoder()
-            let collections = try db.rows(Self.collection, after: revision).map { try decoder.decode(LibraryCollection.self, from: $0) }
-            let items = try db.rows(Self.item, after: revision).map { try decoder.decode(LibraryItem.self, from: $0).wire }
-            return (tip, collections.sorted { $0.uid < $1.uid }, items.sorted { $0.uid < $1.uid })
+            var collections: [LibraryCollection] = []
+            var items: [LibraryItem] = []
+            while collections.count < limit, let id = rest.collections.first {
+                rest.collections.removeFirst()
+                if let body = try db.row(Self.collection, id: id) {
+                    collections.append(try decoder.decode(LibraryCollection.self, from: body))
+                }
+            }
+            var bytes = 0
+            while collections.count + items.count < limit, let id = rest.items.first {
+                if let body = try db.row(Self.item, id: id) {
+                    if !items.isEmpty, bytes + body.count > maxBytes { break }
+                    bytes += body.count
+                    items.append(try decoder.decode(LibraryItem.self, from: body).wire)
+                }
+                rest.items.removeFirst()
+            }
+            return (collections, items)
         }
     }
 
@@ -421,8 +470,9 @@ struct LibraryStore {
         let db = try engine.database()
         return try db.transaction(writing: false) {
             try engine.ensureLoaded(db: db)
-            return (engine.state?.items.values.map(\.wire) ?? [])
-                .filter { $0.content?.v.hash.map(hashes.contains) == true }.sorted { $0.uid < $1.uid }
+            guard let items = engine.state?.items.values else { return [] }
+            return items.filter { $0.content?.v.hash.map(hashes.contains) == true }.map(\.wire)
+                .filter { $0.content != nil }.sorted { $0.uid < $1.uid }
         }
     }
 

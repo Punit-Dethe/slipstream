@@ -181,10 +181,29 @@ class SharedLibrary(
         db.readItem(db.canonical(ITEM, uid))?.let { LibraryPage(cursor = "phone.0", items = listOf(it)) }
     }
 
-    fun originals(): List<LocalOriginal> = db.query(
-        """SELECT f.uid, f.sha256, f.path, f.size FROM library_files f JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
-           WHERE o.base = 0 AND o.removed_at IS NULL ORDER BY o.rev""",
-    ) { LocalOriginal(it.string(0), it.string(1), it.string(2), it.long(3)) }
+    fun originals(): List<LocalOriginal> = db.transaction {
+        ownerless()
+        db.query(
+            """SELECT f.uid, f.sha256, f.path, f.size FROM library_files f JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
+               WHERE o.base = 0 AND o.removed_at IS NULL ORDER BY o.rev""",
+        ) { LocalOriginal(it.string(0), it.string(1), it.string(2), it.long(3)) }
+    }
+
+    /**
+     * Originals whose item is gone. The same file can be in several items but is kept once, so it first goes to another
+     * item that still shows it.
+     */
+    private fun ownerless(): List<LocalOriginal> = db.query(
+        """SELECT f.uid, f.sha256, f.path, f.size FROM library_files f LEFT JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
+           WHERE o.uid IS NULL OR o.removed_at IS NOT NULL""",
+    ) { LocalOriginal(it.string(0), it.string(1), it.string(2), it.long(3)) }.filter { original ->
+        val heir = db.query(
+            """SELECT o.uid FROM library_fields f JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
+               WHERE f.kind = 1 AND f.field = 'content' AND o.removed_at IS NULL AND instr(f.value, ?) > 0""", original.sha256,
+        ) { it.string(0) }.firstOrNull { content(db.fields(ITEM, it))?.sha256 == original.sha256 }
+        if (heir != null) db.run("UPDATE library_files SET uid = ? WHERE sha256 = ?", heir, original.sha256)
+        heir == null
+    }
 
     fun original(sha256: String): LocalOriginal? =
         db.first("SELECT uid, sha256, path, size FROM library_files WHERE sha256 = ?", sha256) {
@@ -196,12 +215,7 @@ class SharedLibrary(
 
     /** Takes originals off the list whose item was deleted before any computer had them. */
     fun takeAbandonedOriginals(): List<LocalOriginal> = db.transaction {
-        val abandoned = db.query(
-            """SELECT f.uid, f.sha256, f.path, f.size FROM library_files f LEFT JOIN library_objects o ON o.kind = 1 AND o.uid = f.uid
-               WHERE o.uid IS NULL OR o.removed_at IS NOT NULL""",
-        ) { LocalOriginal(it.string(0), it.string(1), it.string(2), it.long(3)) }
-        abandoned.forEach { confirmed(it.sha256) }
-        abandoned
+        ownerless().onEach { confirmed(it.sha256) }
     }
 
     /** Long texts whose beginning is not on this phone yet, newest first. */
