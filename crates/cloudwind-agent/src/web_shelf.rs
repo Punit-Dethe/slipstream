@@ -210,7 +210,7 @@ fn summary(item: &Item, api: &AgentShelfApi) -> ItemSummary {
     let link_previews = api.settings().link_preview_opt_in;
     let link = item.link_meta.as_ref().filter(|_| !item.secret_concealed);
     let source_icon = item.origin.app.as_ref()
-        .filter(|_| item.origin.device == cloudwind_shelf_core::Origin::THIS_PC)
+        .filter(|_| item.origin.is_local())
         .and_then(|app| app.icon_png.as_deref());
     ItemSummary {
         id: item.id.0.clone(),

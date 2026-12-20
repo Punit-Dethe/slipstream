@@ -114,6 +114,8 @@ pub struct CapturePolicy {
     pub copy_files_up_to_bytes: u64,
     /// Detect sensitive content (API keys, passwords, credit cards, etc.) and store concealed.
     pub detect_secrets: bool,
+    /// Keep text alongside file lists for automatic device-sync captures.
+    pub mixed_files: bool,
 }
 
 impl Default for CapturePolicy {
@@ -127,6 +129,7 @@ impl Default for CapturePolicy {
             max_image_bytes: DEFAULT_MAX_IMAGE_BYTES,
             copy_files_up_to_bytes: DEFAULT_COPY_FILES_UP_TO_BYTES,
             detect_secrets: true,
+            mixed_files: false,
         }
     }
 }
@@ -295,6 +298,7 @@ pub struct CaptureInput {
     pub grain_dictation_id: Option<String>,
     /// OS clipboard sequence number (monotonic per session).
     pub sequence: u32,
+    pub remote_clipboard: bool,
     pub text: Option<String>,
     /// Raw HTML payload (e.g. Windows `"HTML Format"` / `CF_HTML`, macOS `public.html`, Linux `text/html`).
     pub html: Option<String>,
@@ -540,6 +544,18 @@ fn plan_capture_with_image(
                 created_at: now,
             });
         }
+        if policy.mixed_files && !planned.is_empty() {
+            if let Some(text) = input.text.as_deref().filter(|text| !text.trim().is_empty() && text.len() <= policy.max_text_bytes) {
+                let mut item = NewItem::from_text(Lane::Clipboard, text, origin, now);
+                if let Some(secret) = policy.detect_secrets.then(|| crate::secrets::detect_secret(text)).flatten() {
+                    apply_secret_concealment(&mut item, text, secret, policy, now);
+                    planned.push(PlannedItem::Direct(item));
+                } else {
+                    let rich = collect_rich_formats(input.html.as_deref(), input.rtf.as_deref(), policy.max_rich_format_bytes);
+                    planned.push(if rich.is_empty() { PlannedItem::Direct(item) } else { PlannedItem::DirectRich { item, rich } });
+                }
+            }
+        }
         return if planned.is_empty() {
             CaptureDecision::Skip(SkipReason::Empty)
         } else {
@@ -575,7 +591,7 @@ fn plan_capture_with_image(
                     return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
                 }
             }
-            if item.kind != Kind::Color && item.kind != Kind::Link {
+            if policy.mixed_files || (item.kind != Kind::Color && item.kind != Kind::Link) {
                 let rich = collect_rich_formats(
                     input.html.as_deref(),
                     input.rtf.as_deref(),
@@ -628,7 +644,7 @@ fn plan_capture_with_image(
                     return CaptureDecision::Capture(vec![PlannedItem::Direct(item)]);
                 }
             }
-            if item.kind != Kind::Color && item.kind != Kind::Link {
+            if policy.mixed_files || (item.kind != Kind::Color && item.kind != Kind::Link) {
                 let rich = collect_rich_formats(
                     Some(raw_html),
                     input.rtf.as_deref(),
@@ -854,6 +870,40 @@ pub fn execute_owned_capture_in_category<S: ItemStore + ?Sized, W: OwnedFileWrit
         policy,
         category,
     )
+}
+
+/// Run the local listener capture, publishing ordinary single text values atomically.
+#[cfg(feature = "sqlite")]
+pub fn execute_peer_capture(
+    store: &crate::sqlite::SqliteStore,
+    mut input: CaptureInput,
+    policy: &CapturePolicy,
+    now_ms: u64,
+) -> Result<(CaptureOutcome, bool)> {
+    let remote = input.remote_clipboard;
+    let image = input.image.take();
+    let decision = plan_capture_with_image(&input, image, policy, now_ms / 1_000);
+    if let CaptureDecision::Capture(mut actions) = decision {
+        if actions.len() == 1 && actions.first().is_some_and(|action| {
+            let item = match action {
+                PlannedItem::Direct(item) | PlannedItem::DirectRich { item, .. } => item,
+                _ => return false,
+            };
+            item.origin.grain_dictation_id.is_none() && item.secret_kind.is_none()
+                && item.payload.as_text().is_some_and(|text| crate::secrets::detect_secret(text).is_none())
+        }) {
+            let (item, rich) = match actions.pop().expect("single capture action") {
+                PlannedItem::Direct(item) => (item, RichFormats::default()),
+                PlannedItem::DirectRich { item, rich } => (item, rich),
+                _ => unreachable!(),
+            };
+            let (item, inserted) = store.capture_peer_text(item, rich, remote, now_ms)?;
+            return Ok((CaptureOutcome::Stored(vec![CaptureItemResult { item, inserted }]), true));
+        }
+        return execute_plan(store, store, CaptureDecision::Capture(actions), policy, None)
+            .map(|outcome| (outcome, false));
+    }
+    execute_plan(store, store, decision, policy, None).map(|outcome| (outcome, false))
 }
 
 fn execute_plan<S: ItemStore + ?Sized, W: OwnedFileWriter + ?Sized>(

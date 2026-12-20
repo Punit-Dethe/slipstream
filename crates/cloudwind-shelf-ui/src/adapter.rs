@@ -944,7 +944,7 @@ pub fn item_to_card_data_with_link_previews(
         .app
         .as_ref()
         .filter(|_| {
-            item.origin.device == cloudwind_shelf_core::Origin::THIS_PC
+            item.origin.is_local()
                 && source_glyph_id.is_empty()
         })
         .and_then(|a| a.icon_png.as_ref())

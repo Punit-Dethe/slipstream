@@ -212,7 +212,7 @@ pub fn file_extension_badge(name: &str) -> String {
 /// name, the `"clipboard:unknown"` pseudo-key, or the neutral `"Clipboard"` source stored by
 /// clipboard capture and legacy items.
 pub fn is_neutral_clipboard_origin(origin: &Origin) -> bool {
-    if origin.device != Origin::THIS_PC {
+    if !origin.is_local() {
         return false;
     }
     let Some(app) = origin.app.as_ref() else {
@@ -239,7 +239,7 @@ pub fn source_badge_info(origin: &Origin) -> (String, String, (u8, u8, u8)) {
         return ("Clipboard".to_owned(), "Cl".to_owned(), (72, 72, 78));
     }
 
-    if let Some(app) = origin.app.as_ref().filter(|_| origin.device == Origin::THIS_PC) {
+    if let Some(app) = origin.app.as_ref().filter(|_| origin.is_local()) {
         let name = app.name.trim();
         let (mono, rgb) = match name {
             "Figma" => ("Fg".to_owned(), (162, 89, 255)),
@@ -259,7 +259,7 @@ pub fn source_badge_info(origin: &Origin) -> (String, String, (u8, u8, u8)) {
         return (name.to_owned(), mono, rgb);
     }
 
-    if origin.device == Origin::THIS_PC {
+    if origin.is_local() {
         ("Clipboard".to_owned(), "Cl".to_owned(), (72, 72, 78))
     } else {
         let dev = origin.device.trim();
@@ -473,7 +473,9 @@ pub fn file_family(ext: &str) -> &'static str {
 /// Glyph that stands in for the source app when there is no app icon: `"clipboard"` for the
 /// neutral PC clipboard, `"phone"` for a paired device, `""` for an app shown as a monogram.
 pub fn source_glyph(origin: &Origin) -> &'static str {
-    if origin.device != Origin::THIS_PC {
+    if origin.desktop_peer {
+        ""
+    } else if !origin.is_local() {
         "phone"
     } else if is_neutral_clipboard_origin(origin) {
         "clipboard"
@@ -616,6 +618,7 @@ mod card_format_tests {
         let phone = Origin {
             grain_dictation_id: None,
             device: "Pixel 8".into(),
+            desktop_peer: false,
             app: None,
         };
         assert_eq!(source_glyph(&phone), "phone");

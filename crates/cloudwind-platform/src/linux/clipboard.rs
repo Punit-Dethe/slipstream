@@ -4,7 +4,7 @@ use std::{
     os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
         Mutex,
     },
 };
@@ -277,9 +277,7 @@ impl Read {
         if self.snapshot.excluded || self.offered.is_empty() {
             return None;
         }
-        if !self.snapshot.files.is_empty() {
-            return None;
-        }
+
         let after = |candidate: Stage| -> bool {
             let rank = |s: Stage| match s {
                 Stage::Targets => 0,
@@ -322,7 +320,7 @@ impl Read {
         if after(Stage::GnomeFiles) && self.offered.contains(&atoms.GNOME_COPIED_FILES) {
             return Some((Stage::GnomeFiles, atoms.GNOME_COPIED_FILES));
         }
-        if after(Stage::UriList) && self.offered.contains(&atoms.URI_LIST) {
+        if self.snapshot.files.is_empty() && after(Stage::UriList) && self.offered.contains(&atoms.URI_LIST) {
             return Some((Stage::UriList, atoms.URI_LIST));
         }
         if after(Stage::Text) {
@@ -340,6 +338,7 @@ impl Read {
                 return Some((Stage::Text, target));
             }
         }
+        if !self.snapshot.files.is_empty() { return None; }
         if after(Stage::Png) && self.offered.contains(&atoms.PNG) {
             return Some((Stage::Png, atoms.PNG));
         }
@@ -419,7 +418,7 @@ pub(super) fn decode_png(value: &[u8]) -> Option<Image> {
 }
 
 pub(crate) fn set_clipboard_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, None, None, paths, false, false)
+    set_selection(text, None, None, paths, None, None, false, false).map(|_| ())
 }
 
 pub(crate) fn write_rich_text(
@@ -427,13 +426,49 @@ pub(crate) fn write_rich_text(
     html: Option<&[u8]>,
     rtf: Option<&[u8]>,
 ) -> Result<()> {
-    set_selection(Some(plain), html, rtf, &[], false, false)
+    set_selection(Some(plain), html, rtf, &[], None, None, false, false).map(|_| ())
 }
 
 /// Write protected contents with `x-kde-passwordManagerHint` + transient + self-write markers so
 /// clipboard managers and Slipstream's own watcher never re-capture it.
 pub(crate) fn set_clipboard_secret_mixed(text: Option<&str>, paths: &[PathBuf]) -> Result<()> {
-    set_selection(text, None, None, paths, true, true)
+    set_selection(text, None, None, paths, None, None, true, true).map(|_| ())
+}
+
+struct ClipboardObservation {
+    token: u64,
+    conn: RustConnection,
+    screen: usize,
+    owner: Window,
+}
+
+static OBSERVATION: Mutex<Option<ClipboardObservation>> = Mutex::new(None);
+static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn clipboard_token() -> Option<u64> {
+    if is_wayland() { return None; }
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen].root;
+    let atom = conn.intern_atom(false, b"CLIPBOARD").ok()?.reply().ok()?.atom;
+    conn.xfixes_query_version(2, 0).ok()?.reply().ok()?;
+    conn.xfixes_select_selection_input(root, atom,
+        x11rb::protocol::xfixes::SelectionEventMask::SET_SELECTION_OWNER
+        | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_WINDOW_DESTROY
+        | x11rb::protocol::xfixes::SelectionEventMask::SELECTION_CLIENT_CLOSE).ok()?.check().ok()?;
+    let owner = conn.get_selection_owner(atom).ok()?.reply().ok()?.owner;
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    *OBSERVATION.lock().unwrap_or_else(|error| error.into_inner()) =
+        Some(ClipboardObservation { token, conn, screen, owner });
+    Some(token)
+}
+
+pub(crate) fn write_peer_clipboard(
+    expected: u64, text: Option<&str>, html: Option<&[u8]>, rtf: Option<&[u8]>,
+    paths: &[PathBuf], png: Option<&Path>,
+) -> Result<bool> {
+    if is_wayland() { return Ok(false); }
+    let png = png.map(std::fs::read).transpose()?;
+    set_selection(text, html, rtf, paths, png, Some(expected), false, false)
 }
 
 fn set_selection(
@@ -441,9 +476,11 @@ fn set_selection(
     html: Option<&[u8]>,
     rtf: Option<&[u8]>,
     paths: &[PathBuf],
+    png: Option<Vec<u8>>,
+    expected: Option<u64>,
     transient: bool,
     sensitive: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let text = text.map(|text| text.as_bytes().to_vec());
     let html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
     let rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
@@ -479,11 +516,19 @@ fn set_selection(
             sensitive,
         ) {
             Err(crate::PlatformError::Unsupported(_)) if std::env::var_os("DISPLAY").is_some() => {}
-            result => return result,
+            result => return result.map(|_| true),
         }
     }
     let mut owner = OWNER.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (conn, index) = x11rb::connect(None).map_err(error)?;
+    let (conn, index, prior) = if let Some(expected) = expected {
+        let mut observation = OBSERVATION.lock().unwrap_or_else(|error| error.into_inner());
+        if observation.as_ref().is_none_or(|o| o.token != expected) { return Ok(false); }
+        let observation = observation.take().expect("checked clipboard token");
+        (observation.conn, observation.screen, Some(observation.owner))
+    } else {
+        let (conn, index) = x11rb::connect(None).map_err(error)?;
+        (conn, index, None)
+    };
     let root = conn.setup().roots[index].root;
     let atoms = Atoms::new(&conn).map_err(error)?.reply().map_err(error)?;
     let window = hidden_window(&conn, root)?;
@@ -504,6 +549,7 @@ fn set_selection(
         offered.push(atoms.RTF);
         offered.push(atoms.APP_RTF);
     }
+    if png.is_some() { offered.push(atoms.PNG); }
     if files.is_some() {
         offered.push(atoms.URI_LIST);
         offered.push(atoms.GNOME_COPIED_FILES);
@@ -512,6 +558,16 @@ fn set_selection(
         .maximum_request_bytes()
         .saturating_sub(64)
         .min(64 * 1024);
+    if let Some(prior) = prior {
+        conn.grab_server().map_err(error)?.check().map_err(error)?;
+        let actual = conn.get_selection_owner(atoms.CLIPBOARD).map_err(error)?.reply().map_err(error)?.owner;
+        if actual != prior { return Ok(false); }
+        // The round trip queued selection changes already seen by the server, including a
+        // same-window recopy. No competing client can replace the selection while we hold the grab.
+        while let Some(event) = conn.poll_for_event().map_err(error)? {
+            if matches!(event, Event::XfixesSelectionNotify(_)) { return Ok(false); }
+        }
+    }
     let previous = OWNED_WINDOW.swap(window, Ordering::AcqRel);
     let acquire = || -> Result<()> {
         conn.set_selection_owner(window, atoms.CLIPBOARD, CURRENT_TIME)
@@ -533,6 +589,7 @@ fn set_selection(
         OWNED_WINDOW.store(previous, Ordering::Release);
         return Err(err);
     }
+    if expected.is_some() { conn.ungrab_server().map_err(error)?.check().map_err(error)?; }
     let mut transfers = HashMap::<(Window, Atom), (Atom, usize)>::new();
     let worker = Worker::start(conn, "shelf-x11-selection", 128 * 1024, move |conn, event| {
         let data = |target| {
@@ -544,6 +601,8 @@ fn set_selection(
                 files.as_deref()
             } else if target == atoms.GNOME_COPIED_FILES {
                 gnome_files.as_deref()
+            } else if target == atoms.PNG {
+                png.as_deref()
             } else if target == atoms.HTML {
                 html.as_deref()
             } else if target == atoms.RTF || target == atoms.APP_RTF {
@@ -591,7 +650,9 @@ fn set_selection(
                             .map_err(error)?
                             .check()
                             .map_err(error)?;
-                        } else if transfers.len() < MAX_TRANSFERS && value.len() <= MAX_SELECTION {
+                        } else if transfers.len() < MAX_TRANSFERS
+                            && value.len() <= if request.target == atoms.PNG { 64 << 20 } else { MAX_SELECTION }
+                        {
                             conn.change_window_attributes(
                                 request.requestor,
                                 &ChangeWindowAttributesAux::new().event_mask(
@@ -666,7 +727,7 @@ fn set_selection(
         conn.flush().map_err(error)
     })?;
     *owner = Some(worker);
-    Ok(())
+    Ok(true)
 }
 
 /// Read the X11 CLIPBOARD (or PRIMARY) once, synchronously, on a short-lived connection (capture

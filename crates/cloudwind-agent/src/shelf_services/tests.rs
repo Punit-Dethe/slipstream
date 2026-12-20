@@ -634,6 +634,7 @@ fn phone_quick_send_link_triggers_link_preview() {
 #[test]
 fn snapshot_converts_to_capture_input() {
     let input = capture_input(ClipboardSnapshot {
+        remote_clipboard: false,
         sequence: 7,
         grain_dictation_id: None,
         text: Some("t".into()),

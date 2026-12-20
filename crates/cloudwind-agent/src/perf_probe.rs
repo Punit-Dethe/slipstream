@@ -527,6 +527,7 @@ fn inject_capture_burst(count: usize) -> usize {
     let mut stored = 0usize;
     for i in 0..count {
         let mut input = CaptureInput {
+            remote_clipboard: false,
             sequence: 100_000 + i as u32,
             grain_dictation_id: None,
             text: None,

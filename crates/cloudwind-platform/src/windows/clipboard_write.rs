@@ -6,11 +6,11 @@ use windows::{
         Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW,
+                CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
                 SetClipboardData,
             },
             Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
-            Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY},
+            Ole::{CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_COPY},
         },
         UI::{
             Shell::DROPFILES,
@@ -34,8 +34,12 @@ pub(crate) fn write_rich_text(
     html: Option<&[u8]>,
     rtf: Option<&[u8]>,
 ) -> Result<()> {
-    let mut formats = Vec::with_capacity(3);
-    formats.push((CF_UNICODETEXT.0.into(), text_bytes(plain)?));
+    let mut formats = vec![(CF_UNICODETEXT.0.into(), text_bytes(plain)?)];
+    add_rich_formats(&mut formats, html, rtf)?;
+    write_formats(formats)
+}
+
+fn add_rich_formats(formats: &mut Vec<(u32, Vec<u8>)>, html: Option<&[u8]>, rtf: Option<&[u8]>) -> Result<()> {
     if let Some(html) = html.filter(|b| !b.is_empty()) {
         let cf_html = unsafe { RegisterClipboardFormatW(w!("HTML Format")) };
         if cf_html == 0 {
@@ -50,7 +54,7 @@ pub(crate) fn write_rich_text(
         }
         formats.push((cf_rtf, crate::rich_text::format_cf_rtf(rtf)));
     }
-    write_formats(formats)
+    Ok(())
 }
 
 /// Write protected contents with Windows privacy/exclusion formats
@@ -211,6 +215,45 @@ pub(crate) fn write_transient(formats: Vec<(u32, Vec<u8>)>) -> Result<()> {
 }
 
 fn write_formats(formats: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<()> {
+    write_formats_if_current(formats, None).map(|_| ())
+}
+
+pub(crate) fn clipboard_token() -> Option<u64> {
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    (seq != 0).then_some(u64::from(seq))
+}
+
+pub(crate) fn write_peer_clipboard(
+    expected: u64, text: Option<&str>, html: Option<&[u8]>, rtf: Option<&[u8]>,
+    files: &[PathBuf], png: Option<&std::path::Path>,
+) -> Result<bool> {
+    let mut formats = if text.is_none() && files.is_empty() {
+        Vec::new()
+    } else {
+        mixed_formats(text, files)?
+    };
+    add_rich_formats(&mut formats, html, rtf)?;
+    if let Some(path) = png {
+        let file = std::fs::File::open(path)?;
+        let mut image = super::clipboard::decode_png_reader(std::io::BufReader::new(file))
+            .ok_or(PlatformError::Unsupported("clipboard PNG"))?;
+        let mut dib = vec![0; 124];
+        for (offset, value) in [(0, 124_u32), (4, image.width), (8, (-(image.height as i32)) as u32),
+            (12, 1 | (32 << 16)), (16, 3), (20, image.rgba.len() as u32),
+            (40, 0x00ff_0000), (44, 0x0000_ff00), (48, 0x0000_00ff), (52, 0xff00_0000),
+            (56, 0x7352_4742), (108, 4)]
+        {
+            dib[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        for pixel in image.rgba.chunks_exact_mut(4) { pixel.swap(0, 2); }
+        dib.append(&mut image.rgba);
+        formats.push((CF_DIBV5.0.into(), dib));
+    }
+    if formats.is_empty() { return Ok(false); }
+    write_formats_if_current(formats, Some(expected))
+}
+
+fn write_formats_if_current(formats: impl IntoIterator<Item = (u32, Vec<u8>)>, expected: Option<u64>) -> Result<bool> {
     let marker = unsafe { RegisterClipboardFormatW(SELF_WRITE_MARKER) };
     if marker == 0 {
         return Err(last_error("RegisterClipboardFormatW"));
@@ -250,11 +293,14 @@ fn write_formats(formats: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<()
             }
         }
     };
+    if expected.is_some_and(|expected| clipboard_token() != Some(expected)) {
+        return Ok(false);
+    }
     unsafe { EmptyClipboard() }.map_err(os_error("EmptyClipboard"))?;
     for (id, memory) in formats {
         memory.transfer(id)?;
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

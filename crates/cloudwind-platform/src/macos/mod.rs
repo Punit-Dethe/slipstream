@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod clipboard;
+pub(crate) use clipboard::{clipboard_token, write_peer_clipboard};
 mod drag;
 mod hotkey;
 mod paste_watch;

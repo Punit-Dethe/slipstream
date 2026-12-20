@@ -369,6 +369,11 @@ impl<'a> Request<'a> {
 
     /// Answer now and close the connection afterwards (used for unauthenticated requests).
     #[cfg(feature = "shelf")]
+    #[cfg(feature = "shelf")]
+    pub(crate) fn body_len(&self) -> u64 {
+        self.remaining
+    }
+
     pub fn has_body(&self) -> bool {
         self.remaining != 0
     }

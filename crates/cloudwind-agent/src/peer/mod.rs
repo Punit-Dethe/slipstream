@@ -5,6 +5,9 @@
 //! [`PeerFeed`] and knows nothing about addresses, pairing or retries.
 #![allow(dead_code)] // Until both halves are wired up in `lib.rs`.
 
+pub(crate) mod feed;
+pub(crate) mod receive;
+
 use std::{io::Read, sync::Arc, time::Duration};
 
 use serde::{Deserialize, Serialize};
@@ -111,6 +114,15 @@ pub(crate) trait PeerConn: Send + Sync {
         body: PeerBody<'_>,
         idle: Duration,
     ) -> Result<PeerResponse, PeerError>;
+    /// Fetch a blob suffix. Existing transports can put the range in the feed query.
+    fn request_range(&self, path: &str, offset: u64, idle: Duration) -> Result<PeerResponse, PeerError> {
+        if offset == 0 { return self.request("GET", path, PeerBody::Empty, idle); }
+        let join = if path.contains('?') { '&' } else { '?' };
+        self.request("GET", &format!("{path}{join}range=bytes={offset}-"), PeerBody::Empty, idle)
+    }
+
+    /// Wake the existing Quick Send receiver when the feed advertises waiting work.
+    fn outbox_ready(&self) {}
     fn stopped(&self) -> bool;
     /// Sleep that returns early (`true`) when the link stops.
     fn wait_stopped(&self, dur: Duration) -> bool;
