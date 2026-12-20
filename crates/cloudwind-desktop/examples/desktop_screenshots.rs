@@ -305,6 +305,7 @@ fn populate_devices_fake(w: &MainWindow) {
     c.set_this_os("Windows".into());
     c.set_can_leave(true);
     c.set_has_other_computers(true);
+    c.set_syncs_collections(true);
     c.set_connected_count(2);
     c.set_devices(ModelRc::new(VecModel::from(vec![
         computer_device("Studio Mac", "Connected", "green", "macOS", ""),
@@ -379,6 +380,7 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
     s.set_can_leave(false);
     s.set_has_other_computers(false);
+    s.set_syncs_collections(false);
     s.set_connected_count(0);
     shot("20_devices_only_this.png", 640.0)?;
 
@@ -412,6 +414,7 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_devices(ModelRc::new(VecModel::from(mixed)));
     s.set_can_leave(true);
     s.set_has_other_computers(true);
+    s.set_syncs_collections(true);
     s.set_connected_count(2);
     shot("21_devices_mixed_collapsed.png", 920.0)?;
 
@@ -458,12 +461,16 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_pair_error("".into());
     s.set_pair_action("".into());
     s.set_pair_also_joining("Also joining: iPhone, Work Laptop".into());
+    s.set_pair_confirm(true);
+    s.set_pair_action("Join".into());
     shot("27_devices_also_joining_code.png", 760.0)?;
 
     // 8. Also-joining on incoming pair card
     s.set_add_mode("".into());
     s.set_step("".into());
     s.set_pair_also_joining("".into());
+    s.set_pair_confirm(false);
+    s.set_pair_action("".into());
     s.set_incoming_name("Work Laptop".into());
     s.set_incoming_code("482 193".into());
     s.set_incoming_countdown("Expires in 1:37".into());

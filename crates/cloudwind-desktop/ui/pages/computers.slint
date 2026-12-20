@@ -57,6 +57,7 @@ export global ComputersState {
 
     in-out property <[DeviceView]> devices: [];
     in-out property <bool> has-other-computers: false;
+    in-out property <bool> syncs-collections: false;
     in-out property <int> connected-count: 0;
     // Only one computer row can be expanded at a time; collapsed by default.
     in-out property <string> expanded-device-id: "";
@@ -73,6 +74,8 @@ export global ComputersState {
     in-out property <string> pair-code: "";
     in-out property <string> pair-countdown: "";
     in-out property <string> pair-also-joining: "";
+    // The code was right; joining needs a yes because more devices come along.
+    in-out property <bool> pair-confirm: false;
     in-out property <bool> pair-busy: false;
     in-out property <string> pair-error: "";
     // Label of the button next to the error; empty hides it.
@@ -563,7 +566,9 @@ export component AddComputerCard inherits SurfaceCard {
             VerticalLayout {
                 spacing: 3px;
                 Text {
-                    text: "Type the code shown on " + ComputersState.pair-name;
+                    text: ComputersState.pair-also-joining != ""
+                        ? "Join devices with " + ComputersState.pair-name + "?"
+                        : "Type the code shown on " + ComputersState.pair-name;
                     color: DesktopTheme.ink;
                     font-family: Theme.font-sans;
                     font-size: 15px;
@@ -572,7 +577,9 @@ export component AddComputerCard inherits SurfaceCard {
                     overflow: elide;
                 }
                 Text {
-                    text: "Don't see it? Open Send in Slipstream on that computer.";
+                    text: ComputersState.pair-also-joining != ""
+                        ? "All of them will sync with each other."
+                        : "Don't see it? Open Send in Slipstream on that computer.";
                     color: DesktopTheme.ink-2;
                     font-family: Theme.font-sans;
                     font-size: 11.5px;
@@ -582,7 +589,7 @@ export component AddComputerCard inherits SurfaceCard {
             if ComputersState.pair-also-joining != "": AlsoJoiningBanner {
                 text: ComputersState.pair-also-joining;
             }
-            HorizontalLayout {
+            if !ComputersState.pair-confirm: HorizontalLayout {
                 alignment: center;
                 CodeInput { enabled: ComputersState.pair-action != "Get a new code"; }
             }
@@ -591,7 +598,7 @@ export component AddComputerCard inherits SurfaceCard {
                 horizontal-alignment: center;
             }
             if ComputersState.pair-busy || ComputersState.pair-countdown != "": Text {
-                text: ComputersState.pair-busy ? "Checking…" : ComputersState.pair-countdown;
+                text: ComputersState.pair-busy ? (ComputersState.pair-confirm ? "Joining…" : "Checking…") : ComputersState.pair-countdown;
                 color: DesktopTheme.ink-2;
                 font-family: Theme.font-sans;
                 font-size: 11.5px;
@@ -616,6 +623,7 @@ export component AddComputerCard inherits SurfaceCard {
 }
 
 component SyncSettingsCard inherits SurfaceCard {
+    property <bool> clipboard: ComputersState.has-other-computers && ComputersState.sync-on;
     VerticalLayout {
         padding-left: 16px;
         padding-right: 16px;
@@ -624,28 +632,29 @@ component SyncSettingsCard inherits SurfaceCard {
         spacing: 11px;
 
         SwitchRow {
-            title: "Sync with your devices";
-            note: "Collections stay the same everywhere. New copies go to your other computers' history and clipboard.";
-            checked <=> ComputersState.sync-on;
-            toggled(on) => { ComputersState.set-option("enabled", on); }
-        }
-        if ComputersState.sync-on: SwitchRow {
-            title: "Collections";
+            title: "Sync collections";
+            note: "The same collections on all your devices";
             checked <=> ComputersState.sync-collections;
             toggled(on) => { ComputersState.set-option("collections", on); }
         }
-        if ComputersState.sync-on: Hairline { }
-        if ComputersState.sync-on: SwitchRow {
+        if ComputersState.has-other-computers: Hairline { }
+        if ComputersState.has-other-computers: SwitchRow {
+            title: "Share clipboard between computers";
+            note: "New copies go to your other computers' history and clipboard";
+            checked <=> ComputersState.sync-on;
+            toggled(on) => { ComputersState.set-option("enabled", on); }
+        }
+        if root.clipboard: SwitchRow {
             title: "Put new items on my clipboard";
             note: "When off, they only go to your history";
             checked <=> ComputersState.write-clipboard;
             toggled(on) => { ComputersState.set-option("write_clipboard", on); }
         }
-        if ComputersState.sync-on: HorizontalLayout {
+        if root.clipboard: HorizontalLayout {
             spacing: 14px;
             Text {
                 horizontal-stretch: 1;
-                text: "New copies to sync";
+                text: "New copies to share";
                 color: DesktopTheme.ink;
                 font-family: Theme.font-sans;
                 font-size: 12.5px;
@@ -658,7 +667,7 @@ component SyncSettingsCard inherits SurfaceCard {
                 SegChoice { label: "Files"; active: ComputersState.sync-files; clicked => { ComputersState.set-option("files", !ComputersState.sync-files); } }
             }
         }
-        if ComputersState.sync-on: HorizontalLayout {
+        if root.clipboard || ComputersState.sync-collections: HorizontalLayout {
             spacing: 14px;
             Text {
                 horizontal-stretch: 1;
@@ -1036,5 +1045,5 @@ export component YourDevicesSection inherits VerticalLayout {
         }
     }
 
-    if ComputersState.available && ComputersState.has-other-computers: SyncSettingsCard { }
+    if ComputersState.available && ComputersState.syncs-collections: SyncSettingsCard { }
 }

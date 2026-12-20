@@ -139,13 +139,21 @@ struct PairStarted {
     session: String,
     name: String,
     expires_in: u64,
-    also_joining: Vec<JoiningDevice>,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Paired {
     peer: Nearby,
+}
+
+/// The code was right. Nothing has joined yet, so the user can see first who comes along.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct CodeAccepted {
+    /// Only from an older agent, which joins at once.
+    peer: Option<Nearby>,
+    also_joining: Vec<JoiningDevice>,
 }
 
 /// What the user chose to pair with, kept to start over with a fresh code.
@@ -441,6 +449,7 @@ impl Controller {
             s.set_confirm_leave(false);
         }
         s.set_has_other_computers(built.has_other_computers);
+        s.set_syncs_collections(built.syncs_collections);
         s.set_connected_count(built.connected_count as i32);
 
         let expanded = s.get_expanded_device_id().to_string();
@@ -638,6 +647,7 @@ impl Controller {
         s.set_pair_busy(false);
         s.set_pair_code("".into());
         s.set_pair_error("".into());
+        s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
         s.set_step("".into());
@@ -650,6 +660,7 @@ impl Controller {
         w.global::<DevicesState>().set_pair_panel_open(false);
         let s = w.global::<ComputersState>();
         s.set_pair_error("".into());
+        s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
         s.set_add_mode("computer".into());
@@ -664,6 +675,7 @@ impl Controller {
         s.set_pair_busy(false);
         s.set_pair_code("".into());
         s.set_pair_error("".into());
+        s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
         s.set_step("".into());
@@ -682,6 +694,7 @@ impl Controller {
         s.set_step("list".into());
         s.set_pair_busy(true);
         s.set_pair_error("".into());
+        s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
         s.set_pair_name(target.name.as_str().into());
@@ -717,7 +730,8 @@ impl Controller {
                     Instant::now() + Duration::from_secs(started.expires_in),
                 ));
                 s.set_pair_code("".into());
-                s.set_pair_also_joining(format_also_joining(&started.also_joining).into());
+                s.set_pair_confirm(false);
+                s.set_pair_also_joining("".into());
                 s.set_step("code".into());
                 self.sync_clock(w);
             }
@@ -751,14 +765,62 @@ impl Controller {
         let api = self.api.clone();
         thread::spawn(move || {
             let path = format!("/api/peers/pair/{session}/code");
-            let result = api.call(&path, Some(&json!({ "code": code })), PAIR_TIMEOUT);
+            let body = json!({ "code": code, "preview": true });
+            let result = api.call(&path, Some(&body), PAIR_TIMEOUT);
             let _ = slint::invoke_from_event_loop(move || {
-                with(|c, w| c.code_answered(w, attempt, result));
+                with(|c, w| c.code_checked(w, attempt, result));
             });
         });
     }
 
-    fn code_answered(&self, w: &MainWindow, attempt: u64, result: Result<Paired, CallError>) {
+    fn code_checked(
+        &self,
+        w: &MainWindow,
+        attempt: u64,
+        result: Result<CodeAccepted, CallError>,
+    ) {
+        let accepted = match result {
+            Ok(CodeAccepted {
+                peer: Some(peer), ..
+            }) => return self.joined(w, attempt, Ok(Paired { peer })),
+            Err(error) => return self.joined(w, attempt, Err(error)),
+            Ok(accepted) => accepted,
+        };
+        if attempt != self.attempt.get() {
+            return;
+        }
+        let s = w.global::<ComputersState>();
+        s.set_pair_busy(false);
+        s.set_pair_confirm(true);
+        if accepted.also_joining.is_empty() {
+            self.join(w);
+        } else {
+            s.set_pair_also_joining(format_also_joining(&accepted.also_joining).into());
+            s.set_pair_action("Join".into());
+        }
+    }
+
+    fn join(&self, w: &MainWindow) {
+        let s = w.global::<ComputersState>();
+        let Some(session) = self.session.borrow().clone() else {
+            return;
+        };
+        if s.get_pair_busy() {
+            return;
+        }
+        s.set_pair_busy(true);
+        let attempt = self.attempt.get();
+        let api = self.api.clone();
+        thread::spawn(move || {
+            let path = format!("/api/peers/pair/{session}/join");
+            let result = api.call(&path, Some(&json!({})), PAIR_TIMEOUT);
+            let _ = slint::invoke_from_event_loop(move || {
+                with(|c, w| c.joined(w, attempt, result));
+            });
+        });
+    }
+
+    fn joined(&self, w: &MainWindow, attempt: u64, result: Result<Paired, CallError>) {
         if attempt != self.attempt.get() {
             self.fetch(self.visible.get());
             return;
@@ -775,6 +837,8 @@ impl Controller {
                 self.code_deadline.set(None);
                 self.revision.set(self.revision.get() + 1);
                 s.set_pair_code("".into());
+                s.set_pair_confirm(false);
+                s.set_pair_action("".into());
                 s.set_pair_also_joining("".into());
                 s.set_step("".into());
                 s.set_add_mode("".into());
@@ -802,6 +866,8 @@ impl Controller {
         self.session.replace(None);
         self.code_deadline.set(None);
         s.set_pair_code("".into());
+        s.set_pair_confirm(false);
+        s.set_pair_also_joining("".into());
         s.set_pair_countdown("".into());
         s.set_pair_error(text.into());
         s.set_pair_action("Get a new code".into());
@@ -811,6 +877,9 @@ impl Controller {
         let s = w.global::<ComputersState>();
         if self.session.borrow().is_some() {
             s.set_pair_error("".into());
+            if s.get_pair_confirm() {
+                return self.join(w);
+            }
             s.set_pair_action("".into());
             self.submit_code(w, digits(&s.get_pair_code()));
         } else if let Some(target) = self.target.borrow().clone() {
@@ -826,6 +895,7 @@ impl Controller {
         s.set_pair_busy(false);
         s.set_pair_code("".into());
         s.set_pair_error("".into());
+        s.set_pair_confirm(false);
         s.set_pair_action("".into());
         s.set_pair_also_joining("".into());
         s.set_step("list".into());
@@ -862,6 +932,8 @@ struct BuiltDevices {
     this_os: String,
     can_leave: bool,
     has_other_computers: bool,
+    /// Phones with an older app keep their own collection sync, which has no switch.
+    syncs_collections: bool,
     connected_count: usize,
     devices: Vec<DeviceView>,
 }
@@ -940,6 +1012,7 @@ fn build_device_list(
 
     let devices: Vec<DeviceView> = items.into_iter().map(|i| i.view).collect();
     let has_other_computers = devices.iter().any(|d| d.kind == "computer");
+    let syncs_collections = unified && devices.iter().any(|d| !d.legacy) || has_other_computers;
     let connected_count = devices.iter().filter(|d| d.connected).count();
     let can_leave = unified && !devices.is_empty();
 
@@ -948,6 +1021,7 @@ fn build_device_list(
         this_os,
         can_leave,
         has_other_computers,
+        syncs_collections,
         connected_count,
         devices,
     }
@@ -1444,19 +1518,19 @@ mod tests {
     }
 
     #[test]
-    fn typed_and_pasted_codes_and_pair_started_also_joining() {
+    fn typed_and_pasted_codes_and_who_comes_along() {
         assert_eq!(digits("482 193"), "482193");
         assert_eq!(digits(" 48-21\n93 7"), "482193");
         assert_eq!(digits("abc"), "");
         assert_eq!(countdown(Duration::from_millis(96_200)), "Expires in 1:37");
         assert_eq!(countdown(Duration::from_secs(5)), "Expires in 0:05");
 
-        let started: PairStarted = serde_json::from_str(
-            r#"{"session":"abc","name":"Studio Mac","expires_in":120,"also_joining":[{"name":"iPhone","os":"ios"},{"name":"Work Laptop","os":"windows"}]}"#,
+        let accepted: CodeAccepted = serde_json::from_str(
+            r#"{"session":"abc","also_joining":[{"name":"iPhone","os":"ios"},{"name":"Work Laptop","os":"windows"}]}"#,
         )
         .unwrap();
         assert_eq!(
-            format_also_joining(&started.also_joining),
+            format_also_joining(&accepted.also_joining),
             "Also joining: iPhone, Work Laptop"
         );
     }
