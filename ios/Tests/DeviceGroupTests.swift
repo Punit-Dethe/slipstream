@@ -10,7 +10,7 @@ final class DeviceGroupTests: XCTestCase {
                 struct Expected: Decodable {
                     let clock: LibraryClock
                     let collections: [LibraryCollection]
-                    let items: [LibraryItem]
+                    let items: [Slipstream.LibraryItem]
                     let collection_count, visible_item_count, history_item_count: Int
                 }
                 let name: String
@@ -52,7 +52,7 @@ final class DeviceGroupTests: XCTestCase {
         let start = LibraryClock.at(wall, 0, "0000000000000000")
         let base = LibraryPage(cursor: "", full: true, more: false,
             collections: [LibraryCollection(uid: category, name: Field(v: "Ideas", t: start))],
-            items: [LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "Note"), t: start),
+            items: [Slipstream.LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "Note"), t: start),
                                 membership: [category: Field(v: true, t: start)])])
         for seed in 1...30 {
             var random = Random(seed: UInt64(seed))
@@ -67,7 +67,7 @@ final class DeviceGroupTests: XCTestCase {
                 let time = wall + Int64(step * 1_000 + random.next(100) - 50)
                 let writer = String(format: "%016x", actor + 1)
                 let stamp = devices[actor].clock.stamp(writer: writer, now: time)
-                var edit = LibraryItem(uid: item)
+                var edit = Slipstream.LibraryItem(uid: item)
                 switch random.next(4) {
                 case 0: edit.title = Field(v: "Title \(step)", t: stamp)
                 case 1: edit.favorite = Field(v: random.next(2) == 0, t: stamp)
@@ -205,6 +205,30 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(try app.shelf().items.count, 30)
         XCTAssertEqual(try share.shelf().items.count, 30)
         XCTAssertTrue(try disk.queued().isEmpty)
+    }
+
+    func testOpaqueCursorsAreIndependentAndFullPagesMerge() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+        let body = try JSONSerialization.data(withJSONObject: ["name": "Local"])
+        _ = try store.edit(Mutation(path: "shelf/categories", body: body))
+        let stamp = LibraryClock.at(1_713_691_951_104, 0, writer)
+        let id = String(repeating: "b", count: 32)
+        let page = LibraryPage(cursor: "page/one+1:", full: true, more: false,
+            collections: [LibraryCollection(uid: id, name: Field(v: "Remote", t: stamp))], items: [])
+        XCTAssertTrue(try store.apply(page, from: "A", since: nil))
+        let revision = try store.revision()
+        XCTAssertFalse(try store.apply(page, from: "B", since: nil))
+        XCTAssertEqual(try store.revision(), revision)
+        XCTAssertEqual(Set(try store.shelf().ordered.map(\.name)), ["Local", "Remote"])
+
+        let delta = LibraryPage(cursor: "delta-opaque?", full: false, more: false, collections: [], items: [])
+        XCTAssertFalse(try store.apply(delta, from: "A", since: page.cursor))
+        XCTAssertEqual(try store.progress("A").pull, delta.cursor)
+        XCTAssertEqual(try store.progress("B").pull, page.cursor)
     }
 
     private func makeDisk() throws -> Disk {

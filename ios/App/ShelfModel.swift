@@ -809,7 +809,9 @@ final class ShelfModel: ObservableObject {
                             nudgeGroup(except: id)
                         }
                     }
-                    let changed = try await GroupSync.sync(store, with: lan)
+                    let changed: Bool
+                    do { changed = try await GroupSync.sync(store, with: lan) }
+                    catch let failure as LANError where [403, 404].contains(failure.status) { changed = false }
                     try Task.checkCancellation()
                     if changed { nudgeGroup(except: id) }
                     refreshLocalLibrary()
@@ -831,7 +833,7 @@ final class ShelfModel: ObservableObject {
                     if let last = event?.outbox_generation { query["after_outbox"] = last }
                     else if let last = event?.generation { query["after"] = last }
                     if let cursor = try store.progress(id).pull { query["since_library"] = cursor }
-                    let poll = Task {
+                    let poll = Task { [query] in
                         try JSONDecoder().decode(LANEvent.self, from: await lan.data("events", query: query))
                     }
                     linkPolls[id] = poll

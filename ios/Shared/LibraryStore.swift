@@ -33,8 +33,8 @@ private final class LibraryDatabase {
         }
     }
 
-    func transaction<T>(_ block: () throws -> T) throws -> T {
-        try exec("BEGIN IMMEDIATE")
+    func transaction<T>(writing: Bool = true, _ block: () throws -> T) throws -> T {
+        try exec(writing ? "BEGIN IMMEDIATE" : "BEGIN")
         do {
             let result = try block()
             try exec("COMMIT")
@@ -154,7 +154,7 @@ struct LibraryStore {
 
     func shelf() throws -> Shelf {
         let db = try LibraryDatabase(url)
-        return try db.transaction {
+        return try db.transaction(writing: false) {
             let meta = try metadata(db)
             return project(try state(db, metadata: meta), meta: meta)
         }
@@ -180,7 +180,7 @@ struct LibraryStore {
 
     func legacyID(for uid: String) throws -> String? {
         let db = try LibraryDatabase(url)
-        return try db.transaction {
+        return try db.transaction(writing: false) {
             let meta = try metadata(db)
             let state = try state(db, metadata: meta)
             return meta.legacyItems.first(where: { state.itemIndex.resolve($0.value) == uid })?.key
@@ -243,7 +243,7 @@ struct LibraryStore {
 
     func outgoing(after revision: Int64) throws -> (Int64, [LibraryCollection], [LibraryItem]) {
         let db = try LibraryDatabase(url)
-        return try db.transaction {
+        return try db.transaction(writing: false) {
             let tip = try metadata(db).revision
             let decoder = JSONDecoder()
             let collections = try db.rows(Self.collection, after: revision).map { try decoder.decode(LibraryCollection.self, from: $0) }
@@ -326,7 +326,8 @@ struct LibraryStore {
                             try keep(digest.sha, file: file, pending: false)
                         }
                     }
-                    let content = LibraryContent(kind: item.kind, text: hash == nil ? item.text : nil,
+                    let formats = item.rich_html.map { JSONValue.object(["html": .string(Data($0.utf8).base64EncodedString())]) }
+                    let content = LibraryContent(kind: item.kind, text: hash == nil ? item.text : nil, formats: formats,
                         name: item.name, mime: item.mime, size: item.size, sha256: hash)
                     let memberships = item.effectiveCategories.compactMap { meta.legacyCollections[$0] }
                     return LibraryItem(uid: id, content: Field(v: content, t: stamp),
@@ -338,9 +339,14 @@ struct LibraryStore {
                 state.apply(LibraryPage(cursor: "", full: false, more: false, collections: categories, items: items))
                 meta.migrated = true
             }
+            var previousMillis: Int64?
+            var counter = 0
             for job in try disk.queued() where job.category != nil || job.mutation != nil {
                 guard !meta.imported.contains(job.id) else { continue }
-                try importJob(job, state: &state, meta: &meta)
+                let time = milliseconds(job.created)
+                counter = previousMillis == time ? counter + 1 : 1
+                previousMillis = time
+                try importJob(job, state: &state, meta: &meta, historicalCounter: counter)
                 meta.imported.insert(job.id)
             }
         }
@@ -352,7 +358,8 @@ struct LibraryStore {
 
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
         try update { state, meta, _ in
-            _ = try apply(mutation, state: &state, meta: &meta, time: milliseconds(now), historical: false)
+            let stamp = state.clock.stamp(writer: writer, now: milliseconds(now))
+            _ = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: false)
             return project(state, meta: meta)
         }
     }
@@ -364,7 +371,7 @@ struct LibraryStore {
         let job = try disk.enqueue(input, category: category ?? "", mutation: mutation, created: now)
         let shelf = try update { state, meta, _ in
             if !meta.imported.contains(job.id) {
-                try importJob(job, state: &state, meta: &meta, historical: false)
+                try importJob(job, state: &state, meta: &meta)
                 meta.imported.insert(job.id)
             }
             return project(state, meta: meta)
@@ -373,16 +380,17 @@ struct LibraryStore {
         return shelf
     }
 
-    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata, historical: Bool = true) throws {
+    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata, historicalCounter: Int? = nil) throws {
         let time = milliseconds(job.created)
+        let stamp = historicalCounter.map { LibraryClock.at(time, $0, writer) }
+            ?? state.clock.stamp(writer: writer, now: time)
         var category = job.category
         if let mutation = job.mutation {
-            let created = try apply(mutation, state: &state, meta: &meta, time: time, historical: historical)
+            let created = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: historicalCounter != nil)
             category = created ?? category
         }
         guard !job.items.isEmpty, let category else { return }
         let id = state.collectionIndex.resolve(meta.legacyCollections[category] ?? category)
-        let stamp = historical ? LibraryClock.at(time, 1, writer) : state.clock.stamp(writer: writer, now: time)
         let rows = try job.items.map { item -> LibraryItem in
             let normalized = item.text.map(normalizedShare)
             let kind = normalized.map { $0.kind == "code" ? "text" : $0.kind }
@@ -400,10 +408,9 @@ struct LibraryStore {
     }
 
     private func apply(_ mutation: Mutation, state: inout LibraryState, meta: inout Metadata,
-                       time: Int64, historical: Bool) throws -> String? {
+                       stamp: String, historical: Bool) throws -> String? {
         let body = try mutation.body.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let parts = mutation.path.split(separator: "/").map(String.init)
-        let stamp = historical ? LibraryClock.at(time, 1, writer) : state.clock.stamp(writer: writer, now: time)
         var page = LibraryPage(cursor: "", full: false, more: false, collections: [], items: [])
         if parts == ["shelf", "categories"], let name = body["name"] as? String {
             let id = newID()

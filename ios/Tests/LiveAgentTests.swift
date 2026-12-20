@@ -24,7 +24,7 @@ final class LiveAgentTests: XCTestCase {
         var pairing = try XCTUnwrap(Pairing.parse(offer.code))
         pairing.port = fixture.lanPort
         pairing.addresses = ["127.0.0.1"]
-        let (lan, enrolled) = try await Discovery().connect(pairing, name: "Test iPhone")
+        let (lan, enrolled) = try await Discovery().connect(pairing, name: "Test iPhone", enrollForGroup: false)
         let deviceID = try XCTUnwrap(enrolled.deviceID)
         XCTAssertNotNil(enrolled.token)
         XCTAssertEqual(lan.host, "127.0.0.1")

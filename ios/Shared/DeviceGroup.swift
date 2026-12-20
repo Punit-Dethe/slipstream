@@ -216,8 +216,18 @@ actor ComputerSession {
                      acquire: @escaping () async throws -> SessionReply) async throws -> SessionReply {
         if removed { throw LANError(status: 401, code: "removed") }
         if let current, current.renewAt > now, current.reply.token != failedToken { return current.reply }
-        if let renewal { return try await renewal.value }
-        let task = Task { try await acquire() }
+        if let renewal {
+            let reply = try await renewal.value
+            if removed { throw LANError(status: 401, code: "removed") }
+            return reply
+        }
+        let task = Task {
+            let reply = try await acquire()
+            guard !reply.token.isEmpty, reply.expires_in > 0 else {
+                throw LANError(status: 401, code: "session_expired")
+            }
+            return reply
+        }
         renewal = task
         defer { renewal = nil }
         let reply: SessionReply
@@ -227,7 +237,6 @@ actor ComputerSession {
             throw error
         }
         if removed { throw LANError(status: 401, code: "removed") }
-        guard !reply.token.isEmpty, reply.expires_in > 0 else { throw LANError(status: 401, code: "session_expired") }
         let early = min(60.0, Double(reply.expires_in) / 2)
         current = (reply, now.addingTimeInterval(Double(reply.expires_in) - early))
         return reply

@@ -9,6 +9,7 @@ struct Category: Codable, Identifiable, Hashable {
     var order: Int
     var updated: Int64
     var exclude_from_all: Bool?
+    var syncUID: String? = nil
 
     var isExcludedFromAll: Bool {
         exclude_from_all == true
@@ -67,7 +68,11 @@ struct Shelf: Codable {
     var categories: [String: Category] = [:]
     var items: [String: Clip] = [:]
     var ordered: [Category] {
-        categories.values.sorted { ($0.order, $0.id) < ($1.order, $1.id) }
+        categories.values.sorted { left, right in
+            if left.order != right.order { return left.order < right.order }
+            if let leftUID = left.syncUID, let rightUID = right.syncUID { return leftUID < rightUID }
+            return (left.name, left.id) < (right.name, right.id)
+        }
     }
 
     /// Applies one `/shelf/changes` page and returns the IDs of items truly removed from the mirror

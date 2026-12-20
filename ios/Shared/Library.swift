@@ -360,7 +360,7 @@ struct LibraryState {
             guard let name = row.name else { continue }
             let id = collectionIDs[row.uid] ?? row.sources?[replica] ?? row.uid
             view.categories[id] = Category(id: id, name: name.v, color: row.color?.v,
-                order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()))
+                order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()), syncUID: row.uid)
         }
         for row in items.values where !row.suppressed {
             guard let content = row.content?.v else { continue }
