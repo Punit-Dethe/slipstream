@@ -262,7 +262,7 @@ internal class LibraryChange(
             incoming.keys.retainAll { isMember(it) || it == "deleted" || it == "withdrawn" }
             keys = emptySet()
         }
-        val (uid, joined) = joinItem(entry, keys)
+        val (uid, joined) = joinItem(entry.uid, entry.aliases, keys)
         val current = db.fields(ITEM, uid)
         if (mergeInto(ITEM, uid, current, incoming) || joined) {
             if (withdrawn(current)) {
@@ -281,13 +281,13 @@ internal class LibraryChange(
     private fun joinCollection(entry: LibraryCollection): Pair<String, Boolean> {
         val original = db.canonical(CATEGORY, entry.uid)
         val evidence = db.owners(original)
-        if (compatible(evidence, entry.sources)) evidence += entry.sources
+        evidence.addOwners(entry.sources)
         val group = sortedSetOf(original)
+        // Another device has joined these. Refusing that here would leave the devices apart for good,
+        // so only a match by name looks at what was kept side by side.
         for (alias in entry.aliases) {
             val uid = db.canonical(CATEGORY, alias)
-            val other = db.owners(uid)
-            if (!compatible(evidence, other)) continue
-            evidence += other
+            evidence.addOwners(db.owners(uid))
             group += uid
         }
         // A collection never seen here continues the only one with its current name. Without a key
@@ -295,21 +295,26 @@ internal class LibraryChange(
         val name = entry.name?.v?.let(::normalizedName)
         if (name != null && (entry.sources.isEmpty() || entry.keys.isNotEmpty()) && !db.shows(CATEGORY, original)) {
             named(name).singleOrNull()?.let { match ->
-                val other = db.owners(match)
-                if (compatible(evidence, other)) {
-                    evidence += other
-                    group += match
-                }
+                if (compatible(evidence, db.owners(match))) group += match
             }
         }
         val uid = group.first()
         var changed = unite(CATEGORY, uid, group)
+        // Items that came before their collection are shown once it is a local one.
+        if (group.size > 1) queueMembers(uid)
         for ((device, member) in evidence) {
             changed = db.run(
-                "INSERT OR IGNORE INTO library_fields(kind, uid, field, value, stamp) VALUES (0, ?, ?, ?, '')", uid, OWNER + device, quote(member),
+                """INSERT INTO library_fields(kind, uid, field, value, stamp) VALUES (0, ?, ?, ?, '')
+                   ON CONFLICT(kind, uid, field) DO UPDATE SET value = excluded.value WHERE value < excluded.value""",
+                uid, OWNER + device, quote(member),
             ) != 0 || changed
         }
         return uid to changed
+    }
+
+    /** The greater id wins, so that every device ends up with the same evidence in any order. */
+    private fun MutableMap<String, String>.addOwners(more: Map<String, String>) {
+        for ((device, uid) in more) if (getOrDefault(device, "") < uid) put(device, uid)
     }
 
     private fun named(name: String): Set<String> {
@@ -321,9 +326,9 @@ internal class LibraryChange(
         ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }
     }
 
-    private fun joinItem(entry: LibraryItem, keys: Set<String>): Pair<String, Boolean> {
-        val group = sortedSetOf(db.canonical(ITEM, entry.uid))
-        entry.aliases.mapTo(group) { db.canonical(ITEM, it) }
+    private fun joinItem(id: String, aliases: List<String>, keys: Set<String>): Pair<String, Boolean> {
+        val group = sortedSetOf(db.canonical(ITEM, id))
+        aliases.mapTo(group) { db.canonical(ITEM, it) }
         for (key in keys) for (uid in db.query("SELECT uid FROM library_keys WHERE kind = 1 AND key = ?", key) { it.string(0) }) {
             if (uid in group) continue
             val other = db.fields(ITEM, uid)
@@ -349,6 +354,11 @@ internal class LibraryChange(
             if (state.mirrorOf != null) {
                 db.run("UPDATE OR IGNORE library_mirror_edits SET uid = ? WHERE kind = ? AND uid = ?", uid, kind, other)
             }
+            // What was taken from a device is told to the others, even if the copy had only been mirrored.
+            db.run(
+                """UPDATE library_objects SET base = (SELECT CASE WHEN min(base) = 0 THEN 0 ELSE max(base) END FROM library_objects
+                   WHERE kind = ? AND uid IN (?, ?)) WHERE kind = ? AND uid = ?""", kind, uid, other, kind, uid,
+            )
             dropObject(kind, other)
             db.run("INSERT OR REPLACE INTO library_aliases(kind, alias, uid) VALUES (?, ?, ?)", kind, other, uid)
             changed = true
@@ -400,10 +410,7 @@ internal class LibraryChange(
             for (item in members) db.run("UPDATE items SET view_rev = ? WHERE id = ?", changedView(), item)
             db.run("UPDATE OR IGNORE recent_categories SET category_id = ? WHERE category_id = ?", uid, other)
             if (taken) db.run("DELETE FROM categories WHERE id = ?", other)
-            else {
-                db.run("UPDATE categories SET id = ?, view_rev = ? WHERE id = ?", uid, changedView(), other)
-                queueMembers(uid)
-            }
+            else db.run("UPDATE categories SET id = ?, view_rev = ? WHERE id = ?", uid, changedView(), other)
         } else if (taken) {
             hideRow(other)
         } else {
@@ -522,8 +529,18 @@ internal class LibraryChange(
         while (queue.isNotEmpty()) {
             val received = queue.first()
             queue -= received
-            val uid = db.canonical(ITEM, received)
-            showItem(uid, db.fields(ITEM, uid))
+            var uid = db.canonical(ITEM, received)
+            var current = db.fields(ITEM, uid)
+            if (current.isNotEmpty() && !deleted(current) && !withdrawn(current)) {
+                // The same content in two collections that became one is one item.
+                val (same, joined) = joinItem(uid, emptyList(), db.itemKeys(uid).toSet())
+                if (joined) {
+                    uid = same
+                    current = db.fields(ITEM, uid)
+                    mark(ITEM, uid, deleted(current))
+                }
+            }
+            showItem(uid, current)
         }
     }
 

@@ -24,7 +24,7 @@ class SharedLibraryTest {
     @Test fun everySharedMergeFixtureHasTheSameResult() {
         val root = libraryJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "collection_merge.json").readText()).jsonObject
         val cases = root.getValue("cases").jsonArray.map { it.jsonObject }
-        assertEquals(19, cases.size)
+        assertEquals(21, cases.size)
         for (case in cases) {
             val name = case.getValue("name").jsonPrimitive.content
             val device = TestDevice(1, System.currentTimeMillis())
@@ -173,11 +173,9 @@ class SharedLibraryTest {
     }
 
     /**
-     * The smallest sequence after which devices disagree for good. Computer 1 sees two collections named
-     * Ideas on computer 2 and keeps its own apart, while computer 3 still has only one of them and joins
-     * it with that of computer 1. From then on each holds evidence that forbids the view of the other.
+     * Computer 1 sees two collections named Ideas on computer 2 and keeps its own apart, while computer 3
+     * still has only one of them and joins it with that of computer 1.
      */
-    @org.junit.jupiter.api.Disabled("Known gap in the rules shared with the computers (joining by name, sources); needs a change there first")
     @Test fun severalCollectionsOfOneNameEndUpTheSameEverywhere() {
         val (one, two, three) = List(3) { TestDevice(it + 1) }
         one.library.createCollection("Ideas")
@@ -385,8 +383,7 @@ class SharedLibraryTest {
                 val library = device.library
                 val (collections, items) = device.shown()
                 when {
-                    // Two of one name on one device: see severalCollectionsOfOneNameEndUpTheSameEverywhere.
-                    collections.isEmpty() || dice.roll(6) == 0 -> "Name ${dice.roll(4)}".let { if (it !in collections.values) library.createCollection(it) }
+                    collections.isEmpty() || dice.roll(6) == 0 -> library.createCollection("Name ${dice.roll(4)}")
                     items.isEmpty() || dice.roll(2) == 0 -> library.addText(dice.pick(collections.keys), "text", "text ${dice.roll(5)}", "P")
                     dice.roll(3) == 0 -> library.deleteItem(dice.pick(items.keys))
                     dice.roll(3) == 0 -> library.updateCollection(dice.pick(collections.keys), color = "#00000${dice.roll(9)}")
@@ -402,6 +399,29 @@ class SharedLibraryTest {
             val states = devices.map { it.library.snapshot() }
             states.forEach { assertSame(states[0], it, "seed $seed") }
             devices.forEach { assertShown(devices[0].shown(), it, "seed $seed") }
+        }
+    }
+
+    /** Devices make collections of the same name while apart, also several on one device. */
+    @Test fun sameNamesMadeWhileApartEndUpTheSameEverywhere() {
+        for (seed in 1L..60L) {
+            val devices = List(4) { TestDevice(it + 1) }
+            val dice = Dice(seed * 104729)
+            repeat(40) {
+                val device = dice.pick(devices)
+                device.time += dice.roll(3) * 500L
+                val collections = device.shown().first
+                if (collections.isEmpty() || dice.roll(3) == 0) device.library.createCollection(listOf("Ideas", "Work")[dice.roll(2)])
+                else device.library.addText(dice.pick(collections.keys), "text", "text ${dice.roll(12)}", "P")
+                val from = dice.pick(devices)
+                val to = dice.pick(devices)
+                if (dice.roll(3) == 0 && from !== to) transfer(from, to, listOf(1, 3, 500)[dice.roll(3)])
+            }
+            repeat(6) { for (from in devices) for (to in devices) if (from !== to) transfer(from, to, 500) }
+            for (device in devices.drop(1)) {
+                assertSame(devices[0].library.snapshot(), device.library.snapshot(), "seed $seed")
+                assertShown(devices[0].shown(), device, "seed $seed")
+            }
         }
     }
 
