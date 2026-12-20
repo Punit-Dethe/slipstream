@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use ureq::{Request, Response};
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::{Change, Changes, Listing, Object, ObjectStore, Upload, Usage, CHUNK_BYTES};
 use http::{invalid, Error};
@@ -82,6 +83,7 @@ pub struct Drive {
     folder: Mutex<Option<String>>,
     keys: KeyLocks,
     ids: Mutex<VecDeque<String>>,
+    sessions: Mutex<BTreeMap<(String, String), Zeroizing<String>>>,
 }
 
 impl Drive {
@@ -106,6 +108,7 @@ impl Drive {
             folder: Mutex::new(None),
             keys: KeyLocks::default(),
             ids: Mutex::new(VecDeque::new()),
+            sessions: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -493,6 +496,10 @@ impl Drive {
         }
         let bytes = if key == FOLDER_KEY { 0 } else { file.bytes()? };
         self.index.upload_complete(key, id, bytes).map_err(db)?;
+        self.sessions
+            .lock()
+            .unwrap()
+            .remove(&(key.to_owned(), id.to_owned()));
         Ok(file)
     }
 
@@ -510,23 +517,31 @@ impl Drive {
         let len = start.len() as u64 + data.bytes + end.len() as u64;
         let url = self.upload_url("multipart");
         self.transfer_request("POST", &url, |r| {
-            data.reader.seek(SeekFrom::Start(0))?;
+            data.reader
+                .seek(SeekFrom::Start(0))
+                .map_err(|error| io::Error::from(error.kind()))?;
+            let mut source_err = None;
             let body = start
                 .as_bytes()
-                .chain(CheckedRead::new(
+                .chain(CheckedRead::with_source_error(
                     &mut *data.reader,
                     data.bytes,
                     self.stop.clone(),
+                    &mut source_err,
                 ))
                 .chain(end.as_bytes());
-            http::response(
+            let result = http::response(
                 r.set(
                     "Content-Type",
                     &format!("multipart/related; boundary={boundary}"),
                 )
                 .set("Content-Length", &len.to_string())
                 .send(body),
-            )
+            );
+            if let Some(kind) = source_err {
+                return Err(Error::Io(io::Error::from(kind)));
+            }
+            result
         })
     }
 
@@ -538,10 +553,12 @@ impl Drive {
         mime: &str,
         data: &mut Upload<'_>,
     ) -> http::Result<Response> {
+        let session_key = (key.to_owned(), row.id.clone());
         let mut resume = row
             .session
             .as_deref()
             .and_then(|sealed| self.auth.unseal_session(sealed).ok().flatten())
+            .or_else(|| self.sessions.lock().unwrap().get(&session_key).cloned())
             .and_then(|uri| self.session_url(&uri).ok());
         let mut attempts = 0;
         let mut restart = false;
@@ -561,14 +578,22 @@ impl Drive {
                     .ok_or_else(|| invalid("Missing Drive upload session"))?;
                 let uri = self.session_url(location)?;
                 let sealed = self.auth.seal_session(uri.as_str())?;
-                self.index
-                    .save_session(key, &row.id, sealed.as_deref())
-                    .map_err(db)?;
+                if sealed.is_some() {
+                    self.index
+                        .save_session(key, &row.id, sealed.as_deref())
+                        .map_err(db)?;
+                } else {
+                    self.sessions
+                        .lock()
+                        .unwrap()
+                        .insert(session_key.clone(), Zeroizing::new(uri.to_string()));
+                }
                 (uri, false)
             };
             match self.send_chunks(&uri, probe, data, &mut attempts) {
                 Err(error) if (error.status(404) || error.status(410)) && !restart => {
                     self.index.save_session(key, &row.id, None).map_err(db)?;
+                    self.sessions.lock().unwrap().remove(&session_key);
                     attempts = 0;
                     restart = true;
                 }
@@ -611,14 +636,26 @@ impl Drive {
                 let count = (data.bytes - offset).min(CHUNK_BYTES as u64);
                 let header = format!("bytes {offset}-{}/{}", offset + count - 1, data.bytes);
                 self.auth.request(self.generation, &self.stop, |token| {
-                    data.reader.seek(SeekFrom::Start(offset))?;
-                    let body = CheckedRead::new(&mut *data.reader, count, self.stop.clone());
-                    http::response(
+                    data.reader
+                        .seek(SeekFrom::Start(offset))
+                        .map_err(|error| io::Error::from(error.kind()))?;
+                    let mut source_err = None;
+                    let body = CheckedRead::with_source_error(
+                        &mut *data.reader,
+                        count,
+                        self.stop.clone(),
+                        &mut source_err,
+                    );
+                    let result = http::response(
                         self.authorized_transfer("PUT", uri, token)
                             .set("Content-Length", &count.to_string())
                             .set("Content-Range", &header)
                             .send(body),
-                    )
+                    );
+                    if let Some(kind) = source_err {
+                        return Err(Error::Io(io::Error::from(kind)));
+                    }
+                    result
                 })
             };
             let response = match sent {
@@ -932,6 +969,10 @@ impl ObjectStore for Drive {
                 self.purge_id(&row.id)?;
             }
             self.index.forget_upload(key, &row.id).map_err(db)?;
+            self.sessions
+                .lock()
+                .unwrap()
+                .remove(&(key.to_owned(), row.id));
         }
         let mut after = String::new();
         loop {
@@ -1149,23 +1190,41 @@ fn db(_: cloudwind_shelf_core::ShelfError) -> io::Error {
     io::Error::other("Could not update the Google Drive index")
 }
 
-struct CheckedRead<R> {
+struct CheckedRead<'a, R> {
     reader: R,
     remaining: u64,
     stop: Shutdown,
+    source_err: Option<&'a mut Option<io::ErrorKind>>,
 }
 
-impl<R> CheckedRead<R> {
+impl<R> CheckedRead<'static, R> {
     fn new(reader: R, remaining: u64, stop: Shutdown) -> Self {
         Self {
             reader,
             remaining,
             stop,
+            source_err: None,
         }
     }
 }
 
-impl<R: Read> Read for CheckedRead<R> {
+impl<'a, R> CheckedRead<'a, R> {
+    fn with_source_error(
+        reader: R,
+        remaining: u64,
+        stop: Shutdown,
+        source_err: &'a mut Option<io::ErrorKind>,
+    ) -> Self {
+        Self {
+            reader,
+            remaining,
+            stop,
+            source_err: Some(source_err),
+        }
+    }
+}
+
+impl<R: Read> Read for CheckedRead<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.remaining == 0 {
             return Ok(0);
@@ -1180,14 +1239,28 @@ impl<R: Read> Read for CheckedRead<R> {
         let len = buf
             .len()
             .min(self.remaining.try_into().unwrap_or(usize::MAX));
-        let bytes = self.reader.read(&mut buf[..len]).map_err(|error| {
-            if self.stop.check().is_err() {
-                io::Error::new(io::ErrorKind::ConnectionAborted, "Google Drive I/O stopped")
-            } else {
-                io::Error::from(error.kind())
+        let bytes = match self.reader.read(&mut buf[..len]) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if self.stop.check().is_err() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::ConnectionAborted,
+                        "Google Drive I/O stopped",
+                    ));
+                }
+                let kind = error.kind();
+                if kind != io::ErrorKind::Interrupted {
+                    if let Some(slot) = &mut self.source_err {
+                        slot.get_or_insert(kind);
+                    }
+                }
+                return Err(io::Error::from(kind));
             }
-        })?;
+        };
         if bytes == 0 {
+            if let Some(slot) = &mut self.source_err {
+                slot.get_or_insert(io::ErrorKind::UnexpectedEof);
+            }
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
         self.remaining -= bytes as u64;
