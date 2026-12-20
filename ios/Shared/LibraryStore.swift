@@ -404,21 +404,22 @@ struct LibraryStore {
                 favorite: Field(v: false, t: stamp), deleted: Field(v: false, t: stamp),
                 membership: [id: Field(v: true, t: stamp)], origin: SharedConfig.deviceName, meta_t: stamp, created: time)
         }
-        state.apply(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows))
+        state.apply(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows),
+                    observeClock: historicalCounter != nil)
     }
 
     private func apply(_ mutation: Mutation, state: inout LibraryState, meta: inout Metadata,
-                       stamp: String, historical: Bool) throws -> String? {
+                       stamp actionStamp: String, historical: Bool) throws -> String? {
         let body = try mutation.body.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let parts = mutation.path.split(separator: "/").map(String.init)
         var page = LibraryPage(cursor: "", full: false, more: false, collections: [], items: [])
         if parts == ["shelf", "categories"], let name = body["name"] as? String {
             let id = newID()
             let order = state.collections.values.compactMap { $0.order?.v }.max() ?? 0
-            page.collections = [LibraryCollection(uid: id, name: Field(v: name, t: stamp),
-                color: Field(v: body["color"] as? String, t: stamp), order: Field(v: order + 1_000, t: stamp),
-                deleted: Field(v: false, t: stamp), sources: [replica: id])]
-            state.apply(page)
+            page.collections = [LibraryCollection(uid: id, name: Field(v: name, t: actionStamp),
+                color: Field(v: body["color"] as? String, t: actionStamp), order: Field(v: order + 1_000, t: actionStamp),
+                deleted: Field(v: false, t: actionStamp), sources: [replica: id])]
+            state.apply(page, observeClock: historical)
             return id
         }
         guard parts.count == 4, parts.first == "shelf", let raw = parts[2].removingPercentEncoding else { return nil }
@@ -426,17 +427,26 @@ struct LibraryStore {
         switch parts[1] {
         case "categories":
             let id = state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw)
+            let current = state.collections[id]
+            let stamp = historical ? actionStamp : LibraryClock.advancing(actionStamp, beyond: current?.stamps.max(), writer: writer)
             var row = LibraryCollection(uid: id)
             if deleting { row.deleted = Field(v: true, t: stamp) }
-            if let name = body["name"] as? String { row.name = Field(v: name, t: stamp) }
-            if body["color"] != nil { row.color = Field(v: body["color"] as? String, t: stamp) }
-            if let order = body["order"] as? Int { row.order = Field(v: order, t: stamp) }
-            page.collections = [row]
+            if let name = body["name"] as? String, historical || current?.name?.v != name {
+                row.name = Field(v: name, t: stamp)
+            }
+            let color = body["color"] as? String
+            if body["color"] != nil, historical || current?.color?.v != color { row.color = Field(v: color, t: stamp) }
+            if let order = body["order"] as? Int, historical || current?.order?.v != order {
+                row.order = Field(v: order, t: stamp)
+            }
+            if !row.stamps.isEmpty { page.collections = [row] }
         case "items":
             let id = state.itemIndex.resolve(meta.legacyItems[raw] ?? raw)
+            let current = state.items[id]
+            let stamp = historical ? actionStamp : LibraryClock.advancing(actionStamp, beyond: current?.stamps.max(), writer: writer)
             var row = LibraryItem(uid: id)
             if deleting {
-                let inLibrary = (state.items[id]?.membership ?? [:]).contains { uid, field in
+                let inLibrary = (current?.membership ?? [:]).contains { uid, field in
                     field.v && state.collections[uid]?.visible == true
                 }
                 if !historical && !inLibrary {
@@ -446,24 +456,33 @@ struct LibraryStore {
                 }
                 row.deleted = Field(v: true, t: stamp)
             }
-            if let favorite = body["favorite"] as? Bool { row.favorite = Field(v: favorite, t: stamp) }
+            if let favorite = body["favorite"] as? Bool, historical || current?.favorite?.v != favorite {
+                row.favorite = Field(v: favorite, t: stamp)
+            }
             let title = body["title"] ?? body["custom_title"]
-            if title != nil { row.title = Field(v: title as? String, t: stamp) }
+            let titleText = title as? String
+            if title != nil, historical || current?.title?.v != titleText {
+                row.title = Field(v: titleText, t: stamp)
+            }
             func destination(_ raw: String) -> String { state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw) }
+            var memberships: [String: Field<Bool>] = [:]
+            func setMembership(_ target: String, present: Bool) {
+                if historical || (current?.membership?[target]?.v ?? false) != present {
+                    memberships[target] = Field(v: present, t: stamp)
+                }
+            }
             if let move = body["category"] as? String {
                 let target = destination(move)
-                row.membership = state.items[id]?.membership?.mapValues { _ in Field(v: false, t: stamp) } ?? [:]
-                row.membership?[target] = Field(v: true, t: stamp)
+                for (id, field) in current?.membership ?? [:] where field.v && id != target { setMembership(id, present: false) }
+                setMembership(target, present: true)
             }
-            if let add = body["add_category"] as? String { row.membership = [destination(add): Field(v: true, t: stamp)] }
-            if let remove = body["remove_category"] as? String {
-                if row.membership == nil { row.membership = [:] }
-                row.membership?[destination(remove)] = Field(v: false, t: stamp)
-            }
-            page.items = [row]
+            if let add = body["add_category"] as? String { setMembership(destination(add), present: true) }
+            if let remove = body["remove_category"] as? String { setMembership(destination(remove), present: false) }
+            if !memberships.isEmpty { row.membership = memberships }
+            if !row.stamps.isEmpty { page.items = [row] }
         default: return nil
         }
-        state.apply(page)
+        state.apply(page, observeClock: historical)
         return nil
     }
 }

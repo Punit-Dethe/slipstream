@@ -39,6 +39,13 @@ struct LibraryClock: Codable, Equatable {
     static func at(_ millis: Int64, _ counter: Int, _ writer: String) -> String {
         String(format: "%012llx-%04x-", max(0, millis), counter) + writer.prefix(16)
     }
+
+    static func advancing(_ proposed: String, beyond previous: String?, writer: String) -> String {
+        guard let previous, proposed.prefix(17) <= previous.prefix(17), let millis = Int64(previous.prefix(12), radix: 16),
+              let counter = Int(previous.dropFirst(13).prefix(4), radix: 16) else { return proposed }
+        if counter == 0xffff { return at(millis + 1, 0, writer) }
+        return at(millis, counter + 1, writer)
+    }
 }
 
 enum JSONValue: Codable, Equatable {
@@ -154,7 +161,8 @@ struct LibraryItem: Codable, Equatable {
     }
 
     var wire: Self {
-        guard suppressed else { return self }
+        let shared = membership?.values.contains(where: \.v) == true
+        guard suppressed || !shared else { return self }
         var record = self
         record.content = nil
         record.title = nil
@@ -249,11 +257,11 @@ struct LibraryState {
         }
     }
 
-    mutating func apply(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime()) {
+    mutating func apply(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime(), observeClock: Bool = true) {
         var remap = false
         let incomingNames = Dictionary(grouping: page.collections.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
         for row in page.collections {
-            for stamp in row.stamps { clock.observe(stamp, now: now) }
+            if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]
             let key = row.name.map { Self.nameKey($0.v) }
@@ -313,7 +321,7 @@ struct LibraryState {
             for row in previous.values.sorted(by: { $0.uid < $1.uid }) { mergeItem(row, remapping: true) }
         }
         for row in page.items {
-            for stamp in row.stamps { clock.observe(stamp, now: now) }
+            if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             mergeItem(row)
         }
     }

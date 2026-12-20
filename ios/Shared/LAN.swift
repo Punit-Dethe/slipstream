@@ -661,16 +661,16 @@ enum MDNSMatch {
             }
             .map(\.element)
 
-        let stored = unique(storedHosts.compactMap(Subnet.parse))
-            .filter { ip in !subnets.contains { $0.address == ip } }
-            .enumerated()
-            .sorted {
-                let a = subnets.map { $0.tier($0.element) }.min() ?? 2
-                let b = subnets.map { $0.tier($1.element) }.min() ?? 2
-                return a == b ? $0.offset < $1.offset : a < b
-            }
-            .map { LANEndpoint(host: Subnet.format($0.element), port: defaultPort) }
-            .filter { (1...65535).contains($0.port) }
+        let storedIPs = unique(storedHosts.compactMap(Subnet.parse))
+        let localIPs = Set(subnets.map(\.address))
+        let ranked = storedIPs.enumerated().compactMap { (index, ip) -> (ip: UInt32, rank: Int, index: Int)? in
+            guard !localIPs.contains(ip), (1...65535).contains(defaultPort) else { return nil }
+            let rank = subnets.map { subnet in subnet.tier(ip) }.min() ?? 2
+            return (ip, rank, index)
+        }
+        let stored = ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map {
+            LANEndpoint(host: Subnet.format($0.ip), port: defaultPort)
+        }
 
         return unique(validMdns + stored)
     }

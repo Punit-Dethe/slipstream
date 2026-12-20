@@ -48,10 +48,12 @@ final class DeviceGroupTests: XCTestCase {
         }
         let wall: Int64 = 1_713_691_951_104
         let category = String(repeating: "a", count: 32)
+        let otherCategory = String(repeating: "c", count: 32)
         let item = String(repeating: "b", count: 32)
         let start = LibraryClock.at(wall, 0, "0000000000000000")
         let base = LibraryPage(cursor: "", full: true, more: false,
-            collections: [LibraryCollection(uid: category, name: Field(v: "Ideas", t: start))],
+            collections: [LibraryCollection(uid: category, name: Field(v: "Ideas", t: start)),
+                          LibraryCollection(uid: otherCategory, name: Field(v: "Work", t: start))],
             items: [Slipstream.LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "Note"), t: start),
                                 membership: [category: Field(v: true, t: start)])])
         for seed in 1...30 {
@@ -62,17 +64,36 @@ final class DeviceGroupTests: XCTestCase {
                 return device
             }
             var sent: [LibraryPage] = []
+            var idealText = "Note"
+            var idealTitle: String?
+            var idealFavorite = false
+            var idealDeleted = false
+            var idealMembership = [category: true, otherCategory: false]
             for step in 1...100 {
                 let actor = random.next(devices.count)
                 let time = wall + Int64(step * 1_000 + random.next(100) - 50)
                 let writer = String(format: "%016x", actor + 1)
                 let stamp = devices[actor].clock.stamp(writer: writer, now: time)
                 var edit = Slipstream.LibraryItem(uid: item)
-                switch random.next(4) {
-                case 0: edit.title = Field(v: "Title \(step)", t: stamp)
-                case 1: edit.favorite = Field(v: random.next(2) == 0, t: stamp)
-                case 2: edit.deleted = Field(v: true, t: stamp)
-                default: edit.membership = [category: Field(v: random.next(2) == 0, t: stamp)]
+                idealDeleted = false
+                switch random.next(5) {
+                case 0:
+                    idealTitle = "Title \(step)"
+                    edit.title = Field(v: idealTitle, t: stamp)
+                case 1:
+                    idealFavorite = random.next(2) == 0
+                    edit.favorite = Field(v: idealFavorite, t: stamp)
+                case 2:
+                    idealDeleted = true
+                    edit.deleted = Field(v: true, t: stamp)
+                case 3:
+                    idealText = "Changed \(step)"
+                    edit.content = Field(v: LibraryContent(kind: "text", text: idealText), t: stamp)
+                default:
+                    let target = random.next(2) == 0 ? category : otherCategory
+                    let present = random.next(2) == 0
+                    idealMembership[target] = present
+                    edit.membership = [target: Field(v: present, t: stamp)]
                 }
                 let page = LibraryPage(cursor: "", full: false, more: false, collections: [], items: [edit])
                 sent.append(page)
@@ -89,8 +110,93 @@ final class DeviceGroupTests: XCTestCase {
                     devices[index].apply(page, now: wall)
                 }
                 XCTAssertEqual(devices[index].items, devices[0].items)
+                let actual = devices[index].shelf().items[item]
+                if idealDeleted {
+                    XCTAssertNil(actual, "seed \(seed), device \(index)")
+                } else {
+                    XCTAssertEqual(actual?.text, idealText, "seed \(seed), device \(index)")
+                    XCTAssertEqual(actual?.custom_title, idealTitle, "seed \(seed), device \(index)")
+                    XCTAssertEqual(actual?.favorite, idealFavorite, "seed \(seed), device \(index)")
+                    XCTAssertEqual(Set(actual?.effectiveCategories ?? []), Set(idealMembership.filter(\.value).keys))
+                }
             }
         }
+    }
+
+    func testFarFutureStampOnlyAdvancesTheEditedObject() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let remote = String(repeating: "b", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+        let now = LibraryClock.wallTime()
+        let future = LibraryClock.at(now + 400 * 86_400_000, 0xffff, remote)
+        let normal = LibraryClock.at(now, 0, remote)
+        let collection = String(repeating: "1", count: 32)
+        let first = String(repeating: "2", count: 32)
+        let second = String(repeating: "3", count: 32)
+        let page = LibraryPage(cursor: "incoming", full: true, more: false,
+            collections: [LibraryCollection(uid: collection, name: Field(v: "Ideas", t: normal))],
+            items: [Slipstream.LibraryItem(uid: first, content: Field(v: LibraryContent(kind: "text", text: "First"), t: future),
+                                membership: [collection: Field(v: true, t: normal)]),
+                    Slipstream.LibraryItem(uid: second, content: Field(v: LibraryContent(kind: "text", text: "Second"), t: normal),
+                                membership: [collection: Field(v: true, t: normal)])])
+        XCTAssertTrue(try store.apply(page, from: remote, since: nil))
+        let body = try JSONSerialization.data(withJSONObject: ["favorite": true])
+        for id in [first, second] {
+            _ = try store.edit(Mutation(path: "shelf/items/\(id)/update", body: body))
+        }
+        let (_, _, items) = try store.outgoing(after: 0)
+        let edited = try XCTUnwrap(items.first { $0.uid == first })
+        XCTAssertEqual(edited.content?.t, future)
+        XCTAssertEqual(stampMillis(edited.favorite?.t), stampMillis(future) + 1)
+        let unrelated = try XCTUnwrap(items.first { $0.uid == second })
+        XCTAssertLessThan(unrelated.favorite?.t ?? "", future)
+        _ = try store.edit(Mutation(path: "shelf/items/\(first)/delete"))
+        XCTAssertNil(try store.shelf().items[first])
+    }
+
+    func testMembershipChangesLeavePayloadStampsAloneAndHoldHistoryEdits() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+        let time = LibraryClock.at(LibraryClock.wallTime(), 0, writer)
+        let first = String(repeating: "1", count: 32)
+        let second = String(repeating: "2", count: 32)
+        let item = String(repeating: "3", count: 32)
+        let page = LibraryPage(cursor: "incoming", full: true, more: false,
+            collections: [LibraryCollection(uid: first, name: Field(v: "Ideas", t: time)),
+                          LibraryCollection(uid: second, name: Field(v: "Work", t: time))],
+            items: [Slipstream.LibraryItem(uid: item, content: Field(v: LibraryContent(kind: "text", text: "Original"), t: time),
+                                title: Field(v: nil, t: time), membership: [first: Field(v: true, t: time)])])
+        _ = try store.apply(page, from: "desktop", since: nil)
+        func edit(_ fields: [String: Any]) throws -> Shelf {
+            try store.edit(Mutation(path: "shelf/items/\(item)/update", body: JSONSerialization.data(withJSONObject: fields)))
+        }
+        _ = try edit(["add_category": second])
+        let shared = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        XCTAssertEqual(shared.content?.t, time)
+        XCTAssertEqual(shared.title?.t, time)
+        XCTAssertEqual(shared.membership?[first]?.t, time)
+        XCTAssertGreaterThan(shared.membership?[second]?.t ?? "", time)
+        _ = try edit(["remove_category": second])
+        _ = try edit(["remove_category": first])
+        let titleView = try edit(["title": "Local History edit"])
+        XCTAssertEqual(titleView.items[item]?.custom_title, "Local History edit")
+        let history = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        XCTAssertNil(history.content)
+        XCTAssertNil(history.title)
+        XCTAssertEqual(history.membership?[first]?.v, false)
+        XCTAssertEqual(history.membership?[second]?.v, false)
+        _ = try edit(["add_category": first])
+        let promoted = try XCTUnwrap(store.outgoing(after: 0).2.first)
+        XCTAssertEqual(promoted.title?.v, "Local History edit")
+        XCTAssertGreaterThan(promoted.title?.t ?? "", time)
+        XCTAssertLessThan(promoted.title?.t ?? "", promoted.membership?[first]?.t ?? "")
+        XCTAssertEqual(promoted.content?.t, time)
     }
 
     func testPairingSignaturesAndRemoval() throws {
