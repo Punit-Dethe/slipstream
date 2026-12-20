@@ -1206,7 +1206,7 @@ fn collections_reach_the_whole_group_and_survive_a_computer_being_away() {
         .to_owned();
     let stamp = page["items"][0]["title"]["t"].as_str().unwrap().to_owned();
     let mut members = serde_json::Map::new();
-    members.insert(collection, json!({"v": true, "t": stamp}));
+    members.insert(collection.clone(), json!({"v": true, "t": stamp}));
     let (status, answer) = post(
         &client,
         "peer/library",
@@ -1223,6 +1223,78 @@ fn collections_reach_the_whole_group_and_survive_a_computer_being_away() {
         find(&store_a, "from the phone").unwrap().origin.device,
         "iPhone"
     );
+
+    // Files added on the phone: the computer asks for them, and one that has them can prove it.
+    let files = |store: &SqliteStore| {
+        let items = store.list(&Query::All, 50, 0);
+        let mut sizes: Vec<_> = items
+            .iter()
+            .filter_map(|item| match &item.payload {
+                cloudwind_shelf_core::Payload::File { path, .. } if item.category.is_some() => {
+                    path.metadata().ok().map(|m| m.len())
+                }
+                _ => None,
+            })
+            .collect();
+        sizes.sort_unstable();
+        sizes
+    };
+    for (n, size, with_item) in [(1, 3_000_u64, false), (2, 5_000, true)] {
+        let body = vec![n as u8; size as usize];
+        let hash = crate::peer::store::hash(&body);
+        let uid = format!("{n:032x}");
+        let mut members = serde_json::Map::new();
+        members.insert(collection.clone(), json!({"v": true, "t": stamp}));
+        let file = json!({"kind": "file", "name": format!("{n}.bin"), "size": size,
+            "mime": "application/octet-stream", "sha256": hash});
+        let has = |status| {
+            let path = format!("peer/blob/{hash}?item={uid}&offset={}", size - 1);
+            let reply = client
+                .request("GET", &path, &[], Some(token), PeerBody::Empty, CONTROL_IDLE)
+                .unwrap();
+            assert_eq!(reply.status, status);
+            io::copy(&mut { reply.body }, &mut io::sink()).unwrap();
+        };
+        let (status, answer) = post(
+            &client,
+            "peer/library",
+            Some(token),
+            json!({"v": 1, "cursor": "phone.2", "full": false, "more": false, "collections": [], "items": [{
+                "uid": uid, "content": {"v": file, "t": stamp}, "in": members,
+                "origin": "iPhone", "created": 1764849000000_u64
+            }]}),
+        );
+        assert_eq!((status, &answer["want"]), (200, &json!([hash])));
+        has(404);
+        for (from, to, expected) in [(0, 1_000, 202), (1_000, size, 200)] {
+            let item = if with_item {
+                format!("&item={uid}")
+            } else {
+                String::new()
+            };
+            let reply = client
+                .request(
+                    "PUT",
+                    &format!("peer/blob/{hash}?size={size}&offset={from}{item}"),
+                    &[],
+                    Some(token),
+                    PeerBody::Stream {
+                        len: to - from,
+                        reader: &mut &body[from as usize..to as usize],
+                    },
+                    CONTROL_IDLE,
+                )
+                .unwrap();
+            assert_eq!(reply.status, expected);
+            io::copy(&mut { reply.body }, &mut io::sink()).unwrap();
+        }
+        has(206);
+    }
+    wait_until(|| {
+        [&store_a, &store_b, &store_c]
+            .iter()
+            .all(|store| files(store) == [3_000, 5_000])
+    });
 
     // The third computer leaves. The item is deleted on the first, then edited on the third.
     drop(client);

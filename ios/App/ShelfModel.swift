@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Network
 import SwiftUI
@@ -15,13 +16,31 @@ final class ShelfModel: ObservableObject {
     @Published private(set) var queued = 0
     @Published var message: String?
     @Published var phoneName = SharedConfig.deviceName
+    @Published private(set) var devices = DeviceList()
+    @Published private(set) var deviceStates: [String: ConnectionState] = [:]
 
     var connected: Bool { connectionState == .connected }
+    var usesGroup: Bool { pairing?.group == true }
+    var hasLocalLibrary: Bool { library != nil }
+    var computersForSending: [DeviceMember] {
+        let last = SharedConfig.lastComputer
+        return devices.computers.filter { groupLAN[$0.id] != nil }.sorted {
+            ($0.id == last ? 0 : 1, $0.name.v.lowercased(), $0.id) <
+                ($1.id == last ? 0 : 1, $1.name.v.lowercased(), $1.id)
+        }
+    }
 
     private let discovery = Discovery()
     private var batchProgress = BatchProgress()
     private var disk: Disk?
+    private var library: LibraryStore?
+    private var displayedRevision: Int64?
     private var lan: LAN?
+    private var groupLAN: [String: LAN] = [:]
+    private var links: [String: Task<Void, Never>] = [:]
+    private var linkPolls: [String: Task<LANEvent, Error>] = [:]
+    private var linkWakes: [String: Task<Void, Never>] = [:]
+    private var downloadTasks: [String: Task<URL, Error>] = [:]
     private var loop: Task<Void, Never>?
     private var active = false
     private var approved = Set<String>()
@@ -45,17 +64,39 @@ final class ShelfModel: ObservableObject {
             open(pairing)
         } else {
             connectionState = .needsPairing
+            if let storageID = SharedConfig.retainedLibrary, let identity = try? PhoneIdentity.load() {
+                let local = Pairing(fingerprint: "", port: 0, addresses: [], storageID: storageID)
+                if let disk = try? Disk(pairing: local) {
+                    let store = LibraryStore(disk: disk, writer: identity.id)
+                    self.disk = disk
+                    library = store
+                    shelf = (try? store.shelf()) ?? Shelf()
+                    inbox = disk.load(Inbox.self, "inbox.json", fallback: Inbox())
+                    multiCategory = true
+                }
+            }
         }
     }
 
     private func open(_ pairing: Pairing) {
         self.pairing = pairing
+        library = nil
+        displayedRevision = nil
         connectionState = .offline
         do {
             let disk = try Disk(pairing: pairing)
             self.disk = disk
             shelf = disk.load(Shelf.self, "shelf.json", fallback: Shelf())
             inbox = disk.load(Inbox.self, "inbox.json", fallback: Inbox())
+            if pairing.group == true {
+                let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
+                try store.migrate()
+                library = store
+                shelf = try store.shelf()
+                devices = try GroupStore(disk: disk).load()
+                multiCategory = true
+                SharedConfig.retainedLibrary = pairing.storageID
+            }
             updateQueue()
         } catch { message = error.localizedDescription }
     }
@@ -75,6 +116,7 @@ final class ShelfModel: ObservableObject {
             wakeWait = nil
             lan?.session.invalidateAndCancel()
             lan = nil
+            stopGroupLinks()
             progress = nil
             connectionState = pairing == nil ? .needsPairing : .offline
         }
@@ -82,6 +124,15 @@ final class ShelfModel: ObservableObject {
 
     func onForegroundActive() {
         guard active, demo == nil, pairing != nil else { return }
+        if usesGroup {
+            if PairingStore.load()?.group != true {
+                forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
+                return
+            }
+            refreshLocalLibrary()
+            nudgeGroup()
+            return
+        }
         if connectionState == .offline {
             resetBackoffOnWake = true
             wakeWait?()
@@ -90,6 +141,7 @@ final class ShelfModel: ObservableObject {
 
     func syncNow() {
         guard active, demo == nil, pairing != nil else { return }
+        if usesGroup { nudgeGroup(); return }
         if lan != nil {
             pendingWork = true
             pendingManual = true
@@ -105,6 +157,7 @@ final class ShelfModel: ObservableObject {
 
     private func nudgeWork() {
         guard active, demo == nil, pairing != nil else { return }
+        if usesGroup { nudgeGroup(); return }
         if lan != nil {
             pendingWork = true
             wakeWait?()
@@ -123,6 +176,11 @@ final class ShelfModel: ObservableObject {
         wakeWait = nil
         guard active, demo == nil, let pairing, let disk else {
             connectionState = pairing == nil ? .needsPairing : .offline
+            return
+        }
+        if pairing.group == true {
+            loop = nil
+            reconcileGroupLinks()
             return
         }
         loop = Task { [weak self] in
@@ -164,6 +222,11 @@ final class ShelfModel: ObservableObject {
         let previous = lastPathSignature
         lastPathSignature = signature
         guard previous != nil, previous != signature else { return }
+        if usesGroup {
+            stopGroupLinks()
+            reconcileGroupLinks()
+            return
+        }
         resetBackoffOnWake = true
         pendingMDNSHints.removeAll()
         if lan != nil {
@@ -191,10 +254,11 @@ final class ShelfModel: ObservableObject {
 
     func pair(_ code: String) async {
         guard pairing == nil, !pairingInProgress else { return }
-        guard let offer = Pairing.parse(code) else {
+        guard var offer = Pairing.parse(code) else {
             message = "Scan the pairing QR code shown on the PC."
             return
         }
+        if let retained = SharedConfig.retainedLibrary { offer.storageID = retained }
         pairingInProgress = true
         connectionState = .connecting
         defer { pairingInProgress = false }
@@ -213,6 +277,14 @@ final class ShelfModel: ObservableObject {
     func rename() {
         SharedConfig.deviceName = phoneName
         phoneName = SharedConfig.deviceName
+        if usesGroup, let disk {
+            do {
+                let identity = try PhoneIdentity.load()
+                devices = try GroupStore(disk: disk).change { try $0.rename(phoneName, identity: identity) }
+                nudgeGroup()
+            } catch { message = error.localizedDescription }
+            return
+        }
         lan?.session.invalidateAndCancel()
         lan = nil
         restart(manual: true)
@@ -251,9 +323,20 @@ final class ShelfModel: ObservableObject {
         }
     }
 
-    func enqueue(_ input: [Incoming], category: String?) async throws {
+    func enqueue(_ input: [Incoming], category: String?, computer: String? = nil) async throws {
         guard let disk else { throw LANError(status: 0, code: "offline") }
-        _ = try await Task.detached(priority: .userInitiated) { try disk.enqueue(input, category: category) }.value
+        let now = Date()
+        if let library, let category {
+            shelf = try await Task.detached(priority: .userInitiated) { try library.add(input, category: category, now: now) }.value
+        } else {
+            guard pairing != nil else { throw LANError(status: 0, code: "offline") }
+            let lastValid = SharedConfig.lastComputer.flatMap { devices.records[$0]?.live == true ? $0 : nil }
+            let computer = computer ?? (usesGroup ? computersForSending.first?.id ?? lastValid : nil)
+            _ = try await Task.detached(priority: .userInitiated) {
+                try disk.enqueue(input, category: category, computer: computer, created: now)
+            }.value
+            if let computer { SharedConfig.lastComputer = computer }
+        }
         updateQueue()
         nudgeWork()
     }
@@ -262,7 +345,9 @@ final class ShelfModel: ObservableObject {
         guard let disk else { return }
         do {
             let body = try data.map { try JSONSerialization.data(withJSONObject: $0) }
-            try disk.enqueue([], mutation: Mutation(path: path, body: body))
+            let mutation = Mutation(path: path, body: body)
+            if let library { shelf = try library.edit(mutation) }
+            else { try disk.enqueue([], mutation: mutation) }
             updateQueue()
             nudgeWork()
         } catch { message = error.localizedDescription }
@@ -278,7 +363,7 @@ final class ShelfModel: ObservableObject {
         let endpoint = "shelf/items/\(wireEncode(clip.id))/update"
         if multiCategory {
             if clip.isInCategory(categoryID) {
-                guard clip.effectiveCategories.count > 1 else { return }
+                guard hasLocalLibrary || clip.effectiveCategories.count > 1 else { return }
                 edit(endpoint, ["remove_category": categoryID])
             } else {
                 edit(endpoint, ["add_category": categoryID])
@@ -296,18 +381,44 @@ final class ShelfModel: ObservableObject {
 
     func receivedFile(_ entry: Received) -> URL? { disk?.receivedFile(entry) }
 
+    func cachedClipFile(_ clip: Clip) -> URL? {
+        guard let library, let hash = clip.blobHash else { return nil }
+        let files = FileManager.default
+        let target = library.blob(hash)
+        if files.fileExists(atPath: target.path) { return try? library.namedBlob(target, for: clip, hash: hash) }
+        let pending = library.awaiting(hash)
+        if files.fileExists(atPath: pending.path) { return try? library.namedBlob(pending, for: clip, hash: hash) }
+        return nil
+    }
+
     func clipFile(_ clip: Clip, thumbnail: Bool = false) async throws -> URL {
         guard let disk else { throw LANError(status: 0, code: "offline") }
-        let version = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(clip.id))
+        if let library, let hash = clip.blobHash, !thumbnail {
+            let file: URL
+            if let task = downloadTasks[hash] { file = try await task.value }
+            else {
+                let computers = computersForSending.compactMap { groupLAN[$0.id] }
+                let task = Task { try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
+                downloadTasks[hash] = task
+                defer { downloadTasks[hash] = nil }
+                do { file = try await task.value }
+                catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
+            }
+            return try library.namedBlob(file, for: clip, hash: hash)
+        }
+        let legacyID = try library?.legacyID(for: clip.syncUID ?? clip.id) ?? clip.id
+        let version = disk.root.appendingPathComponent("cache").appendingPathComponent(wireEncode(legacyID))
             .appendingPathComponent(String(clip.updated))
         let name = safeName(clip.name ?? (clip.has_file && clip.text != nil ? "Note.txt" : "Item"))
         let target = version.appendingPathComponent(thumbnail ? "thumbnail" : name)
         if FileManager.default.fileExists(atPath: target.path) { return target }
-        guard let lan else { throw LANError(status: 0, code: "offline") }
+        guard let lan = lan ?? pairing.flatMap({ groupLAN[$0.fingerprint] }) else {
+            throw LANError(status: 0, code: "offline")
+        }
         try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
         let partial = version.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: partial) }
-        try await lan.download("shelf/items/\(wireEncode(clip.id))/\(thumbnail ? "thumb" : "file")",
+        try await lan.download("shelf/items/\(wireEncode(legacyID))/\(thumbnail ? "thumb" : "file")",
                                to: partial, expectedSize: thumbnail ? nil : clip.size)
         if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: partial, to: target) }
         return target
@@ -414,6 +525,7 @@ final class ShelfModel: ObservableObject {
                 let (lan, updated) = try await discovery.connect(current, name: phoneName, manual: forceManual, mdnsHints: hints)
                 try Task.checkCancellation()
                 self.lan = lan
+                if try await upgradeLegacyConnection(lan, disk: disk) { return }
                 connectionState = .connected
                 multiCategory = lan.multiCategory
                 if updated != current {
@@ -459,7 +571,7 @@ final class ShelfModel: ObservableObject {
                     let hadQueued = ((try? disk.queued().isEmpty) == false)
                     do {
                         let errors = try await Transfers.drain(disk, over: lan, isCurrent: {
-                            PairingStore.load()?.storageID == lan.pairing.storageID
+                            lan.pairing.matchesConnection(PairingStore.load())
                         }) { self.progress = $0 }
                         if let first = errors.first { message = first }
                         if hadQueued { forceShelf = true }
@@ -556,7 +668,8 @@ final class ShelfModel: ObservableObject {
                         forceInbox = true
                     }
                 }
-            } catch let error as LANError where ["device_revoked", "invalid_pair_token"].contains(error.code) {
+            } catch let error as LANError where ["device_revoked", "invalid_pair_token", "removed"].contains(error.code) {
+                if error.code == "removed" { forgetGroup(error.localizedDescription); return }
                 unpair()
                 message = error.localizedDescription
                 return
@@ -579,6 +692,23 @@ final class ShelfModel: ObservableObject {
             }
         }
         progress = nil
+    }
+
+    private func upgradeLegacyConnection(_ lan: LAN, disk: Disk) async throws -> Bool {
+        // Legacy uploads must finish before their remaining jobs are imported as stamped writes.
+        guard let lock = disk.drainLock() else { return false }
+        defer { close(lock) }
+        guard let upgraded = try await lan.upgrade() else { return false }
+        try Task.checkCancellation()
+        let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
+        try store.migrate()
+        try PairingStore.save(upgraded)
+        open(upgraded)
+        lan.session.invalidateAndCancel()
+        self.lan = nil
+        loop = nil
+        reconcileGroupLinks()
+        return true
     }
 
     private func pullShelf(_ disk: Disk, lan: LAN) async throws {
@@ -604,16 +734,271 @@ final class ShelfModel: ObservableObject {
         } while !Task.isCancelled
     }
 
+    private func refreshLocalLibrary() {
+        guard let library else { return }
+        do {
+            let revision = try library.revision()
+            guard revision != displayedRevision else { return }
+            shelf = try library.shelf()
+            displayedRevision = revision
+        }
+        catch { message = LANError(status: 0, code: "storage").localizedDescription }
+    }
+
+    private func nudgeGroup(except: String? = nil) {
+        for (id, poll) in linkPolls where id != except { poll.cancel() }
+        for (id, wait) in linkWakes where id != except { wait.cancel() }
+    }
+
+    private func stopGroupLinks() {
+        links.values.forEach { $0.cancel() }
+        groupLAN.values.forEach { $0.session.invalidateAndCancel() }
+        downloadTasks.values.forEach { $0.cancel() }
+        links.removeAll()
+        linkPolls.removeAll()
+        linkWakes.removeAll()
+        groupLAN.removeAll()
+        deviceStates.removeAll()
+    }
+
+    private func reconcileGroupLinks() {
+        guard active, let pairing, pairing.group == true, let disk, let library else { return }
+        let members = devices.computers
+        let ids = Set(members.map(\.id))
+        for id in Array(links.keys) where !ids.contains(id) {
+            links.removeValue(forKey: id)?.cancel()
+            groupLAN.removeValue(forKey: id)?.session.invalidateAndCancel()
+            deviceStates[id] = nil
+        }
+        for member in members where links[member.id] == nil {
+            links[member.id] = Task { [weak self] in
+                guard let self else { return }
+                await self.runComputer(member.id, pairing: pairing, disk: disk, store: library)
+            }
+        }
+        updateGroupState()
+    }
+
+    private func updateGroupState() {
+        if !groupLAN.isEmpty { connectionState = .connected }
+        else if deviceStates.values.contains(.connecting) { connectionState = .connecting }
+        else { connectionState = pairing == nil ? .needsPairing : .offline }
+    }
+
+    private func runComputer(_ id: String, pairing: Pairing, disk: Disk, store: LibraryStore) async {
+        let discovery = Discovery()
+        let group = GroupStore(disk: disk)
+        var attempt = 0
+        var hints: [LANEndpoint] = []
+        var lastHost: String?
+        while !Task.isCancelled, let member = devices.records[id], member.live {
+            do {
+                deviceStates[id] = .connecting
+                updateGroupState()
+                let extra = lastHost.map { [$0] } ?? []
+                let (lan, _) = try await discovery.connect(member.endpoint(for: pairing, extraAddresses: extra),
+                                                           name: phoneName, mdnsHints: hints)
+                try Task.checkCancellation()
+                lastHost = lan.host
+                groupLAN[id] = lan
+                deviceStates[id] = .connected
+                updateGroupState()
+                attempt = 0
+                // Take an initial /events snapshot before syncing so no outbox or collection update slips between pull and wait.
+                var event = try? JSONDecoder().decode(LANEvent.self, from: await lan.data("events", query: ["wait": "0"]))
+                var exchangedDigest: String?
+                var lastExchange = Date.distantPast
+                while !Task.isCancelled {
+                    var current = try group.load()
+                    guard let own = pairing.deviceID, current.records[own]?.live == true else {
+                        throw LANError(status: 401, code: "removed")
+                    }
+                    if exchangedDigest != current.digest || Date().timeIntervalSince(lastExchange) >= 15 {
+                        let sentDigest = current.digest
+                        current = try await lan.exchangeDevices(group, force: exchangedDigest != nil)
+                        try Task.checkCancellation()
+                        // If a local edit landed while the exchange was in flight, send it on the next pass.
+                        let latestDigest = (try? group.load().digest) ?? current.digest
+                        exchangedDigest = latestDigest == current.digest ? current.digest : sentDigest
+                        lastExchange = Date()
+                        if current != devices {
+                            devices = current
+                            reconcileGroupLinks()
+                            nudgeGroup(except: id)
+                        }
+                    }
+                    let changed: Bool
+                    do { changed = try await GroupSync.sync(store, with: lan) }
+                    catch let failure as LANError where [403, 404].contains(failure.status) { changed = false }
+                    try Task.checkCancellation()
+                    if changed { nudgeGroup(except: id) }
+                    refreshLocalLibrary()
+                    do {
+                        let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
+                            pairing.matchesConnection(PairingStore.load())
+                        }) { self.progress = $0 }
+                        if let failure = failures.first { message = failure }
+                    } catch let error as LANError where [409, 423].contains(error.status) {}
+                    updateQueue()
+                    if !approved.isEmpty {
+                        inbox.approved.formUnion(approved)
+                        try disk.save(inbox, "inbox.json")
+                        approved.removeAll()
+                    }
+                    try await pullInbox(disk, lan: lan)
+                    lastSync = Date()
+                    var query = ["wait": event == nil ? "0" : "15"]
+                    if let last = event?.outbox_generation { query["after_outbox"] = last }
+                    else if let last = event?.generation { query["after"] = last }
+                    if let shelfCursor = event?.shelf_cursor { query["since_shelf"] = shelfCursor }
+                    let poll = Task { [query] in
+                        try JSONDecoder().decode(LANEvent.self, from: await lan.data("events", query: query))
+                    }
+                    linkPolls[id] = poll
+                    let started = Date()
+                    do {
+                        let nextEvent = try await withTaskCancellationHandler {
+                            try await poll.value
+                        } onCancel: { poll.cancel() }
+                        event = LANEvent(
+                            v: nextEvent.v,
+                            generation: nextEvent.generation,
+                            kind: nextEvent.kind,
+                            kinds: nextEvent.kinds,
+                            outbox_generation: nextEvent.outbox_generation ?? event?.outbox_generation,
+                            shelf_cursor: nextEvent.shelf_cursor ?? event?.shelf_cursor
+                        )
+                    } catch is CancellationError {
+                        try Task.checkCancellation()
+                    } catch let error as URLError where error.code == .cancelled {
+                        try Task.checkCancellation()
+                    } catch let error as LANError where [404, 409].contains(error.status) {
+                        await groupSleep(id, seconds: 5)
+                    }
+                    if !poll.isCancelled, Date().timeIntervalSince(started) < 0.5 {
+                        await groupSleep(id, seconds: 0.5)
+                    }
+                    linkPolls[id] = nil
+                }
+            } catch let error as LANError where error.code == "removed" {
+                if !Task.isCancelled { forgetGroup(error.localizedDescription) }
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                groupLAN.removeValue(forKey: id)?.session.invalidateAndCancel()
+                deviceStates[id] = .offline
+                updateGroupState()
+                let browser = MDNSBrowser(fingerprint: id, onEndpoint: { [weak self] endpoint in
+                    Task { @MainActor [weak self] in
+                        self?.groupHints[id] = endpoint
+                        self?.linkWakes[id]?.cancel()
+                    }
+                })
+                browser.start()
+                await groupSleep(id, seconds: ConnectionPolicy.backoffSeconds(attempt: attempt, jitterUnit: Double.random(in: 0...1)))
+                browser.stop()
+                hints = groupHints.removeValue(forKey: id).map { [$0] } ?? []
+                attempt = min(attempt + 1, 12)
+            }
+        }
+    }
+
+    private var groupHints: [String: LANEndpoint] = [:]
+
+    private func groupSleep(_ id: String, seconds: Double) async {
+        let wait = Task<Void, Never> {
+            do { try await Task.sleep(for: .seconds(seconds)) } catch {}
+        }
+        linkWakes[id] = wait
+        await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+        linkWakes[id] = nil
+    }
+
+    func removeDevice(_ id: String) {
+        guard let disk, let own = pairing?.deviceID, id != own else { return }
+        let group = GroupStore(disk: disk)
+        // Give the last computer the removal while the connection still has a valid session.
+        if devices.computers.count == 1, devices.computers.first?.id == id {
+            guard let lan = groupLAN[id] else {
+                message = "Connect to this computer before removing it."
+                return
+            }
+            Task {
+                do {
+                    let identity = try PhoneIdentity.load()
+                    var proposal = try group.load()
+                    try proposal.remove(id, identity: identity)
+                    _ = try await lan.sendDevices(proposal, store: group)
+                    devices = try group.change { try $0.remove(id, identity: identity) }
+                    reconcileGroupLinks()
+                } catch let error as LANError where error.code == "removed" {
+                    forgetGroup(error.localizedDescription)
+                } catch { message = error.localizedDescription }
+            }
+            return
+        }
+        do {
+            let identity = try PhoneIdentity.load()
+            devices = try group.change { try $0.remove(id, identity: identity) }
+            reconcileGroupLinks()
+            nudgeGroup()
+        } catch { message = error.localizedDescription }
+    }
+
+    func leaveDevices() async {
+        guard usesGroup else { unpair(); return }
+        guard let disk, let own = pairing?.deviceID else { return }
+        let group = GroupStore(disk: disk)
+        do {
+            let identity = try PhoneIdentity.load()
+            var leaving = try group.load()
+            try leaving.remove(own, identity: identity)
+            for lan in Array(groupLAN.values) {
+                do {
+                    _ = try await lan.sendDevices(leaving, store: group, leaving: true)
+                    break
+                } catch let error as LANError where error.code == "removed" {
+                    break
+                } catch { try Task.checkCancellation() }
+            }
+            forgetGroup()
+        } catch { message = error.localizedDescription }
+    }
+
+    private func forgetGroup(_ reason: String? = nil) {
+        guard let pairing, let disk else { return }
+        do {
+            SharedConfig.retainedLibrary = pairing.storageID
+            SharedConfig.lastComputer = nil
+            try PairingStore.clear()
+            stopGroupLinks()
+            loop?.cancel()
+            loop = nil
+            stopNetworkMonitor()
+            self.pairing = nil
+            devices = DeviceList()
+            connectionState = .needsPairing
+            try GroupStore(disk: disk).clear()
+            try library?.resetLinks()
+            message = reason
+        } catch { message = error.localizedDescription }
+    }
+
     private func pullInbox(_ disk: Disk, lan: LAN) async throws {
         defer { progress = nil }
         for _ in 0..<5 {
             let data: Data
             do { data = try await lan.data("outbox", query: ["wait": "0"]) }
             catch let error as LANError where error.status == 404 { return }
-            let listing = try JSONDecoder().decode(OutboxListing.self, from: data).validItems
+            let source = lan.pairing.group == true ? lan.pairing.fingerprint : nil
+            let listing = try JSONDecoder().decode(OutboxListing.self, from: data).validItems.map { item in
+                var item = item
+                item.computer = source
+                return item
+            }
             try Task.checkCancellation()
             var updated = inbox
-            updated.reconcile(listing)
+            updated.reconcile(listing, computer: source, originalComputer: pairing?.fingerprint)
             if updated.pending.map(\.id) != inbox.pending.map(\.id) || updated.approved != inbox.approved {
                 try disk.save(updated, "inbox.json")
                 inbox = updated

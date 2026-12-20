@@ -30,8 +30,12 @@ clean-room rule applies: do not read CrossPaste's source.
 - Clip feed entries carry the item's `uid`, so an item that was first received as a clip and is later put in a collection on the source
   updates the same item here.
 - **First merge.** An unknown collection can match one unambiguous local shared collection by its current name (trimmed,
-  case-insensitive). A distinct local identity already recorded on any replica prevents an automatic merge. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
+  case-insensitive). A distinct local identity already recorded on any replica prevents a match by name. An item with an unknown uid and the same content in the same collection is the same item. Both sides keep the smaller
   uid and remember the other as an alias, so every computer ends up with the same choice and old references still resolve.
+- **Received aliases always apply**, also to collections that are kept side by side here: another device has already joined them, and
+  refusing would leave the devices different for good. In `sources` the greater uid wins per device, so the order of exchange does not matter.
+- Items can arrive before their collection, also when that collection then joins a local one. They wait and appear with it. Items with
+  the same key become one when their collections do.
 
 ## Versions and merging
 
@@ -65,6 +69,9 @@ clean-room rule applies: do not read CrossPaste's source.
   objects, collections before the items that use them. Cursor, epoch and paging work as in `/shelf/changes`, except that `full`
   means "merge everything", never "drop your copy". Deletes are ordinary objects with `deleted`.
 - `POST /lan/v1/peer/library` with the same page → `{"cursor":"…","want":["<sha256>",…]}`, for a receiver that cannot dial the source.
+- `PUT /lan/v1/peer/blob/<sha256>?size=N&offset=N` (`item=<uid>` optional, never `seq`) sends a wanted file; answers as in
+  DEVICE_SYNC.md. A hash missing from `want` proves nothing: the file can be over that computer's limit or its collection private there.
+  Before a phone lets go of its only copy, it uploads the file or gets a `200`/`206` for `GET …/blob/<sha256>?item=<uid>&offset=<size-1>`.
 - The feed poll answer and its wait also cover the library: it includes `"library":"<tip>"`, and a changed tip ends the wait.
 
 ```json
@@ -111,7 +118,7 @@ delete, and traffic stops.
 - A collection renamed before group contact matches its current name. If Ideas is renamed
   to Work and a new Ideas is created, another matching Ideas joins the current Ideas. Names have
   no uniqueness constraint. Collections already kept side by side on a replica carry distinct
-  local identities. When a name or a proposed alias is ambiguous, replicas keep the collections.
+  local identities. When a name is ambiguous, replicas keep the collections.
   Seeded collections participate in the same rule. Built-in shelf tabs stay local. A computer
   keeps its Grain routing through a rename or alias. Recreating Grain after deletion gets a new uid.
 - Matching, aliases and field stamps are independent of local row ids. Legacy ids keep their

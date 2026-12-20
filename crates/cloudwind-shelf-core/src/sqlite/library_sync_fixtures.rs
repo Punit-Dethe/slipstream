@@ -217,6 +217,9 @@ fn extra_cases() -> Vec<Value> {
     side_by_side["keys"] = json!([]);
     let mut side_other = new_ideas.clone();
     side_other["keys"] = json!([]);
+    let mut joined_elsewhere = category(CAT, "Ideas", 8);
+    joined_elsewhere["aliases"] = json!([OTHER]);
+    joined_elsewhere["sources"] = json!({source:OTHER, "cccccccccccccccccccccccccccccccc":CAT});
     cases.extend([
         run(
             "rename before first group contact matches current name",
@@ -230,8 +233,28 @@ fn extra_cases() -> Vec<Value> {
         ),
         run(
             "ambiguous side by side collections stay separate",
-            page(vec![side_by_side, side_other], vec![]),
+            page(vec![side_by_side.clone(), side_other.clone()], vec![]),
             vec![c(category("55555555555555555555555555555555", "Ideas", 9))],
+        ),
+        run(
+            "a received alias joins collections kept side by side",
+            page(
+                vec![side_by_side, side_other],
+                vec![
+                    item(ITEM_UID, CAT, "body", 10),
+                    item(ITEM_B, OTHER, "third body", 11),
+                    item("55555555555555555555555555555555", OTHER, "second body", 12),
+                ],
+            ),
+            vec![c(joined_elsewhere)],
+        ),
+        run(
+            "items wait for a collection that joins a local one",
+            page(vec![category(OTHER, "Ideas", 1)], vec![]),
+            vec![
+                i(item(ITEM_UID, CAT, "body", 4)),
+                c(category(CAT, "ideas", 3)),
+            ],
         ),
     ]);
     for seed in [17u32, 319, 8044] {
@@ -296,6 +319,9 @@ fn collection_merge_fixtures() {
     assert_eq!(cases[13]["expected"]["collection_count"], 1);
     assert_eq!(cases[14]["expected"]["collection_count"], 2);
     assert_eq!(cases[15]["expected"]["collection_count"], 3);
+    assert_eq!(cases[16]["expected"]["collection_count"], 1);
+    assert_eq!(cases[16]["expected"]["visible_item_count"], 3);
+    assert_eq!(cases[17]["expected"]["visible_item_count"], 1);
     let fixture = json!({"v":1,"writer":"0000000000000001","cases":cases});
     let path =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/fixtures/collection_merge.json");

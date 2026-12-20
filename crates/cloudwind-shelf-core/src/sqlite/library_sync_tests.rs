@@ -1069,3 +1069,79 @@ fn offline_devices_end_up_as_if_all_had_been_online_on_one_timeline() {
         settled();
     }
 }
+
+#[test]
+fn items_that_arrive_before_their_collection_show_up_when_it_joins_a_local_one() {
+    // Whichever of the two collections keeps its uid.
+    for (local, remote) in [("2", "1"), ("1", "2")].map(|(a, b)| (a.repeat(32), b.repeat(32))) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = make(dir.path(), 1);
+        let t = "018f00000000-0001-0000000000000002";
+        let mut pages = [
+            serde_json::json!({"collections":[{"uid":local,"name":{"v":"Ideas","t":t}}]}),
+            serde_json::json!({"items":[{"uid":"3".repeat(32),"in":{&remote:{"v":true,"t":t}},
+                "content":{"v":{"kind":"text","text":"body"},"t":t}}]}),
+            serde_json::json!({"collections":[{"uid":remote,"name":{"v":"Ideas","t":t}}]}),
+        ];
+        for page in &mut pages {
+            for (key, value) in [
+                ("v", 1.into()),
+                ("cursor", "a.1".into()),
+                ("full", false.into()),
+                ("more", false.into()),
+            ] {
+                page[key] = value;
+            }
+            for key in ["collections", "items"] {
+                if page[key].is_null() {
+                    page[key] = serde_json::json!([]);
+                }
+            }
+            let page: LibraryPage = serde_json::from_value(page.clone()).unwrap();
+            store.apply_library_push("a", &page).unwrap();
+        }
+        assert_eq!(shown(&store).1.len(), 1, "local {local}");
+    }
+}
+
+/// Devices make collections of the same name while apart, also several on one device.
+#[test]
+fn same_names_made_while_apart_end_up_the_same_everywhere() {
+    for seed in 1..=10_u64 {
+        let dir = tempfile::tempdir().unwrap();
+        let devices: Vec<_> = (0..4).map(|n| make(dir.path(), n)).collect();
+        let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        for _ in 0..40 {
+            let who = dice.roll(devices.len());
+            let cats = devices[who].sync_changes(None, 500).unwrap().categories;
+            if cats.is_empty() || dice.roll(3) == 0 {
+                cat(&devices[who], ["Ideas", "Work"][dice.roll(2)]);
+            } else {
+                let cat = cats[dice.roll(cats.len())].id.clone();
+                text(&devices[who], &cat, &format!("text {}", dice.roll(12)));
+            }
+            let (from, to) = (dice.roll(devices.len()), dice.roll(devices.len()));
+            if dice.roll(3) == 0 && from != to {
+                transfer(
+                    &devices[from],
+                    &devices[to],
+                    &format!("d{from}"),
+                    [1, 3, 500][dice.roll(3)],
+                );
+            }
+        }
+        for _ in 0..6 {
+            for from in 0..devices.len() {
+                for to in 0..devices.len() {
+                    if from != to {
+                        transfer(&devices[from], &devices[to], &format!("d{from}"), 500);
+                    }
+                }
+            }
+        }
+        for device in &devices[1..] {
+            assert_eq!(shown(device), shown(&devices[0]), "seed {seed}");
+            assert_eq!(snap(device), snap(&devices[0]), "seed {seed}");
+        }
+    }
+}
