@@ -22,6 +22,7 @@ internal class LibraryAdoption(
         adoptItems()
         replayQueue()
         remapRefused()
+        rememberIds()
         db.run("DELETE FROM sync_meta WHERE key = 'cursor'")
         change.everythingShownAnew()
     }
@@ -208,6 +209,13 @@ internal class LibraryAdoption(
             state[it.string(0)] = it.string(1)
         }
         return libraryJson.encodeToString(MapSerializer(String.serializer(), String.serializer()), state)
+    }
+
+    /** A list that is on screen during the move still has the earlier ids. */
+    private fun rememberIds() {
+        for ((kind, ids) in listOf(CATEGORY to collections, ITEM to items)) for ((id, uid) in ids) if (id != uid) {
+            db.run("INSERT OR REPLACE INTO library_aliases(kind, alias, uid) VALUES (?, ?, ?)", kind + EARLIER, id, uid)
+        }
     }
 
     /** Edits a computer had refused keep waiting for the user's decision, now under the new ids. */

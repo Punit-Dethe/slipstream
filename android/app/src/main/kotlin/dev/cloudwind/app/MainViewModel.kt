@@ -14,6 +14,7 @@ import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfItem
 import dev.cloudwind.core.ShelfSync
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.random.Random
@@ -805,7 +806,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun moveQuarantinedToCategory(opId: Long, newCategoryId: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.requeueQuarantinedOpToCategory(opId, newCategoryId)
+            try {
+                shelfDb.requeueQuarantinedOpToCategory(opId, newCategoryId)
+            } catch (_: IOException) {
+                // The collection or the file is gone: the edit keeps waiting for a decision.
+            }
             refreshShelf()
             replayNudge.trySend(Unit)
             OutboxScheduler.checkSoon(getApplication())

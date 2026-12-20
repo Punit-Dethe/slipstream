@@ -10,6 +10,8 @@ internal typealias Fields = Map<String, Field<String>>
 
 internal const val CATEGORY = 0
 internal const val ITEM = 1
+/** Added to a kind for ids that were only valid on this phone. They are never told to other devices. */
+internal const val EARLIER = 2
 internal const val OWNER = "owner:"
 private const val PREVIEW_CHARS = 4000
 private const val MAX_RICH_HTML_BYTES = 3072
@@ -77,6 +79,10 @@ internal fun compatible(a: Map<String, String>, b: Map<String, String>) = a.all 
 
 internal fun SqlDb.canonical(kind: Int, uid: String): String =
     first("SELECT uid FROM library_aliases WHERE kind = ? AND alias = ?", kind, uid) { it.string(0) } ?: uid
+
+/** For ids that come from a list on screen: it may still show those from before this phone had a library. */
+internal fun SqlDb.shown(kind: Int, id: String): String =
+    canonical(kind, first("SELECT uid FROM library_aliases WHERE kind = ? AND alias = ?", kind + EARLIER, id) { it.string(0) } ?: id)
 
 internal fun SqlDb.fields(kind: Int, uid: String): MutableMap<String, Field<String>> {
     val fields = HashMap<String, Field<String>>()

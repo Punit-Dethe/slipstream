@@ -245,8 +245,11 @@ class SharedLibrary(
 
     // ==================== What is shown ====================
 
-    fun canonicalCollection(id: String) = db.canonical(CATEGORY, id)
-    fun canonicalItem(id: String) = db.canonical(ITEM, id)
+    fun canonicalCollection(id: String) = db.shown(CATEGORY, id)
+    fun canonicalItem(id: String) = db.shown(ITEM, id)
+
+    /** False when another device has deleted it since the list was shown. */
+    fun hasCollection(id: String) = db.exists("SELECT 1 FROM categories WHERE id = ?", canonicalCollection(id))
 
     /** Only what changed since [since]; 0 reads everything. */
     fun viewSince(since: Long): LibraryView = db.transaction {
@@ -274,7 +277,7 @@ class SharedLibrary(
     }
 
     fun item(id: String): ShelfItem? = db.transaction {
-        val uid = db.canonical(ITEM, id)
+        val uid = db.shown(ITEM, id)
         val within = db.query("SELECT category_id FROM item_categories WHERE item_id = ? ORDER BY sort_idx", uid) { it.string(0) }
         db.first("$ITEM_COLUMNS FROM items WHERE id = ?", uid) { shelfItem(it, mapOf(uid to within)) }
     }

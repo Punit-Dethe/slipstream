@@ -101,7 +101,7 @@ internal class LibraryChange(
     }
 
     fun updateCollection(id: String, name: String?, color: String?, at: Long?) {
-        val uid = db.canonical(CATEGORY, id)
+        val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
         if (current.isEmpty()) return
         edit(CATEGORY, uid, current, buildMap {
@@ -111,13 +111,13 @@ internal class LibraryChange(
     }
 
     fun deleteCollection(id: String, at: Long?) {
-        val uid = db.canonical(CATEGORY, id)
+        val uid = db.shown(CATEGORY, id)
         val current = db.fields(CATEGORY, uid)
         if (current.isNotEmpty()) edit(CATEGORY, uid, current, mapOf("deleted" to "true"), at, always = true)
     }
 
     fun addItem(collection: String, content: LibraryContent, path: String?, origin: String, at: Long?): String {
-        val category = db.canonical(CATEGORY, collection)
+        val category = db.shown(CATEGORY, collection)
         val key = matchKey(category, content)
         // The same thing again in the same collection is the same item, as on the computers.
         val twin = key?.let {
@@ -164,7 +164,7 @@ internal class LibraryChange(
     }
 
     fun editItem(id: String, at: Long?, values: (Fields) -> Map<String, String>) {
-        val uid = db.canonical(ITEM, id)
+        val uid = db.shown(ITEM, id)
         val current = db.fields(ITEM, uid)
         if (current.isNotEmpty() && !withdrawn(current)) edit(ITEM, uid, current, values(current), at)
     }
@@ -175,24 +175,24 @@ internal class LibraryChange(
         val content = content(current)
         for ((category, present) in wanted) if (present) {
             useCollection(category)
-            content?.let { matchKey(category, it) }?.let { addKey(it, db.canonical(ITEM, id)) }
+            content?.let { matchKey(category, it) }?.let { addKey(it, db.shown(ITEM, id)) }
         }
         wanted.filter { it.value || it.key in current }.mapValues { it.value.toString() }
     }
 
     fun addToCollection(id: String, collection: String, at: Long?) =
-        changeMemberships(id, at) { mapOf(db.canonical(CATEGORY, collection) to true) }
+        changeMemberships(id, at) { mapOf(db.shown(CATEGORY, collection) to true) }
 
     fun removeFromCollection(id: String, collection: String, at: Long?) =
-        changeMemberships(id, at) { mapOf(db.canonical(CATEGORY, collection) to false) }
+        changeMemberships(id, at) { mapOf(db.shown(CATEGORY, collection) to false) }
 
     /** The item is in [collection] and in no other one afterwards. */
     fun moveItem(id: String, collection: String, at: Long?) = changeMemberships(id, at) { current ->
-        current.filter { isMember(it.key) && it.value.v == "true" }.mapValues { false } + (db.canonical(CATEGORY, collection) to true)
+        current.filter { isMember(it.key) && it.value.v == "true" }.mapValues { false } + (db.shown(CATEGORY, collection) to true)
     }
 
     fun deleteItem(id: String, at: Long?) {
-        val uid = db.canonical(ITEM, id)
+        val uid = db.shown(ITEM, id)
         val current = db.fields(ITEM, uid)
         // An item that is in no collection has left the shared ones already.
         if (db.liveMemberships(current).isNotEmpty()) edit(ITEM, uid, current, mapOf("deleted" to "true"), at, always = true)

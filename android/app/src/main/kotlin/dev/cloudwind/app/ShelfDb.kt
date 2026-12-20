@@ -321,6 +321,10 @@ class ShelfDb private constructor(private val appCtx: Context) :
         writableDatabase.insertOrThrow("pending_ops", null, cv)
     }
 
+    private fun requireCollection(id: String) {
+        if (!library.hasCollection(id)) throw IOException("This collection no longer exists")
+    }
+
     private val origin: String get() = Settings(appCtx).effectiveDeviceName()
 
     fun enqueueAddTextItem(categoryId: String, kind: String, text: String, clientId: String = UUID.randomUUID().toString()): String = edit(
@@ -333,7 +337,10 @@ class ShelfDb private constructor(private val appCtx: Context) :
             }
             clientId
         },
-        share = { addText(categoryId, kind, text, origin) },
+        share = {
+            requireCollection(categoryId)
+            addText(categoryId, kind, text, origin)
+        },
     ).also { recordRecentCategory(categoryId) }
 
     fun enqueueAddFileItem(
@@ -358,6 +365,7 @@ class ShelfDb private constructor(private val appCtx: Context) :
             clientId
         },
         share = {
+            requireCollection(categoryId)
             val staged = files.inspect(stagedPath) ?: throw IOException("Couldn't read the selected file")
             addFile(categoryId, kind == ShelfSync.KIND_IMAGE, name, mime, stagedPath, staged, origin)
         },

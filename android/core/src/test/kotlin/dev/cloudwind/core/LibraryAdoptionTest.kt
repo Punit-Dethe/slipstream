@@ -123,6 +123,28 @@ class LibraryAdoptionTest {
         assertNull(library.mirrorSource)
     }
 
+    @Test fun aListShownDuringTheMoveStillWorks() {
+        mirror()
+        op("create_cat", time - 10_000, "client_id" to "c1", "name" to "New")
+        upgrade()
+        library.activate(me, "Phone", pc)
+        library.addText("cat-1", "text", "late", "Phone")
+        library.addText("pending:c1", "text", "later", "Phone")
+        library.updateCollection("cat-2", "Office", null)
+        assertEquals(setOf("Ideas"), shown()["late"])
+        assertEquals(setOf("New"), shown()["later"])
+        assertEquals(setOf("Office"), shown()["three"])
+        receive(computer(time - 90_000))
+        assertTrue(library.hasCollection("cat-1"))
+        assertFalse(library.hasCollection("cat-9"))
+        library.addText("cat-1", "text", "after", "Phone")
+        assertEquals(setOf("Ideas"), shown()["after"])
+        assertEquals(setOf("Office"), shown()["three"])
+        // The earlier ids mean nothing to others.
+        val told = wire(library.changesFor(pc)!!.page)
+        assertTrue(told.collections.flatMap { it.aliases }.none { it.startsWith("cat-") || it.startsWith("pending") })
+    }
+
     @Test fun whatTheComputerNoLongerHasDisappears() {
         mirror()
         upgrade()
