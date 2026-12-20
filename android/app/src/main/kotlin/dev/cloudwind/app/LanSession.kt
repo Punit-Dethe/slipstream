@@ -6,13 +6,20 @@ import android.util.Log
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanDiscovery
 import dev.cloudwind.core.LanDiscoveryRateLimiter
+import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanInvalidPairToken
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.LanSubnetScanner
+import dev.cloudwind.core.MdnsDiscovery
 import dev.cloudwind.core.Pairing
 import java.io.IOException
 import java.net.Socket
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.SSLSocketFactory
 
 /**
@@ -21,17 +28,21 @@ import javax.net.ssl.SSLSocketFactory
  * pinned TLS connection pool, carrying `X-Cloudwind-Device-Name` on every request and updating
  * `Settings.pcName` from `hello` / `X-Cloudwind-Pc-Name`.
  *
- * Address recovery order (zero added PC cost):
- *  1. Persisted MRU "last good" addresses + QR addresses (current subnet first).
- *  2. If all known addresses fail on Wi-Fi/Ethernet, a rate-limited, bounded-concurrency `/24`
- *     subnet scan on the paired LAN port accepting only a host that passes pinned TLS verification
- *     and authenticates with this phone's per-device token (or deferred pair offer).
+ * Address recovery order:
+ *  1. Persisted MRU "last good" + QR addresses raced against system mDNS (`_slipstream._tcp`,
+ *     TXT `id` matching pinned fingerprint), so mDNS wins over stale addresses without delaying
+ *     fast last-good hits or breaking older PCs that do not advertise mDNS.
+ *  2. If Phase 1 fails on Wi-Fi/Ethernet, a rate-limited, bounded-concurrency `/24` subnet scan
+ *     on the paired LAN port accepting only a host that passes pinned TLS verification and
+ *     authenticates with this phone's per-device token (or deferred pair offer).
  */
 object LanSession {
     private const val TAG = "CloudwindLan"
     private const val KNOWN_PROBE_CONCURRENCY = 4
+    private const val KNOWN_PROBE_FIRST_CONNECT_MS = 1500
     private const val KNOWN_PROBE_CONNECT_MS = 1000
     private const val KNOWN_PROBE_READ_MS = 2500
+    private const val MDNS_INFLIGHT_EXTRA_MS = 1500L
 
     private val lock = Any()
     private val enrollLock = Any()
@@ -53,6 +64,8 @@ object LanSession {
         val deviceId: String? = null,
         /** Whether the PC says it holds our push registration (`hello`); null = not reported. */
         val pcHasPush: Boolean? = null,
+        /** True when `/hello` reported `"multi_category":true`. */
+        val multiCategory: Boolean? = null,
     )
 
     /**
@@ -121,8 +134,9 @@ object LanSession {
     }
 
     /**
-     * Returns the cached [LanClient], or locates the PC using known/last-good addresses first and a
-     * rate-limited `/24` pinned-TLS subnet scan on Wi-Fi/Ethernet if all known addresses fail.
+     * Returns the cached [LanClient], or locates the PC by racing known/last-good addresses with
+     * mDNS (`_slipstream._tcp`, TXT `id` matching the pinned fingerprint), falling back to a
+     * rate-limited `/24` pinned-TLS subnet scan on Wi-Fi/Ethernet.
      * Throws [LanRevoked] if the pinned PC explicitly reports that this phone was unpaired.
      */
     @Synchronized // Prevent two callers from redeeming the same single-use offer or scanning concurrently.
@@ -132,6 +146,7 @@ object LanSession {
         network: Network? = null,
         extraHints: List<String> = emptyList(),
         hintPort: Int? = null,
+        mdnsHints: List<LanEndpoint> = emptyList(),
         forceDiscovery: Boolean = false,
         shouldStop: () -> Boolean = { false },
     ): LanClient? {
@@ -185,72 +200,36 @@ object LanSession {
 
         val sslFactory = LanClient.pinnedSslSocketFactory(fp)
         val subnet = localNet?.let { Device.localIpv4Subnet(app, it) }
-        val knownHosts = LanDiscovery.orderKnownCandidates(
+        val knownEndpoints = LanDiscovery.orderCandidateEndpoints(
+            mdnsEndpoints = mdnsHints,
             lastGood = settings.lastLanHosts,
             qrAddrs = pairing.lanAddrs,
             extraHints = extraHints,
+            preferredPort = preferredPort,
+            fallbackPort = qrPort,
             subnet = subnet,
         )
-        val knownPairs = buildList {
-            val seen = LinkedHashSet<Pair<String, Int>>()
-            for (host in knownHosts) {
-                if (seen.add(host to preferredPort)) add(host to preferredPort)
-                if (qrPort != preferredPort && seen.add(host to qrPort)) add(host to qrPort)
-            }
-        }
 
-        // ---- Phase 1: Known / last-good addresses first ----
-        val first = knownPairs.firstOrNull()
-        if (first != null && !shouldStop()) {
-            probeHost(
-                ctx = app,
-                host = first.first,
-                port = first.second,
+        // ---- Phase 1: Known / last-good addresses raced with live mDNS discovery ----
+        val triedEndpoints = HashSet<LanEndpoint>()
+        if (!shouldStop()) {
+            val phase1Match = raceKnownAndMdns(
+                app = app,
+                knownEndpoints = knownEndpoints,
                 fp = fp,
                 pairing = pairing,
                 deviceName = wantedName,
                 secure = secure,
                 settings = settings,
                 outboxStore = outboxStore,
-                openSocket = clientSocketFactory,
+                probeSocketFactory = probeSocketFactory,
                 sslFactory = sslFactory,
-                connectTimeoutMs = 1500,
-                readTimeoutMs = 30_000,
-                keepClient = true,
-            )?.let { match ->
-                return finishMatch(app, match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
-            }
-        }
-
-        val remainingKnown = if (knownPairs.size > 1) knownPairs.drop(1) else emptyList()
-        if (remainingKnown.isNotEmpty() && !shouldStop()) {
-            val keyed = remainingKnown.mapIndexed { i, _ -> i.toString() }
-            val match = LanSubnetScanner.scan(
-                hosts = keyed,
-                maxConcurrency = KNOWN_PROBE_CONCURRENCY,
-                openSocket = probeSocketFactory,
+                localNet = localNet,
                 shouldStop = shouldStop,
-            ) { idxStr, trackedSocket ->
-                val (host, port) = remainingKnown[idxStr.toInt()]
-                probeHost(
-                    ctx = app,
-                    host = host,
-                    port = port,
-                    fp = fp,
-                    pairing = pairing,
-                    deviceName = wantedName,
-                    secure = secure,
-                    settings = settings,
-                    outboxStore = outboxStore,
-                    openSocket = trackedSocket,
-                    sslFactory = sslFactory,
-                    connectTimeoutMs = KNOWN_PROBE_CONNECT_MS,
-                    readTimeoutMs = KNOWN_PROBE_READ_MS,
-                    keepClient = false,
-                )
-            }
-            if (match != null) {
-                return finishMatch(app, match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
+                triedOut = triedEndpoints,
+            )
+            if (phase1Match != null) {
+                return finishMatch(app, phase1Match, fp, wantedName, settings, outboxStore, clientSocketFactory, sslFactory, openSocket == null, localNet)
             }
         }
 
@@ -258,7 +237,9 @@ object LanSession {
         if (localNet != null && subnet != null && !shouldStop()) {
             val networkKey = Device.networkDiscoveryKey(localNet, subnet)
             if (discoveryRateLimiter.tryAcquire(networkKey, force = forceDiscovery)) {
-                val triedIps = knownHosts.mapNotNull(LanDiscovery::parseIpv4).toSet()
+                val triedIps = (knownEndpoints.map { it.host } + triedEndpoints.map { it.host })
+                    .mapNotNull(LanDiscovery::parseIpv4)
+                    .toSet()
                 val preferredOctets = (settings.lastLanHosts + pairing.lanAddrs)
                     .mapNotNull(LanDiscovery::parseIpv4)
                     .map { it and 0xFF }
@@ -327,6 +308,239 @@ object LanSession {
         return null
     }
 
+    /**
+     * Races known/last-good endpoints against live mDNS (`_slipstream._tcp`) discovery so fresh
+     * mDNS announcements beat hanging stale addresses while fast last-good hits return immediately
+     * and stop mDNS browsing.
+     */
+    private fun raceKnownAndMdns(
+        app: Context,
+        knownEndpoints: List<LanEndpoint>,
+        fp: String,
+        pairing: Pairing,
+        deviceName: String,
+        secure: SecureStore,
+        settings: Settings,
+        outboxStore: OutboxStore,
+        probeSocketFactory: () -> Socket,
+        sslFactory: SSLSocketFactory,
+        localNet: Network?,
+        shouldStop: () -> Boolean,
+        triedOut: MutableSet<LanEndpoint>,
+    ): ProbeMatch? {
+        if (knownEndpoints.isEmpty() && localNet == null) return null
+
+        val done = AtomicBoolean(false)
+        val winner = AtomicReference<ProbeMatch?>(null)
+        val fatal = AtomicReference<Throwable?>(null)
+        val knownFinished = AtomicBoolean(knownEndpoints.isEmpty())
+        val mdnsUnavailable = AtomicBoolean(localNet == null)
+        val inFlightMdns = AtomicInteger(0)
+        val probed = ConcurrentHashMap.newKeySet<LanEndpoint>()
+        val activeSockets = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+        val workerThreads = CopyOnWriteArrayList<Thread>()
+        val wakeMonitor = Object()
+
+        fun notifyWake() {
+            synchronized(wakeMonitor) { wakeMonitor.notifyAll() }
+        }
+
+        fun closeAllActive() {
+            val iter = activeSockets.iterator()
+            while (iter.hasNext()) {
+                val s = iter.next()
+                iter.remove()
+                try { s.close() } catch (_: IOException) {}
+            }
+        }
+
+        fun makeTrackedSocketFactory(localSockets: MutableList<Socket>): () -> Socket = {
+            if (done.get() || shouldStop()) throw IOException("race cancelled")
+            val sock = probeSocketFactory()
+            activeSockets.add(sock)
+            localSockets.add(sock)
+            if (done.get() || shouldStop()) {
+                activeSockets.remove(sock)
+                try { sock.close() } catch (_: IOException) {}
+                throw IOException("race cancelled")
+            }
+            sock
+        }
+
+        fun probeEndpoint(ep: LanEndpoint, connectMs: Int, readMs: Int) {
+            if (done.get() || shouldStop()) return
+            if (!probed.add(ep)) return
+            val localSockets = ArrayList<Socket>(1)
+            try {
+                val hit = probeHost(
+                    ctx = app,
+                    host = ep.host,
+                    port = ep.port,
+                    fp = fp,
+                    pairing = pairing,
+                    deviceName = deviceName,
+                    secure = secure,
+                    settings = settings,
+                    outboxStore = outboxStore,
+                    openSocket = makeTrackedSocketFactory(localSockets),
+                    sslFactory = sslFactory,
+                    connectTimeoutMs = connectMs,
+                    readTimeoutMs = readMs,
+                    keepClient = false,
+                )
+                if (hit != null && winner.compareAndSet(null, hit)) {
+                    done.set(true)
+                    closeAllActive()
+                    notifyWake()
+                }
+            } catch (e: LanRevoked) {
+                if (fatal.compareAndSet(null, e)) {
+                    done.set(true)
+                    closeAllActive()
+                    notifyWake()
+                }
+            } catch (e: LanInvalidPairToken) {
+                if (fatal.compareAndSet(null, e)) {
+                    done.set(true)
+                    closeAllActive()
+                    notifyWake()
+                }
+            } catch (_: IOException) {
+            } catch (_: RuntimeException) {
+            } finally {
+                for (s in localSockets) {
+                    activeSockets.remove(s)
+                    try { s.close() } catch (_: IOException) {}
+                }
+            }
+        }
+
+        var mdnsBrowser: MdnsBrowser? = null
+        val startNs = System.nanoTime()
+        try {
+            if (localNet != null && !shouldStop()) {
+                val browser = MdnsBrowser(
+                    context = app,
+                    pinnedFingerprint = fp,
+                    network = localNet,
+                    onEndpoint = { ep ->
+                        if (done.get() || shouldStop()) return@MdnsBrowser
+                        if (ep in probed) return@MdnsBrowser
+                        inFlightMdns.incrementAndGet()
+                        val t = Thread({
+                            try {
+                                probeEndpoint(ep, KNOWN_PROBE_FIRST_CONNECT_MS, KNOWN_PROBE_READ_MS)
+                            } finally {
+                                inFlightMdns.decrementAndGet()
+                                notifyWake()
+                            }
+                        }, "cw-mdns-probe").apply { isDaemon = true }
+                        workerThreads.add(t)
+                        t.start()
+                    },
+                    onUnavailable = {
+                        mdnsUnavailable.set(true)
+                        notifyWake()
+                    },
+                )
+                mdnsBrowser = browser
+                if (!browser.start()) {
+                    mdnsUnavailable.set(true)
+                }
+            }
+
+            if (knownEndpoints.isNotEmpty() && !shouldStop()) {
+                val knownThread = Thread({
+                    try {
+                        probeEndpoint(knownEndpoints.first(), KNOWN_PROBE_FIRST_CONNECT_MS, KNOWN_PROBE_READ_MS)
+                        val rest = knownEndpoints.drop(1)
+                        if (rest.isNotEmpty() && !done.get() && !shouldStop()) {
+                            val keyed = rest.mapIndexed { i, _ -> i.toString() }
+                            val hit = LanSubnetScanner.scan(
+                                hosts = keyed,
+                                maxConcurrency = KNOWN_PROBE_CONCURRENCY,
+                                openSocket = probeSocketFactory,
+                                shouldStop = { done.get() || shouldStop() },
+                            ) { idxStr, trackedSocket ->
+                                val ep = rest[idxStr.toInt()]
+                                if (!probed.add(ep)) return@scan null
+                                probeHost(
+                                    ctx = app,
+                                    host = ep.host,
+                                    port = ep.port,
+                                    fp = fp,
+                                    pairing = pairing,
+                                    deviceName = deviceName,
+                                    secure = secure,
+                                    settings = settings,
+                                    outboxStore = outboxStore,
+                                    openSocket = trackedSocket,
+                                    sslFactory = sslFactory,
+                                    connectTimeoutMs = KNOWN_PROBE_CONNECT_MS,
+                                    readTimeoutMs = KNOWN_PROBE_READ_MS,
+                                    keepClient = false,
+                                )
+                            }
+                            if (hit != null && winner.compareAndSet(null, hit)) {
+                                done.set(true)
+                                closeAllActive()
+                            }
+                        }
+                    } catch (e: LanRevoked) {
+                        if (fatal.compareAndSet(null, e)) {
+                            done.set(true)
+                            closeAllActive()
+                        }
+                    } catch (e: LanInvalidPairToken) {
+                        if (fatal.compareAndSet(null, e)) {
+                            done.set(true)
+                            closeAllActive()
+                        }
+                    } finally {
+                        knownFinished.set(true)
+                        notifyWake()
+                    }
+                }, "cw-known-race").apply { isDaemon = true }
+                workerThreads.add(knownThread)
+                knownThread.start()
+            }
+
+            while (!done.get() && !shouldStop()) {
+                val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
+                val mdnsDone = mdnsUnavailable.get() ||
+                    (elapsedMs >= MdnsDiscovery.RACE_GRACE_MS && inFlightMdns.get() == 0) ||
+                    elapsedMs >= MdnsDiscovery.RACE_GRACE_MS + MDNS_INFLIGHT_EXTRA_MS
+                if (knownFinished.get() && mdnsDone) break
+                var interrupted = false
+                synchronized(wakeMonitor) {
+                    if (!done.get() && !shouldStop()) {
+                        try {
+                            wakeMonitor.wait(100L)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            interrupted = true
+                        }
+                    }
+                }
+                if (interrupted) break
+            }
+        } finally {
+            done.set(true)
+            try { mdnsBrowser?.close() } catch (_: Exception) {}
+            closeAllActive()
+            for (t in workerThreads) {
+                try { t.join(200L) } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
+            triedOut.addAll(probed)
+        }
+
+        fatal.get()?.let { throw it }
+        return winner.get()
+    }
+
     private fun finishMatch(
         ctx: Context,
         match: ProbeMatch,
@@ -342,6 +556,7 @@ object LanSession {
         settings.recordLanHost(match.host, match.advertisedAddrs)
         outboxStore.lastPort = match.port
         settings.pcOnNetwork = true
+        match.multiCategory?.let { settings.pcMultiCategory = it }
         discoveryRateLimiter.onConnected()
         settings.saveDiscoveryRateLimit(discoveryRateLimiter.snapshot())
 
@@ -465,6 +680,7 @@ object LanSession {
                     pushWake = info.push_wake,
                     deviceId = info.device_id ?: pairing.deviceId,
                     pcHasPush = info.push_registered,
+                    multiCategory = info.multi_category,
                 )
             } else {
                 client.close()

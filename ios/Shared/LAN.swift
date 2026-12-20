@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Network
 import Security
 
 struct LANError: LocalizedError {
@@ -21,6 +22,21 @@ struct LANError: LocalizedError {
     var permanent: Bool { [400, 403, 404, 411, 413, 415, 422].contains(status) }
 }
 
+private func verifyPinnedServerTrust(
+    _ challenge: URLAuthenticationChallenge,
+    fingerprint: String,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+) {
+    guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+          let trust = challenge.protectionSpace.serverTrust,
+          let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
+          hex(SHA256.hash(data: SecCertificateCopyData(leaf) as Data)) == fingerprint else {
+        completionHandler(.cancelAuthenticationChallenge, nil)
+        return
+    }
+    completionHandler(.useCredential, URLCredential(trust: trust))
+}
+
 private final class PinDelegate: NSObject, URLSessionTaskDelegate {
     let fingerprint: String
 
@@ -28,14 +44,7 @@ private final class PinDelegate: NSObject, URLSessionTaskDelegate {
 
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
-              let trust = challenge.protectionSpace.serverTrust,
-              let leaf = (SecTrustCopyCertificateChain(trust) as? [SecCertificate])?.first,
-              hex(SHA256.hash(data: SecCertificateCopyData(leaf) as Data)) == fingerprint else {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-            return
-        }
-        completionHandler(.useCredential, URLCredential(trust: trust))
+        verifyPinnedServerTrust(challenge, fingerprint: fingerprint, completionHandler: completionHandler)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
@@ -44,17 +53,329 @@ private final class PinDelegate: NSObject, URLSessionTaskDelegate {
     }
 }
 
+enum DownloadResumePolicy {
+    enum Action: Equatable {
+        case append(offset: Int64)
+        case overwrite
+        case invalidResume
+    }
+
+    static func decide(
+        statusCode: Int,
+        offset: Int64,
+        expectedSize: Int64?,
+        expectedEtag: String?,
+        contentRange: String?,
+        responseEtag: String?
+    ) -> Action {
+        if statusCode == 206 {
+            guard offset > 0, let expectedSize,
+                  contentRange == "bytes \(offset)-\(expectedSize - 1)/\(expectedSize)" else {
+                return .invalidResume
+            }
+            if let expectedEtag {
+                let normalized = responseEtag?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                guard normalized == "\"\(expectedEtag.lowercased())\"" else {
+                    return .invalidResume
+                }
+            }
+            return .append(offset: offset)
+        }
+        return .overwrite
+    }
+}
+
+private func checkHTTPResponse(_ response: URLResponse, body: Data) throws -> HTTPURLResponse {
+    guard let http = response as? HTTPURLResponse else { throw LANError(status: 0, code: "offline") }
+    guard (200...299).contains(http.statusCode) else {
+        let error = (try? JSONSerialization.jsonObject(with: body)) as? [String: String]
+        throw LANError(status: http.statusCode, code: error?["error"] ?? "http_error")
+    }
+    return http
+}
+
+private func isOutOfSpaceError(_ error: Error) -> Bool {
+    let ns = error as NSError
+    if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError { return true }
+    if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return true }
+    return false
+}
+
+// Streams URLSession data chunks straight into the partial file without byte-by-byte iteration
+// or whole-file buffering, preserving Range/ETag resume checks, size limits, and cancellation.
+private final class StreamDownloadDelegate: NSObject, URLSessionDataDelegate {
+    private static let maxErrorBodyBytes = 4096
+
+    private let fingerprint: String
+    private let partial: URL
+    private let offset: Int64
+    private let etag: String?
+    private let expectedSize: Int64?
+
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var continuation: CheckedContinuation<HTTPURLResponse, Error>?
+    private var httpResponse: HTTPURLResponse?
+    private var handle: FileHandle?
+    private var writtenLength: Int64 = 0
+    private var isErrorBody = false
+    private var errorBody = Data()
+    private var finished = false
+    private var cancelled = false
+
+    init(fingerprint: String, partial: URL, offset: Int64, etag: String?, expectedSize: Int64?) {
+        self.fingerprint = fingerprint
+        self.partial = partial
+        self.offset = offset
+        self.etag = etag
+        self.expectedSize = expectedSize
+    }
+
+    func start(task: URLSessionDataTask, continuation: CheckedContinuation<HTTPURLResponse, Error>) {
+        var alreadyCancelled = false
+        lock.lock()
+        if cancelled || finished {
+            finished = true
+            alreadyCancelled = true
+        } else {
+            self.task = task
+            self.continuation = continuation
+        }
+        lock.unlock()
+
+        if alreadyCancelled {
+            continuation.resume(throwing: CancellationError())
+        } else {
+            task.resume()
+        }
+    }
+
+    func cancel() {
+        var taskToCancel: URLSessionDataTask?
+        var contToFail: CheckedContinuation<HTTPURLResponse, Error>?
+
+        lock.lock()
+        cancelled = true
+        if !finished {
+            finished = true
+            taskToCancel = task
+            task = nil
+            contToFail = continuation
+            continuation = nil
+            try? handle?.close()
+            handle = nil
+        }
+        lock.unlock()
+
+        taskToCancel?.cancel()
+        contToFail?.resume(throwing: CancellationError())
+    }
+
+    private func finish(with result: Result<HTTPURLResponse, Error>) -> URLSessionDataTask? {
+        var cont: CheckedContinuation<HTTPURLResponse, Error>?
+        var taskToCancel: URLSessionDataTask?
+
+        lock.lock()
+        if !finished {
+            finished = true
+            cont = continuation
+            continuation = nil
+            taskToCancel = task
+            task = nil
+            try? handle?.close()
+            handle = nil
+        }
+        lock.unlock()
+
+        if let cont {
+            switch result {
+            case .success(let http): cont.resume(returning: http)
+            case .failure(let error): cont.resume(throwing: error)
+            }
+        }
+        return taskToCancel
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        verifyPinnedServerTrust(challenge, fingerprint: fingerprint, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        var disposition: URLSession.ResponseDisposition = .allow
+        var immediateError: Error?
+
+        lock.lock()
+        if finished || cancelled {
+            disposition = .cancel
+        } else if let http = response as? HTTPURLResponse {
+            httpResponse = http
+            if !(200...299).contains(http.statusCode) {
+                isErrorBody = true
+                errorBody.removeAll(keepingCapacity: true)
+                disposition = .allow
+            } else {
+                let decision = DownloadResumePolicy.decide(
+                    statusCode: http.statusCode,
+                    offset: offset,
+                    expectedSize: expectedSize,
+                    expectedEtag: etag,
+                    contentRange: http.value(forHTTPHeaderField: "Content-Range"),
+                    responseEtag: http.value(forHTTPHeaderField: "ETag")
+                )
+                switch decision {
+                case .invalidResume:
+                    disposition = .cancel
+                    immediateError = LANError(status: 416, code: "integrity")
+                case .append(let resumeOffset):
+                    do {
+                        let fh = try FileHandle(forWritingTo: partial)
+                        try fh.seek(toOffset: UInt64(resumeOffset))
+                        handle = fh
+                        writtenLength = resumeOffset
+                        disposition = .allow
+                    } catch {
+                        disposition = .cancel
+                        immediateError = isOutOfSpaceError(error) ? LANError(status: 0, code: "storage") : error
+                    }
+                case .overwrite:
+                    do {
+                        try Data().write(to: partial, options: .atomic)
+                        let fh = try FileHandle(forWritingTo: partial)
+                        handle = fh
+                        writtenLength = 0
+                        disposition = .allow
+                    } catch {
+                        disposition = .cancel
+                        immediateError = isOutOfSpaceError(error) ? LANError(status: 0, code: "storage") : error
+                    }
+                }
+            }
+        } else {
+            disposition = .cancel
+            immediateError = LANError(status: 0, code: "offline")
+        }
+        lock.unlock()
+
+        if let immediateError {
+            _ = finish(with: .failure(immediateError))
+        }
+        completionHandler(disposition)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if data.isEmpty { return }
+        var failureToReport: Error?
+
+        lock.lock()
+        if !finished && !cancelled {
+            if isErrorBody {
+                let remaining = Self.maxErrorBodyBytes - errorBody.count
+                if remaining > 0 {
+                    errorBody.append(data.prefix(remaining))
+                }
+                if errorBody.count >= Self.maxErrorBodyBytes, let http = httpResponse {
+                    do {
+                        _ = try checkHTTPResponse(http, body: errorBody)
+                    } catch {
+                        failureToReport = error
+                    }
+                }
+            } else if let fh = handle {
+                let nextLength = writtenLength + Int64(data.count)
+                if let expectedSize, nextLength > expectedSize {
+                    failureToReport = LANError(status: 0, code: "integrity")
+                } else {
+                    do {
+                        try fh.write(contentsOf: data)
+                        writtenLength = nextLength
+                    } catch {
+                        failureToReport = isOutOfSpaceError(error) ? LANError(status: 0, code: "storage") : error
+                    }
+                }
+            }
+        }
+        lock.unlock()
+
+        if let failureToReport {
+            let taskToCancel = finish(with: .failure(failureToReport))
+            taskToCancel?.cancel()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        var result: Result<HTTPURLResponse, Error>?
+
+        lock.lock()
+        if !finished {
+            if cancelled {
+                result = .failure(CancellationError())
+            } else if isErrorBody, let http = httpResponse {
+                do {
+                    _ = try checkHTTPResponse(http, body: errorBody)
+                    result = .failure(LANError(status: http.statusCode, code: "http_error"))
+                } catch let checkedError {
+                    result = .failure(checkedError)
+                }
+            } else if let error {
+                result = .failure(error)
+            } else if let http = httpResponse {
+                if let expectedSize, writtenLength != expectedSize {
+                    result = .failure(LANError(status: 0, code: "integrity"))
+                } else {
+                    result = .success(http)
+                }
+            } else {
+                result = .failure(LANError(status: 0, code: "offline"))
+            }
+        }
+        lock.unlock()
+
+        if let result {
+            _ = finish(with: result)
+        }
+    }
+}
+
 struct Hello: Decodable {
     var v: Int?
     var service, pc_name, device_id: String?
     var addrs: [String]?
     var quick_text: Bool?
+    var multi_category: Bool?
 }
 
 struct Enrollment: Decodable {
     var device_id, lan_token: String
     var pc_name: String?
     var addrs: [String]?
+}
+
+struct LANEvent: Decodable, Equatable {
+    var v: Int?
+    var generation: String
+    var kind: String?
+    var kinds: [String]?
+    var outbox_generation: String?
+    var shelf_cursor: String?
+
+    var isLegacy: Bool {
+        outbox_generation == nil && kind == nil && (kinds ?? []).isEmpty
+    }
+
+    var hasOutbox: Bool {
+        (kinds ?? []).contains("outbox") || kind == "outbox" || kind == "both"
+    }
+
+    var hasShelf: Bool {
+        (kinds ?? []).contains("shelf") || kind == "shelf" || kind == "both"
+    }
 }
 
 final class LAN {
@@ -69,6 +390,7 @@ final class LAN {
     let session: URLSession
     private(set) var pcName: String?
     private(set) var quickText = false
+    private(set) var multiCategory = false
 
     init(host: String, pairing: Pairing, name: String, probe: Bool = false) {
         self.host = host
@@ -79,7 +401,7 @@ final class LAN {
         config.urlCache = nil
         config.httpCookieStorage = nil
         config.allowsCellularAccess = false
-        config.timeoutIntervalForRequest = probe ? 1.5 : 55
+        config.timeoutIntervalForRequest = probe ? 1.5 : 65
         config.timeoutIntervalForResource = probe ? 1.5 : 60 * 60
         session = URLSession(configuration: config, delegate: PinDelegate(pairing.fingerprint), delegateQueue: nil)
     }
@@ -105,12 +427,7 @@ final class LAN {
     }
 
     private func checked(_ response: URLResponse, body: Data) throws -> HTTPURLResponse {
-        guard let http = response as? HTTPURLResponse else { throw LANError(status: 0, code: "offline") }
-        guard (200...299).contains(http.statusCode) else {
-            let error = (try? JSONSerialization.jsonObject(with: body)) as? [String: String]
-            throw LANError(status: http.statusCode, code: error?["error"] ?? "http_error")
-        }
-        return http
+        try checkHTTPResponse(response, body: body)
     }
 
     private func noteName(_ response: HTTPURLResponse) {
@@ -144,51 +461,30 @@ final class LAN {
     // Commit completed downloads to the caller's partial file before integrity verification.
     func download(_ path: String, to partial: URL, offset: Int64 = 0, etag: String? = nil,
                   expectedSize: Int64? = nil) async throws {
+        try Task.checkCancellation()
         var headers: [String: String] = [:]
         if offset > 0 {
             headers["Range"] = "bytes=\(offset)-"
             if let etag { headers["If-Range"] = "\"\(etag)\"" }
         }
         let request = try request(path, method: "GET", query: [:], headers: headers)
-        let (bytes, response) = try await session.bytes(for: request)
-        guard let http = response as? HTTPURLResponse else { throw LANError(status: 0, code: "offline") }
-        if !(200...299).contains(http.statusCode) {
-            var body = Data()
-            for try await byte in bytes {
-                body.append(byte)
-                if body.count == 4096 { break }
+        let delegate = StreamDownloadDelegate(
+            fingerprint: pairing.fingerprint,
+            partial: partial,
+            offset: offset,
+            etag: etag,
+            expectedSize: expectedSize
+        )
+        let task = session.dataTask(with: request)
+        task.delegate = delegate
+        let http = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                delegate.start(task: task, continuation: continuation)
             }
-            _ = try checked(http, body: body)
+        } onCancel: {
+            delegate.cancel()
         }
         noteName(http)
-        let append = http.statusCode == 206
-        if append {
-            guard offset > 0, let expectedSize,
-                  http.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(expectedSize - 1)/\(expectedSize)",
-                  etag == nil || http.value(forHTTPHeaderField: "ETag")?.lowercased() == "\"\(etag ?? "")\"" else {
-                throw LANError(status: 416, code: "integrity")
-            }
-        } else {
-            try Data().write(to: partial, options: .atomic)
-        }
-        let handle = try FileHandle(forWritingTo: partial)
-        defer { try? handle.close() }
-        if append { try handle.seekToEnd() }
-        var buffer = Data()
-        buffer.reserveCapacity(64 * 1024)
-        var length = append ? offset : 0
-        for try await byte in bytes {
-            length += 1
-            if let expectedSize, length > expectedSize { throw LANError(status: 0, code: "integrity") }
-            buffer.append(byte)
-            if buffer.count == 64 * 1024 {
-                try handle.write(contentsOf: buffer)
-                buffer.removeAll(keepingCapacity: true)
-                try Task.checkCancellation()
-            }
-        }
-        try handle.write(contentsOf: buffer)
-        if let expectedSize, length != expectedSize { throw LANError(status: 0, code: "integrity") }
     }
 
     func hello() async throws -> Hello {
@@ -196,6 +492,7 @@ final class LAN {
         if hello.service != nil && hello.service != Self.service { throw LANError(status: 0, code: "offline") }
         pcName = hello.pc_name ?? pcName
         quickText = hello.quick_text == true
+        multiCategory = hello.multi_category == true
         return hello
     }
 
@@ -203,6 +500,303 @@ final class LAN {
         guard let offer = pairing.offer else { throw LANError(status: 0, code: "offline") }
         return try JSONDecoder().decode(Enrollment.self, from: await data("pair", method: "POST",
             json: ["pair_token": offer, "device_name": deviceName], authenticated: false))
+    }
+}
+
+struct LANEndpoint: Equatable, Hashable {
+    var host: String
+    var port: Int
+}
+
+enum MDNSMatch {
+    static let serviceType = "_slipstream._tcp"
+    static let raceGraceSeconds: TimeInterval = 2.0
+
+    static func normalizeFingerprint(_ raw: String?) -> String? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              matches(clean, #"^[0-9a-f]{64}$"#) else { return nil }
+        return clean
+    }
+
+    static func matchesTXT(_ txt: [String: String], pinnedFingerprint: String) -> Bool {
+        guard let pin = normalizeFingerprint(pinnedFingerprint) else { return false }
+        let rawId = txt["id"] ?? txt.first(where: { $0.key.caseInsensitiveCompare("id") == .orderedSame })?.value
+        guard let candidate = normalizeFingerprint(rawId) else { return false }
+        return candidate == pin
+    }
+
+    static func extractIPv4(_ rawBytes: Data) -> String? {
+        guard rawBytes.count == 4 else { return nil }
+        let bytes = [UInt8](rawBytes)
+        let ip = (UInt32(bytes[0]) << 24) | (UInt32(bytes[1]) << 16) | (UInt32(bytes[2]) << 8) | UInt32(bytes[3])
+        guard Subnet.local(ip) else { return nil }
+        return Subnet.format(ip)
+    }
+
+    static func orderCandidates(
+        mdns: [LANEndpoint],
+        storedHosts: [String],
+        defaultPort: Int,
+        subnets: [Subnet]
+    ) -> [LANEndpoint] {
+        func tier(_ host: String) -> Int {
+            guard let ip = Subnet.parse(host) else { return 2 }
+            return subnets.map { $0.tier(ip) }.min() ?? 2
+        }
+        func isSelf(_ host: String) -> Bool {
+            guard let ip = Subnet.parse(host) else { return false }
+            return subnets.contains { $0.address == ip }
+        }
+
+        let validMdns = unique(mdns.filter { ep in
+            let host = ep.host.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !host.isEmpty && (1...65535).contains(ep.port) && !isSelf(host)
+        }.map { LANEndpoint(host: $0.host.trimmingCharacters(in: .whitespacesAndNewlines), port: $0.port) })
+            .enumerated()
+            .sorted {
+                let a = tier($0.element.host), b = tier($1.element.host)
+                return a == b ? $0.offset < $1.offset : a < b
+            }
+            .map(\.element)
+
+        let stored = unique(storedHosts.compactMap(Subnet.parse))
+            .filter { ip in !subnets.contains { $0.address == ip } }
+            .enumerated()
+            .sorted {
+                let a = subnets.map { $0.tier($0.element) }.min() ?? 2
+                let b = subnets.map { $0.tier($1.element) }.min() ?? 2
+                return a == b ? $0.offset < $1.offset : a < b
+            }
+            .map { LANEndpoint(host: Subnet.format($0.element), port: defaultPort) }
+            .filter { (1...65535).contains($0.port) }
+
+        return unique(validMdns + stored)
+    }
+}
+
+enum ConnectionState: String, Equatable {
+    case connecting
+    case connected
+    case offline
+    case needsPairing
+
+    var label: String {
+        switch self {
+        case .connecting: "Connecting…"
+        case .connected: "Connected"
+        case .offline: "Offline"
+        case .needsPairing: "Needs Pairing"
+        }
+    }
+}
+
+enum ConnectionEvent: Equatable {
+    case unpaired
+    case revoked
+    case startConnect
+    case connected
+    case disconnected
+    case offline
+    case networkChanged
+    case foregrounded
+    case mdnsFound
+}
+
+enum ConnectionPolicy {
+    static let initialBackoffSeconds: Double = 0.5
+    static let maxBackoffSeconds: Double = 60.0
+    static let maxJitterFraction: Double = 0.2
+
+    static func backoffSeconds(attempt: Int, jitterUnit: Double = 0.0) -> Double {
+        let clamped = max(0, min(attempt, 10))
+        let base = min(initialBackoffSeconds * pow(2.0, Double(clamped)), maxBackoffSeconds)
+        let jitter = max(0.0, min(jitterUnit, 1.0))
+        return min(base * (1.0 + maxJitterFraction * jitter), maxBackoffSeconds)
+    }
+
+    static func reduce(_ state: ConnectionState, event: ConnectionEvent) -> ConnectionState {
+        switch event {
+        case .unpaired, .revoked:
+            return .needsPairing
+        case .startConnect:
+            return .connecting
+        case .connected:
+            return state == .needsPairing ? .needsPairing : .connected
+        case .disconnected, .offline:
+            return state == .needsPairing ? .needsPairing : .offline
+        case .networkChanged:
+            return state == .needsPairing ? .needsPairing : .connecting
+        case .foregrounded, .mdnsFound:
+            return state == .offline ? .connecting : state
+        }
+    }
+
+    static func resetsBackoff(_ event: ConnectionEvent) -> Bool {
+        switch event {
+        case .connected, .foregrounded, .networkChanged, .mdnsFound: true
+        default: false
+        }
+    }
+}
+
+// Network.framework Bonjour browser + TCP endpoint resolver for `_slipstream._tcp`.
+// Started only in the foreground while offline/connecting or while the share extension is sending.
+final class MDNSBrowser {
+    private let fingerprint: String
+    private let queue = DispatchQueue(label: "app.slipstream.ios.mdns")
+    private let onEndpoint: (LANEndpoint) -> Void
+    private let onUnavailable: () -> Void
+
+    private let lock = NSLock()
+    private var browser: NWBrowser?
+    private var resolvers: [UUID: NWConnection] = [:]
+    private var stopped = false
+
+    init(fingerprint: String, onEndpoint: @escaping (LANEndpoint) -> Void, onUnavailable: @escaping () -> Void = {}) {
+        self.fingerprint = fingerprint
+        self.onEndpoint = onEndpoint
+        self.onUnavailable = onUnavailable
+    }
+
+    deinit { stop() }
+
+    func start() {
+        guard MDNSMatch.normalizeFingerprint(fingerprint) != nil else {
+            onUnavailable()
+            return
+        }
+        lock.lock()
+        guard !stopped, browser == nil else {
+            lock.unlock()
+            return
+        }
+        let params = NWParameters()
+        params.includePeerToPeer = false
+        params.prohibitedInterfaceTypes = [.cellular]
+        let nwBrowser = NWBrowser(for: .bonjourWithTXTRecord(type: MDNSMatch.serviceType, domain: nil), using: params)
+        browser = nwBrowser
+        lock.unlock()
+
+        nwBrowser.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            if case .failed = state {
+                self.onUnavailable()
+                self.stop()
+            }
+        }
+        nwBrowser.browseResultsChangedHandler = { [weak self] _, changes in
+            guard let self else { return }
+            for change in changes {
+                switch change {
+                case .added(let result):
+                    self.inspect(result)
+                case .changed(old: _, new: let result, flags: _):
+                    self.inspect(result)
+                case .removed, .identical:
+                    break
+                @unknown default:
+                    break
+                }
+            }
+        }
+        nwBrowser.start(queue: queue)
+    }
+
+    func stop() {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        stopped = true
+        let activeBrowser = browser
+        browser = nil
+        let activeResolvers = Array(resolvers.values)
+        resolvers.removeAll()
+        lock.unlock()
+
+        activeBrowser?.stateUpdateHandler = nil
+        activeBrowser?.browseResultsChangedHandler = nil
+        activeBrowser?.cancel()
+        for connection in activeResolvers {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
+    }
+
+    private func inspect(_ result: NWBrowser.Result) {
+        guard case .bonjour(let txtRecord) = result.metadata else { return }
+        var dict = txtRecord.dictionary
+        if dict["id"] == nil, let entry = txtRecord.getEntry(for: "id") {
+            switch entry {
+            case .string(let value): dict["id"] = value
+            case .data(let data):
+                if let value = String(data: data, encoding: .utf8) { dict["id"] = value }
+            default: break
+            }
+        }
+        guard MDNSMatch.matchesTXT(dict, pinnedFingerprint: fingerprint) else { return }
+        resolve(result.endpoint)
+    }
+
+    private func resolve(_ endpoint: NWEndpoint) {
+        let id = UUID()
+        let params = NWParameters.tcp
+        params.includePeerToPeer = false
+        params.prohibitedInterfaceTypes = [.cellular]
+        if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+            ip.version = .v4
+        }
+        let connection = NWConnection(to: endpoint, using: params)
+
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        resolvers[id] = connection
+        lock.unlock()
+
+        connection.stateUpdateHandler = { [weak self, weak connection] state in
+            guard let self, let connection else { return }
+            switch state {
+            case .ready:
+                let resolved = Self.extractEndpoint(from: connection.currentPath?.remoteEndpoint)
+                self.finishResolver(id: id, connection: connection)
+                if let resolved {
+                    self.onEndpoint(resolved)
+                }
+            case .failed, .cancelled:
+                self.finishResolver(id: id, connection: connection)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+
+        queue.asyncAfter(deadline: .now() + 2.0) { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            self.finishResolver(id: id, connection: connection)
+        }
+    }
+
+    private func finishResolver(id: UUID, connection: NWConnection) {
+        lock.lock()
+        let removed = resolvers.removeValue(forKey: id)
+        lock.unlock()
+        if removed != nil {
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        }
+    }
+
+    private static func extractEndpoint(from endpoint: NWEndpoint?) -> LANEndpoint? {
+        guard case .hostPort(let host, let port) = endpoint,
+              case .ipv4(let v4) = host,
+              let ip = MDNSMatch.extractIPv4(v4.rawValue) else { return nil }
+        let portInt = Int(port.rawValue)
+        guard (1...65535).contains(portInt) else { return nil }
+        return LANEndpoint(host: ip, port: portInt)
     }
 }
 
@@ -281,21 +875,27 @@ actor Discovery {
     private var lastScan: Date?
     private var lastNetworks: [Subnet] = []
 
-    func connect(_ pairing: Pairing, name: String, manual: Bool = false) async throws -> (LAN, Pairing) {
+    func connect(_ pairing: Pairing, name: String, manual: Bool = false,
+                 mdnsHints: [LANEndpoint] = []) async throws -> (LAN, Pairing) {
         let networks = Subnet.interfaces()
+        let ordered = MDNSMatch.orderCandidates(
+            mdns: mdnsHints,
+            storedHosts: pairing.addresses,
+            defaultPort: pairing.port,
+            subnets: networks
+        )
         let known = unique(pairing.addresses.compactMap(Subnet.parse)).filter { ip in
             !networks.contains { $0.address == ip }
         }
-        func tier(_ ip: UInt32) -> Int { networks.map { $0.tier(ip) }.min() ?? 2 }
-        let ordered = known.enumerated().sorted {
-            let a = tier($0.element), b = tier($1.element)
-            return a == b ? $0.offset < $1.offset : a < b
-        }.map(\.element)
-        if !ordered.isEmpty, let match = try await scan(ordered, pairing: pairing, name: name) {
+
+        // Phase 1: Race last-good/known addresses against live mDNS discovery (mDNS wins over stale addresses).
+        if let match = try await raceKnownAndMDNS(ordered, pairing: pairing, name: name) {
             lastScan = nil
             misses = 0
             return try await Self.connected(match, name: name)
         }
+
+        // Phase 2: Existing rate-limited /24 subnet scan as last fallback.
         if networks != lastNetworks {
             lastNetworks = networks
             lastScan = nil
@@ -305,7 +905,9 @@ actor Discovery {
         if let lastScan, Date().timeIntervalSince(lastScan) < Double(delay) {
             throw LANError(status: 0, code: "offline")
         }
-        let candidates = unique(networks.flatMap { $0.candidates(known: known) }).filter { !known.contains($0) }
+        let candidates = unique(networks.flatMap { $0.candidates(known: known) })
+            .filter { !known.contains($0) }
+            .map { LANEndpoint(host: Subnet.format($0), port: pairing.port) }
         guard !candidates.isEmpty else { throw LANError(status: 0, code: "offline") }
         lastScan = Date()
         let result = try await scan(candidates, pairing: pairing, name: name)
@@ -319,12 +921,136 @@ actor Discovery {
         throw LANError(status: 0, code: "offline")
     }
 
-    private func scan(_ ips: [UInt32], pairing: Pairing, name: String) async throws -> Match? {
+    private func raceKnownAndMDNS(_ ordered: [LANEndpoint], pairing: Pairing, name: String) async throws -> Match? {
         try await withThrowingTaskGroup(of: Match?.self) { group in
-            var remaining = ips.makeIterator()
+            if !ordered.isEmpty {
+                group.addTask {
+                    try await self.scan(ordered, pairing: pairing, name: name)
+                }
+            }
+            group.addTask {
+                try await Self.probeViaMDNS(pairing: pairing, name: name)
+            }
+            while let result = try await group.next() {
+                if let result {
+                    group.cancelAll()
+                    return result
+                }
+            }
+            return nil
+        }
+    }
+
+    private enum MDNSRaceEvent {
+        case endpoint(LANEndpoint)
+        case matched(Match)
+        case probeFinished
+        case fatal(Error)
+        case unavailable
+        case graceElapsed
+        case hardTimeout
+    }
+
+    private static func probeViaMDNS(pairing: Pairing, name: String) async throws -> Match? {
+        guard MDNSMatch.normalizeFingerprint(pairing.fingerprint) != nil else { return nil }
+        var streamContinuation: AsyncStream<MDNSRaceEvent>.Continuation?
+        let stream = AsyncStream<MDNSRaceEvent> { continuation in
+            streamContinuation = continuation
+        }
+        guard let continuation = streamContinuation else { return nil }
+
+        let browser = MDNSBrowser(
+            fingerprint: pairing.fingerprint,
+            onEndpoint: { endpoint in continuation.yield(.endpoint(endpoint)) },
+            onUnavailable: { continuation.yield(.unavailable) }
+        )
+        continuation.onTermination = { _ in browser.stop() }
+        browser.start()
+
+        return try await withTaskCancellationHandler {
+            defer {
+                browser.stop()
+                continuation.finish()
+            }
+            return try await withThrowingTaskGroup(of: Void.self, returning: Match?.self) { group in
+                group.addTask {
+                    try? await Task.sleep(for: .seconds(MDNSMatch.raceGraceSeconds))
+                    if !Task.isCancelled { continuation.yield(.graceElapsed) }
+                    try? await Task.sleep(for: .seconds(1.5))
+                    if !Task.isCancelled { continuation.yield(.hardTimeout) }
+                }
+
+                var seen = Set<LANEndpoint>()
+                var inFlight = 0
+                var graceExpired = false
+
+                for await event in stream {
+                    if Task.isCancelled { break }
+                    switch event {
+                    case .endpoint(let ep):
+                        guard seen.insert(ep).inserted else { continue }
+                        inFlight += 1
+                        group.addTask {
+                            do {
+                                if let match = try await Self.attempt(ep, pairing: pairing, name: name) {
+                                    continuation.yield(.matched(match))
+                                } else {
+                                    continuation.yield(.probeFinished)
+                                }
+                            } catch is CancellationError {
+                                continuation.yield(.probeFinished)
+                            } catch {
+                                if !Task.isCancelled {
+                                    continuation.yield(.fatal(error))
+                                } else {
+                                    continuation.yield(.probeFinished)
+                                }
+                            }
+                        }
+                    case .matched(let match):
+                        group.cancelAll()
+                        return match
+                    case .fatal(let error):
+                        group.cancelAll()
+                        throw error
+                    case .probeFinished:
+                        inFlight = max(0, inFlight - 1)
+                        if graceExpired && inFlight == 0 {
+                            group.cancelAll()
+                            return nil
+                        }
+                    case .unavailable:
+                        if inFlight == 0 {
+                            group.cancelAll()
+                            return nil
+                        }
+                        graceExpired = true
+                    case .graceElapsed:
+                        graceExpired = true
+                        if inFlight == 0 {
+                            group.cancelAll()
+                            return nil
+                        }
+                    case .hardTimeout:
+                        group.cancelAll()
+                        return nil
+                    }
+                }
+                group.cancelAll()
+                return nil
+            }
+        } onCancel: {
+            browser.stop()
+            continuation.finish()
+        }
+    }
+
+    private func scan(_ endpoints: [LANEndpoint], pairing: Pairing, name: String) async throws -> Match? {
+        try await withThrowingTaskGroup(of: Match?.self) { group in
+            var remaining = endpoints.makeIterator()
             for _ in 0..<16 {
-                guard let ip = remaining.next() else { break }
-                group.addTask { try await Self.attempt(ip, pairing: pairing, name: name) }
+                guard let endpoint = remaining.next() else { break }
+                group.addTask { try await Self.attempt(endpoint, pairing: pairing, name: name) }
             }
             while true {
                 let next = try await group.next()
@@ -333,8 +1059,8 @@ actor Discovery {
                     group.cancelAll()
                     return result
                 }
-                if let ip = remaining.next() {
-                    group.addTask { try await Self.attempt(ip, pairing: pairing, name: name) }
+                if let endpoint = remaining.next() {
+                    group.addTask { try await Self.attempt(endpoint, pairing: pairing, name: name) }
                 }
             }
             return nil
@@ -346,14 +1072,15 @@ actor Discovery {
         var pairing: Pairing
     }
 
-    private static func attempt(_ ip: UInt32, pairing: Pairing, name: String) async throws -> Match? {
+    private static func attempt(_ endpoint: LANEndpoint, pairing: Pairing, name: String) async throws -> Match? {
         try Task.checkCancellation()
-        let host = Subnet.format(ip)
-        let probe = LAN(host: host, pairing: pairing, name: name, probe: true)
+        var target = pairing
+        target.port = endpoint.port
+        let probe = LAN(host: endpoint.host, pairing: target, name: name, probe: true)
         do {
-            var updated = pairing
+            var updated = target
             let advertised: [String]
-            if pairing.offer != nil {
+            if target.offer != nil {
                 // Locate the pinned endpoint before redeeming the single-use offer.
                 do { _ = try await probe.data("hello", authenticated: false) }
                 catch let error as LANError where error.status == 401 {}
@@ -361,13 +1088,13 @@ actor Discovery {
             } else {
                 let hello = try await probe.hello()
                 updated.pcName = probe.pcName
-                updated.deviceID = hello.device_id ?? pairing.deviceID
+                updated.deviceID = hello.device_id ?? target.deviceID
                 advertised = hello.addrs ?? []
             }
-            updated.addresses = Array(unique([host] + advertised.filter {
+            updated.addresses = Array(unique([endpoint.host] + advertised.filter {
                 Subnet.parse($0).map(Subnet.local) == true
-            } + pairing.addresses).prefix(8))
-            return Match(host: host, pairing: updated)
+            } + target.addresses).prefix(8))
+            return Match(host: endpoint.host, pairing: updated)
         } catch let error as LANError where ["device_revoked", "invalid_pair_token"].contains(error.code) {
             throw error
         } catch {

@@ -53,6 +53,8 @@ fun lanAuthToken(key: ByteArray): String {
     val push_wake: Int = 0,
     /** Whether the PC holds a push registration for this phone; null on PCs that don't say. */
     val push_registered: Boolean? = null,
+    /** True when the PC supports multi-category item memberships (`add_category` / `remove_category`). */
+    val multi_category: Boolean = false,
 )
 @Serializable data class LanPairReply(
     val v: Int = 1,

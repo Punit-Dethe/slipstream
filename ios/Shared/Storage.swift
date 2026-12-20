@@ -22,6 +22,22 @@ struct Clip: Codable, Identifiable {
     var size, created, updated: Int64
     var favorite, has_file, has_thumb: Bool
     var has_rich: Bool?
+    var categories: [String]? = nil
+
+    var effectiveCategories: [String] {
+        let multi = unique((categories ?? [])
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty })
+        if !multi.isEmpty { return multi }
+        if let primary = category?.trimmingCharacters(in: .whitespacesAndNewlines), !primary.isEmpty {
+            return [primary]
+        }
+        return []
+    }
+
+    func isInCategory(_ id: String) -> Bool {
+        effectiveCategories.contains(id)
+    }
 
     var label: String { custom_title ?? title ?? name ?? text ?? url ?? "Item" }
     var link: URL? { webURL(url ?? text) }
@@ -52,15 +68,53 @@ struct Shelf: Codable {
         categories.values.sorted { ($0.order, $0.name, $0.id) < ($1.order, $1.name, $1.id) }
     }
 
-    mutating func apply(_ page: Changes) {
+    /// Applies one `/shelf/changes` page and returns the IDs of items truly removed from the mirror
+    /// (empty on `full: true` snapshots so multi-page rebuilds never evict cached files mid-sync).
+    @discardableResult
+    mutating func apply(_ page: Changes) -> Set<String> {
+        let priorIDs = page.full ? Set<String>() : Set(items.keys)
         if page.full { self = Shelf() }
         let removed = Set(page.deleted.categories)
         for id in removed { categories[id] = nil }
         for id in page.deleted.items { items[id] = nil }
-        items = items.filter { !removed.contains($0.value.category ?? "") }
+        if !removed.isEmpty {
+            var next: [String: Clip] = [:]
+            next.reserveCapacity(items.count)
+            for (id, var item) in items {
+                let current = item.effectiveCategories
+                if current.contains(where: { removed.contains($0) }) {
+                    let remaining = current.filter { !removed.contains($0) }
+                    if remaining.isEmpty { continue }
+                    item.category = remaining.first
+                    if item.categories != nil { item.categories = remaining }
+                }
+                next[id] = item
+            }
+            items = next
+        }
         for category in page.categories.compactMap(\.value) { categories[category.id] = category }
-        for item in page.items.compactMap(\.value) { items[item.id] = item }
+        for var item in page.items.compactMap(\.value) {
+            let cats = item.effectiveCategories
+            if let first = cats.first, (item.category ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                item.category = first
+            }
+            if item.categories != nil {
+                item.categories = cats.isEmpty ? nil : cats
+            }
+            items[item.id] = item
+        }
         cursor = page.cursor
+        return page.full ? [] : priorIDs.subtracting(items.keys)
+    }
+
+    func categoryCount(_ id: String) -> Int {
+        items.values.filter { $0.isInCategory(id) }.count
+    }
+
+    func isExcludedFromAll(_ clip: Clip, excluded: Set<String>) -> Bool {
+        guard !excluded.isEmpty else { return false }
+        let cats = clip.effectiveCategories
+        return !cats.isEmpty && cats.allSatisfy { excluded.contains($0) }
     }
 }
 

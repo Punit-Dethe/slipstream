@@ -31,7 +31,7 @@ data class ShelfCategory(
         get() = exclude_from_all || name.trim().equals("Grain", ignoreCase = true)
 }
 
-/** One clip/item inside a shared shelf category. Times are Unix milliseconds. */
+/** One clip/item inside one or more shared shelf categories. Times are Unix milliseconds. */
 @Serializable
 data class ShelfItem(
     val id: String,
@@ -54,7 +54,22 @@ data class ShelfItem(
     val has_rich: Boolean = false,
     val rich_html: String? = null,
     val sha256: String? = null,
-)
+    val categories: List<String>? = null,
+) {
+    /**
+     * All shared collection ids this item belongs to, deduplicated in order.
+     * Uses [categories] when present and non-empty; falls back to [category] for older PCs.
+     */
+    val effectiveCategories: List<String>
+        get() {
+            val multi = categories?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct().orEmpty()
+            if (multi.isNotEmpty()) return multi
+            val primary = category.trim()
+            return if (primary.isNotEmpty()) listOf(primary) else emptyList()
+        }
+
+    fun isInCategory(categoryId: String): Boolean = categoryId in effectiveCategories
+}
 
 @Serializable
 data class ShelfDeleted(
@@ -179,8 +194,7 @@ object ShelfSync {
         val items = (root["items"] as? JsonArray)?.mapNotNull { el ->
             try {
                 val item = json.decodeFromJsonElement(ShelfItem.serializer(), el.jsonObject)
-                item.takeIf { it.id.isNotBlank() && it.category.isBlank().not() && it.kind in KINDS && it.size >= 0 }
-                    ?.copy(sha256 = Outbox.normalizeSha256(item.sha256))
+                normalizeItem(item)
             } catch (_: Exception) {
                 null
             }
@@ -205,12 +219,22 @@ object ShelfSync {
         )
     }
 
+    private fun normalizeItem(item: ShelfItem): ShelfItem? {
+        val cats = item.effectiveCategories
+        if (item.id.isBlank() || cats.isEmpty() || item.kind !in KINDS || item.size < 0) return null
+        val normalizedCats = item.categories?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct()
+            ?.takeIf { it.isNotEmpty() }
+        val primary = item.category.trim().takeIf { it.isNotEmpty() } ?: cats.first()
+        return item.copy(
+            category = primary,
+            categories = normalizedCats,
+            sha256 = Outbox.normalizeSha256(item.sha256),
+        )
+    }
+
     fun parseItem(body: String): ShelfItem {
         val item = json.decodeFromString(ShelfItem.serializer(), body)
-        if (item.id.isBlank() || item.category.isBlank() || item.kind !in KINDS) {
-            throw IOException("malformed shelf item reply")
-        }
-        return item.copy(sha256 = Outbox.normalizeSha256(item.sha256))
+        return normalizeItem(item) ?: throw IOException("malformed shelf item reply")
     }
 
     fun parseCategory(body: String): ShelfCategory {
@@ -562,15 +586,19 @@ fun LanClient.addShelfFileItem(
     }
 }
 
-/** Updates an item's favorite state and/or moves it to another shared category. */
+/** Updates an item's favorite state and/or moves, adds, or removes shared category memberships. */
 fun LanClient.updateShelfItem(
     id: String,
     favorite: Boolean? = null,
     categoryId: String? = null,
+    addCategoryId: String? = null,
+    removeCategoryId: String? = null,
 ): ShelfItem {
     val payload = buildJsonObject {
         if (favorite != null) put("favorite", favorite)
         if (categoryId != null) put("category", categoryId)
+        if (addCategoryId != null) put("add_category", addCategoryId)
+        if (removeCategoryId != null) put("remove_category", removeCategoryId)
     }.toString().toByteArray(Charsets.UTF_8)
     val r = http.exchange(
         method = "POST",
