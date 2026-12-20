@@ -30,6 +30,7 @@
 mod grain;
 mod library;
 mod cloud_sync;
+pub mod cloud_drive;
 mod library_sync;
 mod library_sync_schema;
 pub use cloud_sync::*;
