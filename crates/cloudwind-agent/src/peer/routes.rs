@@ -16,11 +16,14 @@ use crate::{
 };
 
 use super::{
-    link::{Hello, PeerManager, View},
+    link::{Hello, PeerManager},
+    members::{Kind, Member, MAX_LIST_BODY},
     pairing::{
-        self, Confirm, Device, Exchange, Failure, IncomingPair, Session, Start, MAX_CONTROL_BODY,
+        self, Confirm, Device, Exchange, Failure, IncomingPair, Join, Session, Start,
+        MAX_CONTROL_BODY,
     },
-    store::{Auth, Record},
+    sessions::{self, ChallengeRequest, Login, MemberList},
+    store::Record,
     PROTOCOL,
 };
 
@@ -73,11 +76,18 @@ fn store_unavailable() -> Failure {
 }
 
 fn lan_json<T: DeserializeOwned>(req: &mut Request<'_>) -> Result<T, Failure> {
+    bounded_json(req, MAX_CONTROL_BODY)
+}
+
+pub(super) fn bounded_json<T: DeserializeOwned>(
+    req: &mut Request<'_>,
+    limit: u64,
+) -> Result<T, Failure> {
     let mut data = Zeroizing::new(Vec::new());
-    req.take(MAX_CONTROL_BODY + 1)
+    req.take(limit + 1)
         .read_to_end(&mut data)
         .map_err(|_| bad_request())?;
-    if data.len() as u64 > MAX_CONTROL_BODY {
+    if data.len() as u64 > limit {
         return Err(Failure::new(413, "payload_too_large"));
     }
     serde_json::from_slice(&data).map_err(|_| bad_request())
@@ -97,6 +107,110 @@ fn reply<T: Serialize>(req: &mut Request<'_>, response: Result<Option<T>, Failur
 }
 
 impl PeerManager {
+    pub(crate) fn mesh_session(&self, req: &Request<'_>) -> Option<Result<Member, Failure>> {
+        let token = req.header("Authorization")?.strip_prefix("Bearer ")?;
+        sessions::is_session(token).then(|| {
+            self.sessions
+                .authorize(token, Instant::now(), &self.members)
+        })
+    }
+
+    pub(crate) fn handle_mesh(
+        self: &Arc<Self>,
+        lan: &crate::lan::Lan,
+        route: &str,
+        req: &mut Request<'_>,
+    ) {
+        let result = (|| {
+            if req.method != "POST" {
+                return Err(not_found());
+            }
+            match route {
+                "challenge" => {
+                    let source = req.peer_addr().map_err(|_| bad_request())?.ip();
+                    let request: ChallengeRequest = lan_json(req)?;
+                    self.sessions
+                        .challenge(&request.id, source, Instant::now(), &self.members)
+                        .map(|nonce| Some(json!(nonce)))
+                }
+                "session" => {
+                    let source = req.peer_addr().map_err(|_| bad_request())?.ip();
+                    let request: Login = bounded_json(req, 24 * 1024)?;
+                    let (lease, member, admitted) =
+                        self.sessions
+                            .login(request, source, Instant::now(), &self.members)?;
+                    if member.kind == Kind::Phone {
+                        self.note_phone(&member.id);
+                    }
+                    if admitted {
+                        self.membership_changed(Some(&member.id))
+                            .map_err(|_| store_unavailable())?;
+                    }
+                    Ok(Some(json!(lease)))
+                }
+                "members" => {
+                    let member = self
+                        .mesh_session(req)
+                        .unwrap_or_else(|| Err(Failure::new(401, "session_expired")))?;
+                    if member.kind == Kind::Phone {
+                        lan.finish_mesh_upgrade(self, &member.id)?;
+                    }
+                    let request: MemberList = bounded_json(req, MAX_LIST_BODY)?;
+                    if request.members.len() > super::members::LIMIT {
+                        return Err(bad_request());
+                    }
+                    let changed = self
+                        .members
+                        .merge(&member.id, &request.members)
+                        .map_err(|_| store_unavailable())?;
+                    let list = self.members.list();
+                    if !changed.is_empty() {
+                        self.membership_changed(Some(&member.id))
+                            .map_err(|_| store_unavailable())?;
+                    }
+                    Ok(Some(json!(MemberList { members: list })))
+                }
+                "upgrade" => lan.mesh_upgrade(self, req).map(Some),
+                _ => Err(not_found()),
+            }
+        })();
+        reply(req, result);
+    }
+
+    pub(crate) fn mesh_phone_join(
+        self: &Arc<Self>,
+        key: String,
+        os: String,
+        name: String,
+        push: Option<crate::paired_devices::PushRegistration>,
+        list: &[Member],
+        legacy: Option<&str>,
+    ) -> Result<Value, Failure> {
+        let member = self
+            .members
+            .join_phone(key, os, name, push, list, legacy)
+            .map_err(|_| Failure::new(400, "invalid_member"))?;
+        self.membership_changed(None)
+            .map_err(|_| store_unavailable())?;
+        Ok(json!({ "v": 1, "member": member, "members": self.members.list() }))
+    }
+
+    pub(crate) fn mesh_phone_push(
+        self: &Arc<Self>,
+        id: &str,
+        push: Option<crate::paired_devices::PushRegistration>,
+    ) -> Result<(), Failure> {
+        if self
+            .members
+            .update_phone(id, None, Some(push))
+            .map_err(|_| store_unavailable())?
+        {
+            self.membership_changed(None)
+                .map_err(|_| store_unavailable())?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn handle_quick_lan(
         &self,
         lan: &crate::lan::Lan,
@@ -108,18 +222,21 @@ impl PeerManager {
         let outbox_route = path
             .strip_prefix("/lan/v1/outbox")
             .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'));
+        if outbox_route == Some("/events") {
+            return false;
+        }
         let push_text = req.method == "POST" && path == "/lan/v1/quick";
         let push_file = req.method == "PUT" && path.starts_with("/lan/v1/file/");
         if outbox_route.is_none() && !push_text && !push_file {
             return false;
         }
-        let peer = match self.authorize(req) {
-            Ok(peer) => peer,
-            Err(error) if error.error == "device_revoked" => {
+        let peer = match self.mesh_session(req) {
+            Some(Ok(peer)) if peer.kind == Kind::Computer => peer,
+            Some(Err(error)) => {
                 reply::<Value>(req, Err(error));
                 return true;
             }
-            Err(_) => return false, // Phone authentication still owns this route.
+            _ => return false,
         };
         let id = format!("peer:{}", peer.id);
         if let Some(suffix) = outbox_route {
@@ -130,7 +247,7 @@ impl PeerManager {
                 reply::<Value>(req, Err(Failure::new(503, "outbox_unavailable")));
             }
         } else if push_text {
-            let (status, body) = lan.handle_quick(&id, Some(&peer.name), req);
+            let (status, body) = lan.handle_quick(&id, Some(&peer.name.v), req);
             req.respond_json(status, &body);
         } else if crate::lan::parse_query(query)
             .iter()
@@ -138,12 +255,14 @@ impl PeerManager {
             .is_some_and(|(_, mode)| mode == "quick")
         {
             let sha = path.trim_start_matches("/lan/v1/file/");
-            let (status, body) = lan.handle_put(&id, Some(&peer.name), req, sha, query);
+            let (status, body) = lan.handle_put(&id, Some(&peer.name.v), req, sha, query);
             req.respond_json(status, &body);
         } else {
             reply::<Value>(req, Err(not_found()));
         }
-        self.contact(&peer, None, None, true);
+        if let Some(record) = self.store.get(&peer.id) {
+            self.contact(&record, None, None, true);
+        }
         true
     }
 
@@ -157,13 +276,27 @@ impl PeerManager {
             reply(req, result);
             return;
         }
-        let peer = match self.authorize(req) {
-            Ok(peer) => peer,
+        let member = match self
+            .mesh_session(req)
+            .unwrap_or_else(|| Err(Failure::new(401, "session_expired")))
+        {
+            Ok(member) => member,
             Err(error) => {
                 reply::<Value>(req, Err(error));
                 return;
             }
         };
+        let collection_blob = req.query.split('&').any(|pair| pair.starts_with("item="));
+        if member.kind == Kind::Phone
+            && !(route == "library" || route.starts_with("blob/") && collection_blob)
+        {
+            reply::<Value>(req, Err(Failure::new(403, "permission_denied")));
+            return;
+        }
+        let peer = self
+            .store
+            .get(&member.id)
+            .unwrap_or_else(|| Record::for_member(&member));
         match (req.method.as_str(), route) {
             ("POST", "hello") => {
                 let result = (|| {
@@ -185,16 +318,9 @@ impl PeerManager {
                 self.bye(&peer.id);
                 req.respond_empty(204, &[]);
             }
-            ("POST", "unpair") => reply::<Value>(
-                req,
-                self.unpair(&peer, false)
-                    .map(|_| None)
-                    .map_err(|_| store_unavailable()),
-            ),
             (_, _) if matches!(route, "feed" | "library") || route.starts_with("blob/") => {
                 let settings = self.settings();
                 let collections = settings.collections && peer.sync_collections;
-                let collection_blob = req.query.split('&').any(|pair| pair.starts_with("item="));
                 let allowed = match (req.method.as_str(), route) {
                     ("GET" | "POST", "library") => collections,
                     (_, "library") => false,
@@ -221,7 +347,11 @@ impl PeerManager {
                 } else {
                     None
                 };
-                self.contact(&peer, None, None, true);
+                if member.kind == Kind::Phone {
+                    self.note_phone(&member.id);
+                } else {
+                    self.contact(&peer, None, None, true);
+                }
                 let mut context = peer.peer(true);
                 context.sync_collections &= settings.collections;
                 if !self.feed.handle(&context, route, req) {
@@ -229,18 +359,6 @@ impl PeerManager {
                 }
             }
             _ => reply::<Value>(req, Err(not_found())),
-        }
-    }
-
-    pub(super) fn authorize(&self, req: &Request<'_>) -> Result<Record, Failure> {
-        let bearer = req
-            .header("Authorization")
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .unwrap_or("");
-        match self.store.authenticate(bearer) {
-            Auth::Peer(peer) => Ok(peer),
-            Auth::Revoked => Err(Failure::new(401, "device_revoked")),
-            Auth::Denied => Err(Failure::new(401, "unauthorized")),
         }
     }
 
@@ -255,11 +373,13 @@ impl PeerManager {
                 let start: Start = lan_json(req)?;
                 let ip = remote_ip(req).ok_or_else(bad_request)?;
                 let device = self.device();
-                let started =
-                    self.pairing
-                        .lock()
-                        .unwrap()
-                        .start(start, ip, &device, Instant::now())?;
+                let started = self.pairing.lock().unwrap().start(
+                    start,
+                    ip,
+                    &device,
+                    &self.members.key.key,
+                    Instant::now(),
+                )?;
                 self.kick_discovery();
                 self.notify_pair();
                 Ok(Some(json!(started)))
@@ -277,18 +397,21 @@ impl PeerManager {
                 let confirm: Confirm = lan_json(req)?;
                 let mut pairing = self.pairing.lock().unwrap();
                 let had_incoming = pairing.incoming().is_some();
-                let result = pairing.confirm(confirm, &self.store);
+                let result = pairing.confirm(confirm, &self.members);
                 let ended = had_incoming && pairing.incoming().is_none();
                 drop(pairing);
-                if ended && !matches!(&result, Ok((_, Some(_)))) {
+                if ended {
                     self.kick_discovery();
                     self.notify_pair();
                 }
-                let (reply, paired) = result?;
-                if let Some(record) = paired {
-                    self.paired(&record);
-                }
-                Ok(Some(json!(reply)))
+                result.map(|reply| Some(json!(reply)))
+            }
+            "join" => {
+                let join: Join = bounded_json(req, MAX_LIST_BODY)?;
+                let members = self.pairing.lock().unwrap().join(join, &self.members)?;
+                self.membership_changed(None)
+                    .map_err(|_| store_unavailable())?;
+                Ok(Some(json!(MemberList { members })))
             }
             "cancel" => {
                 let session: Session = lan_json(req)?;
@@ -304,9 +427,40 @@ impl PeerManager {
         }
     }
 
-    fn snapshot(&self) -> Snapshot {
+    fn snapshot(&self, runtime: &Runtime) -> Snapshot {
         let records = self.store.list();
-        let peers: Vec<_> = records.iter().map(|record| self.view(record)).collect();
+        let mut peers: Vec<_> = records
+            .iter()
+            .map(|record| json!(self.view(record)))
+            .collect();
+        for member in self
+            .members
+            .list()
+            .into_iter()
+            .filter(|member| member.kind == Kind::Phone && member.live())
+        {
+            let seen = self.phone_seen(&member.id);
+            let online = crate::paired_devices::now_secs().saturating_sub(seen)
+                < crate::paired_devices::ONLINE_SECS;
+            peers.push(json!({
+                "id": member.id, "name": member.name.v, "kind": member.kind, "os": member.os,
+                "state": if online { "connected" } else { "offline" }, "last_seen": seen, "legacy": false
+            }));
+        }
+        if let Some(phones) = runtime.paired_devices() {
+            let now = crate::paired_devices::now_secs();
+            for phone in phones
+                .list()
+                .into_iter()
+                .filter(|phone| self.members.upgrade(&phone.id).is_none())
+            {
+                peers.push(json!({
+                    "id": phone.id, "name": phone.display_name(), "kind": "phone", "os": "other",
+                    "state": if phone.is_online(now) { "connected" } else { "offline" },
+                    "last_seen": phone.last_seen.unwrap_or(0), "legacy": true
+                }));
+            }
+        }
         let discovery = self.discovery.lock().unwrap();
         let nearby: Vec<_> = discovery
             .nearby
@@ -338,7 +492,7 @@ struct Snapshot {
     discovery: &'static str,
     settings: DeviceSyncSettings,
     nearby: Vec<Value>,
-    peers: Vec<View>,
+    peers: Vec<Value>,
     incoming_pair: Option<IncomingPair>,
 }
 
@@ -369,6 +523,8 @@ fn pair_address(address: &str, default_port: u16) -> Option<SocketAddr> {
 #[derive(Deserialize)]
 struct Code {
     code: Zeroizing<String>,
+    #[serde(default)]
+    preview: bool,
 }
 
 #[derive(Deserialize)]
@@ -396,7 +552,7 @@ fn local(
     match (method, route) {
         ("GET", "") => {
             manager.keep_browsing();
-            Ok(encoded(manager.snapshot()))
+            Ok(encoded(manager.snapshot(runtime)))
         }
         ("POST", "/settings") => {
             runtime
@@ -430,6 +586,7 @@ fn local(
                 pin.as_deref(),
                 &manager.device(),
                 manager.port(),
+                &manager.members.key.key,
             );
             manager.kick_discovery();
             started.map(|started| {
@@ -438,6 +595,7 @@ fn local(
                     "name": started.name,
                     "os": started.os,
                     "expires_in": started.expires_in,
+                    "also_joining": [],
                 }))
             })
         }
@@ -448,15 +606,38 @@ fn local(
                     let code: Code = parse(body)?;
                     let result = pairing::submit_code(
                         &manager.pairing,
-                        &manager.store,
-                        &manager.device().id,
+                        &manager.members,
                         session,
                         &code.code,
                     );
                     manager.kick_discovery();
-                    let record = result?;
-                    manager.paired(&record);
-                    Ok(encoded(json!({ "peer": manager.view(&record) })))
+                    let members = result?;
+                    let remote =
+                        pairing::outgoing_id(&manager.pairing, session).ok_or_else(not_found)?;
+                    let also_joining: Vec<_> = members
+                        .iter()
+                        .filter(|member| {
+                            member.id != remote
+                                && member.id != manager.members.key.id
+                                && !manager
+                                    .members
+                                    .get(&member.id)
+                                    .is_some_and(|member| member.live())
+                        })
+                        .map(|member| json!({ "name": member.name, "os": member.os }))
+                        .collect();
+                    if code.preview {
+                        return Ok(encoded(
+                            json!({ "session": session, "also_joining": also_joining }),
+                        ));
+                    }
+                    let remote = complete_join(manager, session)?;
+                    Ok(encoded(
+                        json!({ "peer": remote, "also_joining": also_joining }),
+                    ))
+                }
+                ["pair", session, "join"] => {
+                    Ok(encoded(json!({ "peer": complete_join(manager, session)? })))
                 }
                 ["pair", session, "cancel"] => {
                     pairing::cancel(&manager.pairing, session);
@@ -477,18 +658,38 @@ fn local(
                         .map(encoded)
                         .ok_or_else(not_found)
                 }
-                [id, "unpair"] => {
-                    let record = manager.store.get(id).ok_or_else(not_found)?;
+                [id, "remove" | "unpair"] => {
+                    if *id == manager.members.key.id {
+                        return Err(bad_request());
+                    }
+                    if !manager.remove_member(id).map_err(|_| store_unavailable())? {
+                        let phones = runtime.paired_devices().ok_or_else(not_found)?;
+                        if !phones.revoke(id).map_err(|_| store_unavailable())? {
+                            return Err(not_found());
+                        }
+                    }
+                    Ok(encoded(manager.snapshot(runtime)))
+                }
+                ["leave"] => {
                     manager
-                        .unpair(&record, true)
+                        .remove_member(&manager.members.key.id)
                         .map_err(|_| store_unavailable())?;
-                    Ok(encoded(manager.snapshot()))
+                    Ok(encoded(manager.snapshot(runtime)))
                 }
                 _ => Err(not_found()),
             }
         }
         _ => Err(not_found()),
     }
+}
+
+fn complete_join(manager: &Arc<PeerManager>, session: &str) -> Result<super::link::View, Failure> {
+    let id = pairing::finish_join(&manager.pairing, &manager.members, session)?;
+    manager
+        .membership_changed(None)
+        .map_err(|_| store_unavailable())?;
+    let record = manager.store.get(&id).ok_or_else(not_found)?;
+    Ok(manager.view(&record))
 }
 
 pub(crate) fn handle_local(

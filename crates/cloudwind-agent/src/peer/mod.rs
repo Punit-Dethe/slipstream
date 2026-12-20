@@ -8,11 +8,16 @@
 mod client;
 mod discovery;
 mod link;
+mod members;
 mod pairing;
 mod routes;
+mod sessions;
 mod store;
 
 pub(crate) use link::{NoopFeed, PeerManager};
+pub(crate) use members::{key_id as member_key_id, MAX_LIST_BODY};
+pub(crate) use members::{Kind as MemberKind, Member};
+pub(crate) use pairing::Failure as MeshFailure;
 #[allow(unused_imports)] // Imported by the incoming pairing UI.
 pub(crate) use pairing::IncomingPair;
 pub(crate) use routes::{handle_local, DeviceSyncPatch};

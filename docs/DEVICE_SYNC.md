@@ -161,18 +161,25 @@ Same loopback and Origin checks as the other local endpoints.
   ```json
   {"this":{"id","name","os"},"discovery":"on|unavailable","settings":{…device_sync…},
    "nearby":[{"id","name","os"}],
-   "peers":[{"id","name","os","state":"connected","last_seen":1764849000,"allow_send":true,"allow_receive":true,
+   "peers":[{"id","name","kind":"computer","os","legacy":false,"state":"connected","last_seen":1764849000,"allow_send":true,"allow_receive":true,
              "sync_collections":true,"peer_accepts":true,"peer_sends":true,"peer_collections":true}],
    "incoming_pair":{"session","name","os","code":"482193","expires_in":97}}
   ```
-  `nearby` excludes paired computers. `incoming_pair` is `null` when none. Polling this endpoint keeps browsing on for 15 s.
-- `POST /api/peers/pair` `{"id"}` or `{"address":"192.168.1.20[:port]"}` → `{"session","name","os","expires_in"}`;
+  `nearby` excludes group computers. `peers` includes group and legacy phones with `kind:"phone"`, `id`, `name`, `os`,
+  `legacy`, `state` and `last_seen`. The clipboard and remote permission fields belong to computers. `incoming_pair` is `null`
+  when none. Polling this endpoint keeps browsing on for 15 s.
+- `POST /api/peers/pair` `{"id"}` or `{"address":"192.168.1.20[:port]"}` → `{"session","name","os","expires_in","also_joining":[]}`;
   errors `unreachable`, `pairing_busy`, `pairing_locked`, `incompatible`, `self`.
-- `POST /api/peers/pair/<session>/code` `{"code"}` → `{"peer":{…}}`; errors `wrong_code` (with `attempts_left`), `expired`, `unreachable`.
+- `POST /api/peers/pair/<session>/code` `{"code","preview":true}` → `{"session","also_joining":[{"name","os"}]}`.
+  Then `POST /api/peers/pair/<session>/join` → `{"peer":{…}}`. Omitting `preview` joins immediately and returns
+  `{"peer":{…},"also_joining":[{"name","os"}]}` for existing desktop clients. Errors include `wrong_code`
+  (with `attempts_left`), `expired` and `unreachable`.
 - `POST /api/peers/pair/<session>/cancel` → `204` (either role).
   Cancel on the initiator also sends a best-effort remote cancel. Cancel on the acceptor ends the incoming session immediately
   and the initiator sees `expired` on its next exchange or confirm.
-- `POST /api/peers/<id>` `{"allow_send"?,"allow_receive"?,"sync_collections"?}` → the peer. `POST /api/peers/<id>/unpair` → the `GET` payload.
+- `POST /api/peers/<id>` `{"allow_send"?,"allow_receive"?,"sync_collections"?}` → the computer. These switches stay local.
+- `POST /api/peers/<id>/remove` removes a device from the group and returns the `GET` payload.
+  `/unpair` remains an alias for older desktop clients. `POST /api/peers/leave` leaves the group and returns the `GET` payload.
 - `POST /api/peers/settings` with any subset of the settings → the settings.
 
 The agent also shows the incoming pairing code itself (shelf notch), because the desktop app may be closed.

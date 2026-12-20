@@ -576,6 +576,18 @@ impl Runtime {
         self.paired_devices.get()
     }
 
+    #[cfg(feature = "shelf")]
+    pub(crate) fn paired_phone_ids(&self) -> Vec<String> {
+        let peers = self.peers.get();
+        let mut ids: Vec<_> = self.paired_devices().into_iter().flat_map(|paired| paired.list())
+            .filter(|phone| peers.is_none_or(|peers| peers.upgraded_phone(&phone.id).is_none()))
+            .map(|phone| phone.id).collect();
+        if let Some(peers) = peers {
+            ids.extend(peers.group_phones().into_iter().map(|phone| phone.id));
+        }
+        ids
+    }
+
     pub fn set_pairing_source(&self, source: PairingSource) {
         let _ = self.pairing_source.set(source);
     }

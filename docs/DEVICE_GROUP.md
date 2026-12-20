@@ -12,31 +12,50 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
 ```json
 {"id":"<64 hex>","kind":"computer|phone","os":"windows|macos|linux|ios|android","key":"<base64 DER>",
  "name":{"v":"Punit's iPhone","t":"<stamp>"},"addrs":["192.168.1.20"],"port":47615,"push":{…}|null,
- "added":{"by":"<computer id>","t":"<stamp>","sig":"<base64>"},"removed":{"by":"<id>","t":"<stamp>"}|null}
+ "added":{"by":"<computer id>","t":"<stamp>","sig":"<base64>"},
+ "removed":{"by":"<id>","t":"<stamp>","sig":"<base64>"}|null,
+ "profile":{"by":"<id>","t":"<stamp>","sig":"<base64>"}}
 ```
 
-- Every device has its own ECDSA P-256 key. `key` is the LAN certificate (computers) or the public key as SPKI (phones), and
+- Every device has its own key. New computers and phones use ECDSA P-256. Computers keep their existing LAN certificate,
+  including certificates using ECDSA P-384, Ed25519 or RSA. `key` is the LAN certificate (computers) or the public key as SPKI (phones), and
   `id = SHA-256(key bytes)`, so a record cannot claim someone else's id. Private keys never leave the device (Keychain, Android Keystore, or the
   existing protected key file). Stamps are the clock stamps of COLLECTION_SYNC.md.
-- `sig` = ECDSA-SHA256 (DER) by the adding computer over `slipstream-member/1\n<id>\n<kind>\n<t>`.
-- The list is replicated: newest stamp wins per field, and between `added` and `removed`. `addrs`, `port` and `push` come from the device itself.
+- `sig` uses the signer's key over the literal UTF-8 bytes of `slipstream-member/1\n<id>\n<kind>\n<t>`. P-256 signatures are
+  ECDSA-SHA256 in DER. P-384 uses ECDSA-SHA384 in DER, Ed25519 uses its raw signature, and RSA uses PKCS#1 v1.5 with SHA-256.
+  Keys, nonces and signatures use standard padded base64.
+- Admission, removal and profile have independent stamps. The newer of `added` and `removed` determines whether a device is
+  in the group. Device name, OS, addresses, port and push registration share one signed profile snapshot. A profile signature covers
+  `slipstream-profile/1\n<id>\n<t>\n` followed by a compact UTF-8 JSON array
+  `[os,name,[address,...],port,[fcm_token,ticket,updated_at]|null]`. Use JSON string escaping for control characters, quotes and
+  backslashes, and leave other Unicode and forward slashes unescaped. `name.t` equals the profile stamp. The device can sign
+  its own profile. A computer can also attest a profile when enrolling a device or receiving a phone's authorized push update.
 - **Accepting a record** from another member: the sender is an accepted member, `id` and `sig` verify, and the adder is an accepted computer.
   Phones cannot add devices, so a stolen phone cannot let others in.
+  An optional `grants` array carries the newest older admission from each other issuer, with the same shape and signature input as
+  `added`. Keep these independent approvals so a newer re-signing cannot make two computers depend solely on each other's
+  approval. A receiver can follow any grant whose issuer it already accepts.
 - **Trust starts at pairing**: the code or QR approves the other side *and its list*. A computer signs every record it accepted that way
   itself before passing it on.
-- **Removing** works from any device and applies everywhere. The computer that applies a removal re-signs live records the removed
+- **Removing** works from any device and applies everywhere. Sign `slipstream-remove/1\n<target id>\n<t>` with the removing device's key.
+  A removal sent to another member is carried in the target's signed record. The computer that applies a removal re-signs live records the removed
   device had added. A removed device gets `401 {"error":"removed"}`, forgets the group and its credentials, and keeps its own copy of the
   items. It can only return by joining again.
 - **Leaving** is removing yourself.
 
 ## Joining
 
-- Computer joins computer: the code flow of DEVICE_SYNC.md. `pair/start` and its reply carry `key`. After both MACs verify,
-  each side accepts the other and they exchange lists. Tokens are no longer derived.
+- Computer joins computer: the code flow of DEVICE_SYNC.md. `pair/start` and its reply carry `key` and the certificate must
+  match the TLS pin. A successful `pair/confirm` returns the acceptor MAC, an opaque short-lived `ticket` and an `also_joining`
+  preview (id, name and OS). It grants no membership by itself. Once the initiator approves, it sends
+  `POST /lan/v1/peer/pair/join` with `{session,ticket,sig,member,members}`. Sign
+  `slipstream-join/1\n<acceptor id>\n<initiator id>\n<session>` with the initiator's LAN key. The acceptor grants membership
+  and returns `{"members":[…]}`. The same request can be retried until the pairing session expires.
 - Phone joins: scans the QR of any computer. `POST /lan/v1/pair` takes optional `"key","kind","os","members"` and then replies with
   `"member"` (the phone's signed record) and `"members"`. Without `key` it is an older app and gets today's behaviour.
 - A phone paired before this version upgrades by itself: `POST /lan/v1/mesh/upgrade` `{"key","os","name"}` with its old token → the same
-  reply; the old token stops working once the new session is used.
+  reply. Retrying with the same key returns the same member record; the old token stops working after the first authenticated request
+  using the new session. Pending and staging outbox items move to the member id.
 - If both sides already belong to groups, the groups become one. The screen says which other devices come along before confirming.
 - A new member first receives everything (full library snapshot) and sends what it has. Joining never deletes anything.
 
@@ -49,11 +68,13 @@ Any member can call any computer, also one it has never met:
    `slipstream-session/1\n<server id>\n<client id>\n<nonce>`. `member` is the caller's own record: a computer that has not heard of the caller
    yet accepts it on the spot if the record is acceptable.
 
-The server certificate is pinned to the member's id as before. Tokens are random, live in memory only, and die with a removal.
+The server certificate is pinned to the member's id as before. Treat the returned token as an opaque string. Tokens are random,
+live in memory only, and die with a removal.
 Errors: `401 unknown_device`, `removed`, `session_expired` (get a new session), `bad_signature`.
 
 - `POST /lan/v1/mesh/members` `{"members":[…]}` → `{"members":[…]}`: both sides merge. Done after a session starts when the digests differ, and
-  whenever the list changes. `digest` = SHA-256 over the lines `<id> <newest stamp in the record>` sorted by id.
+  whenever the list changes. `digest` = SHA-256 over the UTF-8 lines `<id> <newest stamp in the record>\n` sorted by id,
+  including the final LF. Hex digests use lowercase.
 - Computers may use `/peer/*`, `/outbox*`, `/file`, `/quick`. Phones may use everything phones use today plus `/peer/library` and
   `/peer/blob?item=`. The clip feed is for computers only.
 
@@ -83,3 +104,5 @@ the other has not seen. The order in which they sync does not matter.
 | A new or long-absent device appears | It receives everything and contributes what it has; after more than a year away, items deleted meanwhile may come back |
 
 "Later" is the moment of the change, not of the sync. Deleting something from plain History stays on that computer.
+
+The generated [device-group fixtures](fixtures/device_group.json) include verification cases, the digest encoding and a phone session signature.

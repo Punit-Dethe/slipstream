@@ -1003,11 +1003,15 @@ impl Inner {
 
             let mut state = self.lock();
             // Filter out any target that was cancelled/purged between copy end and lock acquisition.
-            ready_entries.retain(|entry| {
-                state
-                    .staging
-                    .iter()
-                    .any(|s| s.id == entry.item.id && !s.cancelled.load(Ordering::Relaxed))
+            ready_entries.retain_mut(|entry| {
+                if let Some(staged) = state.staging.iter()
+                    .find(|s| s.id == entry.item.id && !s.cancelled.load(Ordering::Relaxed))
+                {
+                    entry.item.device_id.clone_from(&staged.device_id);
+                    true
+                } else {
+                    false
+                }
             });
             state.staging.retain(|s| !all_staged_ids.contains(&s.id));
 
@@ -1451,6 +1455,26 @@ impl Outbox {
         }
         self.inner.ready.notify_all();
         Ok(migrated)
+    }
+
+    pub(crate) fn migrate_device(&self, old_id: &str, new_id: &str) -> Result<()> {
+        let mut state = self.lock();
+        if state.pending.iter().any(|entry| entry.item.device_id == old_id) {
+            let mut pending = state.pending.clone();
+            for entry in pending.iter_mut().filter(|entry| entry.item.device_id == old_id) {
+                entry.item.device_id = new_id.into();
+            }
+            self.inner.persist(pending.iter().map(|entry| &entry.item))?;
+            state.pending = pending;
+            self.inner.notify_ready(new_id);
+        }
+        for entry in state.staging.iter_mut().filter(|entry| entry.device_id == old_id) {
+            entry.device_id = new_id.into();
+        }
+        state.bump_generation(old_id);
+        state.bump_generation(new_id);
+        self.inner.ready.notify_all();
+        Ok(())
     }
 
     /// Delete all pending and staging outbox items (and unreferenced staged files) for a

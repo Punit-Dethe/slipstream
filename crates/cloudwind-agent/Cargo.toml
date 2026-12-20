@@ -25,7 +25,7 @@ shelf = [
     "cloudwind-shelf-core/linkmeta", "dep:cloudwind-platform", "dep:cloudwind-shelf-ui",
     "dep:rand", "dep:objc2", "dep:objc2-app-kit", "dep:image", "dep:raw-window-handle", "dep:async-channel",
     "dep:futures-lite", "dep:zbus", "dep:softbuffer",
-    "dep:mdns-sd", "dep:flume", "dep:mio", "dep:spake2", "dep:hmac", "dep:subtle", "zeroize/serde",
+    "dep:mdns-sd", "dep:flume", "dep:mio", "dep:spake2", "dep:hmac", "dep:subtle", "dep:webpki", "zeroize/serde",
 ]
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
 # for `shelf_perf --memdump` (very slow; never for a shipped build).
@@ -55,6 +55,7 @@ mio = { version = "1", default-features = false, features = ["net", "os-poll"], 
 spake2 = { version = "0.4", optional = true }
 hmac = { version = "0.12", optional = true }
 subtle = { version = "2", optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["ring", "std"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cloudwind-shelf-ui = { path = "../cloudwind-shelf-ui", optional = true, features = ["backend-winit"] }

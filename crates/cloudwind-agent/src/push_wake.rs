@@ -11,7 +11,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard, Weak},
+    sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak},
     time::{Duration, Instant},
 };
 
@@ -174,6 +174,7 @@ struct State {
 pub(crate) struct PushWake {
     relay: String,
     paired: Arc<PairedDevices>,
+    group: OnceLock<Weak<crate::peer::PeerManager>>,
     queue: Weak<dyn WakeQueue>,
     sender: WakeSender,
     timing: Timing,
@@ -195,6 +196,7 @@ impl PushWake {
         Arc::new(Self {
             relay,
             paired,
+            group: OnceLock::new(),
             queue,
             sender,
             timing,
@@ -202,6 +204,10 @@ impl PushWake {
             state: Mutex::new(State::default()),
             cv: Condvar::new(),
         })
+    }
+
+    pub(crate) fn set_group(&self, group: &Arc<crate::peer::PeerManager>) {
+        let _ = self.group.set(Arc::downgrade(group));
     }
 
     fn log(&self, device_id: &str, msg: &str) {
@@ -342,7 +348,11 @@ impl PushWake {
                     return;
                 }
             }
-            let Some(reg) = self.paired.push_registration(device_id) else {
+            let group = self.group.get().and_then(Weak::upgrade);
+            let registration = group.as_ref().and_then(|peers| peers.group_phone(device_id))
+                .and_then(|phone| phone.push)
+                .or_else(|| self.paired.push_registration(device_id));
+            let Some(reg) = registration else {
                 self.log(
                     device_id,
                     "no push registration from this phone, cannot wake it (items wait until the app is opened)",
@@ -394,6 +404,13 @@ impl PushWake {
                 WakeOutcome::Gone => {
                     self.log(device_id, "relay returned 410 (FCM token dead), registration forgotten until the phone sends a new one");
                     self.paired.clear_push_if_token(device_id, &reg.fcm_token);
+                    if let Some(peers) = group {
+                        if peers.group_phone(device_id).and_then(|member| member.push)
+                            .is_some_and(|current| current.fcm_token == reg.fcm_token)
+                        {
+                            let _ = peers.mesh_phone_push(device_id, None);
+                        }
+                    }
                     return;
                 }
                 WakeOutcome::RateLimited => {

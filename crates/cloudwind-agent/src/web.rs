@@ -201,10 +201,30 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
             online: d.is_online(now),
         })
         .collect();
-    let records_primary_name = paired_records.first().map(|d| d.display_name());
-    let records_last_seen = paired_records.iter().filter_map(|d| d.last_seen).max();
-    let records_any_online = paired_records.iter().any(|d| d.is_online(now));
-    let has_records = !paired_records.is_empty();
+    #[cfg(feature = "shelf")]
+    let paired_phones = if let Some(peers) = runtime.peers.get() {
+        let mut phones = paired_phones;
+        phones.retain(|phone| peers.upgraded_phone(&phone.id).is_none());
+        phones.extend(peers.group_phones().into_iter().map(|phone| {
+            let seen = peers.phone_seen(&phone.id);
+            PairedPhoneRecordView {
+                id: phone.id,
+                name: phone.name.v.clone(),
+                reported_name: Some(phone.name.v),
+                legacy: false,
+                paired_at: 0,
+                last_seen: (seen > 0).then_some(seen),
+                online: now.saturating_sub(seen) < crate::paired_devices::ONLINE_SECS,
+            }
+        }));
+        phones
+    } else {
+        paired_phones
+    };
+    let records_primary_name = paired_phones.first().map(|d| d.name.clone());
+    let records_last_seen = paired_phones.iter().filter_map(|d| d.last_seen).max();
+    let records_any_online = paired_phones.iter().any(|d| d.online);
+    let has_records = !paired_phones.is_empty();
     let unpair_supported = runtime.paired_devices().is_some();
 
     #[cfg(feature = "shelf")]
@@ -218,7 +238,7 @@ fn build_devices_response(runtime: &Runtime) -> DevicesResponse {
             .or_else(|| outbox.and_then(|o| o.phone_name()))
             .unwrap_or_else(|| "Your phone".to_string());
         let phone = PairedPhoneInfo {
-            id: paired_records
+            id: paired_phones
                 .first()
                 .map(|d| d.id.clone())
                 .unwrap_or_else(|| crate::outbox::LEGACY_TARGET_ID.to_string()),
@@ -539,7 +559,14 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                 write_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", br#"{"error":"pairing_store_unavailable"}"#);
                 return;
             };
-            match pd.revoke(id) {
+            let revoke = || {
+                #[cfg(feature = "shelf")]
+                if let Some(peers) = runtime.peers.get().filter(|peers| peers.group_phone(id).is_some()) {
+                    return peers.remove_member(id);
+                }
+                pd.revoke(id)
+            };
+            match revoke() {
                 Ok(true) => {
                     runtime.record_info("Unpaired a phone and revoked its LAN access".into());
                     #[cfg(feature = "shelf")]
@@ -617,15 +644,15 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
                 let targets: Result<Vec<String>, String> = if req.device_id.starts_with("peer:") {
                     runtime.peers.get().filter(|peers| peers.quick_target(&req.device_id))
                         .map(|_| vec![req.device_id.clone()]).ok_or_else(|| "Target computer not found".into())
-                } else if let Some(pd) = runtime.paired_devices() {
-                    let records = pd.list();
+                } else if runtime.paired_devices().is_some() || runtime.peers.get().is_some() {
+                    let records = runtime.paired_phone_ids();
                     if records.is_empty() {
                         Err("No paired phone".into())
                     } else if req.device_id == ALL_PHONES_ID {
-                        Ok(records.into_iter().map(|d| d.id).collect())
+                        Ok(records)
                     } else if req.device_id == LEGACY_TARGET_ID && records.len() == 1 {
-                        Ok(vec![records[0].id.clone()])
-                    } else if records.iter().any(|d| d.id == req.device_id) {
+                        Ok(vec![records[0].clone()])
+                    } else if records.contains(&req.device_id) {
                         Ok(vec![req.device_id.clone()])
                     } else {
                         Err("Target phone not found".into())

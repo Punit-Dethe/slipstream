@@ -15,7 +15,12 @@ use rustls::{
 };
 use zeroize::Zeroizing;
 
-use super::{store::hash, PeerBody, PeerError, PeerResponse};
+use super::{
+    members::{session_input, Members, MAX_LIST_BODY},
+    sessions::{Challenge, ChallengeRequest, Lease, Login, LEASE},
+    store::hash,
+    PeerBody, PeerError, PeerResponse,
+};
 
 const MAX_HEAD: u64 = 16 * 1024;
 const POOL_IDLE: Duration = Duration::from_secs(15);
@@ -399,6 +404,7 @@ pub(super) struct Client {
     pub address: SocketAddr,
     config: Arc<ClientConfig>,
     pool: Arc<Pool>,
+    lease: Mutex<Option<(Lease, Instant)>>,
 }
 
 impl Client {
@@ -456,7 +462,107 @@ impl Client {
             address,
             config,
             pool,
+            lease: Mutex::default(),
         })
+    }
+
+    pub fn mesh_request(
+        &self,
+        members: &Members,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: PeerBody<'_>,
+        idle: Duration,
+    ) -> Result<PeerResponse, PeerError> {
+        let (token, _) = self.session(members)?;
+        let retry = match &body {
+            PeerBody::Empty => Some(PeerBody::Empty),
+            PeerBody::Json(bytes) => Some(PeerBody::Json(bytes)),
+            PeerBody::Stream { .. } => None,
+        };
+        let response = self.request(method, path, headers, Some(&token), body, idle)?;
+        if response.status != 401 {
+            return Ok(response);
+        }
+        let error: super::pairing::Failure = read_json(response)?;
+        if error.error != "session_expired" {
+            return Err(PeerError::NeedsPairing);
+        }
+        {
+            let mut lease = self.lease.lock().unwrap();
+            if lease
+                .as_ref()
+                .is_some_and(|(lease, _)| lease.token == token)
+            {
+                *lease = None;
+            }
+        }
+        let (token, _) = self.session(members)?;
+        let Some(body) = retry else {
+            return Err(PeerError::Offline(io::Error::other(
+                "peer session renewed; resume transfer",
+            )));
+        };
+        let response = self.request(method, path, headers, Some(&token), body, idle)?;
+        if response.status == 401 {
+            return Err(PeerError::NeedsPairing);
+        }
+        Ok(response)
+    }
+
+    pub fn session(&self, members: &Members) -> Result<(Zeroizing<String>, String), PeerError> {
+        let mut cached = self.lease.lock().unwrap();
+        if let Some((lease, until)) = cached.as_ref().filter(|(_, until)| *until > Instant::now()) {
+            let _ = until;
+            return Ok((lease.token.clone(), lease.members.clone()));
+        }
+        let id = &members.key.id;
+        let challenge: Challenge =
+            self.login_call("challenge", &ChallengeRequest { id: id.clone() })?;
+        let sig = members
+            .key
+            .sign(session_input(&self.id, id, &challenge.nonce).as_bytes())
+            .map_err(|error| PeerError::Offline(io::Error::other(error)))?;
+        let lease: Lease = self.login_call(
+            "session",
+            &Login {
+                id: id.clone(),
+                nonce: challenge.nonce,
+                sig,
+                member: Some(members.own()),
+            },
+        )?;
+        if lease.expires_in == 0 || lease.expires_in > LEASE.as_secs() {
+            return Err(PeerError::Offline(invalid("invalid peer session lease")));
+        }
+        let result = (lease.token.clone(), lease.members.clone());
+        let until = Instant::now() + Duration::from_secs(lease.expires_in.saturating_sub(5));
+        *cached = Some((lease, until));
+        Ok(result)
+    }
+
+    fn login_call<T: serde::Serialize, R: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        data: &T,
+    ) -> Result<R, PeerError> {
+        let body = serde_json::to_vec(data)
+            .map_err(io::Error::other)
+            .map_err(PeerError::Offline)?;
+        let response = self.request(
+            "POST",
+            &format!("mesh/{path}"),
+            &[],
+            None,
+            PeerBody::Json(&body),
+            Duration::from_secs(4),
+        )?;
+        match response.status {
+            200 => read_json(response),
+            401 => Err(PeerError::NeedsPairing),
+            _ => Err(PeerError::Offline(invalid("peer session refused"))),
+        }
     }
 
     pub fn request(
@@ -556,4 +662,23 @@ impl Client {
             body: Box::new(body),
         })
     }
+}
+
+pub(super) fn read_json<T: serde::de::DeserializeOwned>(
+    response: PeerResponse,
+) -> Result<T, PeerError> {
+    let mut data = Zeroizing::new(Vec::new());
+    response
+        .body
+        .take(MAX_LIST_BODY + 1)
+        .read_to_end(&mut data)
+        .map_err(PeerError::Offline)?;
+    if data.len() as u64 > MAX_LIST_BODY {
+        return Err(PeerError::Offline(invalid(
+            "peer membership response is too large",
+        )));
+    }
+    serde_json::from_slice(&data)
+        .map_err(io::Error::other)
+        .map_err(PeerError::Offline)
 }

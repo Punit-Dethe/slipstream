@@ -1,0 +1,290 @@
+{
+  "cases": [
+    {
+      "accepted": true,
+      "name": "phone admitted by an accepted computer",
+      "record": {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+          "t": "01a2922f879a-0000-1bed26b0e005f666"
+        },
+        "addrs": [],
+        "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "phone",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "ios",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    },
+    {
+      "accepted": false,
+      "name": "altered kind",
+      "record": {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+          "t": "01a2922f879a-0000-1bed26b0e005f666"
+        },
+        "addrs": [],
+        "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "computer",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "macos",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    },
+    {
+      "accepted": false,
+      "name": "fingerprint mismatch",
+      "record": {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+          "t": "01a2922f879a-0000-1bed26b0e005f666"
+        },
+        "addrs": [],
+        "id": "0000000000000000000000000000000000000000000000000000000000000000",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "phone",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "ios",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    },
+    {
+      "accepted": false,
+      "name": "altered signature",
+      "record": {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "AAAA",
+          "t": "01a2922f879a-0000-1bed26b0e005f666"
+        },
+        "addrs": [],
+        "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "phone",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "ios",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    },
+    {
+      "accepted": false,
+      "name": "self-signed phone",
+      "record": {
+        "added": {
+          "by": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+          "sig": "MEUCIQDebvxHM/f9YAEmAIxEoKn8YglakDHXF7ewrg1sYcOMnAIgV2qWHN1/2bjBV+BRrJNOBAVWWZKTkvmnPj6JlRyI+dk=",
+          "t": "000000000001-0000-0410946b9a231111"
+        },
+        "addrs": [],
+        "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "phone",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "ios",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    },
+    {
+      "accepted": false,
+      "name": "phone-signed computer admission",
+      "record": {
+        "added": {
+          "by": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+          "sig": "MEUCIQCaMhJeaFbY1H3H9Be/6QjIZER71DsP7RVoEz99KRj9rwIgAgC4YmVWkVOkOmxsrFIewuMKPByMCEKFHu/N3zKqq5w=",
+          "t": "000000000001-0000-0410946b9a231111"
+        },
+        "addrs": [
+          "192.168.1.51"
+        ],
+        "id": "989e15f544e42aef7cfa48a4c3f41bcc2efe08697e2d1cddf1d7e20978c44ffa",
+        "key": "MIIBYzCCAQqgAwIBAgIUR1cjT9P5AOKNTNnXM62GNAOEGHswCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAwMDBaGA80MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPNoJCnrikRmr3JCLEhXQx/N7/ejsXm9rJhQAFnqcRqj/LXyceg4/TVrwt5qi+mcRQIotuHID6PfoT9mndIDbhWjHjAcMBoGA1UdEQQTMBGCD2Nsb3Vkd2luZC5sb2NhbDAKBggqhkjOPQQDAgNHADBEAiA9PZ42HvvOKNAjtBbaBPPmxjqm5nAMHmXXsZoQJfvuxAIgFlS1MVmqSrKNJ/IM0ut2gIGen972M5ucWJKpdfXrdQs=",
+        "kind": "computer",
+        "name": {
+          "t": "01a2922f87a9-0001-989e15f544e42aef",
+          "v": "Unknown computer"
+        },
+        "os": "windows",
+        "port": 47615,
+        "profile": {
+          "by": "989e15f544e42aef7cfa48a4c3f41bcc2efe08697e2d1cddf1d7e20978c44ffa",
+          "sig": "MEUCIEoTKCEWqjjmiQ4mtwSBB+sCJa4zEBdWau80FrtC7sdgAiEAyCE6xVrtvPVFUZali8zhxbzYc44tW8H4bw9uja1MvEc=",
+          "t": "01a2922f87a9-0001-989e15f544e42aef"
+        },
+        "push": null,
+        "removed": null
+      }
+    }
+  ],
+  "digest": {
+    "members": [
+      {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+          "t": "01a2922f879a-0000-1bed26b0e005f666"
+        },
+        "addrs": [],
+        "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+        "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+        "kind": "phone",
+        "name": {
+          "t": "01a2922f879a-0001-1bed26b0e005f666",
+          "v": "Fixture phone"
+        },
+        "os": "ios",
+        "port": 0,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+          "t": "01a2922f879a-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      },
+      {
+        "added": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEYCIQDiUmi5ydG/4W5Wb8ayVzj0Zu+EEY8oM50dCSrRSShQWAIhAL91s0yFb9cU9CtvaXt2U3DqvblsY4aaCrTYFDDqJoPa",
+          "t": "01a2922f8792-0000-1bed26b0e005f666"
+        },
+        "addrs": [
+          "192.168.1.51"
+        ],
+        "id": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+        "key": "MIIBZDCCAQqgAwIBAgIUZ63e3SAycRykqyDdA+4EFoTKqfowCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAwMDBaGA80MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDVRTNzpdsmh5M87/XQajrPhvtvpZGU9sHrEqmVZqV6ikXyN+3dafGML7UXdeOu8K7Rvml9BWAFYJNcnIsSWVYCjHjAcMBoGA1UdEQQTMBGCD2Nsb3Vkd2luZC5sb2NhbDAKBggqhkjOPQQDAgNIADBFAiEAhmhWVZm94hHmyKRKrzFUFj4GsOINYHGpOCp5o8NJp1gCIHh6PSgwnjM/QK2LFBLNdMa8FFTc2zTO/WmRZGTMkot/",
+        "kind": "computer",
+        "name": {
+          "t": "01a2922f8792-0001-1bed26b0e005f666",
+          "v": "Fixture computer"
+        },
+        "os": "windows",
+        "port": 47615,
+        "profile": {
+          "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+          "sig": "MEUCIBFuWrfqvn9LclrgGiPaNW+fLHK6nNk92yhzMjzBO8yHAiEAkDzLwHcg/L6s4CxTgNdcdJqCGL2z+fX0RcuzJGp9SvQ=",
+          "t": "01a2922f8792-0001-1bed26b0e005f666"
+        },
+        "push": null,
+        "removed": null
+      }
+    ],
+    "sha256": "39bae869145df2daf9f1723d854d49b44f01fa56d768eff728edb7aafa125b8a"
+  },
+  "session": {
+    "client_id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+    "input": "slipstream-session/1\n1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c\n0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168\nBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+    "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+    "nonce": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=",
+    "server_id": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+    "sig": "MEQCID0ThDJGf/WmrKYt2q/9FLpTs75/mdP1rSxl+xpLS1CmAiA5jJaCgHrPJJ5qjWuMY6EWa6uJZiv9D+UidSSw6ADCRg=="
+  },
+  "trusted": [
+    {
+      "added": {
+        "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+        "sig": "MEYCIQDiUmi5ydG/4W5Wb8ayVzj0Zu+EEY8oM50dCSrRSShQWAIhAL91s0yFb9cU9CtvaXt2U3DqvblsY4aaCrTYFDDqJoPa",
+        "t": "01a2922f8792-0000-1bed26b0e005f666"
+      },
+      "addrs": [
+        "192.168.1.51"
+      ],
+      "id": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+      "key": "MIIBZDCCAQqgAwIBAgIUZ63e3SAycRykqyDdA+4EFoTKqfowCgYIKoZIzj0EAwIwITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDAgFw03NTAxMDEwMDAwMDBaGA80MDk2MDEwMTAwMDAwMFowITEfMB0GA1UEAwwWcmNnZW4gc2VsZiBzaWduZWQgY2VydDBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDVRTNzpdsmh5M87/XQajrPhvtvpZGU9sHrEqmVZqV6ikXyN+3dafGML7UXdeOu8K7Rvml9BWAFYJNcnIsSWVYCjHjAcMBoGA1UdEQQTMBGCD2Nsb3Vkd2luZC5sb2NhbDAKBggqhkjOPQQDAgNIADBFAiEAhmhWVZm94hHmyKRKrzFUFj4GsOINYHGpOCp5o8NJp1gCIHh6PSgwnjM/QK2LFBLNdMa8FFTc2zTO/WmRZGTMkot/",
+      "kind": "computer",
+      "name": {
+        "t": "01a2922f8792-0001-1bed26b0e005f666",
+        "v": "Fixture computer"
+      },
+      "os": "windows",
+      "port": 47615,
+      "profile": {
+        "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+        "sig": "MEUCIBFuWrfqvn9LclrgGiPaNW+fLHK6nNk92yhzMjzBO8yHAiEAkDzLwHcg/L6s4CxTgNdcdJqCGL2z+fX0RcuzJGp9SvQ=",
+        "t": "01a2922f8792-0001-1bed26b0e005f666"
+      },
+      "push": null,
+      "removed": null
+    },
+    {
+      "added": {
+        "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+        "sig": "MEUCIQC7IYkA7Qdxcl3eHTmESh1lP2th1gQktoA2rM5NgFJ3xAIgOxRAv/Mo7+gB2FIrEkiArz2565mRNwsQYUbG+bUIpU0=",
+        "t": "01a2922f879a-0000-1bed26b0e005f666"
+      },
+      "addrs": [],
+      "id": "0410946b9a231111ebe400812c47bc4f2225290d0e152ef7c88deac305ae9168",
+      "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE8BupRmf1tCSqwr7r4zku1pwDARMdVHUdy61xI1+Wq1rpcxfgDZbc9YExhnFrFKBKAC+pokDMGDxlSnneA/UsNg==",
+      "kind": "phone",
+      "name": {
+        "t": "01a2922f879a-0001-1bed26b0e005f666",
+        "v": "Fixture phone"
+      },
+      "os": "ios",
+      "port": 0,
+      "profile": {
+        "by": "1bed26b0e005f6669eac7d9eb6a47b46b797cd8d562935b4e5260e2e15ffd92c",
+        "sig": "MEQCIC7THJZYJL/YY1VIF7d/ljLXOZLPMG67ziBkp6kGwwUYAiBMjuY+Hw6Utbu1zXoLHfAfT4Imi4Cbj1gKHI1wfufD+Q==",
+        "t": "01a2922f879a-0001-1bed26b0e005f666"
+      },
+      "push": null,
+      "removed": null
+    }
+  ],
+  "v": 1
+}

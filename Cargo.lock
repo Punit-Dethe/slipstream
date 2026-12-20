@@ -805,6 +805,7 @@ dependencies = [
  "raw-window-handle",
  "rcgen",
  "rustls",
+ "rustls-webpki",
  "serde",
  "serde_json",
  "sha2",

@@ -16,9 +16,11 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    client::{Client, Stop},
+    client::{read_json, Client, Stop},
     discovery::Discovery,
+    members::{Kind, LocalKey, Member, Members},
     pairing::{Device, IncomingPair, Pairing, MAX_CONTROL_BODY},
+    sessions::{MemberList, Sessions},
     store::{Record, Store},
     Peer, PeerBody, PeerConn, PeerError, PeerFeed, PeerOs, PeerResponse, PeerState, RemoteStatus,
     PROTOCOL,
@@ -35,6 +37,9 @@ type ChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) struct PeerManager {
     pub(super) store: Store,
+    pub(super) members: Members,
+    pub(super) sessions: Sessions,
+    phone_seen: Mutex<BTreeMap<String, u64>>,
     pub(super) pairing: Mutex<Pairing>,
     pub(super) discovery: Mutex<Discovery>,
     pub(super) feed: Arc<dyn PeerFeed>,
@@ -149,6 +154,8 @@ pub(super) struct Hello {
     #[serde(default)]
     pub collections: bool,
     pub feed_cursor: Option<String>,
+    #[serde(default)]
+    pub members: Option<String>,
 }
 
 impl Hello {
@@ -167,6 +174,8 @@ pub(super) struct View {
     pub id: String,
     pub name: String,
     pub os: PeerOs,
+    pub kind: Kind,
+    pub legacy: bool,
     state: PeerState,
     last_seen: u64,
     allow_send: bool,
@@ -191,7 +200,7 @@ impl Drop for PollSlot<'_> {
 impl PeerManager {
     pub(crate) fn start(
         dir: &Path,
-        id: String,
+        identity: &crate::lan::Identity,
         name: String,
         addr: SocketAddr,
         settings: DeviceSyncSettings,
@@ -212,7 +221,7 @@ impl PeerManager {
         };
         Self::new(
             dir,
-            id,
+            identity,
             name,
             addr.port(),
             settings,
@@ -224,7 +233,7 @@ impl PeerManager {
 
     pub(super) fn new(
         dir: &Path,
-        id: String,
+        identity: &crate::lan::Identity,
         name: String,
         port: u16,
         settings: DeviceSyncSettings,
@@ -232,16 +241,9 @@ impl PeerManager {
         multicast: bool,
         addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
     ) -> anyhow::Result<Arc<Self>> {
-        anyhow::ensure!(
-            super::pairing::valid_hex(&id, 64),
-            "invalid LAN certificate fingerprint"
-        );
+        let key = LocalKey::from_identity(identity)?;
+        let id = key.id.clone();
         let store = Store::load(dir)?;
-        let entries = store
-            .list()
-            .into_iter()
-            .map(|record| (record.id, Entry::new(settings.enabled)))
-            .collect();
         let os = if cfg!(windows) {
             PeerOs::Windows
         } else if cfg!(target_os = "macos") {
@@ -249,15 +251,34 @@ impl PeerManager {
         } else {
             PeerOs::Linux
         };
+        let addrs = addresses();
+        let os_wire = match os {
+            PeerOs::Windows => "windows",
+            PeerOs::Macos => "macos",
+            _ => "linux",
+        };
+        let members = Members::open(dir, key, name.clone(), os_wire.into(), addrs.clone(), port)?;
+        if !members.own().live() {
+            members.clear_departed()?;
+        }
+        store.reconcile(&id, &members.list())?;
+        let entries = store
+            .list()
+            .into_iter()
+            .map(|record| (record.id, Entry::new(settings.enabled)))
+            .collect();
         let manager = Arc::new(Self {
             store,
+            members,
+            sessions: Sessions::default(),
+            phone_seen: Mutex::default(),
             pairing: Mutex::default(),
             discovery: Mutex::new(Discovery::new(multicast)),
             feed,
             local: Mutex::new(Local {
                 device: Device { id, name, os },
                 port,
-                addrs: addresses(),
+                addrs,
                 settings,
             }),
             entries: Mutex::new(entries),
@@ -271,6 +292,7 @@ impl PeerManager {
             addresses,
         });
         manager.refresh_network(false);
+        manager.refresh_member_profile();
         manager.ensure_workers();
         manager.kick_discovery();
         Ok(manager)
@@ -320,6 +342,10 @@ impl PeerManager {
         target
             .strip_prefix("peer:")
             .is_some_and(|id| self.store.get(id).is_some())
+            || self
+                .members
+                .get(target)
+                .is_some_and(|member| member.kind == Kind::Phone && member.live())
     }
 
     pub(crate) fn set_outbox(&self, outbox: &Arc<crate::outbox::Outbox>) {
@@ -327,7 +353,8 @@ impl PeerManager {
     }
 
     pub(crate) fn quick_targets(&self) -> Vec<cloudwind_shelf_core::Device> {
-        self.store
+        let mut devices: Vec<_> = self
+            .store
             .list()
             .iter()
             .map(|record| {
@@ -340,7 +367,71 @@ impl PeerManager {
                     queues_offline: true,
                 }
             })
+            .collect();
+        for member in self
+            .members
+            .list()
+            .into_iter()
+            .filter(|member| member.kind == Kind::Phone && member.live())
+        {
+            let seen = self.phone_seen(&member.id);
+            devices.push(cloudwind_shelf_core::Device {
+                id: cloudwind_shelf_core::DeviceId(member.id),
+                alias: member.name.v,
+                device_type: cloudwind_shelf_core::DeviceType::Mobile,
+                online: crate::paired_devices::now_secs().saturating_sub(seen)
+                    < crate::paired_devices::ONLINE_SECS,
+                queues_offline: true,
+            });
+        }
+        devices
+    }
+
+    pub(crate) fn phone_seen(&self, id: &str) -> u64 {
+        self.phone_seen
+            .lock()
+            .unwrap()
+            .get(id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn note_phone(&self, id: &str) {
+        let now = crate::paired_devices::now_secs();
+        let previous = self.phone_seen.lock().unwrap().insert(id.into(), now);
+        if previous
+            .is_none_or(|seen| now.saturating_sub(seen) >= crate::paired_devices::ONLINE_SECS)
+        {
+            self.notify();
+        }
+    }
+
+    pub(crate) fn group_phone(&self, id: &str) -> Option<Member> {
+        self.members
+            .get(id)
+            .filter(|member| member.kind == Kind::Phone && member.live())
+    }
+
+    pub(crate) fn group_phones(&self) -> Vec<Member> {
+        self.members
+            .list()
+            .into_iter()
+            .filter(|member| member.kind == Kind::Phone && member.live())
             .collect()
+    }
+
+    pub(crate) fn legacy_phone_id(&self, id: &str) -> Option<String> {
+        self.members.legacy_id(id)
+    }
+
+    pub(crate) fn upgraded_phone(&self, id: &str) -> Option<String> {
+        self.members.upgrade(id)
+    }
+
+    pub(crate) fn removed_upgrade(&self, legacy_id: &str) -> bool {
+        self.upgraded_phone(legacy_id)
+            .and_then(|id| self.members.get(&id))
+            .is_some_and(|phone| !phone.live())
     }
 
     pub(crate) fn preferences(self: &Arc<Self>, name: String, settings: DeviceSyncSettings) {
@@ -357,6 +448,7 @@ impl PeerManager {
         };
         if renamed {
             self.refresh_network(false);
+            self.refresh_member_profile();
         }
         if changed || renamed {
             let mut entries = self.entries.lock().unwrap();
@@ -407,57 +499,91 @@ impl PeerManager {
         self.notify_pair();
     }
 
-    pub(super) fn paired(self: &Arc<Self>, record: &Record) {
-        let pairing = self.pairing.lock().unwrap();
-        if !self
-            .store
-            .get(&record.id)
-            .is_some_and(|current| current.inbound_hash == record.inbound_hash)
-        {
-            return;
+    pub(super) fn membership_changed(self: &Arc<Self>, source: Option<&str>) -> anyhow::Result<()> {
+        let old = self.store.list();
+        let dropped = !self.members.own().live();
+        if dropped {
+            self.members.clear_departed()?;
         }
+        self.store
+            .reconcile(&self.members.key.id, &self.members.list())?;
+        let records = self.store.list();
+        let current: HashSet<_> = records.iter().map(|record| record.id.as_str()).collect();
         let mut entries = self.entries.lock().unwrap();
-        let entry = entries
-            .entry(record.id.clone())
-            .or_insert_with(|| Entry::new(self.settings().enabled));
-        entry.bye = false;
-        entry.remote = RemoteStatus::default();
-        if let Some(worker) = &entry.worker {
-            worker.control.wake(true, false);
+        entries.retain(|id, entry| {
+            if current.contains(id.as_str()) {
+                return true;
+            }
+            if let Some(worker) = &entry.worker {
+                worker.control.wake(true, true);
+            }
+            false
+        });
+        let enabled = self.settings().enabled;
+        for record in &records {
+            let interrupt = source != Some(&record.id);
+            let entry = entries
+                .entry(record.id.clone())
+                .or_insert_with(|| Entry::new(enabled));
+            if let Some(worker) = &entry.worker {
+                worker.control.wake(interrupt, false);
+            }
         }
         drop(entries);
-        drop(pairing);
+        for record in old
+            .into_iter()
+            .filter(|record| !current.contains(record.id.as_str()))
+        {
+            self.pairing.lock().unwrap().forget(&record.id);
+            self.feed.forget(&record.id);
+            if let Some(outbox) = self.outbox.get().and_then(Weak::upgrade) {
+                let _ = outbox.purge_device(&format!("peer:{}", record.id));
+            }
+        }
         self.ensure_workers();
         self.kick_discovery();
-        self.notify_pair();
+        self.notify();
+        Ok(())
     }
 
-    pub(super) fn unpair(self: &Arc<Self>, record: &Record, tell_peer: bool) -> anyhow::Result<()> {
-        let mut pairing = self.pairing.lock().unwrap();
-        if !self.store.remove(&record.id, &record.inbound_hash)? {
-            return Ok(());
+    pub(crate) fn remove_member(self: &Arc<Self>, id: &str) -> anyhow::Result<bool> {
+        if !self.members.remove(id)? {
+            return Ok(false);
         }
-        if let Some(worker) = self
-            .entries
-            .lock()
-            .unwrap()
-            .remove(&record.id)
-            .and_then(|entry| entry.worker)
-        {
-            worker.control.wake(true, true);
+        // Send the signed removal before dropping the affected link or clearing our own list.
+        // A subsequent exchange between any remaining computers also carries the tombstone.
+        let leaving = id == self.members.key.id;
+        let records = if leaving {
+            self.store.list()
+        } else {
+            self.store.get(id).into_iter().collect()
+        };
+        if !leaving {
+            self.membership_changed(None)?;
         }
-        pairing.forget(&record.id);
-        drop(pairing);
-        self.feed.forget(&record.id);
+        thread::scope(|scope| {
+            for record in records {
+                let _ = thread::Builder::new()
+                    .name("peer-removal".into())
+                    .stack_size(256 * 1024)
+                    .spawn_scoped(scope, move || {
+                        if let Ok(client) = dial(
+                            &self.endpoints(&record),
+                            &record.id,
+                            &Arc::new(Stop::default()),
+                        ) {
+                            let _ = self.exchange_members(&client);
+                        }
+                    });
+            }
+        });
         if let Some(outbox) = self.outbox.get().and_then(Weak::upgrade) {
-            let _ = outbox.purge_device(&format!("peer:{}", record.id));
+            let _ = outbox.purge_device(id);
         }
-        self.kick_discovery();
-        self.notify();
-        if tell_peer {
-            self.send_final(record, "unpair", None);
+        if leaving {
+            self.membership_changed(None)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn permissions(
@@ -489,6 +615,8 @@ impl PeerManager {
             id: record.id.clone(),
             name: record.name.clone(),
             os: record.os,
+            kind: Kind::Computer,
+            legacy: false,
             state: entry.map_or(PeerState::Offline, |entry| entry.state),
             last_seen: entry.map_or(record.last_seen, |entry| entry.seen.max(record.last_seen)),
             allow_send: record.allow_send,
@@ -520,6 +648,7 @@ impl PeerManager {
             sends: settings.enabled && peer.allow_send,
             collections: settings.enabled && settings.collections && peer.sync_collections,
             feed_cursor: self.feed.cursor_for(&peer.id),
+            members: Some(self.members.digest()),
         }
     }
 
@@ -532,9 +661,6 @@ impl PeerManager {
     ) {
         let now = crate::paired_devices::now_secs();
         let _ = self.store.update(&peer.id, |record| {
-            if record.inbound_hash != peer.inbound_hash {
-                return false;
-            }
             let mut changed = now.saturating_sub(record.last_seen) >= HEARTBEAT.as_secs();
             if changed {
                 record.last_seen = now;
@@ -714,6 +840,27 @@ impl PeerManager {
                 }
             }
         }
+        if changed {
+            self.refresh_member_profile();
+        }
+    }
+
+    fn refresh_member_profile(&self) {
+        let (name, addrs, port) = {
+            let local = self.local.lock().unwrap();
+            (local.device.name.clone(), local.addrs.clone(), local.port)
+        };
+        if self
+            .members
+            .update_local(name, addrs, port)
+            .unwrap_or(false)
+        {
+            for entry in self.entries.lock().unwrap().values() {
+                if let Some(worker) = &entry.worker {
+                    worker.control.wake(true, false);
+                }
+            }
+        }
     }
 
     fn wake_link(&self, id: &str, interrupt: bool) {
@@ -771,11 +918,11 @@ impl PeerManager {
             endpoints.insert(0, address);
         }
         if let Ok(client) = dial(&endpoints, &record.id, &Arc::new(Stop::default())) {
-            let _ = client.request(
+            let _ = client.mesh_request(
+                &self.members,
                 "POST",
                 &format!("peer/{route}"),
                 &[],
-                Some(&record.outbound),
                 PeerBody::Empty,
                 Duration::from_millis(750),
             );
@@ -838,17 +985,15 @@ impl PeerManager {
     }
 
     fn connected(
-        &self,
+        self: &Arc<Self>,
         control: &Arc<Control>,
         record: &Record,
         conn: Arc<Connection>,
         failures: &mut u32,
     ) -> Result<(), LinkError> {
+        self.exchange_members(&conn.client)?;
         loop {
             let current = self.store.get(&record.id).ok_or(PeerError::Stopped)?;
-            if current.inbound_hash != record.inbound_hash {
-                return Err(PeerError::Stopped.into());
-            }
             let hello = serde_json::to_vec(&self.hello(&current))
                 .map_err(io::Error::other)
                 .map_err(PeerError::Offline)?;
@@ -873,6 +1018,13 @@ impl PeerManager {
             if remote.port == 0 {
                 return Err(PeerError::Offline(io::Error::other("invalid peer port")).into());
             }
+            if remote
+                .members
+                .as_deref()
+                .is_some_and(|digest| digest != self.members.digest())
+            {
+                self.exchange_members(&conn.client)?;
+            }
             let ip = match conn.client.address {
                 SocketAddr::V4(address) => Some(*address.ip()),
                 _ => None,
@@ -891,6 +1043,38 @@ impl PeerManager {
                 return Err(PeerError::Stopped.into());
             }
         }
+    }
+
+    fn exchange_members(self: &Arc<Self>, client: &Client) -> Result<(), PeerError> {
+        let body = zeroize::Zeroizing::new(
+            serde_json::to_vec(&MemberList {
+                members: self.members.list(),
+            })
+            .map_err(io::Error::other)
+            .map_err(PeerError::Offline)?,
+        );
+        let response = client.mesh_request(
+            &self.members,
+            "POST",
+            "mesh/members",
+            &[],
+            PeerBody::Json(&body),
+            CONTROL_IDLE,
+        )?;
+        if response.status != 200 {
+            return Err(PeerError::Offline(io::Error::other(
+                "device list exchange refused",
+            )));
+        }
+        let list: MemberList = read_json(response)?;
+        let changed = self
+            .members
+            .merge(&client.id, &list.members)
+            .map_err(mesh_io)?;
+        if !changed.is_empty() {
+            self.membership_changed(Some(&client.id)).map_err(mesh_io)?;
+        }
+        Ok(())
     }
 
     fn publish_state(&self, id: &str, control: &Arc<Control>, attempt: AttemptState) {
@@ -1010,15 +1194,14 @@ impl Connection {
         body: PeerBody<'_>,
         idle: Duration,
     ) -> Result<PeerResponse, PeerError> {
-        let peer = self.manager.store.get(&self.id).ok_or(PeerError::Stopped)?;
-        let response =
-            self.client
-                .request(method, path, headers, Some(&peer.outbound), body, idle)?;
-        if response.status == 401 {
-            return Err(PeerError::NeedsPairing);
-        }
-        Ok(response)
+        self.manager.store.get(&self.id).ok_or(PeerError::Stopped)?;
+        self.client
+            .mesh_request(&self.manager.members, method, path, headers, body, idle)
     }
+}
+
+fn mesh_io(error: anyhow::Error) -> PeerError {
+    PeerError::Offline(io::Error::other(error))
 }
 
 impl PeerConn for Connection {
