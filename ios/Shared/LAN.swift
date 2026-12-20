@@ -10,6 +10,7 @@ struct LANError: LocalizedError {
     var errorDescription: String? {
         switch code {
         case "device_revoked": "The PC removed this phone."
+        case "removed": "This iPhone was removed. Scan a computer’s pairing code to join again."
         case "invalid_pair_token": "Scan a new pairing code on the PC."
         case "too_large": "This item is too large for a category."
         case "offline": "The PC is offline."
@@ -352,9 +353,29 @@ struct Hello: Decodable {
 }
 
 struct Enrollment: Decodable {
-    var device_id, lan_token: String
+    var device_id, lan_token: String?
     var pc_name: String?
     var addrs: [String]?
+    var member: DeviceMember?
+    var members: [DeviceMember]?
+
+    func installGroup(_ pairing: Pairing, identity: PhoneIdentity) throws -> Pairing? {
+        guard member != nil || members != nil else { return nil }
+        guard let member, let members else { throw LANError(status: 0, code: "invalid_device_list") }
+        let disk = try Disk(pairing: pairing)
+        try GroupStore(disk: disk).change {
+            if pairing.offer != nil { $0 = DeviceList() }
+            try $0.acceptPairing(members, selfRecord: member, serverID: pairing.fingerprint, phoneID: identity.id)
+        }
+        var result = pairing
+        result.group = true
+        result.authorizationID = UUID()
+        result.offer = nil
+        result.deviceID = identity.id
+        result.key = nil
+        result.token = nil
+        return result
+    }
 }
 
 struct LANEvent: Decodable, Equatable {
@@ -364,6 +385,7 @@ struct LANEvent: Decodable, Equatable {
     var kinds: [String]?
     var outbox_generation: String?
     var shelf_cursor: String?
+    var library: String? = nil
 
     var isLegacy: Bool {
         outbox_generation == nil && kind == nil && (kinds ?? []).isEmpty
@@ -388,15 +410,18 @@ final class LAN {
     let pairing: Pairing
     let deviceName: String
     let session: URLSession
-    private(set) var pcName: String?
+    private let nameLock = NSLock()
+    private var latestPCName: String?
+    var pcName: String? { nameLock.withLock { latestPCName } }
     private(set) var quickText = false
     private(set) var multiCategory = false
+    private let computerSession = ComputerSession()
 
     init(host: String, pairing: Pairing, name: String, probe: Bool = false) {
         self.host = host
         self.pairing = pairing
         self.deviceName = name
-        pcName = pairing.pcName
+        latestPCName = pairing.pcName
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpCookieStorage = nil
@@ -409,7 +434,7 @@ final class LAN {
     deinit { session.invalidateAndCancel() }
 
     private func request(_ path: String, method: String, query: [String: String],
-                         headers: [String: String], authenticated: Bool = true) throws -> URLRequest {
+                         headers: [String: String], bearer: String?) throws -> URLRequest {
         let tail = query.sorted { $0.key < $1.key }.map { "\($0.key)=\(wireEncode($0.value))" }.joined(separator: "&")
         let suffix = tail.isEmpty ? "" : "?" + tail
         guard let url = URL(string: "https://\(host):\(pairing.port)/lan/v1/\(path)\(suffix)") else {
@@ -419,11 +444,31 @@ final class LAN {
         request.httpMethod = method
         request.setValue(wireEncode(deviceName), forHTTPHeaderField: Self.deviceNameHeader)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        if authenticated, let bearer = pairing.bearer {
+        if let bearer {
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
         }
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         return request
+    }
+
+    func sessionCredentials(failedToken: String? = nil) async throws -> SessionReply {
+        try await computerSession.credentials(failedToken: failedToken) { try await ComputerSession.open(on: self) }
+    }
+
+    private func authorized<T>(authenticated: Bool = true, _ perform: (String?) async throws -> T) async throws -> T {
+        guard authenticated else { return try await perform(nil) }
+        guard pairing.group == true else { return try await perform(pairing.bearer) }
+        let token = try await sessionCredentials().token
+        do {
+            do { return try await perform(token) }
+            catch let error as LANError where error.status == 401 && error.code == "session_expired" {
+                let fresh = try await sessionCredentials(failedToken: token)
+                return try await perform(fresh.token)
+            }
+        } catch let error as LANError where error.code == "removed" {
+            await computerSession.invalidateForRemoval()
+            throw error
+        }
     }
 
     private func checked(_ response: URLResponse, body: Data) throws -> HTTPURLResponse {
@@ -432,42 +477,70 @@ final class LAN {
 
     private func noteName(_ response: HTTPURLResponse) {
         if let raw = response.value(forHTTPHeaderField: Self.pcNameHeader)?.removingPercentEncoding,
-           !raw.isEmpty { pcName = raw }
+           !raw.isEmpty { nameLock.withLock { latestPCName = raw } }
     }
 
     @discardableResult
     func data(_ path: String, method: String = "GET", query: [String: String] = [:],
               json: [String: Any]? = nil, authenticated: Bool = true) async throws -> Data {
-        var request = try request(path, method: method, query: query, headers: [:], authenticated: authenticated)
-        if let json {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: json)
+        let body = try json.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await payload(path, method: method, query: query, body: body, authenticated: authenticated)
+    }
+
+    @discardableResult
+    func payload(_ path: String, method: String, query: [String: String] = [:],
+                 body: Data?, authenticated: Bool = true) async throws -> Data {
+        try await authorized(authenticated: authenticated) { bearer in
+            var request = try request(path, method: method, query: query, headers: [:], bearer: bearer)
+            if let body {
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = body
+            }
+            let (data, response) = try await session.data(for: request)
+            noteName(try checked(response, body: data))
+            return data
         }
-        let (data, response) = try await session.data(for: request)
-        noteName(try checked(response, body: data))
-        return data
     }
 
     func upload(_ path: String, method: String, query: [String: String],
                 file: URL, size: Int64, mime: String) async throws -> Data {
-        let request = try request(path, method: method, query: query, headers: [
-            "Content-Type": mime, "Content-Length": String(size)
-        ])
-        let (data, response) = try await session.upload(for: request, fromFile: file)
-        noteName(try checked(response, body: data))
-        return data
+        try await uploadResponse(path, method: method, query: query, file: file, size: size, mime: mime).data
+    }
+
+    func uploadResponse(_ path: String, method: String, query: [String: String], file: URL,
+                        size: Int64, mime: String, allowConflict: Bool = false) async throws -> (data: Data, status: Int) {
+        try await authorized { bearer in
+            let request = try request(path, method: method, query: query, headers: [
+                "Content-Type": mime, "Content-Length": String(size)
+            ], bearer: bearer)
+            let (data, response) = try await session.upload(for: request, fromFile: file)
+            if allowConflict, let http = response as? HTTPURLResponse, http.statusCode == 409 {
+                return (data, http.statusCode)
+            }
+            let http = try checked(response, body: data)
+            noteName(http)
+            return (data, http.statusCode)
+        }
     }
 
     // Commit completed downloads to the caller's partial file before integrity verification.
-    func download(_ path: String, to partial: URL, offset: Int64 = 0, etag: String? = nil,
+    func download(_ path: String, query: [String: String] = [:], to partial: URL, offset: Int64 = 0, etag: String? = nil,
                   expectedSize: Int64? = nil) async throws {
+        try await authorized { bearer in
+            try await download(path, query: query, to: partial, offset: offset, etag: etag,
+                               expectedSize: expectedSize, bearer: bearer)
+        }
+    }
+
+    private func download(_ path: String, query: [String: String], to partial: URL, offset: Int64, etag: String?,
+                          expectedSize: Int64?, bearer: String?) async throws {
         try Task.checkCancellation()
         var headers: [String: String] = [:]
         if offset > 0 {
             headers["Range"] = "bytes=\(offset)-"
             if let etag { headers["If-Range"] = "\"\(etag)\"" }
         }
-        let request = try request(path, method: "GET", query: [:], headers: headers)
+        let request = try request(path, method: "GET", query: query, headers: headers, bearer: bearer)
         let delegate = StreamDownloadDelegate(
             fingerprint: pairing.fingerprint,
             partial: partial,
@@ -490,16 +563,46 @@ final class LAN {
     func hello() async throws -> Hello {
         let hello = try JSONDecoder().decode(Hello.self, from: await data("hello"))
         if hello.service != nil && hello.service != Self.service { throw LANError(status: 0, code: "offline") }
-        pcName = hello.pc_name ?? pcName
+        if let name = hello.pc_name { nameLock.withLock { latestPCName = name } }
         quickText = hello.quick_text == true
         multiCategory = hello.multi_category == true
         return hello
     }
 
-    func enroll() async throws -> Enrollment {
+    func enroll(identity: PhoneIdentity?) async throws -> Enrollment {
         guard let offer = pairing.offer else { throw LANError(status: 0, code: "offline") }
+        var fields: [String: Any] = ["pair_token": offer, "device_name": deviceName]
+        if let identity {
+            fields["key"] = identity.publicKey.base64EncodedString()
+            fields["kind"] = "phone"
+            fields["os"] = "ios"
+            fields["members"] = [Any]()
+        }
         return try JSONDecoder().decode(Enrollment.self, from: await data("pair", method: "POST",
-            json: ["pair_token": offer, "device_name": deviceName], authenticated: false))
+            json: fields, authenticated: false))
+    }
+
+    func upgrade() async throws -> Pairing? {
+        let identity = try PhoneIdentity.load()
+        let disk = try Disk(pairing: pairing)
+        let existing = try GroupStore(disk: disk).load()
+        // The signed reply is durable before switching credentials or requesting the first session.
+        if existing.records[identity.id]?.live == true, existing.records[pairing.fingerprint]?.live == true {
+            var result = pairing
+            result.group = true
+            result.authorizationID = UUID()
+            result.deviceID = identity.id
+            result.key = nil
+            result.token = nil
+            return result
+        }
+        do {
+            let body = try await data("mesh/upgrade", method: "POST",
+                json: ["key": identity.publicKey.base64EncodedString(), "os": "ios", "name": deviceName])
+            let reply = try JSONDecoder().decode(Enrollment.self, from: body)
+            return try reply.installGroup(pairing, identity: identity)
+        } catch let error as LANError where [404, 405, 501].contains(error.status)
+            || (error.status == 401 && error.code == "unknown_device" && pairing.token == nil) { return nil }
     }
 }
 
@@ -559,16 +662,16 @@ enum MDNSMatch {
             }
             .map(\.element)
 
-        let stored = unique(storedHosts.compactMap(Subnet.parse))
-            .filter { ip in !subnets.contains { $0.address == ip } }
-            .enumerated()
-            .sorted {
-                let a = subnets.map { $0.tier($0.element) }.min() ?? 2
-                let b = subnets.map { $0.tier($1.element) }.min() ?? 2
-                return a == b ? $0.offset < $1.offset : a < b
-            }
-            .map { LANEndpoint(host: Subnet.format($0.element), port: defaultPort) }
-            .filter { (1...65535).contains($0.port) }
+        let storedIPs = unique(storedHosts.compactMap(Subnet.parse))
+        let localIPs = Set(subnets.map(\.address))
+        let ranked = storedIPs.enumerated().compactMap { (index, ip) -> (ip: UInt32, rank: Int, index: Int)? in
+            guard !localIPs.contains(ip), (1...65535).contains(defaultPort) else { return nil }
+            let rank = subnets.map { subnet in subnet.tier(ip) }.min() ?? 2
+            return (ip, rank, index)
+        }
+        let stored = ranked.sorted { ($0.rank, $0.index) < ($1.rank, $1.index) }.map {
+            LANEndpoint(host: Subnet.format($0.ip), port: defaultPort)
+        }
 
         return unique(validMdns + stored)
     }
@@ -876,7 +979,7 @@ actor Discovery {
     private var lastNetworks: [Subnet] = []
 
     func connect(_ pairing: Pairing, name: String, manual: Bool = false,
-                 mdnsHints: [LANEndpoint] = []) async throws -> (LAN, Pairing) {
+                 mdnsHints: [LANEndpoint] = [], enrollForGroup: Bool = true) async throws -> (LAN, Pairing) {
         let networks = Subnet.interfaces()
         let ordered = MDNSMatch.orderCandidates(
             mdns: mdnsHints,
@@ -892,7 +995,7 @@ actor Discovery {
         if let match = try await raceKnownAndMDNS(ordered, pairing: pairing, name: name) {
             lastScan = nil
             misses = 0
-            return try await Self.connected(match, name: name)
+            return try await Self.connected(match, name: name, enrollForGroup: enrollForGroup)
         }
 
         // Phase 2: Existing rate-limited /24 subnet scan as last fallback.
@@ -914,7 +1017,7 @@ actor Discovery {
         if let match = result {
             lastScan = nil
             misses = 0
-            return try await Self.connected(match, name: name)
+            return try await Self.connected(match, name: name, enrollForGroup: enrollForGroup)
         }
         lastScan = Date()
         misses = min(misses + 1, 3)
@@ -1080,7 +1183,7 @@ actor Discovery {
         do {
             var updated = target
             let advertised: [String]
-            if target.offer != nil {
+            if target.offer != nil || target.group == true {
                 // Locate the pinned endpoint before redeeming the single-use offer.
                 do { _ = try await probe.data("hello", authenticated: false) }
                 catch let error as LANError where error.status == 401 {}
@@ -1103,13 +1206,22 @@ actor Discovery {
         }
     }
 
-    private static func connected(_ match: Match, name: String) async throws -> (LAN, Pairing) {
+    private static func connected(_ match: Match, name: String, enrollForGroup: Bool) async throws -> (LAN, Pairing) {
         var pairing = match.pairing
         if pairing.offer != nil {
             let probe = LAN(host: match.host, pairing: pairing, name: name)
-            let reply = try await probe.enroll()
-            pairing.token = reply.lan_token
-            pairing.deviceID = reply.device_id
+            let identity = enrollForGroup ? try PhoneIdentity.load() : nil
+            let reply = try await probe.enroll(identity: identity)
+            if let identity, let joined = try reply.installGroup(pairing, identity: identity) {
+                pairing = joined
+            } else {
+                guard let token = reply.lan_token, !token.isEmpty else {
+                    throw LANError(status: 0, code: "invalid_receipt")
+                }
+                if pairing.storageID == SharedConfig.retainedLibrary { pairing.storageID = UUID() }
+                pairing.token = token
+            }
+            pairing.deviceID = pairing.deviceID ?? reply.device_id
             pairing.offer = nil
             pairing.pcName = reply.pc_name ?? pairing.pcName
             pairing.addresses = Array(unique([match.host] + (reply.addrs ?? []).filter {
@@ -1118,7 +1230,8 @@ actor Discovery {
         }
         let lan = LAN(host: match.host, pairing: pairing, name: name)
         // Enrollment is single-use. Return its credentials even if the follow-up hello fails.
-        _ = try? await lan.hello()
+        if pairing.group != true { _ = try? await lan.hello() }
+        else if match.pairing.offer == nil { _ = try await lan.hello() }
         return (lan, pairing)
     }
 }

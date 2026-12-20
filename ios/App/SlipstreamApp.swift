@@ -50,6 +50,7 @@ struct ShelfHome: View {
     @State private var sendInput: PendingShare?
     @State private var tooLarge = false
     @State private var received: Received?
+    @State private var choosingComputer = false
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -57,20 +58,23 @@ struct ShelfHome: View {
                 if model.pairing == nil {
                     Section {
                         if model.pairingInProgress {
-                            ProgressView("Connecting to PC…")
+                            ProgressView("Connecting…")
                         } else {
-                            Button { scanning = true } label: { Label("Pair a PC", systemImage: "qrcode.viewfinder") }
+                            Button { scanning = true } label: { Label("Join Your Devices", systemImage: "qrcode.viewfinder") }
                         }
                     } footer: {
-                        Text("Open pairing on the PC to show its QR code.")
+                        Text("Scan the pairing code on one of your computers.")
                     }
-                } else {
+                }
+                if model.pairing != nil || model.hasLocalLibrary {
+                    if model.pairing != nil {
                     Section {
                         Button {
                             path.append(.settings)
                         } label: {
                             HStack {
-                                Label(model.pairing?.pcName ?? "Home PC", systemImage: "desktopcomputer")
+                                Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "PC",
+                                      systemImage: "desktopcomputer")
                                 Spacer()
                                 Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
                             }
@@ -79,7 +83,8 @@ struct ShelfHome: View {
                             Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
                         }
                     }
-                    Section("From PC") {
+                    }
+                    Section(model.usesGroup ? "From Your Devices" : "From PC") {
                         if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
                             Text("Received items appear here.").foregroundStyle(.secondary)
                         }
@@ -94,11 +99,12 @@ struct ShelfHome: View {
                         }
                     }
                     Section("Shelf") {
+                        let counts = model.shelf.counts()
                         NavigationLink(value: Route.all) {
                             HStack {
                                 Label("All Clips", systemImage: "square.grid.2x2")
                                 Spacer()
-                                Text("\(allClipsCount)")
+                                Text("\(counts.all)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -107,7 +113,7 @@ struct ShelfHome: View {
                             HStack {
                                 Label("Favorites", systemImage: "star")
                                 Spacer()
-                                Text("\(favoritesCount)")
+                                Text("\(counts.favorites)")
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -122,7 +128,7 @@ struct ShelfHome: View {
                                             .foregroundStyle(swatch(category.color) ?? .secondary)
                                     }
                                     Spacer()
-                                    Text("\(categoryCount(category.id))")
+                                    Text("\(counts.byCategory[category.id] ?? 0)")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
                                 }
@@ -151,7 +157,7 @@ struct ShelfHome: View {
                         ForEach(model.inbox.pending) { pendingRow($0) }
                         ForEach(model.inbox.received) { receivedRow($0) }
                     }
-                    .navigationTitle("From PC")
+                    .navigationTitle(model.usesGroup ? "From Your Devices" : "From PC")
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:
@@ -245,35 +251,24 @@ struct ShelfHome: View {
         }
         .alert("Item Too Large", isPresented: $tooLarge) {
             Button("Quick Send Instead") {
-                if let pending = sendInput { deliver(pending, category: nil) }
+                if let pending = sendInput { chooseDestination(pending, category: nil) }
             }
             Button("Cancel", role: .cancel) {
                 sendInput?.release()
                 sendInput = nil
             }
         } message: { Text("Category uploads are limited to 50 MB per file.") }
+        .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
+            ForEach(model.computersForSending) { computer in
+                Button(computer.name.v) {
+                    if let pending = sendInput { deliver(pending, category: nil, computer: computer.id) }
+                }
+            }
+            Button("Cancel", role: .cancel) { sendInput?.release(); sendInput = nil }
+        }
         .alert("Slipstream", isPresented: Binding(get: { model.message != nil }, set: { if !$0 { model.message = nil } })) {
             Button("OK") { model.message = nil }
         } message: { Text(model.message ?? "") }
-    }
-
-    private var excludedCategoryIDs: Set<String> {
-        Set(model.shelf.categories.values.filter(\.isExcludedFromAll).map(\.id))
-    }
-
-    private var allClipsCount: Int {
-        let excluded = excludedCategoryIDs
-        return model.shelf.items.values.filter { clip in
-            !model.shelf.isExcludedFromAll(clip, excluded: excluded)
-        }.count
-    }
-
-    private var favoritesCount: Int {
-        model.shelf.items.values.filter(\.favorite).count
-    }
-
-    private func categoryCount(_ id: String) -> Int {
-        model.shelf.categoryCount(id)
     }
 
     private func sendMenu(category: String?) -> some View {
@@ -317,13 +312,22 @@ struct ShelfHome: View {
     }
 
     private func send(_ input: [Incoming], to category: String?, scoped: [URL] = [], temporary: [URL] = []) {
-        deliver(PendingShare(input: input, scoped: scoped, temporary: temporary), category: category)
+        chooseDestination(PendingShare(input: input, scoped: scoped, temporary: temporary), category: category)
     }
 
-    private func deliver(_ pending: PendingShare, category: String?) {
+    private func chooseDestination(_ pending: PendingShare, category: String?) {
+        if category == nil, model.computersForSending.count > 1 {
+            sendInput = pending
+            choosingComputer = true
+        } else {
+            deliver(pending, category: category, computer: nil)
+        }
+    }
+
+    private func deliver(_ pending: PendingShare, category: String?, computer: String?) {
         Task {
             do {
-                try await model.enqueue(pending.input, category: category)
+                try await model.enqueue(pending.input, category: category, computer: computer)
                 pending.release()
                 sendInput = nil
             } catch let error as LANError where error.status == 413 && category != nil {
@@ -361,6 +365,7 @@ struct SettingsView: View {
     @State private var editing = false
     @State private var name = ""
     @State private var removing = false
+    @State private var selectedDevice: DeviceMember?
 
     var body: some View {
         Form {
@@ -372,14 +377,28 @@ struct SettingsView: View {
                     LabeledContent("Device Name", value: model.phoneName)
                 }
             }
-            Section("Home PC") {
+            Section("Your devices") {
+                LabeledContent(model.phoneName, value: "this iPhone")
                 if let pairing = model.pairing {
-                    LabeledContent(pairing.pcName ?? "PC", value: model.connectionState.label)
+                    if model.usesGroup {
+                        ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
+                            LabeledContent(device.name.v, value: device.kind == "computer"
+                                ? (model.deviceStates[device.id] ?? .offline).label : "Joined")
+                                .swipeActions {
+                                    Button("Remove", role: .destructive) { selectedDevice = device }
+                                }
+                                .contextMenu {
+                                    Button("Remove", role: .destructive) { selectedDevice = device }
+                                }
+                        }
+                    } else {
+                        LabeledContent(pairing.pcName ?? "PC", value: model.connectionState.label)
+                    }
                     if let lastSync = model.lastSync {
                         LabeledContent("Last Sync") { Text(lastSync, style: .relative).foregroundStyle(.secondary) }
                     }
                     Button("Sync Now") { model.syncNow() }
-                    Button("Unpair", role: .destructive) { removing = true }
+                    Button("Leave", role: .destructive) { removing = true }
                 } else {
                     Button("Scan Pairing Code", action: scan)
                 }
@@ -394,8 +413,21 @@ struct SettingsView: View {
             Button("Save") { model.phoneName = name; model.rename() }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Unpair this iPhone?", isPresented: $removing, titleVisibility: .visible) {
-            Button("Unpair", role: .destructive) { model.unpair() }
+        .confirmationDialog("Leave your devices?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Leave", role: .destructive) { Task { await model.leaveDevices() } }
+        } message: {
+            if model.usesGroup && !model.connected {
+                Text("No computer is connected. Leaving now removes your devices from this iPhone only; remove this iPhone on a computer later.")
+            } else {
+                Text("Your local items stay on this iPhone.")
+            }
+        }
+        .confirmationDialog("Remove this device?", isPresented: Binding(
+            get: { selectedDevice != nil }, set: { if !$0 { selectedDevice = nil } }),
+            titleVisibility: .visible, presenting: selectedDevice) { device in
+                Button("Remove", role: .destructive) { model.removeDevice(device.id) }
+        } message: { device in
+            Text(device.name.v)
         }
     }
 }
