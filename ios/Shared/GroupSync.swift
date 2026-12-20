@@ -89,32 +89,21 @@ enum GroupSync {
             more = page.more
         }
         let sent = try store.progress(id).pushed
-        let (revision, collections, items) = try store.outgoing(after: sent)
-        var collectionOffset = 0
-        var itemOffset = 0
+        var rest = try store.outgoing(after: sent)
+        let revision = rest.revision
+        var told = 0
         let encoder = JSONEncoder()
-        while collectionOffset < collections.count || itemOffset < items.count {
-            let collectionEnd = min(collectionOffset + 500, collections.count)
-            let count = 500 - (collectionEnd - collectionOffset)
-            var itemEnd = itemOffset
-            var bytes = 0
-            while itemEnd < min(itemOffset + count, items.count) {
-                let size = try encoder.encode(items[itemEnd]).count
-                if itemEnd > itemOffset, bytes + size > 4 * 1024 * 1024 { break }
-                bytes += size
-                itemEnd += 1
-            }
-            let cursor = "\(store.replica).\(revision).\(collectionEnd + itemEnd)"
-            let page = LibraryPage(cursor: cursor, full: sent == 0 && collectionOffset == 0 && itemOffset == 0,
-                more: collectionEnd < collections.count || itemEnd < items.count,
-                collections: Array(collections[collectionOffset..<collectionEnd]), items: Array(items[itemOffset..<itemEnd]))
+        while !rest.isEmpty {
+            let first = told == 0
+            let (collections, items) = try store.nextPage(&rest)
+            told += collections.count + items.count
+            let page = LibraryPage(cursor: "\(store.replica).\(revision).\(told)", full: sent == 0 && first,
+                more: !rest.isEmpty, collections: collections, items: items)
             let data = try await lan.payload("peer/library", method: "POST", body: encoder.encode(page))
             let ack = try JSONDecoder().decode(Ack.self, from: data)
             try ensureCurrent(check)
             let wants = Set(ack.want.filter { matches($0, #"^[0-9a-f]{64}$"#) })
             try store.changeProgress(id) { $0.wants.formUnion(wants) }
-            collectionOffset = collectionEnd
-            itemOffset = itemEnd
         }
         try store.changeProgress(id) { $0.pushed = revision }
         for hash in try store.progress(id).wants.sorted() {

@@ -53,7 +53,8 @@ val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicit
 
     internal fun keepGrant(grant: MemberProof): DeviceMember {
         if (admissions.any { it.by == grant.by && it.t >= grant.t }) return this
-        val (latest, other) = if (grant.t > added.t) grant to added else added to grant
+        // Approvals of one admission share its stamp; every device then shows the same one first.
+        val (latest, other) = if (compareValuesBy(grant, added, MemberProof::t, MemberProof::by) > 0) grant to added else added to grant
         val rest = grants.filter { it.by != latest.by && it.by != other.by }
         return copy(added = latest, grants = if (other.by == latest.by) rest else (rest + other).sortedBy(MemberProof::by))
     }
@@ -276,7 +277,7 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
 
     private fun admits(offered: DeviceMember, grant: MemberProof): Boolean {
         val signer = records[grant.by]?.takeIf { it.live && it.isComputer } ?: return false
-        return grant.by != offered.id && ownStamp(grant) &&
+        return grant.by != offered.id && approvalStamp(grant) &&
             GroupIdentity.verify(signer, GroupIdentity.admissionInput(offered.id, offered.kind, grant.t), grant.sig)
     }
 
@@ -305,8 +306,10 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
         private val COMPUTERS = setOf("windows", "macos", "linux")
         private val PHONES = setOf("android", "ios")
 
-        private fun ownStamp(proof: MemberProof) =
-            isHex(proof.by, 64) && Stamps.valid(proof.t) && proof.t.regionMatches(18, proof.by, 0, 16)
+        private fun ownStamp(proof: MemberProof) = approvalStamp(proof) && proof.t.regionMatches(18, proof.by, 0, 16)
+
+        /** A computer that takes over an approval keeps the stamp of the one that gave it. */
+        private fun approvalStamp(proof: MemberProof) = isHex(proof.by, 64) && Stamps.valid(proof.t)
 
         private fun valid(member: DeviceMember): Boolean {
             val os = when (member.kind) {
@@ -314,7 +317,7 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
                 DeviceMember.PHONE -> PHONES
                 else -> return false
             }
-            return member.os in os && ownStamp(member.added) && GroupIdentity.validKey(member)
+            return member.os in os && approvalStamp(member.added) && GroupIdentity.validKey(member)
         }
     }
 }

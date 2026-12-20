@@ -195,6 +195,31 @@ class DeviceGroupTest {
         assertFalse(group.merge(b.id, listOf(renewed), now + 8))
     }
 
+    @Test fun anApprovalTakenOverKeepsItsStampAndNeverUndoesARemoval() {
+        val (a, b) = listOf("a", "b").map(::computer)
+        val (me, other) = listOf(phone(), phone())
+        val start = listOf(a.admit(a, now), a.admit(b, now + 1), a.admit(me, now + 2))
+        val first = a.admit(other, now + 3)
+        val t = first.added.t
+        val takenOver = first.copy(
+            added = MemberProof(b.id, t, b.sign(GroupIdentity.admissionInput(other.id, other.kind, t))), grants = listOf(first.added))
+        // Known before: both approvals are kept, in the same order on every device.
+        for (order in listOf(listOf(first, takenOver), listOf(takenOver, first))) {
+            val group = DeviceGroup(start)
+            for (record in order) group.merge(b.id, listOf(record), now + 4)
+            assertEquals(listOf(a.id, b.id).sortedDescending(), group[other.id]!!.admissions.map { it.by })
+        }
+        // First heard of after the computer that had approved it was removed.
+        val later = DeviceGroup(start)
+        later.merge(b.id, listOf(b.remove(start[0], now + 5), takenOver), now + 6)
+        assertTrue(later[other.id]!!.live)
+        // Taking over an approval does not bring a removed phone back.
+        val removed = DeviceGroup(start + first)
+        removed.merge(b.id, listOf(a.remove(first, now + 4)), now + 5)
+        removed.merge(b.id, listOf(takenOver), now + 6)
+        assertFalse(removed[other.id]!!.live)
+    }
+
     @Test fun detailsFollowTheirNewestSignature() {
         val a = computer("a")
         val me = phone()

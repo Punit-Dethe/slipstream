@@ -107,12 +107,12 @@ func cleanDeviceName(_ raw: String) -> String? {
 }
 
 func validMemberStamp(_ stamp: String, by: String) -> Bool {
-    guard matches(by, #"^[0-9a-f]{64}$"#) else { return false }
-    let parts = stamp.split(separator: "-", omittingEmptySubsequences: false)
-    guard parts.count == 3,
-          matches(String(parts[0]), #"^[0-9a-f]{12}$"#),
-          matches(String(parts[1]), #"^[0-9a-f]{4}$"#) else { return false }
-    return parts[2] == by.prefix(16)
+    validApprovalStamp(stamp, by: by) && stamp.hasSuffix("-" + by.prefix(16))
+}
+
+/// A computer that takes over an approval keeps the stamp of the one that gave it.
+func validApprovalStamp(_ stamp: String, by: String) -> Bool {
+    matches(by, #"^[0-9a-f]{64}$"#) && matches(stamp, #"^[0-9a-f]{12}-[0-9a-f]{4}-[0-9a-f]{16}$"#)
 }
 
 private func encodeProfileJSONString(_ value: String) -> String {
@@ -335,7 +335,7 @@ struct DeviceMember: Codable, Equatable, Identifiable {
     }
 
     var valid: Bool {
-        validID && validMemberStamp(added.t, by: added.by)
+        validID && validApprovalStamp(added.t, by: added.by)
     }
 
     var admissions: [Attestation] {
@@ -345,7 +345,8 @@ struct DeviceMember: Codable, Equatable, Identifiable {
     mutating func keepGrant(_ incoming: Attestation) {
         if admissions.contains(where: { $0.by == incoming.by && $0.t >= incoming.t }) { return }
         var grant = incoming
-        if grant.t > added.t { swap(&added, &grant) }
+        // Approvals of one admission share its stamp; every device then shows the same one first.
+        if (grant.t, grant.by) > (added.t, added.by) { swap(&added, &grant) }
         if grant.by == added.by || grant.by.isEmpty {
             grants.removeAll { $0.by == added.by }
             return
@@ -426,7 +427,7 @@ struct DeviceMember: Codable, Equatable, Identifiable {
 
     func validGrant(_ grant: Attestation, using signer: Self) -> Bool {
         guard validID, signer.validID, signer.kind == "computer",
-              grant.by == signer.id, validMemberStamp(grant.t, by: grant.by) else { return false }
+              grant.by == signer.id, validApprovalStamp(grant.t, by: grant.by) else { return false }
         return signer.verify(Self.additionInput(id: id, kind: kind, stamp: grant.t), sig: grant.sig)
     }
 
@@ -519,7 +520,7 @@ struct DeviceList: Codable, Equatable {
                 guard let signer = approved[grant.by] else { return false }
                 return candidate.validGrant(grant, using: signer)
             }
-            guard let newestGrant = validGrants.max(by: { $0.t < $1.t }) else { continue }
+            guard let newestGrant = validGrants.max(by: { ($0.t, $0.by) < ($1.t, $1.by) }) else { continue }
             trusted.added = newestGrant
             trusted.grants = []
             for grant in validGrants where grant != newestGrant { trusted.keepGrant(grant) }

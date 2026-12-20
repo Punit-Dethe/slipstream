@@ -34,6 +34,13 @@ func newest<Value>(_ current: Field<Value>?, _ incoming: Field<Value>?) -> Field
     return incoming
 }
 
+/// Moving an item stamps the collection it left and the one it joined alike. When those two turn out to be one
+/// collection, the item is in it, as on computers and Android.
+func newest(_ current: Field<Bool>?, _ incoming: Field<Bool>?) -> Field<Bool>? {
+    guard let current, let incoming else { return current ?? incoming }
+    return (current.t, current.v ? 1 : 0) < (incoming.t, incoming.v ? 1 : 0) ? incoming : current
+}
+
 struct LibraryClock: Codable, Equatable {
     var millis: Int64 = 0
     var counter: Int = 0

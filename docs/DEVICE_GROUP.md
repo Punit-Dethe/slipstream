@@ -33,15 +33,18 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
 - **Accepting a record** from another member: the sender is an accepted member, `id` and `sig` verify, and the adder is an accepted computer.
   Phones cannot add devices, so a stolen phone cannot let others in.
   An optional `grants` array carries the newest older admission from each other issuer, with the same shape and signature input as
-  `added`. Keep these independent approvals so a newer re-signing cannot make two computers depend solely on each other's
-  approval. A receiver can follow any grant whose issuer it already accepts.
+  `added`. Keep these independent approvals so two computers do not depend solely on each other's approval. A receiver can follow
+  any grant whose issuer it already accepts. Approvals of the same admission keep its entire stamp, including the original device
+  suffix. Verify the approval with the key of `by`. For equal stamps, prefer the greatest issuer ID among accepted issuers.
 - **Trust starts at pairing**: the code or QR approves the other side *and its list*. A computer signs every record it accepted that way
-  itself before passing it on.
+  itself before passing it on, using the original admission stamp.
 - **Removing** works from any device and applies everywhere. Sign `slipstream-remove/1\n<target id>\n<t>` with the removing device's key.
   A removal sent to another member is carried in the target's signed record. The computer that applies a removal re-signs live records the removed
-  device had added. A removed device gets `401 {"error":"removed"}`, forgets the group and its credentials, and keeps its own copy of the
-  items. It can only return by joining again.
+  device had added, using the original admission stamps. A removed device gets `401 {"error":"removed"}`, forgets the group and
+  its credentials, and keeps its own copy of the items. Only an explicit code or QR join can supersede the removal.
 - **Leaving** is removing yourself.
+- Stamp a removal (including leaving) or an explicit re-join with the local clock, at least one counter step after the newest stamp
+  already on the target record, including grants. Bumping the record stamp for this rule does not advance the local clock.
 
 ## Joining
 

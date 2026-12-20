@@ -697,6 +697,10 @@ mod windows {
 
     /// Fullscreen video, a game or presentation mode: no shelf reveals and no status notch.
     pub(crate) fn arrival_suppressed() -> bool {
+        // Tests must not depend on a locked screen or a playing video.
+        if cfg!(test) {
+            return false;
+        }
         unsafe {
             let mut state = 0;
             if SHQueryUserNotificationState(&mut state) >= 0

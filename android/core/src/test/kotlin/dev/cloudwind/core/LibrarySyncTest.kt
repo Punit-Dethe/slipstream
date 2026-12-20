@@ -115,6 +115,27 @@ class LibrarySyncTest {
         assertTrue(bytes.contentEquals(pc.blobs.values.single()))
     }
 
+    @Test fun aFileInTwoItemsOutlivesOneOfThem() {
+        val pc = Computer(2)
+        val bytes = ByteArray(1000) { it.toByte() }
+        phone.files.contents["photo"] = bytes
+        val file = phone.files.inspect("photo")!!
+        val items = listOf("Work", "Home").map { name ->
+            phone.library.addFile(phone.library.createCollection(name), true, "a.jpg", "image/jpeg", "photo", file, "Phone")
+        }
+        phone.library.deleteItem(items[0])
+        assertTrue(phone.library.takeAbandonedOriginals().isEmpty())
+        assertEquals(items[1], phone.library.originals().single().uid)
+        assertEquals(0, LibrarySync(phone.library).sync(pc).filesLeft)
+        assertTrue(bytes.contentEquals(pc.blobs.values.single()))
+
+        phone.files.contents["other"] = byteArrayOf(1)
+        val only = phone.library.addFile(phone.library.createCollection("Trip"), true, "b.jpg", "image/jpeg", "other",
+            phone.files.inspect("other")!!, "Phone")
+        phone.library.deleteItem(only)
+        assertEquals(listOf("other"), phone.library.takeAbandonedOriginals().map { it.path })
+    }
+
     @Test fun switchedOffCollectionsLoseNothing() {
         val pc = Computer(2).apply { off = true }
         val c = phone.library.createCollection("Work")
