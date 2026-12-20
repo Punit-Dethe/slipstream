@@ -1,4 +1,5 @@
 //! Optional computer backup and sync. The caller owns scheduling and the account's store.
+pub mod drive;
 mod files;
 mod store;
 mod wire;
