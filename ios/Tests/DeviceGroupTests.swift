@@ -1,9 +1,151 @@
 import CryptoKit
 import Foundation
+import Security
 import XCTest
 @testable import Slipstream
 
+// MARK: - Minimal X.509 v3 DER Certificate Builder for Multi-Algorithm Verification Tests
+
+private enum TestCert {
+    enum Algorithm {
+        case p256(P256.Signing.PrivateKey)
+        case p384(P384.Signing.PrivateKey)
+        case rsa(SecKey)
+        case ed25519(Curve25519.Signing.PrivateKey)
+    }
+
+    struct ComputerIdentity {
+        let algorithm: Algorithm
+        let certDER: Data
+        var id: String { hex(SHA256.hash(data: certDER)) }
+        var keyBase64: String { certDER.base64EncodedString() }
+
+        func sign(_ message: Data) throws -> String {
+            let sig: Data
+            switch algorithm {
+            case .p256(let key):
+                sig = try key.signature(for: message).derRepresentation
+            case .p384(let key):
+                sig = try key.signature(for: message).derRepresentation
+            case .rsa(let key):
+                var error: Unmanaged<CFError>?
+                guard let raw = SecKeyCreateSignature(key, .rsaSignatureMessagePKCS1v15SHA256,
+                                                      message as CFData, &error) as Data? else {
+                    throw error?.takeRetainedValue() ?? NSError(domain: "TestCert", code: 1)
+                }
+                sig = raw
+            case .ed25519(let key):
+                sig = try key.signature(for: message)
+            }
+            return sig.base64EncodedString()
+        }
+
+        func sign(_ message: String) throws -> String { try sign(Data(message.utf8)) }
+    }
+
+    static func makeP256() throws -> ComputerIdentity {
+        let key = P256.Signing.PrivateKey()
+        let sigAlg = seq([oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02])])
+        let cert = try wrapCert(spki: key.publicKey.derRepresentation, sigAlg: sigAlg) { tbs in
+            try key.signature(for: tbs).derRepresentation
+        }
+        return ComputerIdentity(algorithm: .p256(key), certDER: cert)
+    }
+
+    static func makeP384() throws -> ComputerIdentity {
+        let key = P384.Signing.PrivateKey()
+        let sigAlg = seq([oid([0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03])])
+        let cert = try wrapCert(spki: key.publicKey.derRepresentation, sigAlg: sigAlg) { tbs in
+            try key.signature(for: tbs).derRepresentation
+        }
+        return ComputerIdentity(algorithm: .p384(key), certDER: cert)
+    }
+
+    static func makeRSA2048() throws -> ComputerIdentity {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048
+        ]
+        var error: Unmanaged<CFError>?
+        guard let priv = SecKeyCreateRandomKey(attrs as CFDictionary, &error),
+              let pub = SecKeyCopyPublicKey(priv),
+              let pkcs1 = SecKeyCopyExternalRepresentation(pub, &error) as Data? else {
+            throw error?.takeRetainedValue() ?? NSError(domain: "TestCert", code: 2)
+        }
+        let spki = seq([
+            seq([oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01]), Data([0x05, 0x00])]),
+            bitString(pkcs1)
+        ])
+        let sigAlg = seq([oid([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]), Data([0x05, 0x00])])
+        let cert = try wrapCert(spki: spki, sigAlg: sigAlg) { tbs in
+            var signErr: Unmanaged<CFError>?
+            guard let sig = SecKeyCreateSignature(priv, .rsaSignatureMessagePKCS1v15SHA256,
+                                                  tbs as CFData, &signErr) as Data? else {
+                throw signErr?.takeRetainedValue() ?? NSError(domain: "TestCert", code: 3)
+            }
+            return sig
+        }
+        return ComputerIdentity(algorithm: .rsa(priv), certDER: cert)
+    }
+
+    static func makeEd25519() throws -> ComputerIdentity {
+        let key = Curve25519.Signing.PrivateKey()
+        let spki = seq([
+            seq([oid([0x2b, 0x65, 0x70])]),
+            bitString(key.publicKey.rawRepresentation)
+        ])
+        let sigAlg = seq([oid([0x2b, 0x65, 0x70])])
+        let cert = try wrapCert(spki: spki, sigAlg: sigAlg) { tbs in
+            try key.signature(for: tbs)
+        }
+        return ComputerIdentity(algorithm: .ed25519(key), certDER: cert)
+    }
+
+    private static func wrapCert(spki: Data, sigAlg: Data, sign: (Data) throws -> Data) throws -> Data {
+        let version = tlv(0xa0, tlv(0x02, Data([0x02])))
+        let serial = tlv(0x02, Data([0x01]))
+        let name = seq([tlv(0x31, seq([oid([0x55, 0x04, 0x03]), tlv(0x0c, Data("slipstream-test".utf8))]))])
+        let validity = seq([tlv(0x17, Data("250101000000Z".utf8)), tlv(0x17, Data("450101000000Z".utf8))])
+        let tbs = seq([version, serial, sigAlg, name, validity, name, spki])
+        let sig = try sign(tbs)
+        return seq([tbs, sigAlg, bitString(sig)])
+    }
+
+    private static func tlv(_ tag: UInt8, _ content: Data) -> Data {
+        var out = Data([tag])
+        let n = content.count
+        if n < 0x80 {
+            out.append(UInt8(n))
+        } else {
+            var lenBytes: [UInt8] = []
+            var rem = n
+            while rem > 0 {
+                lenBytes.insert(UInt8(rem & 0xff), at: 0)
+                rem >>= 8
+            }
+            out.append(0x80 | UInt8(lenBytes.count))
+            out.append(contentsOf: lenBytes)
+        }
+        out.append(content)
+        return out
+    }
+
+    private static func seq(_ parts: [Data]) -> Data {
+        tlv(0x30, parts.reduce(into: Data()) { $0.append($1) })
+    }
+
+    private static func oid(_ bytes: [UInt8]) -> Data { tlv(0x06, Data(bytes)) }
+
+    private static func bitString(_ bytes: Data) -> Data {
+        var body = Data([0x00])
+        body.append(bytes)
+        return tlv(0x03, body)
+    }
+}
+
 final class DeviceGroupTests: XCTestCase {
+    // MARK: - Bundled Fixtures (docs/fixtures/collection_merge.json & device_group.json)
+
     func testSharedLibraryMergeFixtures() throws {
         struct Fixture: Decodable {
             struct Case: Decodable {
@@ -22,6 +164,7 @@ final class DeviceGroupTests: XCTestCase {
         }
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "collection_merge", withExtension: "json"))
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertFalse(fixture.cases.isEmpty)
         for scenario in fixture.cases {
             var state = LibraryState(replica: "01234567890123456789012345678901")
             for page in [scenario.starting] + scenario.pages {
@@ -38,7 +181,425 @@ final class DeviceGroupTests: XCTestCase {
         }
     }
 
-    func testRandomizedOfflineConvergence() throws {
+    func testDeviceGroupFixtures() throws {
+        struct Fixture: Decodable {
+            struct Case: Decodable {
+                let name: String
+                let record: DeviceMember
+                let accepted: Bool
+            }
+            struct DigestCase: Decodable {
+                let members: [DeviceMember]
+                let sha256: String
+            }
+            struct SessionCase: Decodable {
+                let server_id, client_id, nonce, input, sig, key: String
+            }
+            let v: Int
+            let trusted: [DeviceMember]
+            let cases: [Case]
+            let digest: DigestCase
+            let session: SessionCase
+        }
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "device_group", withExtension: "json"))
+        let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+        XCTAssertEqual(fixture.v, 1)
+        XCTAssertFalse(fixture.cases.isEmpty)
+
+        var trusted = DeviceList()
+        for member in fixture.trusted {
+            trusted.records[member.id] = member
+        }
+        for member in fixture.trusted {
+            XCTAssertTrue(member.valid, "trusted member \(member.id) should be valid")
+            XCTAssertTrue(member.validProfile(in: trusted.records), "trusted member \(member.id) profile should verify")
+        }
+        for scenario in fixture.cases {
+            XCTAssertEqual(trusted.authorizes(scenario.record), scenario.accepted, scenario.name)
+        }
+
+        var digestList = DeviceList()
+        for member in fixture.digest.members {
+            digestList.records[member.id] = member
+        }
+        XCTAssertEqual(digestList.digest, fixture.digest.sha256)
+
+        let sessionInput = "slipstream-session/1\n\(fixture.session.server_id)\n\(fixture.session.client_id)\n\(fixture.session.nonce)"
+        XCTAssertEqual(sessionInput, fixture.session.input)
+        let phoneKey = try XCTUnwrap(Data(base64Encoded: fixture.session.key))
+        let sigBytes = try XCTUnwrap(Data(base64Encoded: fixture.session.sig))
+        XCTAssertTrue(DeviceMember.verifySignature(kind: "phone", keyBytes: phoneKey,
+                                                   message: Data(sessionInput.utf8), sigBytes: sigBytes))
+        XCTAssertFalse(DeviceMember.verifySignature(kind: "phone", keyBytes: phoneKey,
+                                                    message: Data("changed session".utf8), sigBytes: sigBytes))
+    }
+
+    // MARK: - DeviceGroup Contract: Multi-Algorithm Certs, Signed Removal, Signed Profile, Grants, 19334ad Compat
+
+    func testMultiAlgorithmComputerCertificatesVerify() throws {
+        let computers: [(String, TestCert.ComputerIdentity)] = [
+            ("P-256", try TestCert.makeP256()),
+            ("P-384", try TestCert.makeP384()),
+            ("RSA-2048", try TestCert.makeRSA2048()),
+            ("Ed25519", try TestCert.makeEd25519())
+        ]
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+
+        for (label, computer) in computers {
+            let addStamp = LibraryClock.at(now, 0, computer.id)
+            let profStamp = LibraryClock.at(now, 1, computer.id)
+            let compRecord = try makeComputerMember(computer, os: "macos", name: "Mac \(label)",
+                                                    addrs: ["192.168.1.10"], port: 47615,
+                                                    signer: computer, addStamp: addStamp, profileStamp: profStamp)
+            let phoneRecord = try makePhoneMember(phone, os: "ios", name: "iPhone",
+                                                  signer: computer, addStamp: LibraryClock.at(now, 2, computer.id),
+                                                  profileStamp: LibraryClock.at(now, 3, computer.id))
+            XCTAssertTrue(compRecord.valid, label)
+            XCTAssertTrue(compRecord.verifies(using: compRecord), label)
+            XCTAssertTrue(phoneRecord.verifies(using: compRecord), label)
+            XCTAssertTrue(compRecord.validProfile(in: [compRecord.id: compRecord]), label)
+            XCTAssertTrue(phoneRecord.validProfile(in: [compRecord.id: compRecord]), label)
+
+            var list = DeviceList()
+            try list.acceptPairing([compRecord, phoneRecord], selfRecord: phoneRecord,
+                                   serverID: compRecord.id, phoneID: phone.id, now: now)
+            XCTAssertEqual(list.records[compRecord.id]?.live, true, label)
+            XCTAssertEqual(list.records[phone.id]?.live, true, label)
+        }
+    }
+
+    func testSignedRemovalProfileRenameGrantsAndLegacyDevicesJSON() throws {
+        let compA = try TestCert.makeP256()
+        let compB = try TestCert.makeEd25519()
+        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let otherPhone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let now = LibraryClock.wallTime()
+
+        let recA = try makeComputerMember(compA, os: "windows", name: "PC A", addrs: ["192.168.1.10"], port: 47615,
+                                          signer: compA, addStamp: LibraryClock.at(now, 0, compA.id),
+                                          profileStamp: LibraryClock.at(now, 1, compA.id))
+        let recB = try makeComputerMember(compB, os: "linux", name: "PC B", addrs: ["192.168.1.11"], port: 47615,
+                                          signer: compA, addStamp: LibraryClock.at(now, 2, compA.id),
+                                          profileStamp: LibraryClock.at(now, 3, compA.id))
+        let recPhone = try makePhoneMember(phone, os: "ios", name: "My iPhone",
+                                           signer: compA, addStamp: LibraryClock.at(now, 4, compA.id),
+                                           profileStamp: LibraryClock.at(now, 5, compA.id))
+
+        var list = DeviceList()
+        try list.acceptPairing([recA, recB, recPhone], selfRecord: recPhone,
+                               serverID: compA.id, phoneID: phone.id, now: now)
+
+        // Grants: otherPhone admitted first by A, then re-signed newer by B; both grants preserved across merges and JSON round-trip.
+        let grantAStamp = LibraryClock.at(now + 10, 0, compA.id)
+        let grantBStamp = LibraryClock.at(now + 20, 0, compB.id)
+        let grantA = DeviceMember.Attestation(by: compA.id, t: grantAStamp,
+                                              sig: try compA.sign(DeviceMember.additionInput(id: otherPhone.id, kind: "phone", stamp: grantAStamp)))
+        var recOther = try makePhoneMember(otherPhone, os: "android", name: "Pixel \"Pro\"/1\\2",
+                                           signer: compB, addStamp: grantBStamp,
+                                           profileStamp: LibraryClock.at(now + 20, 1, compB.id),
+                                           push: PushRegistration(fcm_token: String(repeating: "a", count: 32),
+                                                                  ticket: String(repeating: "b", count: 43),
+                                                                  updated_at: 1_700_000_000))
+        recOther.grants = [grantA]
+
+        // JSON round-trip must preserve profile, push, and grants without losing any field.
+        let roundTripped = try JSONDecoder().decode(DeviceMember.self, from: JSONEncoder().encode(recOther))
+        XCTAssertEqual(roundTripped, recOther)
+
+        list.merge([roundTripped], sender: compA.id, now: now + 30)
+        XCTAssertEqual(list.records[otherPhone.id]?.added, recOther.added)
+        XCTAssertEqual(list.records[otherPhone.id]?.grants, [grantA])
+        XCTAssertEqual(list.records[otherPhone.id]?.push, recOther.push)
+        XCTAssertEqual(list.records[otherPhone.id]?.name.v, "Pixel \"Pro\"/1\\2")
+
+        // A receiver that only accepts A (does not know B) can still admit otherPhone via its older grant from A.
+        var onlyA = DeviceList(records: [compA.id: recA])
+        onlyA.merge([roundTripped], sender: compA.id, now: now + 30)
+        XCTAssertEqual(onlyA.records[otherPhone.id]?.live, true)
+        XCTAssertEqual(onlyA.records[otherPhone.id]?.added, grantA)
+
+        // Renaming signs a new profile (including quotes, slash, backslash, Unicode) whose stamp equals name.t.
+        let specialName = "Punit's \"iPhone\" / Work \\ café"
+        try list.rename(specialName, identity: phone, now: now + 40)
+        let renamedOwn = try XCTUnwrap(list.records[phone.id])
+        XCTAssertEqual(renamedOwn.name.v, specialName)
+        XCTAssertEqual(renamedOwn.name.t, renamedOwn.profile?.t)
+        XCTAssertEqual(renamedOwn.profile?.by, phone.id)
+        XCTAssertTrue(renamedOwn.validProfile(in: list.records))
+
+        // Unsigned or forged removal is rejected; properly signed removal is accepted and propagates with matching digest.
+        var forged = try XCTUnwrap(list.records[otherPhone.id])
+        forged.removed = DeviceMember.Attestation(by: phone.id, t: LibraryClock.at(now + 50, 0, phone.id), sig: "AAAA")
+        list.merge([forged], sender: compA.id, now: now + 50)
+        XCTAssertEqual(list.records[otherPhone.id]?.live, true)
+
+        try list.remove(otherPhone.id, identity: phone, now: now + 60)
+        XCTAssertEqual(list.records[otherPhone.id]?.live, false)
+        XCTAssertFalse(try XCTUnwrap(list.records[otherPhone.id]?.removed?.sig).isEmpty)
+
+        var receiver = DeviceList(records: [compA.id: recA])
+        receiver.merge(list.wire, sender: compA.id, now: now + 70)
+        XCTAssertEqual(receiver.digest, list.digest)
+        XCTAssertEqual(receiver.records[phone.id]?.name.v, specialName)
+        XCTAssertEqual(receiver.records[otherPhone.id]?.live, false)
+
+        // Stored devices.json from 19334ad (no profile, no grants, Removal without sig) must still decode cleanly.
+        let legacyJSON = """
+        {
+          "records": {
+            "\(recPhone.id)": {
+              "id": "\(recPhone.id)",
+              "kind": "phone",
+              "os": "ios",
+              "key": "\(recPhone.key)",
+              "name": {"v": "Old iPhone", "t": "\(recPhone.name.t)"},
+              "addrs": [],
+              "port": 0,
+              "push": null,
+              "added": {"by": "\(recPhone.added.by)", "t": "\(recPhone.added.t)", "sig": "\(recPhone.added.sig)"},
+              "removed": {"by": "\(compA.id)", "t": "\(LibraryClock.at(now + 100, 0, compA.id))"}
+            }
+          },
+          "clock": {"millis": \(now), "counter": 5}
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(DeviceList.self, from: Data(legacyJSON.utf8))
+        let legacyMember = try XCTUnwrap(decodedLegacy.records[recPhone.id])
+        XCTAssertNil(legacyMember.profile)
+        XCTAssertTrue(legacyMember.grants.isEmpty)
+        XCTAssertEqual(legacyMember.removed?.sig, "")
+        XCTAssertFalse(legacyMember.live)
+    }
+
+    func testNullableFieldEncodesExplicitNull() throws {
+        let field = Field<String?>(v: nil, t: "018f00000000-0001-0000000000000001")
+        let json = String(data: try JSONEncoder().encode(field), encoding: .utf8) ?? ""
+        XCTAssertTrue(json.contains("\"v\":null"), "Expected explicit null for Field<String?>, got \(json)")
+    }
+
+    // MARK: - Randomized Ideal-Timeline & Convergence Tests
+
+    func testOfflineDevicesEndUpAsIfAllHadBeenOnlineOnOneTimeline() throws {
+        struct Dice {
+            var state: UInt64
+            mutating func roll(_ sides: Int) -> Int {
+                state ^= state << 13
+                state ^= state >> 7
+                state ^= state << 17
+                return Int((state >> 16) % UInt64(sides))
+            }
+            mutating func pick<T>(_ all: [T]) -> T? {
+                all.isEmpty ? nil : all[roll(all.count)]
+            }
+        }
+        struct IdealItem: Equatable {
+            var text: String
+            var title: String?
+            var favorite = false
+            var deleted = false
+            var within: [String: Bool] = [:]
+        }
+        struct ShownItem: Equatable {
+            var text: String
+            var title: String?
+            var favorite: Bool
+            var within: Set<String>
+        }
+        struct Shown: Equatable {
+            var collections: [String: String]
+            var items: [String: ShownItem]
+        }
+        struct Timeline {
+            var collections: [String: (name: String, deleted: Bool)] = [:]
+            var items: [String: IdealItem] = [:]
+
+            func shown() -> Shown {
+                var live: [String: String] = [:]
+                for (uid, entry) in collections where !entry.deleted { live[uid] = entry.name }
+                var visible: [String: ShownItem] = [:]
+                for (uid, item) in items where !item.deleted {
+                    let cats = Set(item.within.compactMap { cat, present in present && live[cat] != nil ? cat : nil })
+                    if !cats.isEmpty {
+                        visible[uid] = ShownItem(text: item.text, title: item.title, favorite: item.favorite, within: cats)
+                    }
+                }
+                return Shown(collections: live, items: visible)
+            }
+        }
+
+        func shown(_ store: LibraryStore) throws -> Shown {
+            let shelf = try store.shelf()
+            var live: [String: String] = [:]
+            var idToUID: [String: String] = [:]
+            for cat in shelf.categories.values {
+                let uid = cat.syncUID ?? cat.id
+                live[uid] = cat.name
+                idToUID[cat.id] = uid
+            }
+            var visible: [String: ShownItem] = [:]
+            for clip in shelf.items.values {
+                let cats = Set(clip.effectiveCategories.compactMap { idToUID[$0] })
+                if !cats.isEmpty {
+                    let uid = clip.syncUID ?? clip.id
+                    visible[uid] = ShownItem(text: clip.text ?? "", title: clip.custom_title, favorite: clip.favorite, within: cats)
+                }
+            }
+            return Shown(collections: live, items: visible)
+        }
+
+        func transfer(from source: LibraryStore, to target: LibraryStore, sourceName: String, limit: Int) throws {
+            let cursorKey = "cursor-\(sourceName)"
+            let previousPull = try target.progress(cursorKey).pull
+            let after = previousPull.flatMap(Int64.init) ?? 0
+            let (tip, collections, items) = try source.outgoing(after: after)
+            var cIdx = 0
+            var iIdx = 0
+            var chunk = 0
+            var since = previousPull
+            repeat {
+                let cEnd = min(cIdx + limit, collections.count)
+                let rem = limit - (cEnd - cIdx)
+                let iEnd = min(iIdx + rem, items.count)
+                let more = cEnd < collections.count || iEnd < items.count
+                chunk += 1
+                let cursor = more ? "\(after).p\(chunk)" : "\(tip)"
+                let page = LibraryPage(cursor: cursor, full: after == 0 && chunk == 1, more: more,
+                                       collections: Array(collections[cIdx..<cEnd]),
+                                       items: Array(items[iIdx..<iEnd]))
+                _ = try target.apply(page, from: cursorKey, since: since)
+                since = cursor
+                cIdx = cEnd
+                iIdx = iEnd
+            } while cIdx < collections.count || iIdx < items.count
+        }
+
+        let startSeconds = Int64(Date().timeIntervalSince1970) + 3_600
+        for seed in UInt64(1)...10 {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let devices = try (0..<4).map { idx -> LibraryStore in
+                let dir = root.appendingPathComponent(String(format: "%032x", idx + 1))
+                let disk = try Disk(root: dir)
+                let store = LibraryStore(disk: disk, writer: String(format: "%064x", idx + 1))
+                try store.migrate()
+                return store
+            }
+            var dice = Dice(state: seed &* 0x9E37_79B9_7F4A_7C15)
+            var ideal = Timeline()
+            var late: [(String, LibraryPage)] = []
+
+            for step in 0..<120 {
+                let who = dice.roll(devices.count)
+                let store = devices[who]
+                let now = Date(timeIntervalSince1970: TimeInterval(startSeconds + Int64(step) * 2))
+                let current = try shown(store)
+                let choice = dice.roll(14)
+                let sortedCats = current.collections.keys.sorted()
+                let sortedItems = current.items.keys.sorted()
+
+                if sortedCats.isEmpty || choice == 0 {
+                    let name = "collection \(step)"
+                    let body = try JSONSerialization.data(withJSONObject: ["name": name])
+                    let updated = try store.edit(Mutation(path: "shelf/categories", body: body), now: now)
+                    let created = try XCTUnwrap(updated.categories.values.first { $0.name == name })
+                    ideal.collections[created.syncUID ?? created.id] = (name, false)
+                } else {
+                    let catUID = try XCTUnwrap(dice.pick(sortedCats))
+                    if sortedItems.isEmpty || choice < 4 {
+                        let text = "text \(step)"
+                        let updated = try store.add([.text(text)], category: catUID, now: now)
+                        let added = try XCTUnwrap(updated.items.values.first { $0.text == text })
+                        ideal.items[added.syncUID ?? added.id] = IdealItem(text: text, within: [catUID: true])
+                    } else if choice == 4 {
+                        _ = try store.edit(Mutation(path: "shelf/categories/\(catUID)/delete"), now: now)
+                        ideal.collections[catUID]?.deleted = true
+                    } else if choice == 5 {
+                        let name = "renamed \(step)"
+                        let body = try JSONSerialization.data(withJSONObject: ["name": name])
+                        _ = try store.edit(Mutation(path: "shelf/categories/\(catUID)/update", body: body), now: now)
+                        ideal.collections[catUID] = (name, false)
+                    } else {
+                        let itemUID = try XCTUnwrap(dice.pick(sortedItems))
+                        let itemState = try XCTUnwrap(current.items[itemUID])
+                        ideal.items[itemUID]?.deleted = false
+                        switch choice {
+                        case 6, 7:
+                            _ = try store.edit(Mutation(path: "shelf/items/\(itemUID)/delete"), now: now)
+                            ideal.items[itemUID]?.deleted = true
+                        case 8, 9:
+                            let title = "title \(step)"
+                            let body = try JSONSerialization.data(withJSONObject: ["title": title])
+                            _ = try store.edit(Mutation(path: "shelf/items/\(itemUID)/update", body: body), now: now)
+                            ideal.items[itemUID]?.title = title
+                        case 10, 11:
+                            let fav = !itemState.favorite
+                            let body = try JSONSerialization.data(withJSONObject: ["favorite": fav])
+                            _ = try store.edit(Mutation(path: "shelf/items/\(itemUID)/update", body: body), now: now)
+                            ideal.items[itemUID]?.favorite = fav
+                        default:
+                            let present = !itemState.within.contains(catUID)
+                            let key = present ? "add_category" : "remove_category"
+                            let body = try JSONSerialization.data(withJSONObject: [key: catUID])
+                            _ = try store.edit(Mutation(path: "shelf/items/\(itemUID)/update", body: body), now: now)
+                            ideal.items[itemUID]?.within[catUID] = present
+                        }
+                    }
+                }
+
+                // Some devices meet sporadically; most stay offline for a while.
+                if dice.roll(3) == 0 {
+                    let from = dice.roll(devices.count)
+                    let to = dice.roll(devices.count)
+                    if from != to {
+                        let limit = [1, 3, 500][dice.roll(3)]
+                        try transfer(from: devices[from], to: devices[to], sourceName: "d\(from)", limit: limit)
+                    }
+                }
+                switch dice.roll(12) {
+                case 0:
+                    let (tip, cols, items) = try store.outgoing(after: 0)
+                    late.append(("late-\(who)", LibraryPage(cursor: "\(tip)", full: true, more: false, collections: cols, items: items)))
+                case 1 where !late.isEmpty:
+                    let (src, page) = late[dice.roll(late.count)]
+                    _ = try store.apply(page, from: src, since: try store.progress(src).pull)
+                default:
+                    break
+                }
+            }
+
+            func exchangeAll() throws {
+                for (fromIdx, source) in devices.enumerated() {
+                    for (toIdx, target) in devices.enumerated() where fromIdx != toIdx {
+                        try transfer(from: source, to: target, sourceName: "d\(fromIdx)", limit: 500)
+                    }
+                }
+            }
+
+            let expected = ideal.shown()
+            func assertSettled() throws {
+                for _ in 0..<3 { try exchangeAll() }
+                for (idx, device) in devices.enumerated() {
+                    XCTAssertEqual(try shown(device), expected, "seed \(seed), device \(idx)")
+                }
+                let before = try devices.map { try $0.revision() }
+                try exchangeAll()
+                let after = try devices.map { try $0.revision() }
+                XCTAssertEqual(before, after, "seed \(seed): traffic did not stop")
+            }
+
+            try assertSettled()
+            // Replaying every old snapshot on every device changes nothing.
+            for target in devices {
+                for (src, page) in late {
+                    _ = try target.apply(page, from: src, since: try target.progress(src).pull)
+                }
+            }
+            try assertSettled()
+        }
+    }
+
+    func testRandomizedOfflineConvergenceWithContentEdits() throws {
         struct Random {
             var seed: UInt64
             mutating func next(_ limit: Int) -> Int {
@@ -123,6 +684,8 @@ final class DeviceGroupTests: XCTestCase {
         }
     }
 
+    // MARK: - Both Stamping Rules
+
     func testFarFutureStampOnlyAdvancesTheEditedObject() throws {
         let disk = try makeDisk()
         defer { try? FileManager.default.removeItem(at: disk.root) }
@@ -199,46 +762,7 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(promoted.content?.t, time)
     }
 
-    func testPairingSignaturesAndRemoval() throws {
-        let root = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
-        let phone = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
-        let joining = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
-        let time = LibraryClock.wallTime()
-        let stamp = LibraryClock.at(time, 0, root.id)
-        func record(_ identity: PhoneIdentity, kind: String, signer: PhoneIdentity) throws -> DeviceMember {
-            var record = DeviceMember(id: identity.id, kind: kind, os: kind == "phone" ? "ios" : "macos",
-                key: identity.publicKey.base64EncodedString(), name: Field(v: "Device", t: stamp),
-                addrs: [], port: 47615, added: .init(by: signer.id, t: stamp, sig: ""))
-            record.added.sig = try signer.sign(record.additionMessage)
-            return record
-        }
-        let server = try record(root, kind: "computer", signer: root)
-        let own = try record(phone, kind: "phone", signer: root)
-        var list = DeviceList()
-        try list.acceptPairing([server], selfRecord: own, serverID: server.id, phoneID: phone.id)
-        let previous = list.digest
-        let phoneAdded = try record(joining, kind: "phone", signer: phone)
-        list.merge([phoneAdded], sender: phone.id)
-        XCTAssertNil(list.records[joining.id])
-        var tampered = try record(joining, kind: "phone", signer: root)
-        tampered.added.sig = own.added.sig
-        list.merge([tampered], sender: root.id)
-        XCTAssertNil(list.records[joining.id])
-        XCTAssertEqual(previous, list.digest)
-
-        let valid = try record(joining, kind: "phone", signer: root)
-        list.merge([valid], sender: joining.id)
-        XCTAssertNil(list.records[joining.id])
-        list.merge([valid], sender: root.id)
-        XCTAssertEqual(list.records[joining.id], valid)
-        list.remove(joining.id, writer: own.id)
-        XCTAssertEqual(list.records[joining.id]?.live, false)
-        list.merge([valid], sender: root.id)
-        XCTAssertEqual(list.records[joining.id]?.live, false)
-        var forwarded = DeviceList(records: [root.id: server])
-        forwarded.merge(list.wire, sender: root.id)
-        XCTAssertEqual(forwarded.digest, list.digest)
-    }
+    // MARK: - Session Renewal & Removal, Migration, Concurrency, Cursors, 5 000 Items
 
     func testSessionRenewalAndRemoval() async throws {
         let session = ComputerSession()
@@ -260,6 +784,13 @@ final class DeviceGroupTests: XCTestCase {
                 throw LANError(status: 401, code: "removed")
             }
             XCTFail("Expected removal")
+        } catch let error as LANError { XCTAssertEqual(error.code, "removed") }
+        do {
+            _ = try await session.credentials(now: now.addingTimeInterval(62)) {
+                XCTFail("Must not renew after removal")
+                return SessionReply(token: "after-removal", expires_in: 120, members: "")
+            }
+            XCTFail("Expected sticky removal")
         } catch let error as LANError { XCTAssertEqual(error.code, "removed") }
     }
 
@@ -337,7 +868,77 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertEqual(try store.progress("B").pull, page.cursor)
     }
 
+    func testFiveThousandItemsStayFast() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+        let stamp = LibraryClock.at(LibraryClock.wallTime(), 0, writer)
+        let categories = (0..<10).map { idx in
+            LibraryCollection(uid: String(format: "%032x", idx + 1),
+                              name: Field(v: "Collection \(idx)", t: stamp),
+                              order: Field(v: idx * 1_000, t: stamp))
+        }
+        var items: [Slipstream.LibraryItem] = []
+        items.reserveCapacity(5_000)
+        for idx in 0..<5_000 {
+            let catUID = categories[idx % categories.count].uid
+            items.append(Slipstream.LibraryItem(
+                uid: String(format: "%032x", 10_000 + idx),
+                content: Field(v: LibraryContent(kind: "text", text: "Item body #\(idx)"), t: stamp),
+                title: Field(v: nil, t: stamp),
+                favorite: Field(v: idx.isMultiple(of: 10), t: stamp),
+                deleted: Field(v: false, t: stamp),
+                membership: [catUID: Field(v: true, t: stamp)],
+                origin: "PC", meta_t: stamp, created: Int64(idx)
+            ))
+        }
+        XCTAssertTrue(try store.apply(LibraryPage(cursor: "seed", full: true, more: false,
+                                                  collections: categories, items: items),
+                                      from: "pc", since: nil))
+        let start = Date()
+        for idx in 0..<25 {
+            let uid = String(format: "%032x", 10_000 + idx)
+            let body = try JSONSerialization.data(withJSONObject: ["favorite": true])
+            _ = try store.edit(Mutation(path: "shelf/items/\(uid)/update", body: body))
+        }
+        let shelf = try store.shelf()
+        let counts = shelf.counts()
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(shelf.items.count, 5_000)
+        XCTAssertEqual(counts.all, 5_000)
+        XCTAssertEqual(counts.byCategory.values.reduce(0, +), 5_000)
+        XCTAssertLessThan(elapsed, 2.0, "25 edits + shelf + counts on 5,000 items took \(elapsed)s")
+    }
+
+    // MARK: - Helpers
+
     private func makeDisk() throws -> Disk {
         try Disk(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+    }
+
+    private func makeComputerMember(_ computer: TestCert.ComputerIdentity, os: String, name: String,
+                                    addrs: [String], port: Int, signer: TestCert.ComputerIdentity,
+                                    addStamp: String, profileStamp: String) throws -> DeviceMember {
+        let addSig = try signer.sign(DeviceMember.additionInput(id: computer.id, kind: "computer", stamp: addStamp))
+        var member = DeviceMember(id: computer.id, kind: "computer", os: os, key: computer.keyBase64,
+                                  name: Field(v: name, t: profileStamp), addrs: addrs, port: port,
+                                  added: .init(by: signer.id, t: addStamp, sig: addSig))
+        let profSig = try signer.sign(member.profileInput(stamp: profileStamp))
+        member.profile = .init(by: signer.id, t: profileStamp, sig: profSig)
+        return member
+    }
+
+    private func makePhoneMember(_ phone: PhoneIdentity, os: String, name: String,
+                                 signer: TestCert.ComputerIdentity, addStamp: String, profileStamp: String,
+                                 push: PushRegistration? = nil) throws -> DeviceMember {
+        let addSig = try signer.sign(DeviceMember.additionInput(id: phone.id, kind: "phone", stamp: addStamp))
+        var member = DeviceMember(id: phone.id, kind: "phone", os: os, key: phone.publicKey.base64EncodedString(),
+                                  name: Field(v: name, t: profileStamp), addrs: [], port: 0, push: push,
+                                  added: .init(by: signer.id, t: addStamp, sig: addSig))
+        let profSig = try signer.sign(member.profileInput(stamp: profileStamp))
+        member.profile = .init(by: signer.id, t: profileStamp, sig: profSig)
+        return member
     }
 }

@@ -52,6 +52,8 @@ targets:
         buildPhase: resources
       - path: ../docs/fixtures/collection_merge.json
         buildPhase: resources
+      - path: ../docs/fixtures/device_group.json
+        buildPhase: resources
     dependencies:
       - target: Slipstream
     settings:
