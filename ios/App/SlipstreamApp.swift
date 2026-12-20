@@ -156,7 +156,7 @@ struct ShelfHome: View {
                         ForEach(model.inbox.pending) { pendingRow($0) }
                         ForEach(model.inbox.received) { receivedRow($0) }
                     }
-                    .navigationTitle("From PC")
+                    .navigationTitle(model.usesGroup ? "From Your Devices" : "From PC")
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:
@@ -396,7 +396,7 @@ struct SettingsView: View {
                 }
             }
             Section("Your devices") {
-                LabeledContent("this iPhone", value: model.phoneName)
+                LabeledContent(model.phoneName, value: "this iPhone")
                 if let pairing = model.pairing {
                     if model.usesGroup {
                         ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
@@ -433,6 +433,12 @@ struct SettingsView: View {
         }
         .confirmationDialog("Leave your devices?", isPresented: $removing, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { await model.leaveDevices() } }
+        } message: {
+            if model.usesGroup && !model.connected {
+                Text("No computer is connected. Leaving now removes your devices from this iPhone only; remove this iPhone on a computer later.")
+            } else {
+                Text("Your local items stay on this iPhone.")
+            }
         }
         .confirmationDialog("Remove this device?", isPresented: Binding(
             get: { selectedDevice != nil }, set: { if !$0 { selectedDevice = nil } }),

@@ -516,7 +516,7 @@ struct ClipGrid: View {
             if let category {
                 Button("Delete Category", role: .destructive) { model.edit(path(category, "delete")) }
             }
-        } message: { Text("Its items remain on the PC.") }
+        } message: { Text(model.usesGroup ? "Its items remain on your computers." : "Its items remain on the PC.") }
     }
 
     private func path(_ category: Category, _ operation: String) -> String {
@@ -800,7 +800,7 @@ struct ItemDetail: View {
         if let source = current?.source, !source.isEmpty {
             parts.append(source)
         } else if received != nil {
-            parts.append("From PC")
+            parts.append(model.usesGroup ? "From Your Devices" : "From PC")
         }
         let epoch = current?.created ?? received?.item.created ?? 0
         if epoch > 0 {
@@ -834,7 +834,7 @@ struct ItemDetail: View {
                     if loading {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text("Loading from PC…")
+                            Text(model.usesGroup ? "Loading…" : "Loading from PC…")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -907,7 +907,7 @@ struct ItemDetail: View {
                     }
                 } else {
                     ToolbarItem(placement: .principal) {
-                        Text("From PC").font(.headline)
+                        Text(model.usesGroup ? "From Your Devices" : "From PC").font(.headline)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
@@ -916,6 +916,11 @@ struct ItemDetail: View {
             }
             .safeAreaInset(edge: .bottom) {
                 actionDock
+            }
+            .onAppear {
+                if loadedURL == nil, let current, let cached = model.cachedClipFile(current) {
+                    loadedURL = cached
+                }
             }
             .task(id: current?.updated) {
                 guard let current, current.has_thumb, isMedia,

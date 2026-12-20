@@ -28,6 +28,9 @@ private struct ShareScreen: View {
     var done: () -> Void
     @State private var pairing = PairingStore.load()
     @State private var categories: [Category] = []
+    @State private var reachable: [DeviceMember] = []
+    @State private var connections: [String: LAN] = [:]
+    @State private var choosingComputer = false
     @State private var busy = false
     @State private var newCategory = false
     @State private var name = ""
@@ -35,10 +38,19 @@ private struct ShareScreen: View {
     @State private var error: String?
     @State private var result: String?
     @State private var task: Task<Void, Never>?
+    @State private var probeTask: Task<Void, Never>?
 
     private var localPairing: Pairing? {
         if let pairing { return pairing }
         return SharedConfig.retainedLibrary.map { Pairing(fingerprint: "", port: 0, addresses: [], storageID: $0, group: true) }
+    }
+
+    private var orderedReachable: [DeviceMember] {
+        let last = SharedConfig.lastComputer
+        return reachable.sorted {
+            ($0.id == last ? 0 : 1, $0.name.v.lowercased(), $0.id) <
+                ($1.id == last ? 0 : 1, $1.name.v.lowercased(), $1.id)
+        }
     }
 
     var body: some View {
@@ -46,7 +58,7 @@ private struct ShareScreen: View {
             List {
                 if let result {
                     Label(result, systemImage: "checkmark.circle")
-                    Button("Done", action: done)
+                    Button("Done") { cleanup(); done() }
                 } else if busy {
                     ProgressView("Preparing share…")
                 } else if localPairing == nil {
@@ -54,7 +66,13 @@ private struct ShareScreen: View {
                 } else {
                     if pairing != nil {
                         Section {
-                            Button { send() } label: { Label("Quick Send", systemImage: "paperplane") }
+                            Button {
+                                if orderedReachable.count > 1 {
+                                    choosingComputer = true
+                                } else {
+                                    send(computer: orderedReachable.first?.id)
+                                }
+                            } label: { Label("Quick Send", systemImage: "paperplane") }
                         }
                     }
                     Section("Add to a Category") {
@@ -69,7 +87,7 @@ private struct ShareScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(result == nil ? "Cancel" : "Close") { task?.cancel(); done() }
+                    Button(result == nil ? "Cancel" : "Close") { task?.cancel(); cleanup(); done() }
                 }
             }
             .onAppear {
@@ -81,7 +99,9 @@ private struct ShareScreen: View {
                         categories = disk.load(Shelf.self, "shelf.json", fallback: Shelf()).ordered
                     }
                 }
+                startReachabilityProbe()
             }
+            .onDisappear { cleanup() }
             .alert("New Category", isPresented: $newCategory) {
                 TextField("Name", text: $name)
                 Button("Create and Add") {
@@ -91,16 +111,64 @@ private struct ShareScreen: View {
                 Button("Cancel", role: .cancel) {}
             }
             .alert("Item Too Large", isPresented: $tooLarge) {
-                Button("Quick Send Instead") { send() }
+                Button("Quick Send Instead") {
+                    if orderedReachable.count > 1 { choosingComputer = true }
+                    else { send(computer: orderedReachable.first?.id) }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: { Text("Category uploads are limited to 50 MB per file.") }
+            .confirmationDialog("Quick Send", isPresented: $choosingComputer, titleVisibility: .visible) {
+                ForEach(orderedReachable) { computer in
+                    Button(computer.name.v) { send(computer: computer.id) }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
             .alert("Slipstream", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
                 Button("OK") { error = nil }
             } message: { Text(error ?? "") }
         }
     }
 
-    private func send(category: String? = nil, newName: String? = nil) {
+    private func cleanup() {
+        probeTask?.cancel()
+        probeTask = nil
+        connections.values.forEach { $0.session.invalidateAndCancel() }
+        connections.removeAll()
+    }
+
+    private func startReachabilityProbe() {
+        guard probeTask == nil, let paired = pairing, paired.group == true,
+              let disk = try? Disk(pairing: paired),
+              let computers = try? GroupStore(disk: disk).load().computers,
+              computers.count > 1 else { return }
+        let deviceName = SharedConfig.deviceName
+        probeTask = Task {
+            await withTaskGroup(of: (DeviceMember, LAN)?.self) { group in
+                for device in computers {
+                    group.addTask {
+                        do {
+                            let (lan, _) = try await Discovery().connect(device.endpoint(for: paired), name: deviceName)
+                            return (device, lan)
+                        } catch { return nil }
+                    }
+                }
+                for await pair in group {
+                    if Task.isCancelled {
+                        pair?.1.session.invalidateAndCancel()
+                        continue
+                    }
+                    if let (device, lan) = pair {
+                        if !reachable.contains(where: { $0.id == device.id }) {
+                            reachable.append(device)
+                        }
+                        connections[device.id] = lan
+                    }
+                }
+            }
+        }
+    }
+
+    private func send(category: String? = nil, newName: String? = nil, computer: String? = nil) {
         guard let local = localPairing, !busy, pairing != nil || category != nil || newName != nil else { return }
         let now = Date()
         busy = true
@@ -127,7 +195,9 @@ private struct ShareScreen: View {
                     }.value
                     if let paired, paired.storageID == local.storageID, paired.group == true {
                         do {
-                            let lan = try await GroupSync.firstComputer(paired)
+                            let lan: LAN
+                            if let existing = connections.values.first { lan = existing }
+                            else { lan = try await GroupSync.firstComputer(paired) }
                             try await lan.exchangeDevices(GroupStore(disk: disk))
                             _ = try await GroupSync.sync(library, with: lan)
                         } catch let failure as LANError where failure.code == "removed" {
@@ -149,11 +219,19 @@ private struct ShareScreen: View {
                     mutation = Mutation(path: "shelf/categories", body: data)
                 }
                 let job = try await Task.detached(priority: .userInitiated) {
-                    try disk.enqueue(input, category: category ?? (newName == nil ? nil : ""), mutation: mutation)
+                    try disk.enqueue(input, category: category ?? (newName == nil ? nil : ""),
+                                     mutation: mutation, computer: computer)
                 }.value
                 try Task.checkCancellation()
                 do {
-                    let lan = try await GroupSync.firstComputer(paired)
+                    let lan: LAN
+                    if let computer, let existing = connections[computer] {
+                        lan = existing
+                    } else if computer == nil, let existing = orderedReachable.first.flatMap({ connections[$0.id] }) {
+                        lan = existing
+                    } else {
+                        lan = try await GroupSync.firstComputer(paired, preferred: computer)
+                    }
                     if paired.group == true { SharedConfig.lastComputer = lan.pairing.fingerprint }
                     let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
                         paired.matchesConnection(PairingStore.load())
@@ -174,6 +252,7 @@ private struct ShareScreen: View {
                 if queued {
                     result = "Queued. Open Slipstream to finish sending."
                 } else if error == nil {
+                    cleanup()
                     done()
                 } else {
                     result = "Share finished with an error."

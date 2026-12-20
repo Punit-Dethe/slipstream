@@ -601,7 +601,8 @@ final class LAN {
                 json: ["key": identity.publicKey.base64EncodedString(), "os": "ios", "name": deviceName])
             let reply = try JSONDecoder().decode(Enrollment.self, from: body)
             return try reply.installGroup(pairing, identity: identity)
-        } catch let error as LANError where [404, 405, 501].contains(error.status) { return nil }
+        } catch let error as LANError where [404, 405, 501].contains(error.status)
+            || (error.status == 401 && error.code == "unknown_device" && pairing.token == nil) { return nil }
     }
 }
 
