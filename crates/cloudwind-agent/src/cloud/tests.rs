@@ -1177,6 +1177,30 @@ fn replacement_keeps_a_damaged_previous_object_even_when_listing_lags() {
 }
 
 #[test]
+fn a_truncated_state_read_retries_without_a_store_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let shared = cat(&a, "Shared");
+    note(&a, &shared, "eventually restored");
+    flush(&mut computer(a, &cloud, 1));
+    let key = cloud
+        .keys()
+        .into_iter()
+        .find(|key| StateKey::parse(key).is_some_and(|key| key.bucket != COLLECTIONS))
+        .unwrap();
+    cloud.file_fault(&key, false, Fault::Cut(12));
+
+    let b = shelf(&dir.path().join("b"), 2);
+    let mut engine = computer(b.clone(), &cloud, 2);
+    assert!(flush(&mut engine).unreadable_state);
+    assert!(!remote_texts(&b).contains("eventually restored"));
+    cloud.advance(60);
+    assert!(!engine.tick(Tick::default()).unwrap().unreadable_state);
+    assert!(remote_texts(&b).contains("eventually restored"));
+}
+
+#[test]
 fn compressed_state_limits_total_decoded_bytes_even_with_valid_lines() {
     use cloudwind_shelf_core::sqlite::{CloudRecord, LibraryCollection};
     let writer = "a".repeat(32);

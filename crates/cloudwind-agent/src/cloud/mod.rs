@@ -604,7 +604,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 &mut target,
             )? != object.bytes
             {
-                return Err(invalid().into());
+                // An incomplete transport read says nothing about the stored bytes.
+                // Leave the inventory entry unverified so the next poll retries it.
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
             }
 
             target.persist(&path)?;
