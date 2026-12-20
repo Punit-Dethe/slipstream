@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use cloudwind_shelf_core::{thumbs::Thumbnail, Item, Kind, Payload};
+use cloudwind_shelf_core::{thumbs::Thumbnail, transforms::format_css_alpha, Item, Kind, Payload};
 
 /// What the panel shows for an item. Files other than images and videos have no view-mode
 /// preview (`classify` returns `None`), but `PreviewKind::File` is used when opening the preview
@@ -402,7 +402,6 @@ impl ColorFormats {
         };
         let (c, m, y, k) = rgb_to_cmyk(r, g, b);
         let (h, s, l) = rgb_to_hsl(r, g, b);
-        let alpha_text = format_alpha(a);
         let (hex, rgb_text, hsl) = if a == 255 {
             (
                 format!("#{r:02X}{g:02X}{b:02X}"),
@@ -410,6 +409,7 @@ impl ColorFormats {
                 format!("hsl({h}, {s}%, {l}%)"),
             )
         } else {
+            let alpha_text = format_css_alpha(a);
             (
                 format!("#{r:02X}{g:02X}{b:02X}{a:02X}"),
                 format!("rgba({r}, {g}, {b}, {alpha_text})"),
@@ -432,7 +432,7 @@ impl ColorFormats {
         if self.alpha == 255 {
             format!("{r}, {g}, {b}")
         } else {
-            format!("{r}, {g}, {b}, {}", format_alpha(self.alpha))
+            format!("{r}, {g}, {b}, {}", format_css_alpha(self.alpha))
         }
     }
 
@@ -443,7 +443,7 @@ impl ColorFormats {
         if self.alpha == 255 {
             format!("{h}°, {s}%, {l}%")
         } else {
-            format!("{h}°, {s}%, {l}%, {}", format_alpha(self.alpha))
+            format!("{h}°, {s}%, {l}%, {}", format_css_alpha(self.alpha))
         }
     }
 
@@ -453,12 +453,6 @@ impl ColorFormats {
         let lum = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
         lum > 150.0
     }
-}
-
-fn format_alpha(a: u8) -> String {
-    let v = (f32::from(a) / 255.0 * 100.0).round() / 100.0;
-    let s = format!("{v:.2}");
-    s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Naive (device-independent) CMYK in whole percent, as design tools show it.
@@ -1483,8 +1477,8 @@ mod tests {
 
         let alpha = ColorFormats::from_hex("#FF000080").unwrap();
         assert_eq!(alpha.hex, "#FF000080");
-        assert_eq!(alpha.rgb_text, "rgba(255, 0, 0, 0.5)");
-        assert_eq!(alpha.hsl, "hsla(0, 100%, 50%, 0.5)");
+        assert_eq!(alpha.rgb_text, "rgba(255, 0, 0, 0.502)");
+        assert_eq!(alpha.hsl, "hsla(0, 100%, 50%, 0.502)");
         assert_eq!(ColorFormats::from_hex("#abcd").unwrap().alpha, 0xdd);
 
         assert!(ColorFormats::from_hex("#12345").is_none());
