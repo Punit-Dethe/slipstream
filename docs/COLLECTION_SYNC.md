@@ -7,11 +7,14 @@ or offline: all of them converge without losing anything.
 Builds on [DEVICE_SYNC.md](DEVICE_SYNC.md) (pairing, link, blobs) and extends [SHELF_SYNC.md](SHELF_SYNC.md) (phones). The same
 clean-room rule applies: do not read CrossPaste's source.
 
+> Phones that support [DEVICE_GROUP.md](DEVICE_GROUP.md) are full members. They use
+> the library endpoints and keep their own stamps and one cursor per computer.
+
 ## Model
 
 - With several computers there is no single source of truth. Every computer holds a full copy and **merges**. The result must
   not depend on the order, repetition or route of delivery.
-- **Phones keep talking to the computer they are paired with.** Their edits are applied there as today, then travel on to the other
+- **Older phones keep talking to the computer they are paired with.** Their edits are applied there as today, then travel on to the other
   computers; changes from other computers reach the phone through the normal `/shelf/changes`. Computers pass on what
   they receive, so three or more don't all need to see each other.
 - Synced: shared collections and every item in at least one of them, with title, star and all memberships.
@@ -38,7 +41,7 @@ clean-room rule applies: do not read CrossPaste's source.
   - collection: `name`, `color`, `order`, `deleted`
   - item: `content` (kind, text, formats, file hash, name, size, mime), `title`, `favorite`, `deleted`, and one per membership
     `(collection, present)`
-- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). The same holds for collections.
+- An item change newer than the item's delete brings it back (an edit is never lost to an older delete). For a collection, a newer name or color edit brings it back.
 - Deleting a collection removes the collection, never its items: they fall back to History on each computer, as today.
 - An item with no shared collection left leaves collections everywhere and follows normal History rules. Local retention or clearing
   History never counts as a delete for other devices.
@@ -76,6 +79,11 @@ clean-room rule applies: do not read CrossPaste's source.
 
 ## Phones
 
+Full-member phones pull and push changes through any reachable computer. Each phone keeps
+its own stamps, aliases, and per-computer cursor. A phone can fetch a file when needed from
+any computer that has it. A computer answers a library POST with the hashes it still needs.
+The endpoints below remain available to older apps.
+
 - `/shelf/changes` items gain `"categories":["…"]`, all shared collections the item is in. `category` stays for older phones (the primary one,
   or any shared one when the primary is private). Adding or removing a secondary membership is a change phones must receive.
 - `POST /shelf/items/{id}/update` also accepts `"add_category"` and `"remove_category"`. Older computers ignore them, so `hello` reports
@@ -86,3 +94,43 @@ clean-room rule applies: do not read CrossPaste's source.
 Randomised runs with three computers and a phone, random edits, partitions, duplicate and reordered delivery, clock skew and
 restarts: after everyone has exchanged everything, all computers have identical collections and items, no item was lost except by an explicit
 delete, and traffic stops.
+
+## Merge and storage decisions
+
+- A delete is stamped independently of the other fields. A newer content, title, star or
+  membership change revives an item. A newer name or color change revives a collection.
+  Membership edits never change the collection's own clock. An item added to a concurrently
+  deleted collection falls back to History until another shared membership applies.
+- Independently created same-name collections match on their original trimmed, case-insensitive
+  name. This identity survives renames and three-way relay. A rename onto an existing name
+  leaves two collections, and names have no database uniqueness constraint. Seeded collections
+  participate in the same rule. Built-in shelf tabs are outside this model. A computer keeps
+  its own Grain routing preference through a rename or alias. A new Grain collection created
+  after deletion has a fresh identity.
+- Matching, aliases and field stamps are independent of local row ids. Legacy ids keep their
+  local value and get a random uid. A History clip with the same feed uid is promoted in place.
+  Even after leaving shared collections, a History row follows local retention. Undo cancels a
+  staged delete before it reaches the store. Clear History and retention do not write computer
+  delete records.
+- An unreadable file never becomes a deletion. Pending metadata survives a restart, and a
+  completed transfer is checked before it can replace a visible payload. A sender may advertise
+  the metadata of a file beyond a peer's transfer limit. The blob endpoint enforces the cap.
+- A local private toggle leaves other computers' copies alone and suppresses that category's
+  membership fields locally. A protect or conceal transition is a relayed withdrawal. Its
+  separate `withdrawn` field keeps stale edits from reintroducing the payload while the item is
+  protected. Unprotect writes a newer withdrawal field with `false`. Other devices may retain a
+  local file referenced by a private item.
+- The library cursor epoch changes on database reopen. A restart or rollback to a backup
+  therefore forces a merge snapshot. The stored HLC continues from the last known time within
+  that database. An accepted in-window peer stamp advances it after a restore or a backward
+  clock adjustment. A far-future stamp still wins its field and never moves the local clock
+  forward. A normal-clock editor can continue changing other fields immediately.
+- Library v1 pages can include `aliases`, `keys` (first-merge identities), `meta_t` (creation
+  metadata stamp), and `withdrawn`. Deletes and withdrawals can omit payload fields. A receiver
+  keeps fields for unknown category uids until the category arrives. This also covers revisions
+  that move across a snapshot boundary while it is being paged.
+
+The [shared merge fixtures](fixtures/collection_merge.json) contain a starting page, an
+ordered list of received pages, and the expected retained fields and HLC state for each case.
+Initialize the fixture clock at zero and apply the starting page before the trace. The Rust
+store also verifies the counts of projected collection, visible item, and History rows.
