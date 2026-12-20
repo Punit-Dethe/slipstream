@@ -65,6 +65,8 @@ class LibrarySyncTest {
         assertEquals(11, phone.shown().second.size)
         assertEquals(phone.shown().second.values.toSet(), b.device.shown().second.values.toSet())
         assertEquals(phone.shown().second.values.toSet(), a.device.shown().second.values.toSet())
+        // Who else has a collection is told once more, then everything is quiet.
+        repeat(2) { sync.sync(b); sync.sync(a) }
         val quiet = a.pushes to b.pushes
         assertEquals(0, sync.sync(a, pull = true).pushed)
         assertEquals(0, sync.sync(b, pull = true).pushed)

@@ -172,6 +172,26 @@ class SharedLibraryTest {
         assertEquals(a.shown(), b.shown())
     }
 
+    /**
+     * The smallest sequence after which devices disagree for good. Computer 1 sees two collections named
+     * Ideas on computer 2 and keeps its own apart, while computer 3 still has only one of them and joins
+     * it with that of computer 1. From then on each holds evidence that forbids the view of the other.
+     */
+    @org.junit.jupiter.api.Disabled("Known gap in the rules shared with the computers (joining by name, sources); needs a change there first")
+    @Test fun severalCollectionsOfOneNameEndUpTheSameEverywhere() {
+        val (one, two, three) = List(3) { TestDevice(it + 1) }
+        one.library.createCollection("Ideas")
+        two.library.createCollection("Ideas")
+        transfer(two, three)
+        two.time += 1000
+        two.library.createCollection("Ideas")
+        val devices = listOf(one, two, three)
+        repeat(4) { for (from in devices) for (to in devices) if (from !== to) transfer(from, to) }
+        assertEquals(one.shown(), two.shown())
+        assertEquals(one.shown(), three.shown())
+    }
+
+    /** Both must end with the item in Ideas, whichever of the two collections has the smaller id. */
     @Test fun anItemWaitsForItsCollectionHoweverThatArrives() {
         repeat(8) {
             val (a, b) = List(2) { TestDevice(it + 1) }
@@ -365,7 +385,7 @@ class SharedLibraryTest {
                 val library = device.library
                 val (collections, items) = device.shown()
                 when {
-                    // Two of one name on one device are ambiguous for the others, see sameNameMeetsOnce.
+                    // Two of one name on one device: see severalCollectionsOfOneNameEndUpTheSameEverywhere.
                     collections.isEmpty() || dice.roll(6) == 0 -> "Name ${dice.roll(4)}".let { if (it !in collections.values) library.createCollection(it) }
                     items.isEmpty() || dice.roll(2) == 0 -> library.addText(dice.pick(collections.keys), "text", "text ${dice.roll(5)}", "P")
                     dice.roll(3) == 0 -> library.deleteItem(dice.pick(items.keys))
