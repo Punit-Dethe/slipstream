@@ -1,6 +1,6 @@
 use std::{
     net::TcpStream,
-    sync::{mpsc, Condvar},
+    sync::{mpsc, Barrier, Condvar},
     thread,
     time::{Duration, Instant},
 };
@@ -61,6 +61,7 @@ struct Data {
     stall_download: bool,
     stall_multipart_response: Option<Duration>,
     delay_about: Option<Duration>,
+    get_barrier: Option<Arc<Barrier>>,
 }
 
 struct Entry {
@@ -157,6 +158,7 @@ impl Mock {
             stall_download: false,
             stall_multipart_response: None,
             delay_about: None,
+            get_barrier: None,
         }));
         let worker = {
             let server = server.clone();
@@ -263,6 +265,13 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
     let mut body = Vec::new();
     if request.as_reader().read_to_end(&mut body).is_err() {
         return;
+    }
+    if let Some(expected) =
+        header(&request, "Content-Length").and_then(|value| value.parse::<usize>().ok())
+    {
+        if body.len() != expected {
+            return;
+        }
     }
     let mut data = data_lock.lock().unwrap();
     match url.path() {
@@ -576,9 +585,13 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
                     Method::Get if query.get("alt").is_some_and(|value| value == "media") => {
                         let slow = data.slow_download;
                         let stall = data.stall_download;
+                        let barrier = data.get_barrier.clone();
                         let range = header(&request, "Range");
                         let bytes = entry.bytes.clone();
                         drop(data);
+                        if let Some(barrier) = barrier {
+                            barrier.wait();
+                        }
                         if let Some(range) = range {
                             let pos: usize = range
                                 .strip_prefix("bytes=")
@@ -927,7 +940,7 @@ fn refresh_rate_limits_quota_and_sign_out() {
     server.login(&auth);
     assert_eq!(
         drive.usage().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     auth.revoke_access(&Shutdown::default()).unwrap();
     assert_eq!(auth.state(), SignInState::SignedOut);
@@ -941,7 +954,7 @@ fn refresh_rate_limits_quota_and_sign_out() {
     }
     assert_eq!(
         drive.usage().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
     assert!(drive.usage().is_err());
@@ -1221,7 +1234,7 @@ fn persistent_401_refreshes_once_and_revocation_deletes_nothing() {
     server.data.lock().unwrap().always_reject_access = true;
     assert_eq!(
         drive.usage().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     assert_eq!(server.data.lock().unwrap().refreshes, 1);
 
@@ -1234,7 +1247,7 @@ fn persistent_401_refreshes_once_and_revocation_deletes_nothing() {
     }
     assert_eq!(
         drive.usage().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
     assert_eq!(server.data.lock().unwrap().files.len(), files_before);
@@ -1245,7 +1258,7 @@ fn persistent_401_refreshes_once_and_revocation_deletes_nothing() {
     assert!(!drive.index.ids("state/keep", "").unwrap().is_empty());
     assert_eq!(
         drive.delete("state/keep").unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     assert_eq!(server.data.lock().unwrap().files.len(), files_before);
 }
@@ -1538,7 +1551,7 @@ fn windows_resumable_session_resumes_across_restart_and_revocation_persists() {
     }
     assert_eq!(
         drive.usage().unwrap_err().kind(),
-        io::ErrorKind::PermissionDenied
+        io::ErrorKind::NotConnected
     );
     assert_eq!(auth.state(), SignInState::NeedsSignInAgain);
     drop(drive);
@@ -1962,4 +1975,347 @@ fn fresh_small_put_uses_two_requests_with_batched_ids() {
     assert_eq!(put(&drive, "state/fresh-2", b"two").bytes, 3);
     assert_eq!(server.data.lock().unwrap().requests, 4);
     assert_eq!(server.data.lock().unwrap().generate_id_calls, 0);
+}
+
+struct PauseReader {
+    size: u64,
+    pos: u64,
+    pause_at: u64,
+    fill: u8,
+}
+
+impl Read for PauseReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.pause_at {
+            return Err(io::Error::from(io::ErrorKind::WouldBlock));
+        }
+        let max = (self.pause_at - self.pos).min(self.size - self.pos);
+        let n = buf.len().min(max as usize);
+        buf[..n].fill(self.fill);
+        self.pos += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for PauseReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = match pos {
+            SeekFrom::Start(offset) => offset as i64,
+            SeekFrom::Current(delta) => self.pos as i64 + delta,
+            SeekFrom::End(delta) => self.size as i64 + delta,
+        };
+        if next < 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "negative seek"));
+        }
+        self.pos = next as u64;
+        Ok(self.pos)
+    }
+}
+
+struct FailingSeekReader;
+
+impl Read for FailingSeekReader {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Seek for FailingSeekReader {
+    fn seek(&mut self, _pos: SeekFrom) -> io::Result<u64> {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "seek failed"))
+    }
+}
+
+#[test]
+fn source_reader_would_block_and_seek_errors_return_immediately_and_resume() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, shelf).unwrap();
+
+    // Warm up folder and ID queue.
+    put(&drive, "state/warmup", b"w");
+
+    // 1. Resumable upload paused via WouldBlock halfway through chunk 2 returns immediately
+    // with no probes or retries, keeping the saved session so the next put resumes.
+    let size = 18 * 1024 * 1024;
+    let mut paused = PauseReader {
+        size,
+        pos: 0,
+        pause_at: 10 * 1024 * 1024,
+        fill: 0x44,
+    };
+    server.data.lock().unwrap().requests = 0;
+    let err = drive
+        .put(
+            "blob/paused",
+            Upload {
+                bytes: size,
+                reader: &mut paused,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    {
+        let data = server.data.lock().unwrap();
+        // 1 pre-upload files.list + 1 POST resumable session + 1 completed first chunk.
+        // Chunk 2 aborted before completing; zero probes and zero retries.
+        assert_eq!(data.requests, 3);
+        assert_eq!(data.probes, 0);
+        assert_eq!(data.chunk_offsets, vec![0]);
+    }
+
+    // Next put of the same key resumes from 8 MiB using the saved session.
+    let mut full = tempfile::tempfile().unwrap();
+    io::copy(&mut io::repeat(0x44).take(size), &mut full).unwrap();
+    let obj = drive
+        .put(
+            "blob/paused",
+            Upload {
+                bytes: size,
+                reader: &mut full,
+            },
+        )
+        .unwrap();
+    assert_eq!(obj.bytes, size);
+    {
+        let data = server.data.lock().unwrap();
+        assert_eq!(data.probes, 1);
+        assert_eq!(data.chunk_offsets, vec![0, 8 << 20, 16 << 20]);
+        assert_eq!(
+            data.files
+                .values()
+                .filter(|f| f.metadata["appProperties"]["k"] == "blob/paused")
+                .count(),
+            1
+        );
+    }
+
+    // 2. Small multipart upload paused via WouldBlock returns immediately with no retries.
+    server.data.lock().unwrap().requests = 0;
+    let mut paused_small = PauseReader {
+        size: 100,
+        pos: 0,
+        pause_at: 40,
+        fill: 0x22,
+    };
+    let err = drive
+        .put(
+            "state/paused-small",
+            Upload {
+                bytes: 100,
+                reader: &mut paused_small,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+    // Only the pre-upload files.list finished on server; upload aborted immediately.
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+
+    // 3. Source seek error returns its exact ErrorKind immediately without retrying.
+    server.data.lock().unwrap().requests = 0;
+    let err = drive
+        .put(
+            "state/seek-err",
+            Upload {
+                bytes: 10,
+                reader: &mut FailingSeekReader,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+}
+
+#[test]
+fn error_kinds_match_engine_contract() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth.clone(), shelf.clone()).unwrap();
+
+    // 429 after exhausting retries -> ResourceBusy (not WouldBlock).
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .extend(["429"; 5]);
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::ResourceBusy
+    );
+
+    // 403 rateLimitExceeded after exhausting retries -> ResourceBusy.
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .extend(["rateLimitExceeded"; 5]);
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::ResourceBusy
+    );
+
+    // Plain 403 -> PermissionDenied.
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .push_back("forbidden");
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+
+    // Storage quota exceeded -> StorageFull.
+    server
+        .data
+        .lock()
+        .unwrap()
+        .quota_responses
+        .push_back("storageQuotaExceeded");
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::StorageFull
+    );
+
+    // Missing object -> NotFound.
+    assert_eq!(
+        drive.get("state/does-not-exist", 0).err().unwrap().kind(),
+        io::ErrorKind::NotFound
+    );
+
+    // Signed out -> NotConnected.
+    auth.sign_out().unwrap();
+    assert_eq!(
+        drive.usage().unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+
+    // Re-login then revoke -> NotConnected.
+    server.login(&auth);
+    let drive2 = Drive::new(auth.clone(), shelf.clone()).unwrap();
+    {
+        let mut data = server.data.lock().unwrap();
+        data.rejected_access = true;
+        data.invalid_grant = true;
+    }
+    assert_eq!(
+        drive2.usage().unwrap_err().kind(),
+        io::ErrorKind::NotConnected
+    );
+
+    // Offline -> NetworkUnreachable.
+    server.data.lock().unwrap().invalid_grant = false;
+    server.login(&auth);
+    let drive3 = Drive::new(auth, shelf).unwrap();
+    drop(server);
+    assert_eq!(
+        drive3.usage().unwrap_err().kind(),
+        io::ErrorKind::NetworkUnreachable
+    );
+}
+
+#[test]
+fn get_right_after_put_uses_completed_reservation_in_one_request() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, shelf).unwrap();
+
+    // Put without running changed(): key is in drive_uploads (complete=1), NOT in drive_objects.
+    put(&drive, "state/just-written", b"state-payload");
+    assert!(drive
+        .index
+        .first_object("state/just-written")
+        .unwrap()
+        .is_none());
+
+    // Immediate read-back needs exactly 1 request (uses completed reservation ID).
+    server.data.lock().unwrap().requests = 0;
+    let mut full = Vec::new();
+    drive
+        .get("state/just-written", 0)
+        .unwrap()
+        .read_to_end(&mut full)
+        .unwrap();
+    assert_eq!(full, b"state-payload");
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+
+    // Ranged read-back also needs exactly 1 request.
+    server.data.lock().unwrap().requests = 0;
+    let mut tail = Vec::new();
+    drive
+        .get("state/just-written", 6)
+        .unwrap()
+        .read_to_end(&mut tail)
+        .unwrap();
+    assert_eq!(tail, b"payload");
+    assert_eq!(server.data.lock().unwrap().requests, 1);
+
+    // If the reserved ID disappears on Drive (404), get falls back to index/search.
+    let reserved_id = drive
+        .index
+        .reservation("state/just-written")
+        .unwrap()
+        .unwrap()
+        .id;
+    {
+        let mut data = server.data.lock().unwrap();
+        data.remove(&reserved_id);
+        data.add("z-replacement", "state/just-written", b"replacement");
+    }
+    let mut fallback = Vec::new();
+    drive
+        .get("state/just-written", 0)
+        .unwrap()
+        .read_to_end(&mut fallback)
+        .unwrap();
+    assert_eq!(fallback, b"replacement");
+}
+
+#[test]
+fn concurrent_gets_run_in_parallel_without_serialization() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Arc::new(Drive::new(auth, shelf).unwrap());
+
+    let keys = ["blob/p1", "blob/p2", "blob/p3", "blob/p4"];
+    {
+        let mut data = server.data.lock().unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            data.add(&format!("id-{i}"), key, format!("data-{i}").as_bytes());
+        }
+    }
+    let _ = checkpoint(&drive, None);
+
+    // Require all 4 downloads to be inside the server simultaneously to pass the barrier.
+    server.data.lock().unwrap().get_barrier = Some(Arc::new(Barrier::new(4)));
+    let handles: Vec<_> = keys
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let d = drive.clone();
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                d.get(key, 0).unwrap().read_to_end(&mut buf).unwrap();
+                assert_eq!(buf, format!("data-{i}").as_bytes());
+            })
+        })
+        .collect();
+    for handle in handles {
+        handle.join().unwrap();
+    }
 }
