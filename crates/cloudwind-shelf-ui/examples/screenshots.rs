@@ -251,6 +251,9 @@ fn main() -> anyhow::Result<()> {
         if scale == "notch-right" {
             return status_notch_shots(&out_dir, true);
         }
+        if scale == "pair-notch" {
+            return pair_notch_shots(&out_dir);
+        }
         if scale == "secrets" {
             return secret_shots(&out_dir);
         }
@@ -1907,6 +1910,60 @@ fn status_notch_shots(out_dir: &Path, right_only: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The incoming pairing code on the top and left edges, light and dark, and cards synced from
+/// another computer next to a phone's.
+fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
+    let code = cloudwind_shelf_ui::PairCode::parse("482193").expect("six digits");
+    for (name, device, theme, edge) in [
+        ("83_notch_pair_dark.png", "Studio Mac", ThemeMode::Dark, ShelfEdge::Top),
+        ("84_notch_pair_light.png", "Studio Mac", ThemeMode::Light, ShelfEdge::Top),
+        ("85_notch_pair_left_dark.png", "Studio Mac", ThemeMode::Dark, ShelfEdge::Left),
+        ("86_notch_pair_left_light.png", "Studio Mac", ThemeMode::Light, ShelfEdge::Left),
+        (
+            "87_notch_pair_long_name.png",
+            "Accounting department front desk computer",
+            ThemeMode::Dark,
+            ShelfEdge::Top,
+        ),
+    ] {
+        let notch = StatusNotch::new()?;
+        configure_status_notch(&notch, StatusNotice::PairCode(code), device, true);
+        configure_status_notch_theme(&notch, theme);
+        if edge == ShelfEdge::Left {
+            notch.set_edge(cloudwind_shelf_ui::NotchEdge::Left);
+        }
+        notch.window().set_size(LogicalSize::new(
+            notch.get_canvas_width(),
+            notch.get_canvas_height(),
+        ));
+        notch.show()?;
+        notch.set_shown(true);
+        render_edge_to_png(&out_dir.join(name), theme == ThemeMode::Light, edge)?;
+    }
+
+    let api = Arc::new(FakeShelfApi::with_now(FIXED_NOW));
+    let from_computer = |app: &str| Origin {
+        app: Some(cloudwind_shelf_core::SourceApp { name: app.into(), key: None, icon_png: None }),
+        ..Origin::device("Work Laptop")
+    };
+    for (text, origin) in [
+        ("Sent from a phone", Origin::device("Pixel 8")),
+        ("Copied on the laptop, app unknown", from_computer("Clipboard")),
+        ("Copied in Firefox on the laptop", from_computer("Firefox")),
+    ] {
+        api.fake_store().insert(NewItem::from_text(Lane::Clipboard, text, origin, FIXED_NOW))?;
+    }
+    let ctrl = ShelfController::attach_deterministic(
+        screenshot_window()?,
+        api as Arc<dyn ShelfApi>,
+        FIXED_NOW,
+    );
+    ctrl.set_reduced_motion(true);
+    ctrl.window().show()?;
+    ctrl.select_tab("history");
+    render_window_to_png(&out_dir.join("88_cards_from_computer.png"), false)
+}
+
 /// A procedurally drawn landscape (sky, sun glow, rolling hills) at any size, so the preview
 /// shots show a photo-like image without shipping a raster asset.
 fn write_landscape(path: &Path, w: u32, h: u32) -> anyhow::Result<()> {
@@ -2510,6 +2567,7 @@ fn appearance_shots(out_dir: &Path) -> anyhow::Result<()> {
     notch.set_shown(true);
     render_edge_to_png(&out_dir.join("82_light_status_notch.png"), true, ShelfEdge::Top)?;
 
+    pair_notch_shots(&out_dir)?;
     secret_shots(&out_dir)?;
     preview_edit_shots(&out_dir)?;
     card_redesign_shots(&out_dir)?;

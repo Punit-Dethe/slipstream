@@ -4830,9 +4830,9 @@ impl ShelfController {
                             s.show_toast(
                                 &w,
                                 if next_shared {
-                                    "Shared with your phone"
+                                    "Shared with your phones and computers"
                                 } else {
-                                    "Don't sync: stays on this PC"
+                                    "Only on this computer"
                                 },
                             );
                         }
@@ -7522,6 +7522,31 @@ pub enum StatusNotice {
     PasteStackDone,
     /// Paste Stack disarmed early (Esc or foreground app switch).
     PasteStackDisarmed,
+    /// The computer named by the notice's `device` text wants to pair and needs this code.
+    PairCode(PairCode),
+}
+
+/// A 6-digit pairing code. `Debug` hides it so it can't end up in a log.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PairCode(u32);
+
+impl PairCode {
+    pub fn parse(code: &str) -> Option<Self> {
+        (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| code.parse().ok().map(Self))
+            .flatten()
+    }
+
+    /// `482 193`
+    pub fn grouped(self) -> String {
+        format!("{:03} {:03}", self.0 / 1000, self.0 % 1000)
+    }
+}
+
+impl std::fmt::Debug for PairCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairCode(..)")
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7569,6 +7594,10 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
         }
         StatusNotice::PasteStackDisarmed => {
             return ("Paste stack disarmed".to_owned(), String::new());
+        }
+        StatusNotice::PairCode(_) => {
+            let name = if device.is_empty() { "A computer" } else { &device };
+            return (format!("{name} wants to pair"), String::new());
         }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
@@ -7638,7 +7667,18 @@ pub fn configure_status_notch(
     device: &str,
     reduced_motion: bool,
 ) {
-    let (lead, device) = status_notch_text(notice, device);
+    let (lead, device, code) = match notice {
+        // The name may be shortened, the code never: they are separate text runs.
+        StatusNotice::PairCode(code) => {
+            let name = device.split_whitespace().collect::<Vec<_>>().join(" ");
+            let name = if name.is_empty() { "A computer".to_owned() } else { name };
+            ("wants to pair".to_owned(), name, code.grouped())
+        }
+        _ => {
+            let (lead, device) = status_notch_text(notice, device);
+            (lead, device, String::new())
+        }
+    };
     notch.set_edge(NotchEdge::Top);
     // The ring alone shows batch progress (no "4/12" readout; owner, 2026-12-07).
     let (icon, progress) = match notice {
@@ -7656,12 +7696,14 @@ pub fn configure_status_notch(
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),
         StatusNotice::PasteStackDone => (0, 0.0),
         StatusNotice::PasteStackDisarmed => (4, 1.0),
+        StatusNotice::PairCode(_) => (5, 0.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);
     notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());
+    notch.set_code(code.into());
     notch.set_reduced_motion(reduced_motion);
 }
 
@@ -8029,6 +8071,11 @@ mod tests {
         );
         assert_eq!(text(StatusNotice::Received, "pc"), ("Received".into(), String::new()));
         assert_eq!(text(StatusNotice::Sent, "  "), ("Sent".into(), String::new()));
+        let code = PairCode::parse("048213").unwrap();
+        assert_eq!(code.grouped(), "048 213");
+        assert!(!format!("{:?}", StatusNotice::PairCode(code)).contains("48"));
+        assert_eq!(text(StatusNotice::PairCode(code), "Studio Mac").0, "Studio Mac wants to pair");
+        assert!(["12345", "1234567", "12a456", ""].iter().all(|c| PairCode::parse(c).is_none()));
     }
 
     #[test]

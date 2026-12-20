@@ -300,6 +300,104 @@ fn populate_devices_fake(w: &MainWindow) {
     d.set_pair_error("".into());
 }
 
+fn computer(name: &str, status: &str, tone: &str, detail: &str) -> ComputerView {
+    ComputerView {
+        id: name.into(),
+        name: name.into(),
+        status: status.into(),
+        tone: tone.into(),
+        detail: detail.into(),
+        connected: tone == "green",
+        needs_pairing: status == "Pair again",
+        sync_collections: true,
+        allow_send: true,
+        allow_receive: true,
+        ..Default::default()
+    }
+}
+
+/// Computers on the Send page: pairing, mixed states and sync settings.
+fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
+    let shot = |name: &str, height: f32| render_window_to_png(window, 820.0, height, &out.join(name));
+    window.set_page("send".into());
+    window.global::<DevicesState>().set_pair_panel_open(false);
+    let s = window.global::<ComputersState>();
+    s.set_available(true);
+    shot("20_computers_none.png", 620.0)?;
+
+    s.set_step("list".into());
+    shot("21_computers_searching.png", 620.0)?;
+    let nearby = |name: &str, os: &str| NearbyComputerView {
+        id: name.into(),
+        name: name.into(),
+        os: os.into(),
+    };
+    s.set_nearby(ModelRc::new(VecModel::from(vec![
+        nearby("Studio Mac", "macOS"),
+        nearby("Work Laptop", "Windows"),
+        nearby("Living room", "Linux"),
+    ])));
+    shot("22_computers_nearby.png", 620.0)?;
+    s.set_step("address".into());
+    s.set_address("192.168.1.20".into());
+    s.set_pair_error(
+        "Couldn't reach 192.168.1.20. Check that both computers are on the same network and that a \
+         firewall isn't blocking Slipstream. On Windows, the network must be set to Private."
+            .into(),
+    );
+    shot("23_computers_address_unreachable.png", 660.0)?;
+
+    s.set_pair_name("Studio Mac".into());
+    s.set_pair_error("".into());
+    s.set_pair_countdown("Expires in 1:52".into());
+    s.set_step("code".into());
+    shot("24_computers_code_empty.png", 620.0)?;
+    s.set_pair_code("4821".into());
+    shot("25_computers_code_entry.png", 620.0)?;
+    s.set_pair_code("".into());
+    s.set_pair_error("Wrong code. 4 tries left.".into());
+    shot("26_computers_wrong_code.png", 620.0)?;
+    s.set_pair_countdown("".into());
+    s.set_pair_error("This code has expired.".into());
+    s.set_pair_action("Get a new code".into());
+    shot("27_computers_expired.png", 620.0)?;
+
+    s.set_step("".into());
+    s.set_incoming_name("Work Laptop".into());
+    s.set_incoming_code("482 193".into());
+    s.set_incoming_countdown("Expires in 1:37".into());
+    shot("28_computers_incoming.png", 620.0)?;
+    s.set_incoming_code("".into());
+
+    let mut refusing = computer("Studio Mac", "Connected", "green", "macOS");
+    refusing.send_note = "Studio Mac isn't receiving right now".into();
+    let mut one_way = computer("Work Laptop", "Offline", "neutral", "Windows · last seen 5 min ago");
+    one_way.allow_receive = false;
+    s.set_computers(ModelRc::new(VecModel::from(vec![
+        refusing,
+        one_way,
+        computer("Living room", "Pair again", "red", "Linux"),
+        computer("Reception", "Needs update", "neutral", "Update Slipstream on Reception"),
+        computer(
+            "A computer with a really long name that has to be cut",
+            "Connecting…",
+            "neutral",
+            "Windows",
+        ),
+    ])));
+    s.set_confirm_unpair_id("Work Laptop".into());
+    shot("29_computers_paired.png", 1240.0)?;
+    s.set_confirm_unpair_id("".into());
+    s.set_sync_on(false);
+    s.set_computers(ModelRc::new(VecModel::from(vec![computer(
+        "Studio Mac",
+        "Sync is off",
+        "neutral",
+        "macOS",
+    )])));
+    shot("30_computers_sync_off.png", 620.0)
+}
+
 fn populate_settings_fake(w: &MainWindow) {
     // Same middle elision as the app (src/settings.rs) so path fields render their text.
     w.global::<PathDisplay>().on_middle_elide(|path, max_chars| {
@@ -376,6 +474,11 @@ fn main() -> anyhow::Result<()> {
     populate_settings_fake(&window);
     window.show()?;
 
+    if std::env::args().nth(1).as_deref() == Some("computers") {
+        window.global::<DesktopTheme>().set_dark(true);
+        return computers_shots(&window, &out);
+    }
+
     let settings_only = std::env::args().nth(1).as_deref() == Some("settings");
     window.global::<TitleBarState>().set_maximized(false);
     window.global::<DesktopTheme>().set_dark(false);
@@ -435,5 +538,5 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    Ok(())
+    computers_shots(&window, &out)
 }
