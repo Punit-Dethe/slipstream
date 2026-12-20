@@ -9,7 +9,26 @@ struct PhoneIdentity {
     var id: String { hex(SHA256.hash(data: publicKey)) }
 
     static func load() throws -> Self {
-        let query = PairingStore.query(account: "phone-signing-key")
+        do {
+            return try loadFromKeychain(includeAccessGroup: true)
+        } catch let error as NSError where error.domain == NSOSStatusErrorDomain
+            && error.code == Int(errSecMissingEntitlement) {
+            do {
+                return try loadFromKeychain(includeAccessGroup: false)
+            } catch let fallbackError as NSError where fallbackError.domain == NSOSStatusErrorDomain
+                && fallbackError.code == Int(errSecMissingEntitlement) {
+                #if targetEnvironment(simulator)
+                return try loadSimulatorFallback()
+                #else
+                throw fallbackError
+                #endif
+            }
+        }
+    }
+
+    private static func loadFromKeychain(includeAccessGroup: Bool) throws -> Self {
+        var query = PairingStore.query(account: "phone-signing-key")
+        if !includeAccessGroup { query.removeValue(forKey: kSecAttrAccessGroup as String) }
         var read = query
         read[kSecReturnData as String] = true
         read[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -32,6 +51,22 @@ struct PhoneIdentity {
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
         return identity
     }
+
+    #if targetEnvironment(simulator)
+    private static func loadSimulatorFallback() throws -> Self {
+        let dir = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                              appropriateFor: nil, create: true)
+        let url = dir.appendingPathComponent("phone-signing-key.raw")
+        if let data = try? Data(contentsOf: url),
+           let key = try? P256.Signing.PrivateKey(rawRepresentation: data) {
+            return Self(privateKey: key)
+        }
+        let identity = Self(privateKey: P256.Signing.PrivateKey())
+        try identity.privateKey.rawRepresentation.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        return identity
+    }
+    #endif
 
     func sign(_ message: String) throws -> String {
         try sign(Data(message.utf8))
@@ -353,6 +388,9 @@ struct DeviceMember: Codable, Equatable, Identifiable {
         guard keyBytes.count <= 8192, sigBytes.count <= 1500 else { return false }
         switch kind {
         case "computer":
+            if let edKey = extractEd25519KeyFromCert(keyBytes) {
+                return edKey.isValidSignature(sigBytes, for: message)
+            }
             if let cert = SecCertificateCreateWithData(nil, keyBytes as CFData),
                let key = SecCertificateCopyKey(cert),
                let attributes = SecKeyCopyAttributes(key) as? [String: Any],
@@ -375,9 +413,6 @@ struct DeviceMember: Codable, Equatable, Identifiable {
                                                  message as CFData, sigBytes as CFData, nil)
                 }
                 return false
-            }
-            if let edKey = extractEd25519KeyFromCert(keyBytes) {
-                return edKey.isValidSignature(sigBytes, for: message)
             }
             return false
         case "phone":

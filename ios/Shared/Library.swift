@@ -301,6 +301,7 @@ struct LibraryState {
                                 observeClock: Bool = true) -> LibraryDelta {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
+        let priorCollections = page.collections.isEmpty ? [:] : collections
         let incomingNames = Dictionary(grouping: page.collections.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
         for row in page.collections {
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
@@ -330,7 +331,6 @@ struct LibraryState {
                 matches = [previous]
             }
             let uid = min(matches.min() ?? row.uid, row.uid)
-            let priorAtUID = collections[uid]
             var result = LibraryCollection(uid: uid)
             for id in matches {
                 if let old = collections.removeValue(forKey: id) {
@@ -338,7 +338,6 @@ struct LibraryState {
                     result.merge(old)
                     if id != uid {
                         delta.collectionsRemoved.insert(id)
-                        delta.collectionsChanged.remove(id)
                         remappedCollections.insert(id)
                     }
                 }
@@ -351,22 +350,18 @@ struct LibraryState {
             }
             collections[uid] = result
             collectionIndex.insert(uid, aliases: result.aliases, keys: result.visible ? result.keys : nil)
-            if priorAtUID != result {
-                delta.collectionsChanged.insert(uid)
-                delta.collectionsRemoved.remove(uid)
-            }
             for id in matches where id != uid { remappedCollections.insert(id) }
         }
         if !page.collections.isEmpty {
             let names = Dictionary(grouping: collections.values.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
             for id in Array(collections.keys) {
                 guard var row = collections[id] else { continue }
-                let oldKeys = row.keys
                 let key = row.name.map { Self.nameKey($0.v) }
                 row.keys = row.visible && key.flatMap({ names[$0]?.count }) == 1 ? key.map { [$0] } : nil
-                if row.keys != oldKeys {
-                    collections[id] = row
+                collections[id] = row
+                if priorCollections[id] != row {
                     delta.collectionsChanged.insert(id)
+                    delta.collectionsRemoved.remove(id)
                 }
             }
         }
