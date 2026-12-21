@@ -5,15 +5,17 @@ import Security
 import UIKit
 
 enum CloudError: LocalizedError, Equatable {
-    case configuration, cancelled, permission, signInAgain, unavailable, invalid, missing, quota
+    case configuration, cancelled, signInFailed, permission, signInAgain, rateLimited, unavailable, invalid, missing, quota
     case http(Int)
 
     var errorDescription: String? {
         switch self {
         case .configuration: return "Google sign-in is unavailable in this build."
         case .cancelled: return "Sign-in was cancelled."
+        case .signInFailed: return "Couldn’t open Google sign-in. Try again."
         case .permission: return "Allow Slipstream to access its files in Google Drive to turn on cloud backup."
         case .signInAgain: return "Sign in again"
+        case .rateLimited: return "Google Drive is busy. Slipstream will try again shortly."
         case .unavailable: return "Google Drive is temporarily unavailable."
         case .invalid: return "Slipstream couldn’t verify the data in Google Drive."
         case .missing: return "This file is unavailable in Google Drive."
@@ -124,7 +126,7 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     func authorize(_ request: GoogleAuthorization) async throws -> String {
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .filter({ $0.activationState == .foregroundActive }).flatMap(\.windows).first(where: \.isKeyWindow)
-        else { throw CloudError.unavailable }
+        else { throw CloudError.signInFailed }
         self.window = window
         defer { session = nil; self.window = nil }
         let callback = try await withTaskCancellationHandler {
@@ -139,7 +141,7 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
                 session.presentationContextProvider = self
                 self.session = session
                 if Task.isCancelled { finish(.failure(CloudError.cancelled)) }
-                else if !session.start() { finish(.failure(CloudError.unavailable)) }
+                else if !session.start() { finish(.failure(CloudError.signInFailed)) }
             }
         } onCancel: {
             Task { @MainActor in
@@ -151,7 +153,7 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
     }
 
     nonisolated static func callbackError(_ error: Error?) -> CloudError {
-        (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin ? .cancelled : .unavailable
+        (error as? ASWebAuthenticationSessionError)?.code == .canceledLogin ? .cancelled : .signInFailed
     }
 
     private func finish(_ result: Result<URL, Error>) {
