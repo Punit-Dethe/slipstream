@@ -355,6 +355,11 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
         return;
     }
     #[cfg(feature = "shelf")]
+    if path == "/api/cloud-backup" {
+        crate::cloud::service::handle(&mut stream, runtime, method, &body);
+        return;
+    }
+    #[cfg(feature = "shelf")]
     if crate::web_shelf::owns(method, path) {
         let query = raw_target.split_once('?').map_or("", |(_, q)| q);
         crate::web_shelf::handle(stream, runtime, method, path, query, &body);

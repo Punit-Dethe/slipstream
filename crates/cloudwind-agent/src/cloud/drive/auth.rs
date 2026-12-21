@@ -246,6 +246,24 @@ impl SignIn {
         Ok(worker)
     }
 
+    pub(crate) fn sign_in_again(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.session.take().is_some() {
+            state.generation = state.generation.wrapping_add(1);
+            state.needs_sign_in = true;
+            let _ = self.save(SavedState::NeedsSignInAgain);
+        }
+    }
+
+    pub(crate) fn account_scope(&self) -> io::Result<String> {
+        use sha2::Digest;
+        let (_, account) = self.binding()?;
+        Ok(format!(
+            "{:x}",
+            sha2::Sha256::digest(format!("{}\0{account}", self.credentials.id))
+        ))
+    }
+
     pub fn cancel_sign_in(&self) {
         let mut state = self.state.lock().unwrap();
         if let Some(stop) = state.waiting.take() {

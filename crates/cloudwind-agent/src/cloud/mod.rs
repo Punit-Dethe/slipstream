@@ -1,6 +1,7 @@
 //! Optional computer backup and sync. The caller owns scheduling and the account's store.
 pub mod drive;
 mod files;
+pub(crate) mod service;
 mod store;
 mod wire;
 
@@ -34,7 +35,15 @@ const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
 const STATE_READERS: usize = 4;
 
-#[derive(Clone, Copy, Debug)]
+fn poll_interval(quiet: bool) -> i64 {
+    if quiet {
+        900
+    } else {
+        60
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub struct Limits {
     pub file_bytes: u64,
     pub total_bytes: u64,
@@ -120,6 +129,31 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         })
     }
 
+    pub(super) fn store(&self) -> &S {
+        &self.store
+    }
+
+    pub(super) fn poll_sooner(&mut self, due: i64) {
+        self.next_poll = self.next_poll.min(due);
+    }
+
+    pub(super) fn change_poll_interval(&mut self, before: bool, after: bool) {
+        self.next_poll = self
+            .next_poll
+            .saturating_add(poll_interval(after) - poll_interval(before));
+    }
+
+    pub(super) fn next_due(&self, now: i64) -> anyhow::Result<i64> {
+        let due = self.next_poll.min(self.files.next_due(now));
+        if self.dirty || self.shelf.cloud_dirty_pending()? {
+            return Ok(now);
+        }
+        let work = self.shelf.cloud_next_work(BLOB)?.unwrap_or(i64::MAX);
+        // A deferred file pass already owns these retries. A due database row that
+        // survived a successful tick should not cause a tight loop.
+        Ok(due.min(work.max(now.saturating_add(1))))
+    }
+
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
         self.file_work.extend(0..COLLECTIONS);
@@ -177,7 +211,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         if checked {
             writer = self.refresh(&writer, now, options.removed_devices)?;
             self.scan(now)?;
-            self.next_poll = now.saturating_add(if options.all_devices_on_lan { 900 } else { 60 });
+            self.next_poll = now.saturating_add(poll_interval(options.all_devices_on_lan));
         }
         self.recover_writes()?;
         self.work

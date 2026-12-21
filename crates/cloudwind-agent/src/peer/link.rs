@@ -71,6 +71,7 @@ struct Entry {
     seen: u64,
     bye: bool,
     worker: Option<Worker>,
+    connection: Weak<Connection>,
 }
 
 struct Worker {
@@ -92,6 +93,7 @@ impl Entry {
             seen: 0,
             bye: false,
             worker: None,
+            connection: Weak::new(),
         }
     }
 }
@@ -358,6 +360,46 @@ impl PeerManager {
         let mut peer = record.peer(settings.enabled);
         peer.sync_collections &= settings.collections;
         Some(peer)
+    }
+
+    pub(crate) fn collection_connections(&self) -> Vec<Arc<dyn PeerConn>> {
+        self.entries
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|entry| entry.state == PeerState::Connected && entry.remote.collections)
+            .filter_map(|entry| {
+                entry
+                    .connection
+                    .upgrade()
+                    .map(|conn| conn as Arc<dyn PeerConn>)
+            })
+            .collect()
+    }
+
+    pub(crate) fn cloud_devices(&self) -> (bool, std::collections::BTreeSet<String>) {
+        let members = self.members.list();
+        let own = self.device().id;
+        let now = crate::paired_devices::now_secs();
+        let entries = self.entries.lock().unwrap();
+        let mut all_on_lan = true;
+        let mut removed = std::collections::BTreeSet::new();
+        for member in members {
+            if !member.live() {
+                removed.insert(member.id);
+            } else if member.id != own {
+                all_on_lan &= match member.kind {
+                    Kind::Computer => entries
+                        .get(&member.id)
+                        .is_some_and(|entry| entry.state == PeerState::Connected),
+                    Kind::Phone => {
+                        now.saturating_sub(self.phone_seen(&member.id))
+                            < crate::paired_devices::ONLINE_SECS
+                    }
+                };
+            }
+        }
+        (all_on_lan, removed)
     }
 
     pub(crate) fn quick_target(&self, target: &str) -> bool {
@@ -1065,6 +1107,9 @@ impl PeerManager {
                 _ => None,
             };
             self.contact(&current, Some(&remote), ip, false);
+            if let Some(entry) = self.entries.lock().unwrap().get_mut(&record.id) {
+                entry.connection = Arc::downgrade(&conn);
+            }
             self.publish_state(&record.id, control, AttemptState::Connected);
             *failures = 0;
             let _qs_guard = self.quick_send.get().map(|qs| {

@@ -436,6 +436,8 @@ pub struct Runtime {
     /// Replaced when the user signs in or out, so take it anew for each request.
     #[cfg(feature = "shelf")]
     pub(crate) item_files: std::sync::RwLock<Option<Arc<dyn crate::cloud::ItemFiles>>>,
+    #[cfg(feature = "shelf")]
+    pub(crate) cloud_backup: OnceLock<Arc<crate::cloud::service::Service>>,
     pairing_source: OnceLock<PairingSource>,
     #[cfg(feature = "shelf")]
     settings_lock: Mutex<()>,
@@ -553,6 +555,8 @@ impl Runtime {
             peers: OnceLock::new(),
             #[cfg(feature = "shelf")]
             item_files: std::sync::RwLock::new(None),
+            #[cfg(feature = "shelf")]
+            cloud_backup: OnceLock::new(),
             pairing_source: OnceLock::new(),
             #[cfg(feature = "shelf")]
             settings_lock: Mutex::new(()),
