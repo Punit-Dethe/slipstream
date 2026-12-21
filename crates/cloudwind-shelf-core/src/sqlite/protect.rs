@@ -193,9 +193,11 @@ impl SqliteStore {
                 let item = query_one(&conn, "WHERE id = ?1", &[&id.0])?
                     .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
                 let external = conn
-                    .query_row("SELECT external_id FROM items WHERE id = ?1", [&id.0], |r| {
-                        r.get(0)
-                    })
+                    .query_row(
+                        "SELECT external_id FROM items WHERE id = ?1",
+                        [&id.0],
+                        |r| r.get(0),
+                    )
                     .db()?;
                 (item, external)
             };
@@ -211,6 +213,11 @@ impl SqliteStore {
             }
             let mut blob: Option<PathBuf> = None;
             let (mut payload, secret_kind) = match &item.payload {
+                Payload::PendingFile { .. } => {
+                    return Err(crate::ShelfError::InvalidInput(
+                        "File is on your other devices".into(),
+                    ))
+                }
                 Payload::Text(t) => (
                     ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()),
                     SecretKind::ProtectedNote,

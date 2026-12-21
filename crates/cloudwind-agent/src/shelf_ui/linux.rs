@@ -740,6 +740,11 @@ impl Host {
         let controller = Rc::new(ShelfController::attach(ui, self.api.clone()));
         // The session's one Paste Stack: it outlives this controller (dropped on every hide).
         controller.set_paste_stack(super::paste_stack_host::shared_stack());
+        controller.on_closed_download(|event| {
+            let _ = slint::invoke_from_event_loop(move || super::notch_presenter::download_notice(event));
+        });
+            }
+        });
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();

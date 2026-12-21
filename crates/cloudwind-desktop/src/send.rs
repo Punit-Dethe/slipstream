@@ -965,6 +965,7 @@ fn fallback_drop(drop: DropEntry) -> ReceivedEntry {
     };
     ReceivedEntry {
         item: Summary {
+            pending_file: false,
             id: drop.id,
             kind: kind.into(),
             lane: "quick_send".into(),

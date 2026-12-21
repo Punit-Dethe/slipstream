@@ -90,6 +90,14 @@ pub(super) fn uninstall() {
 
 /// Report a capture result (UI thread). With the shelf open the new card, or a toast via
 /// `toast`, is the feedback instead.
+pub(super) fn download_notice(event: NotchEvent) {
+    with_presenter(|presenter| {
+        if !(presenter.hooks.shelf_open)() {
+            presenter.push(event);
+        }
+    });
+}
+
 pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     with_presenter(|presenter| {
         if (presenter.hooks.shelf_open)() {

@@ -198,11 +198,14 @@ impl ItemStore for FakeStore {
     }
 
     fn insert_grain_dictation(&self, mut item: NewItem) -> Result<Option<Item>> {
-        let id = item.origin.grain_dictation_id.clone().ok_or_else(|| {
-            ShelfError::InvalidInput("missing Grain dictation id".into())
-        })?;
+        let id = item
+            .origin
+            .grain_dictation_id
+            .clone()
+            .ok_or_else(|| ShelfError::InvalidInput("missing Grain dictation id".into()))?;
         let mut st = self.lock();
-        st.recent_grain_dictations.retain(|_, at| item.created_at.saturating_sub(*at) < 600);
+        st.recent_grain_dictations
+            .retain(|_, at| item.created_at.saturating_sub(*at) < 600);
         if st.recent_grain_dictations.contains_key(&id) {
             return Ok(None);
         }
@@ -550,10 +553,26 @@ impl ItemStore for FakeStore {
         }
         // In-memory reference only: a fake file stays where it is (no real file crypto).
         let (mut payload, kind) = match &item.payload {
-            Payload::Text(t) => (ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()), SecretKind::ProtectedNote),
-            Payload::Hex(h) => (ProtectedPayload::text(ProtectedType::Hex, item.kind, h.clone()), SecretKind::ProtectedNote),
-            Payload::Url(u) => (ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()), SecretKind::ProtectedLink),
-            Payload::File { name, mime, size, .. } => {
+            Payload::PendingFile { .. } => {
+                return Err(crate::ShelfError::InvalidInput(
+                    "File is on your other devices".into(),
+                ))
+            }
+            Payload::Text(t) => (
+                ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()),
+                SecretKind::ProtectedNote,
+            ),
+            Payload::Hex(h) => (
+                ProtectedPayload::text(ProtectedType::Hex, item.kind, h.clone()),
+                SecretKind::ProtectedNote,
+            ),
+            Payload::Url(u) => (
+                ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()),
+                SecretKind::ProtectedLink,
+            ),
+            Payload::File {
+                name, mime, size, ..
+            } => {
                 let mut p = ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
                 p.file_name = name.clone();
                 p.mime = mime.clone();

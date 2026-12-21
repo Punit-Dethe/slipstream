@@ -3,6 +3,8 @@
 // One card slot of the virtualized grid. Rust places it (x, y, w, h in content coordinates)
 // and only creates slots for the rows near the viewport.
 export struct LibCard {
+    pending-file: bool,
+    downloading: bool,
     index: int,
     id: string,
     // "" (not loaded yet), text, code, link, image, video, file, color
@@ -56,6 +58,7 @@ export struct LibOption {
 }
 
 export struct LibDetail {
+    pending-file: bool,
     id: string,
     kind: string,
     loading: bool,

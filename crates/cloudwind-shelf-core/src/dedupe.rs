@@ -21,7 +21,7 @@ pub fn dedupe_key(p: &Payload) -> Option<String> {
         Payload::File {
             sha256: Some(h), ..
         } => Some(format!("sha256:{}", h.to_ascii_lowercase())),
-        Payload::File { sha256: None, .. } => None,
+        Payload::File { sha256: None, .. } | Payload::PendingFile { .. } => None,
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => {
             let digest = Sha256::digest(s.as_bytes());
             let mut out = String::with_capacity(5 + 64);

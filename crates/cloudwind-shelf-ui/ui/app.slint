@@ -48,7 +48,7 @@ import {
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
-import { SendStatusPill } from "send_status.slint";
+import { SendRing, SendStatusPill } from "send_status.slint";
 import { ShelfToast } from "toast.slint";
 import { PreviewPanel, PreviewData, PreviewColorRow, PreviewVideo } from "preview.slint";
 // The small "Received from" / "Sent to" notch has its own window (status_notch.slint).
@@ -1183,6 +1183,17 @@ export component ShelfWindow inherits Window {
     // Whether "Show in folder" applies to the card (a plain file with a user-visible location;
     // asked once when its menu opens). Default false keeps it hidden without a host.
     pure callback card-can-reveal(id: string) -> bool;
+    callback card-pressed(string);
+    callback card-released();
+    callback download-retry();
+    callback download-finished(string);
+    callback download-copy-ready();
+    in property <string> download-message;
+    in property <float> download-progress: -1;
+    in property <bool> download-can-retry;
+    in property <bool> download-can-copy;
+    in property <string> preview-download-hint: "On your other devices";
+    in property <float> preview-download-progress: -1;
     callback card-drag-started(id: string);
     callback protected-drag-auth-finished(error: string);
     callback secret-drop-auth-finished(error: string);
@@ -3230,6 +3241,8 @@ export component ShelfWindow inherits Window {
                                     if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.open-card-menu(card, x, y, align-right);
                                 }
+                                card-pressed(id) => { root.card-pressed(id); }
+                                card-released => { root.card-released(); }
                                 drag-started(id) => {
                                     if root.search-suggestions-open { root.dismiss-search-suggestions(); }
                                     root.card-drag-started(id);
@@ -3875,7 +3888,7 @@ export component ShelfWindow inherits Window {
             drop-shadow-color: Theme.ql-shadow;
             clip: true;
 
-            PreviewPanel {
+            quick-look-panel := PreviewPanel {
                 width: parent.pw;
                 height: parent.ph;
                 x: root.edge == NotchEdge.right ? parent.width - self.width : 0px;
@@ -3908,9 +3921,83 @@ export component ShelfWindow inherits Window {
                 video-mute => { root.preview-video-mute(); }
                 video-scrub(f, phase) => { root.preview-video-scrub(f, phase); }
             }
+            if root.preview.pending-file && root.preview.active : Rectangle {
+                x: quick-look-panel.x + 12px;
+                y: quick-look-panel.y + quick-look-panel.height - 38px;
+                width: min(250px, quick-look-panel.width - 24px);
+                height: 26px;
+                border-radius: 7px;
+                background: Theme.toast-bg;
+                HorizontalLayout {
+                    padding: 5px;
+                    spacing: 6px;
+                    if root.preview-download-progress >= 0 : SendRing {
+                        width: 15px;
+                        height: 15px;
+                        progress: root.preview-download-progress;
+                    }
+                    Text {
+                        text: root.preview-download-hint;
+                        color: Theme.ink-2;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                TouchArea { clicked => { root.preview-video-toggle(); } }
+            }
         }
 
         // Paint above the notch and preview in the same layered window.
+        if root.download-message != "" : Rectangle {
+            width: min(315px, parent.width - 20px);
+            height: 30px;
+            x: (parent.width - self.width) / 2;
+            y: 5px;
+            border-radius: 8px;
+            background: Theme.toast-bg;
+            border-width: 1px;
+            border-color: Theme.ink-2.with-alpha(0.24);
+            HorizontalLayout {
+                padding: 7px;
+                spacing: 6px;
+                if root.download-progress >= 0 : SendRing {
+                    width: 15px;
+                    height: 15px;
+                    progress: root.download-progress;
+                }
+                Text {
+                    text: root.download-message;
+                    color: Theme.ink-2;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                if root.download-can-copy : Rectangle {
+                    width: 34px;
+                    Text {
+                        text: "Copy";
+                        color: Theme.accent;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                    TouchArea { clicked => { root.download-copy-ready(); } }
+                }
+                if root.download-can-retry : Rectangle {
+                    width: 34px;
+                    Text {
+                        text: "Retry";
+                        color: Theme.accent;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                    TouchArea { clicked => { root.download-retry(); } }
+                }
+            }
+        }
+
         if root.category-menu-open : menu-layer := Rectangle {
             width: 100%;
             height: 100%;

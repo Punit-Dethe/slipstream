@@ -671,6 +671,20 @@ fn join_identity(
                     .db()?;
                 }
                 Some(id) if kind == CATEGORY => detach_category(conn, &old_id, Some(&id), events)?,
+                Some(_)
+                    if conn
+                        .query_row(
+                            "SELECT ptype = 'pending_file' FROM items WHERE id = ?1",
+                            [&old_id],
+                            |r| r.get::<_, bool>(0),
+                        )
+                        .db()?
+                        && private_memberships(conn, &old_id)?.is_empty() =>
+                {
+                    conn.execute("DELETE FROM items WHERE id = ?1", [&old_id])
+                        .db()?;
+                    events.push(ShelfEvent::Removed(ItemId(old_id)));
+                }
                 Some(_) => {
                     // Keep the extra local row as History. Private memberships and the owned file
                     // still belong to it. The canonical row gets all replicated memberships.
@@ -1188,7 +1202,10 @@ fn project_item(
             }
         }
     }
-    if !known_membership && cats.is_empty() {
+    if !known_membership
+        && cats.is_empty()
+        && !old.as_ref().is_some_and(|item| item.payload.is_pending())
+    {
         if let Some(item) = old {
             if remove_memberships(conn, &item.id.0, &cats)? {
                 events.push(ShelfEvent::Changed(item.id));
@@ -1202,9 +1219,27 @@ fn project_item(
         return Ok(false);
     };
     let c = content.v;
-    let Some(payload) = available_payload(conn, old.as_ref(), &c, completed)? else {
-        return Ok(c.sha256.is_some() && c.size.is_some());
+    let payload = match available_payload(conn, old.as_ref(), &c, completed)? {
+        Some(payload) => payload,
+        None => match (&c.sha256, c.size) {
+            (Some(sha256), Some(size))
+                if matches!(c.kind.as_str(), "image" | "file")
+                    && old.as_ref().is_none_or(|item| item.payload.is_pending()) =>
+            {
+                Payload::PendingFile {
+                    name: c.name.clone().unwrap_or_else(|| "file".into()),
+                    size,
+                    mime: c
+                        .mime
+                        .clone()
+                        .unwrap_or_else(|| "application/octet-stream".into()),
+                    sha256: sha256.clone(),
+                }
+            }
+            _ => return Ok(c.sha256.is_some() && c.size.is_some()),
+        },
     };
+    let pending = payload.is_pending();
     let title = get::<Option<String>>(fields, "title")?.and_then(|s| s.v);
     let favorite = get::<bool>(fields, "favorite")?.is_some_and(|s| s.v);
     let kind = match (c.kind.as_str(), c.mime.as_deref()) {
@@ -1214,6 +1249,13 @@ fn project_item(
     let existed = old.is_some();
     let (item, mut changed) = if let Some(mut item) = old {
         let content_changed = item.payload != payload || item.kind != kind;
+        let keep_thumb = item.payload == payload
+            || matches!(
+                (&item.payload, &payload),
+                (Payload::PendingFile { sha256: old, .. }, Payload::PendingFile { sha256: new, .. })
+                    | (Payload::PendingFile { sha256: old, .. }, Payload::File { sha256: Some(new), .. })
+                    if old == new
+            );
         let rich_changed = apply_formats(conn, &item.id, &c)?;
         if content_changed
             || item.custom_title != title
@@ -1230,7 +1272,8 @@ fn project_item(
                     file_size = ?7, mime = ?8, sha256 = ?9, custom_title = ?10, favorite = ?11,
                     dedupe_key = ?12, search_body = ?13, is_code = ?14, has_rich = ?15,
                     starred_at = CASE WHEN ?11 THEN COALESCE(starred_at, ?16) END,
-                    thumb = CASE WHEN ?17 = 0 THEN thumb END,
+                    thumb = CASE WHEN ?19 THEN thumb END,
+                    thumb_bytes = CASE WHEN ?19 THEN thumb_bytes END,
                     link_present = CASE WHEN ?17 THEN 0 ELSE link_present END,
                     sync_touch = sync_touch + ?18
                  WHERE id = ?1",
@@ -1252,7 +1295,8 @@ fn project_item(
                     !c.formats.is_empty(),
                     now_ms_db(),
                     content_changed,
-                    rich_changed
+                    rich_changed,
+                    keep_thumb,
                 ],
             )
             .db()?;
@@ -1322,7 +1366,7 @@ fn project_item(
             ShelfEvent::Added(item.id)
         });
     }
-    Ok(false)
+    Ok(pending)
 }
 
 fn normalize_key(name: &str) -> String {
@@ -1425,7 +1469,7 @@ fn read_item(conn: &Connection, uid: String, cloud: bool) -> Result<Option<Libra
                 };
                 let text = match item.payload {
                     Payload::Text(text) | Payload::Url(text) | Payload::Hex(text) => text,
-                    Payload::File { .. } => return Ok(None),
+                    Payload::File { .. } | Payload::PendingFile { .. } => return Ok(None),
                 };
                 if s.v.size != Some(text.len() as u64)
                     || s.v.sha256.as_deref()
@@ -1613,6 +1657,37 @@ fn parse_session(
         },
         uid,
     ))
+}
+
+pub(super) fn migrate_pending_files(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE INDEX items_file_hash ON items(sha256, file_size) WHERE file_path IS NOT NULL;
+         CREATE TRIGGER library_pending_delete AFTER DELETE ON items
+         WHEN old.ptype = 'pending_file' AND (SELECT applying = 0 FROM library_state)
+         BEGIN
+             DELETE FROM library_pending WHERE uid = old.sync_uid;
+         END;
+         UPDATE library_state SET applying = 1;",
+    )
+    .db()?;
+    let mut after = String::new();
+    let mut next = conn
+        .prepare_cached("SELECT uid FROM library_pending WHERE uid > ?1 ORDER BY uid LIMIT 1")
+        .db()?;
+    while let Some(uid) = next
+        .query_row([&after], |r| r.get::<_, String>(0))
+        .optional()
+        .db()?
+    {
+        let merged = fields(conn, ITEM, &uid)?;
+        if !deleted(&merged) && !withdrawn(&merged) {
+            project_item(conn, &uid, &merged, None, &mut Vec::new(), &mut Vec::new())?;
+        }
+        after = uid;
+    }
+    conn.execute_batch("UPDATE library_state SET applying = 0;")
+        .db()?;
+    Ok(())
 }
 
 impl SqliteStore {
@@ -1854,6 +1929,30 @@ impl SqliteStore {
         .transpose()
     }
 
+    pub fn pending_collection_uids(
+        &self,
+        category: &CategoryId,
+        limit: u64,
+    ) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut query = conn
+            .prepare_cached(
+                "SELECT i.sync_uid
+             FROM (SELECT item_id FROM item_categories
+                   WHERE category_id = ?1 ORDER BY added_at DESC, item_id DESC LIMIT 128) m
+             JOIN items i ON i.id = m.item_id
+             WHERE i.ptype = 'pending_file' AND i.file_size BETWEEN 0 AND ?2 LIMIT 16",
+            )
+            .db()?;
+        let rows = query
+            .query_map(
+                params![category.0, to_db(limit.min(i64::MAX as u64))],
+                |r| r.get(0),
+            )
+            .db()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().db()
+    }
+
     pub fn cloud_item_uid(&self, id: &ItemId) -> Result<Option<String>> {
         self.lock()
             .query_row("SELECT sync_uid FROM items WHERE id = ?1", [&id.0], |row| {
@@ -1864,9 +1963,45 @@ impl SqliteStore {
             .map(Option::flatten)
     }
 
+    pub fn set_pending_thumbnail(&self, id: &ItemId, hash: &str, path: &Path) -> Result<bool> {
+        let bytes = to_db(path.metadata()?.len());
+        let conn = self.lock();
+        let changed = conn
+            .execute(
+                "UPDATE items SET thumb = ?3, thumb_bytes = ?4
+             WHERE id = ?1 AND sha256 = ?2 AND thumb IS NULL AND secret_concealed = 0",
+                params![id.0, hash, path_str(path)?, bytes],
+            )
+            .db()?
+            != 0;
+        drop(conn);
+        if changed {
+            self.emit(vec![ShelfEvent::Changed(id.clone())]);
+        }
+        Ok(changed)
+    }
+
     pub fn cloud_pending_item(&self, uid: &str) -> Result<Option<LibraryPending>> {
         let Some(CloudRecord::Item(item)) = self.cloud_record(1, uid)? else {
-            return Ok(None);
+            let conn = self.lock();
+            let uid = canonical(&conn, ITEM, uid)?;
+            return conn
+                .query_row(
+                    "SELECT kind, sha256, file_size, file_name FROM items
+                 WHERE sync_uid = ?1 AND ptype = 'pending_file' AND secret_concealed = 0",
+                    [&uid],
+                    |r| {
+                        Ok(LibraryPending {
+                            uid: uid.clone(),
+                            kind: r.get(0)?,
+                            sha256: r.get(1)?,
+                            size: from_db(r.get(2)?),
+                            name: r.get(3)?,
+                        })
+                    },
+                )
+                .optional()
+                .db();
         };
         let Some(c) = item.content.map(|c| c.v) else {
             return Ok(None);
@@ -2214,6 +2349,9 @@ impl SqliteStore {
                 return Ok((false, false));
             }
             let current = fields(&tx, ITEM, &uid)?;
+            if deleted(&current) || withdrawn(&current) {
+                return Ok((false, false));
+            }
             let content = get::<LibraryContent>(&current, "content")?;
             if content.as_ref().and_then(|s| s.v.sha256.as_ref()) != Some(&hash) {
                 return Ok((false, false));
@@ -2248,8 +2386,13 @@ impl SqliteStore {
                 .db()?;
             tx.commit().db()?;
             self.remove_owned_paths(&conn, removed.iter().map(PathBuf::as_path));
-            if !events.is_empty() {
+            if events
+                .iter()
+                .any(|event| !matches!(event, ShelfEvent::Changed(_)))
+            {
                 events.push(ShelfEvent::CountsChanged);
+            }
+            if !events.is_empty() {
                 self.emit(events);
             }
             Ok((!still_pending, keep_path))
@@ -2278,6 +2421,7 @@ impl SqliteStore {
         };
         drop(conn);
         match item.payload {
+            Payload::PendingFile { .. } => Ok(None),
             Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => {
                 if s.len() <= LIBRARY_INLINE_LIMIT
                     || s.len() as u64 > max

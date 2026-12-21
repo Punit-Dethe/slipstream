@@ -122,6 +122,13 @@ pub enum Payload {
         /// Lowercase hex SHA-256 when known (used for de-duplication).
         sha256: Option<String>,
     },
+    /// A shared file whose verified contents have yet to arrive.
+    PendingFile {
+        name: String,
+        size: u64,
+        mime: String,
+        sha256: String,
+    },
     /// [`Kind::Text`].
     Text(String),
     /// [`Kind::Link`].
@@ -131,18 +138,22 @@ pub enum Payload {
 }
 
 impl Payload {
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::PendingFile { .. })
+    }
+
     /// The string a text-like payload is dragged out / copied as. `None` for files.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => Some(s),
-            Payload::File { .. } => None,
+            Payload::File { .. } | Payload::PendingFile { .. } => None,
         }
     }
 
     /// File name for file payloads.
     pub fn file_name(&self) -> Option<&str> {
         match self {
-            Payload::File { name, .. } => Some(name),
+            Payload::File { name, .. } | Payload::PendingFile { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -150,7 +161,7 @@ impl Payload {
     /// Size in bytes: the file size, or the UTF-8 length of text payloads.
     pub fn size(&self) -> u64 {
         match self {
-            Payload::File { size, .. } => *size,
+            Payload::File { size, .. } | Payload::PendingFile { size, .. } => *size,
             Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s.len() as u64,
         }
     }
@@ -306,7 +317,13 @@ pub fn normalize_custom_title(title: Option<String>) -> Option<String> {
     let raw = title?;
     let cleaned: String = raw
         .chars()
-        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .filter(|c| !c.is_control())
         .collect();
     let trimmed = cleaned.trim();

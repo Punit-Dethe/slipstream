@@ -27,10 +27,10 @@
 //! Trait methods without a `Result` (`list`, `counts`, `get`, `categories`, `sweep`) return an
 //! empty value if the database fails; mutations return `ShelfError::Other`.
 
+pub mod cloud_drive;
+mod cloud_sync;
 mod grain;
 mod library;
-mod cloud_sync;
-pub mod cloud_drive;
 mod library_sync;
 mod library_sync_schema;
 pub use cloud_sync::*;
@@ -39,6 +39,8 @@ mod maintenance;
 pub mod peer_feed;
 mod promotion;
 mod protect;
+#[cfg(test)]
+mod protect_tests;
 mod recovery;
 mod schema;
 mod sync;
@@ -46,8 +48,6 @@ mod sync;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod protect_tests;
 
 use std::{
     ffi::OsString,
@@ -64,8 +64,8 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
 
-pub use schema::SCHEMA_VERSION;
 pub use protect::{shred_file, SEALED_DIR_NAME};
+pub use schema::SCHEMA_VERSION;
 pub use sync::{CreatedCategory, SyncCategory, SyncChanges, SyncItem, TOMBSTONE_RETENTION_MS};
 
 use crate::{
@@ -311,6 +311,12 @@ fn decode_item(
             mime: r.get::<_, Option<String>>(o + 8)?.unwrap_or_default(),
             sha256: r.get(o + 9)?,
         },
+        "pending_file" => Payload::PendingFile {
+            name: r.get(o + 6)?,
+            size: from_db(r.get(o + 7)?),
+            mime: r.get(o + 8)?,
+            sha256: r.get(o + 9)?,
+        },
         "text" => Payload::Text(text.unwrap_or_default()),
         "url" => Payload::Url(text.unwrap_or_default()),
         "hex" => Payload::Hex(text.unwrap_or_default()),
@@ -407,7 +413,7 @@ fn search_body(it: &Item) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(match &it.payload {
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
-        Payload::File { name, .. } => name,
+        Payload::File { name, .. } | Payload::PendingFile { name, .. } => name,
     });
     if let Some(title) = it.custom_title.as_deref() {
         parts.push(title);
@@ -482,6 +488,18 @@ impl<'a> Cols<'a> {
                 c.file_size = Some(to_db(*size));
                 c.mime = Some(mime);
                 c.sha256 = sha256.as_deref();
+            }
+            Payload::PendingFile {
+                name,
+                size,
+                mime,
+                sha256,
+            } => {
+                c.ptype = "pending_file";
+                c.file_name = Some(name);
+                c.file_size = Some(to_db(*size));
+                c.mime = Some(mime);
+                c.sha256 = Some(sha256);
             }
             Payload::Text(s) => c.text = Some(s),
             Payload::Url(s) => {
@@ -2188,9 +2206,9 @@ fn try_open_file(
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
             .db()?;
     }
-    let wal_warning = match conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| {
-        r.get::<_, String>(0)
-    }) {
+    let wal_warning = match conn
+        .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+    {
         Ok(mode) if mode.eq_ignore_ascii_case("wal") => None,
         Ok(mode) => Some(format!(
             "SQLite stayed in '{mode}' journal mode instead of WAL"
@@ -2276,7 +2294,9 @@ fn insert_or_refresh(
     if !item.secret_concealed {
         if let Some(key) = dedupe_key(&item.payload) {
             let name = match &item.payload {
-                Payload::File { name, .. } => Some(name.as_str()),
+                Payload::File { name, .. } | Payload::PendingFile { name, .. } => {
+                    Some(name.as_str())
+                }
                 _ => None,
             };
             let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));

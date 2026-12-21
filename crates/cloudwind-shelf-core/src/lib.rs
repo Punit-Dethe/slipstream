@@ -42,9 +42,9 @@ pub mod sqlite;
 pub mod thumbs;
 
 pub use api::{
-    clamp_hover_open_delay_ms, CardSize, CollectionShortcuts, Device, DeviceId, DeviceSyncSettings, DeviceType,
-    SendHandle, SendProgress, SendState, ShelfApi, ShelfAppearance, ShelfEdge, ShelfSettings,
-    ShelfSize, ShelfStyle, ShortcutAction, ShortcutKind,
+    clamp_hover_open_delay_ms, CardSize, CollectionShortcuts, Device, DeviceId, DeviceSyncSettings,
+    DeviceType, DownloadState, FileDownload, SendHandle, SendProgress, SendState, ShelfApi,
+    ShelfAppearance, ShelfEdge, ShelfSettings, ShelfSize, ShelfStyle, ShortcutAction, ShortcutKind,
     DEFAULT_CAPTURE_HOTKEY, DEFAULT_HOTKEY, DEFAULT_HOVER_OPEN_DELAY_MS,
     DEFAULT_PASTE_STACK_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY, MAX_HOVER_OPEN_DELAY_MS,
     MIN_HOVER_OPEN_DELAY_MS, PORTAL_CAPTURE_SLOTS,
@@ -63,21 +63,10 @@ pub use kind::{
     detect_kind, extract_shared_url, kind_for_file, normalize_category_color, normalize_hex,
 };
 pub use library::{looks_like_code, LibraryFilter, LibraryPage, LibraryTab, TypeFilter};
-pub use search::{
-    apply_tokens_to_filter, damerau_levenshtein_within, extract_url_host, fuzzy_term_matches,
-    fuzzy_terms_match, has_fuzzy_eligible_term, parse_search_terms, suggest_search_filters,
-    text_search_rank, type_filter_aliases, type_icon_kind, url_matches_domain, DateFilter,
-    SearchFacets, SearchSuggestion, SearchSuggestionAction, SearchToken,
-};
 pub use model::{
     Category, CategoryColorPreset, CategoryId, FileProvenance, Item, ItemId, Kind, Lane,
     LinkImageKind, LinkMeta, NewItem, Origin, Payload, RichFormats, SourceApp,
     CATEGORY_COLORS_MUTED, CATEGORY_COLORS_TONAL,
-};
-pub use retention::{
-    clipboard_survivors, is_exempt, items_to_expire, quick_send_expires_at, RetentionPolicy,
-    DEFAULT_CLIPBOARD_MAX_AGE_SECS, DEFAULT_CLIPBOARD_MAX_ITEMS, DEFAULT_QUICK_SEND_TTL_SECS,
-    MIN_CLIPBOARD_MAX_AGE_SECS, MIN_CLIPBOARD_MAX_ITEMS,
 };
 pub use multi_copy::{
     combine_for_clipboard, CombinedClip, MAX_MULTI_COPY_TEXT_BYTES, MULTI_COPY_SEPARATOR,
@@ -86,6 +75,17 @@ pub use paste_stack::{CollectPaste, PasteStack, ANY_APP_TARGET};
 pub use protected::{
     ItemAction, ProtectedPayload, ProtectedType, ProtectionState, SecretSessions, ZeroizingBytes,
     SECRET_SESSION_WINDOW,
+};
+pub use retention::{
+    clipboard_survivors, is_exempt, items_to_expire, quick_send_expires_at, RetentionPolicy,
+    DEFAULT_CLIPBOARD_MAX_AGE_SECS, DEFAULT_CLIPBOARD_MAX_ITEMS, DEFAULT_QUICK_SEND_TTL_SECS,
+    MIN_CLIPBOARD_MAX_AGE_SECS, MIN_CLIPBOARD_MAX_ITEMS,
+};
+pub use search::{
+    apply_tokens_to_filter, damerau_levenshtein_within, extract_url_host, fuzzy_term_matches,
+    fuzzy_terms_match, has_fuzzy_eligible_term, parse_search_terms, suggest_search_filters,
+    text_search_rank, type_filter_aliases, type_icon_kind, url_matches_domain, DateFilter,
+    SearchFacets, SearchSuggestion, SearchSuggestionAction, SearchToken,
 };
 pub use secrets::{detect_secret, SecretKind, SecretSealer, TestSealer};
 pub use store::{Counts, EventWake, ItemStore, Query, ShelfEvent};

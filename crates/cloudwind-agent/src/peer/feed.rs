@@ -292,6 +292,7 @@ impl SyncFeed {
             sha256: None,
         };
         let blob = match item.payload {
+            Payload::PendingFile { .. } => return None,
             Payload::File {
                 path,
                 name,

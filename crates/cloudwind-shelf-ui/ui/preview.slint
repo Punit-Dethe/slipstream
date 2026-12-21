@@ -41,6 +41,7 @@ export struct PreviewColorRow {
 }
 
 export struct PreviewData {
+    pending-file: bool,
     active: bool,
     id: string,
     revision: int,
@@ -2253,13 +2254,23 @@ export component PreviewPanel inherits Rectangle {
             }
 
             // ── View Mode: File (Figma 161:4245 / 161:4963: 100px File identity card) ───────
-            if !root.data.editing && root.data.kind == "file" : FileIdentityCard {
-                filename: root.data.title;
-                file-ext: root.data.file-ext;
-                file-family: root.data.file-family;
-                size-text: root.data.size-text;
-                editable: root.data.can-edit;
-                rename-clicked => { root.edit-clicked(true); }
+            if !root.data.editing && root.data.kind == "file" : Rectangle {
+                height: 100px;
+                if root.data.has-image : MediaImage {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.data.image;
+                    image-fit: contain;
+                }
+                if !root.data.has-image : FileIdentityCard {
+                    width: parent.width;
+                    filename: root.data.title;
+                    file-ext: root.data.file-ext;
+                    file-family: root.data.file-family;
+                    size-text: root.data.size-text;
+                    editable: root.data.can-edit;
+                    rename-clicked => { root.edit-clicked(true); }
+                }
             }
 
             // ── View Mode: SVG (Figma 161:4481 / 161:5199: 180px plate + filename + code) ───

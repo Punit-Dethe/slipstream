@@ -41,6 +41,7 @@ pub fn combine_for_clipboard(
             continue;
         }
         match &item.payload {
+            Payload::PendingFile { .. } => continue,
             Payload::File { path, .. } => files.extend(resolve_file(&item.id, path)),
             Payload::Text(t) | Payload::Url(t) | Payload::Hex(t) => texts.push(t),
         }

@@ -639,7 +639,35 @@ fn default_card_tone() -> u8 {
 
 /// Everything the UI needs from the agent. The UI never talks to the OS or the network directly
 /// except through this trait and the platform crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadState {
+    Waiting,
+    Transferring(u16),
+    Here,
+    Unavailable,
+    Error,
+}
+
+impl DownloadState {
+    pub fn active(self) -> bool {
+        matches!(self, Self::Waiting | Self::Transferring(_))
+    }
+}
+
+pub type FileDownload = Box<dyn Fn() -> Vec<DownloadState> + Send>;
+
 pub trait ShelfApi: Send + Sync {
+    /// Starts a file request. Progress is in the same order as the supplied IDs.
+    fn download_files(&self, _ids: &[ItemId]) -> Option<FileDownload> {
+        None
+    }
+
+    fn prioritize_collection_files(&self, _category: &CategoryId) {}
+
+    fn request_shared_thumbnail(&self, _id: &ItemId, _wake: EventWake) -> bool {
+        false
+    }
+
     fn store(&self) -> Arc<dyn ItemStore>;
     /// Paired send targets.
     fn devices(&self) -> Vec<Device>;

@@ -97,8 +97,11 @@ pub fn classify(item: &Item) -> Option<PreviewKind> {
         } else {
             PreviewKind::Image
         }),
-        (Kind::Video, Payload::File { .. }) => Some(PreviewKind::Video),
-        (_, Payload::File { .. }) => Some(PreviewKind::File),
+        (Kind::Image, Payload::PendingFile { .. }) => Some(PreviewKind::Image),
+        (Kind::Video, Payload::File { .. } | Payload::PendingFile { .. }) => {
+            Some(PreviewKind::Video)
+        }
+        (_, Payload::File { .. } | Payload::PendingFile { .. }) => Some(PreviewKind::File),
         _ => None,
     }
 }

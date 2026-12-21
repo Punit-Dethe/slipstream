@@ -459,6 +459,79 @@ fn unavailable_reference_cannot_delete_another_computers_copy() {
         .is_some());
 }
 
+#[test]
+fn pending_file_is_searchable_and_keeps_its_place_and_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let first = cat(&a, "First");
+    cat(&a, "Second");
+    let original = owned_clip(&a, &first, true);
+    text(&a, &first, "nearby");
+    transfer(&a, &b, "a", 500);
+
+    let find = || b.list(&Query::Search("saved.pdf".into()), 10, 0).remove(0);
+    let pending = find();
+    assert!(pending.payload.is_pending());
+    assert_eq!(pending.payload.size(), 19);
+    assert_eq!(pending.payload.file_name(), Some("saved.pdf"));
+    let second = b
+        .categories()
+        .into_iter()
+        .find(|cat| cat.name == "Second")
+        .unwrap()
+        .id;
+    b.set_category(&pending.id, Some(second.clone())).unwrap();
+    b.update_item(&pending.id, None, Some(Some("My PDF".into())))
+        .unwrap();
+    transfer(&b, &a, "b", 500);
+    let edited = a.get(&original.id).unwrap();
+    assert_eq!(edited.custom_title.as_deref(), Some("My PDF"));
+    assert!(edited.has_category(
+        &a.categories()
+            .into_iter()
+            .find(|cat| cat.name == "Second")
+            .unwrap()
+            .id
+    ));
+
+    let order = || {
+        b.list(&Query::All, 10, 0)
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<Vec<_>>()
+    };
+    let before = order();
+    assert_eq!(fetch_from(&a, &b, "a"), 1);
+    assert_eq!(find().id, pending.id);
+    assert_eq!(order(), before);
+    assert_eq!(find().custom_title.as_deref(), Some("My PDF"));
+    assert!(!find().payload.is_pending());
+    assert_eq!(b.list(&Query::Category(second), 10, 0)[0].id, pending.id);
+}
+
+#[test]
+fn deleting_a_pending_file_is_synced_and_late_bytes_do_not_restore_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let category = cat(&a, "Files");
+    let original = owned_clip(&a, &category, true);
+    transfer(&a, &b, "a", 500);
+    let item = visible(&b);
+    let pending = b.library_pending("a", "", 1).unwrap().pop().unwrap();
+    assert!(b
+        .library_blob(&pending.uid, &pending.sha256, 100)
+        .unwrap()
+        .is_none());
+    assert!(b.pending_thumbnail_jobs(0).unwrap().1.is_empty());
+    b.delete(&item.id).unwrap();
+    transfer(&b, &a, "b", 500);
+    assert!(a.get(&original.id).is_none());
+    let _ = b
+        .library_complete(&pending, &mut &b"verified file bytes"[..])
+        .unwrap();
+    assert!(b.get(&item.id).is_none());
+}
+
 fn owned_clip(source: &SqliteStore, category: &CategoryId, as_file: bool) -> Item {
     if !as_file {
         return text(source, category, "old body");
@@ -572,8 +645,8 @@ fn fire_delete_edit(as_file: bool, offline_after_edit: bool) {
     transfer(&a, &c, "pc1", 500);
     if as_file {
         assert!(
-            a.is_empty() && c.is_empty(),
-            "metadata alone does not publish the file"
+            visible(&a).payload.is_pending() && visible(&c).payload.is_pending(),
+            "metadata is visible before the file arrives"
         );
         assert_eq!(fetch_from(&a, &c, "pc1"), 0);
         if offline_after_edit {
