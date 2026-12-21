@@ -796,35 +796,37 @@ actor CloudEngine {
         let key = (isThumb ? CloudWire.thumb : CloudWire.blob) + hash
         let retryKey = "get:" + key
         guard retry[retryKey]?.date ?? .distantPast <= Date() else { throw CloudError.unavailable }
-        let known = mediaObjects()[key] ?? []
-        let objects = known.isEmpty ? try await drive.list(key: key) : known
-        let eligible = objects.filter {
-            isThumb ? $0.bytes.map { $0 > 32 && $0 <= Self.thumbLimit } == true
-                    : $0.bytes == size && $0.sha256Checksum == hash
-        }
-        for object in eligible {
-            let partial = directory.appendingPathComponent("media-" + CloudWire.hash("\(key)\n\(object.id)\n\(object.sha256Checksum ?? "")"))
-            do {
-                try await drive.download(object, to: partial, maximum: isThumb ? Self.thumbLimit : Self.fileLimit)
-                try Task.checkCancellation()
-                try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if isThumb {
-                    let raw = try Data(contentsOf: partial)
-                    let image = raw.dropFirst(32)
-                    guard Data(SHA256.hash(data: image)) == Data(raw.prefix(32)) else { throw CloudError.invalid }
-                    try image.write(to: target, options: .atomic)
-                    try? files.removeItem(at: partial)
-                } else {
-                    let digest = try fileDigest(partial)
-                    guard digest.size == size, digest.sha == hash else { throw CloudError.invalid }
-                    do { try files.moveItem(at: partial, to: target) }
-                    catch { if !files.fileExists(atPath: target.path) { throw error } }
-                }
-                retry[retryKey] = nil
-                return target
-            } catch CloudError.invalid { try? files.removeItem(at: partial) }
-            catch CloudError.missing { try? files.removeItem(at: partial) }
-            catch { try Task.checkCancellation(); backoff(retryKey); throw error }
+        var attempted: Set<String> = []
+        for listing in [false, true] {
+            let candidates = listing ? try await drive.list(key: key) : mediaObjects()[key] ?? []
+            for object in candidates {
+                let eligible = isThumb ? object.bytes.map { $0 > 32 && $0 <= Self.thumbLimit } == true
+                                       : object.bytes == size && object.sha256Checksum == hash
+                let identity = "\(key)\n\(object.id)\n\(object.sha256Checksum ?? "")"
+                guard eligible, attempted.insert(identity).inserted else { continue }
+                let partial = directory.appendingPathComponent("media-" + CloudWire.hash(identity))
+                do {
+                    try await drive.download(object, to: partial, maximum: isThumb ? Self.thumbLimit : Self.fileLimit)
+                    try Task.checkCancellation()
+                    try files.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    if isThumb {
+                        let raw = try Data(contentsOf: partial)
+                        let image = raw.dropFirst(32)
+                        guard Data(SHA256.hash(data: image)) == Data(raw.prefix(32)) else { throw CloudError.invalid }
+                        try image.write(to: target, options: .atomic)
+                        try? files.removeItem(at: partial)
+                    } else {
+                        let digest = try fileDigest(partial)
+                        guard digest.size == size, digest.sha == hash else { throw CloudError.invalid }
+                        do { try files.moveItem(at: partial, to: target) }
+                        catch { if !files.fileExists(atPath: target.path) { throw error } }
+                    }
+                    retry[retryKey] = nil
+                    return target
+                } catch CloudError.invalid { try? files.removeItem(at: partial) }
+                catch CloudError.missing { try? files.removeItem(at: partial) }
+                catch { try Task.checkCancellation(); backoff(retryKey); throw error }
+            }
         }
         backoff(retryKey)
         throw CloudError.missing
