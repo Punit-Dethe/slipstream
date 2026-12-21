@@ -1,6 +1,10 @@
 //! The [`ItemStore`] contract, queries, counts and change events.
 
-use std::{collections::BTreeMap, path::Path, sync::{mpsc::Receiver, Arc}};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{mpsc::Receiver, Arc},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,12 +58,16 @@ impl Query {
     /// `Search` differently (FTS5), but every other variant must match this exactly.
     pub fn matches(&self, item: &Item) -> bool {
         match self {
-            Query::Lane(l) => item.lane == *l && (*l != Lane::Clipboard || !item.hidden_from_history),
+            Query::Lane(l) => {
+                item.lane == *l && (*l != Lane::Clipboard || !item.hidden_from_history)
+            }
             Query::Category(c) => item.has_category(c),
             Query::Favorites => item.lane == Lane::Clipboard && item.favorite,
             Query::All => true,
             Query::Search(needle) => search_matches(item, needle),
-            Query::TypedSearch { kind, search } => kind.matches(item) && search_matches(item, search),
+            Query::TypedSearch { kind, search } => {
+                kind.matches(item) && search_matches(item, search)
+            }
         }
     }
 }
@@ -79,7 +87,7 @@ pub(crate) fn item_search_haystack(item: &Item) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(6);
     parts.push(match &item.payload {
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
-        Payload::File { name, .. } => name,
+        Payload::File { name, .. } | Payload::PendingFile { name, .. } => name,
     });
     if let Some(title) = item.custom_title.as_deref() {
         parts.push(title);
@@ -412,7 +420,9 @@ pub trait ItemStore: Send + Sync {
             items.sort_by(|a, b| {
                 let score = |it: &Item| {
                     let (file_name, url, primary) = match &it.payload {
-                        Payload::File { name, .. } => (Some(name.as_str()), None, None),
+                        Payload::File { name, .. } | Payload::PendingFile { name, .. } => {
+                            (Some(name.as_str()), None, None)
+                        }
                         Payload::Url(u) => (None, Some(u.as_str()), Some(u.as_str())),
                         Payload::Text(t) | Payload::Hex(t) => (None, None, Some(t.as_str())),
                     };

@@ -198,18 +198,26 @@ impl ItemStore for FakeStore {
     }
 
     fn insert_grain_dictation(&self, mut item: NewItem) -> Result<Option<Item>> {
-        let id = item.origin.grain_dictation_id.clone().ok_or_else(|| {
-            ShelfError::InvalidInput("missing Grain dictation id".into())
-        })?;
+        let id = item
+            .origin
+            .grain_dictation_id
+            .clone()
+            .ok_or_else(|| ShelfError::InvalidInput("missing Grain dictation id".into()))?;
         let mut st = self.lock();
-        st.recent_grain_dictations.retain(|_, at| item.created_at.saturating_sub(*at) < 600);
+        st.recent_grain_dictations
+            .retain(|_, at| item.created_at.saturating_sub(*at) < 600);
         if st.recent_grain_dictations.contains_key(&id) {
             return Ok(None);
         }
         st.recent_grain_dictations.insert(id, item.created_at);
         let category = CategoryId("builtin-grain".into());
         if !st.categories.iter().any(|c| c.id == category) {
-            let position = st.categories.iter().map(|c| c.position).max().map_or(0, |p| p + 1);
+            let position = st
+                .categories
+                .iter()
+                .map(|c| c.position)
+                .max()
+                .map_or(0, |p| p + 1);
             st.categories.push(Category {
                 id: category.clone(),
                 name: "Grain".into(),
@@ -260,7 +268,12 @@ impl ItemStore for FakeStore {
         st.next_id += 1;
         let id = ItemId(format!("fake-{:04}", st.next_id));
         if item.secret_concealed {
-            let plain = item.payload.as_text().unwrap_or_default().as_bytes().to_vec();
+            let plain = item
+                .payload
+                .as_text()
+                .unwrap_or_default()
+                .as_bytes()
+                .to_vec();
             let sealer = crate::secrets::TestSealer::default();
             let sealed = sealer.seal(&plain)?;
             st.sealed_secrets.insert(id.clone(), sealed);
@@ -397,12 +410,7 @@ impl ItemStore for FakeStore {
         Ok(())
     }
 
-    fn set_rich_formats(
-        &self,
-        id: &ItemId,
-        html: Option<&[u8]>,
-        rtf: Option<&[u8]>,
-    ) -> Result<()> {
+    fn set_rich_formats(&self, id: &ItemId, html: Option<&[u8]>, rtf: Option<&[u8]>) -> Result<()> {
         let html = html.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
         let rtf = rtf.filter(|b| !b.is_empty()).map(<[u8]>::to_vec);
         let has_rich = html.is_some() || rtf.is_some();
@@ -546,14 +554,32 @@ impl ItemStore for FakeStore {
         let rich = st.rich_formats.remove(id);
         let item = st.find_mut(id)?;
         if item.secret_concealed {
-            return Err(ShelfError::InvalidInput("This item is already protected".into()));
+            return Err(ShelfError::InvalidInput(
+                "This item is already protected".into(),
+            ));
         }
         // In-memory reference only: a fake file stays where it is (no real file crypto).
         let (mut payload, kind) = match &item.payload {
-            Payload::Text(t) => (ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()), SecretKind::ProtectedNote),
-            Payload::Hex(h) => (ProtectedPayload::text(ProtectedType::Hex, item.kind, h.clone()), SecretKind::ProtectedNote),
-            Payload::Url(u) => (ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()), SecretKind::ProtectedLink),
-            Payload::File { name, mime, size, .. } => {
+            Payload::PendingFile { .. } => {
+                return Err(crate::ShelfError::InvalidInput(
+                    "File is on your other devices".into(),
+                ))
+            }
+            Payload::Text(t) => (
+                ProtectedPayload::text(ProtectedType::Text, item.kind, t.clone()),
+                SecretKind::ProtectedNote,
+            ),
+            Payload::Hex(h) => (
+                ProtectedPayload::text(ProtectedType::Hex, item.kind, h.clone()),
+                SecretKind::ProtectedNote,
+            ),
+            Payload::Url(u) => (
+                ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()),
+                SecretKind::ProtectedLink,
+            ),
+            Payload::File {
+                name, mime, size, ..
+            } => {
                 let mut p = ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
                 p.file_name = name.clone();
                 p.mime = mime.clone();
@@ -615,7 +641,8 @@ impl ItemStore for FakeStore {
         item.has_rich = html.is_some() || rtf.is_some();
         let out = item.clone();
         if out.has_rich {
-            st.rich_formats.insert(id.clone(), RichFormats { html, rtf });
+            st.rich_formats
+                .insert(id.clone(), RichFormats { html, rtf });
         }
         st.sealed_secrets.remove(id);
         st.emit(ShelfEvent::Changed(id.clone()));
@@ -624,7 +651,9 @@ impl ItemStore for FakeStore {
 
     fn update_secret_value(&self, id: &ItemId, value: String) -> Result<Item> {
         if value.trim().is_empty() {
-            return Err(ShelfError::InvalidInput("The secret value cannot be empty".into()));
+            return Err(ShelfError::InvalidInput(
+                "The secret value cannot be empty".into(),
+            ));
         }
         let mut payload = self
             .unseal_protected(id)?
@@ -817,7 +846,10 @@ impl FakeShelfApi {
         self.unlocked.lock(id);
     }
 
-    pub fn with_exporter(mut self, exporter: impl Fn(&ItemId) -> Result<()> + Send + Sync + 'static) -> Self {
+    pub fn with_exporter(
+        mut self,
+        exporter: impl Fn(&ItemId) -> Result<()> + Send + Sync + 'static,
+    ) -> Self {
         self.exporter = Some(Box::new(exporter));
         self
     }
@@ -1001,7 +1033,10 @@ impl ShelfApi for FakeShelfApi {
 
     fn delete(&self, id: &ItemId) -> Result<()> {
         if let Some(item) = self.store.get(id) {
-            if !self.protection_state(&item).allows(crate::ItemAction::Delete) {
+            if !self
+                .protection_state(&item)
+                .allows(crate::ItemAction::Delete)
+            {
                 return Err(ShelfError::InvalidInput(
                     "Unlock this secret before deleting it".into(),
                 ));
@@ -1058,7 +1093,9 @@ impl ShelfApi for FakeShelfApi {
             .get(id)
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
         if item.secret_concealed {
-            return Err(ShelfError::InvalidInput("Secret items cannot be transformed".into()));
+            return Err(ShelfError::InvalidInput(
+                "Secret items cannot be transformed".into(),
+            ));
         }
         let text = item
             .payload
@@ -1174,7 +1211,10 @@ pub const CAT_INSPIRATIONS: &str = "cat-inspirations";
 fn app(name: &str) -> Option<SourceApp> {
     Some(SourceApp {
         name: name.into(),
-        key: Some(format!("exe:{}.exe", name.to_ascii_lowercase().replace(' ', ""))),
+        key: Some(format!(
+            "exe:{}.exe",
+            name.to_ascii_lowercase().replace(' ', "")
+        )),
         icon_png: None,
     })
 }
@@ -1566,7 +1606,9 @@ mod tests {
         assert_eq!(counts.all as usize, all.len());
         let favorites = store.list(&Query::Favorites, usize::MAX, 0);
         assert!(favorites.len() >= 2);
-        assert!(favorites.iter().all(|item| item.lane == Lane::Clipboard && item.favorite));
+        assert!(favorites
+            .iter()
+            .all(|item| item.lane == Lane::Clipboard && item.favorite));
         assert_eq!(counts.favorites as usize, favorites.len());
         assert!(counts.by_category.values().all(|n| *n >= 2));
         assert_eq!(api.devices().len(), 2);

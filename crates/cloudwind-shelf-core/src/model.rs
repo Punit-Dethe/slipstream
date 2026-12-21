@@ -122,6 +122,13 @@ pub enum Payload {
         /// Lowercase hex SHA-256 when known (used for de-duplication).
         sha256: Option<String>,
     },
+    /// A shared file whose verified contents have yet to arrive.
+    PendingFile {
+        name: String,
+        size: u64,
+        mime: String,
+        sha256: String,
+    },
     /// [`Kind::Text`].
     Text(String),
     /// [`Kind::Link`].
@@ -131,18 +138,22 @@ pub enum Payload {
 }
 
 impl Payload {
+    pub fn is_pending(&self) -> bool {
+        matches!(self, Self::PendingFile { .. })
+    }
+
     /// The string a text-like payload is dragged out / copied as. `None` for files.
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => Some(s),
-            Payload::File { .. } => None,
+            Payload::File { .. } | Payload::PendingFile { .. } => None,
         }
     }
 
     /// File name for file payloads.
     pub fn file_name(&self) -> Option<&str> {
         match self {
-            Payload::File { name, .. } => Some(name),
+            Payload::File { name, .. } | Payload::PendingFile { name, .. } => Some(name),
             _ => None,
         }
     }
@@ -150,7 +161,7 @@ impl Payload {
     /// Size in bytes: the file size, or the UTF-8 length of text payloads.
     pub fn size(&self) -> u64 {
         match self {
-            Payload::File { size, .. } => *size,
+            Payload::File { size, .. } | Payload::PendingFile { size, .. } => *size,
             Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s.len() as u64,
         }
     }
@@ -195,7 +206,9 @@ impl Origin {
         }
     }
 
-    pub fn is_local(&self) -> bool { !self.desktop_peer && self.device == Self::THIS_PC }
+    pub fn is_local(&self) -> bool {
+        !self.desktop_peer && self.device == Self::THIS_PC
+    }
 
     /// An item received from a peer device.
     pub fn device(alias: impl Into<String>) -> Self {
@@ -306,7 +319,13 @@ pub fn normalize_custom_title(title: Option<String>) -> Option<String> {
     let raw = title?;
     let cleaned: String = raw
         .chars()
-        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .filter(|c| !c.is_control())
         .collect();
     let trimmed = cleaned.trim();
@@ -515,21 +534,51 @@ pub struct CategoryColorPreset {
 /// Row 1 of the category palette: 5 cool & classic low-saturation Liquid Glass shades
 /// (navy, wine, pine, teal, slate).
 pub const CATEGORY_COLORS_MUTED: [CategoryColorPreset; 5] = [
-    CategoryColorPreset { name: "Navy", hex: "#1A2B45" },
-    CategoryColorPreset { name: "Wine", hex: "#3E1D24" },
-    CategoryColorPreset { name: "Pine", hex: "#1B3328" },
-    CategoryColorPreset { name: "Teal", hex: "#18353B" },
-    CategoryColorPreset { name: "Slate", hex: "#262F3D" },
+    CategoryColorPreset {
+        name: "Navy",
+        hex: "#1A2B45",
+    },
+    CategoryColorPreset {
+        name: "Wine",
+        hex: "#3E1D24",
+    },
+    CategoryColorPreset {
+        name: "Pine",
+        hex: "#1B3328",
+    },
+    CategoryColorPreset {
+        name: "Teal",
+        hex: "#18353B",
+    },
+    CategoryColorPreset {
+        name: "Slate",
+        hex: "#262F3D",
+    },
 ];
 
 /// Row 2 of the category palette: 5 warm, earth & dusk low-saturation Liquid Glass shades
 /// (indigo, rose, terracotta, ochre, olive) — all calm smoked glass, zero neon saturation.
 pub const CATEGORY_COLORS_TONAL: [CategoryColorPreset; 5] = [
-    CategoryColorPreset { name: "Indigo", hex: "#282442" },
-    CategoryColorPreset { name: "Rose", hex: "#3D2433" },
-    CategoryColorPreset { name: "Terracotta", hex: "#40271E" },
-    CategoryColorPreset { name: "Ochre", hex: "#3A2E1B" },
-    CategoryColorPreset { name: "Olive", hex: "#2B3321" },
+    CategoryColorPreset {
+        name: "Indigo",
+        hex: "#282442",
+    },
+    CategoryColorPreset {
+        name: "Rose",
+        hex: "#3D2433",
+    },
+    CategoryColorPreset {
+        name: "Terracotta",
+        hex: "#40271E",
+    },
+    CategoryColorPreset {
+        name: "Ochre",
+        hex: "#3A2E1B",
+    },
+    CategoryColorPreset {
+        name: "Olive",
+        hex: "#2B3321",
+    },
 ];
 
 /// A user-created category (e.g. Prompts, Colors). Items in a category are permanent.

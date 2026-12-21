@@ -27,10 +27,10 @@
 //! Trait methods without a `Result` (`list`, `counts`, `get`, `categories`, `sweep`) return an
 //! empty value if the database fails; mutations return `ShelfError::Other`.
 
+pub mod cloud_drive;
+mod cloud_sync;
 mod grain;
 mod library;
-mod cloud_sync;
-pub mod cloud_drive;
 mod library_sync;
 mod library_sync_schema;
 pub use cloud_sync::*;
@@ -39,6 +39,8 @@ mod maintenance;
 pub mod peer_feed;
 mod promotion;
 mod protect;
+#[cfg(test)]
+mod protect_tests;
 mod recovery;
 mod schema;
 mod sync;
@@ -46,8 +48,6 @@ mod sync;
 mod sync_tests;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod protect_tests;
 
 use std::{
     ffi::OsString,
@@ -64,8 +64,8 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Row, ToSql};
 
-pub use schema::SCHEMA_VERSION;
 pub use protect::{shred_file, SEALED_DIR_NAME};
+pub use schema::SCHEMA_VERSION;
 pub use sync::{CreatedCategory, SyncCategory, SyncChanges, SyncItem, TOMBSTONE_RETENTION_MS};
 
 use crate::{
@@ -124,7 +124,8 @@ const CARD_COLS: &str = item_columns!(
 );
 
 const ORDER_NEWEST: &str = "ORDER BY created_at DESC, COALESCE(refreshed_order, seq) DESC";
-const ORDER_FAVORITES: &str = "ORDER BY COALESCE(starred_at, created_at * 1000) DESC, COALESCE(refreshed_order, seq) DESC";
+const ORDER_FAVORITES: &str =
+    "ORDER BY COALESCE(starred_at, created_at * 1000) DESC, COALESCE(refreshed_order, seq) DESC";
 
 pub(super) fn now_ms_db() -> i64 {
     SystemTime::now()
@@ -311,6 +312,12 @@ fn decode_item(
             mime: r.get::<_, Option<String>>(o + 8)?.unwrap_or_default(),
             sha256: r.get(o + 9)?,
         },
+        "pending_file" => Payload::PendingFile {
+            name: r.get(o + 6)?,
+            size: from_db(r.get(o + 7)?),
+            mime: r.get(o + 8)?,
+            sha256: r.get(o + 9)?,
+        },
         "text" => Payload::Text(text.unwrap_or_default()),
         "url" => Payload::Url(text.unwrap_or_default()),
         "hex" => Payload::Hex(text.unwrap_or_default()),
@@ -407,7 +414,7 @@ fn search_body(it: &Item) -> String {
     let mut parts: Vec<&str> = Vec::with_capacity(5);
     parts.push(match &it.payload {
         Payload::Text(s) | Payload::Url(s) | Payload::Hex(s) => s,
-        Payload::File { name, .. } => name,
+        Payload::File { name, .. } | Payload::PendingFile { name, .. } => name,
     });
     if let Some(title) = it.custom_title.as_deref() {
         parts.push(title);
@@ -482,6 +489,18 @@ impl<'a> Cols<'a> {
                 c.file_size = Some(to_db(*size));
                 c.mime = Some(mime);
                 c.sha256 = sha256.as_deref();
+            }
+            Payload::PendingFile {
+                name,
+                size,
+                mime,
+                sha256,
+            } => {
+                c.ptype = "pending_file";
+                c.file_name = Some(name);
+                c.file_size = Some(to_db(*size));
+                c.mime = Some(mime);
+                c.sha256 = Some(sha256);
             }
             Payload::Text(s) => c.text = Some(s),
             Payload::Url(s) => {
@@ -608,7 +627,11 @@ impl SqliteStore {
                 let _ = fs::remove_file(&marker);
                 let (conn, fts, wal_warning) = try_open_file(db_path, busy_timeout, false)?;
                 let recovered_secs = crate::now_secs();
-                let _ = schema::set_meta(&conn, schema::META_RECOVERED_AT, &recovered_secs.to_string());
+                let _ = schema::set_meta(
+                    &conn,
+                    schema::META_RECOVERED_AT,
+                    &recovered_secs.to_string(),
+                );
                 let db_canon = fs::canonicalize(db_path).ok();
                 if let Some(warn) = &wal_warning {
                     eprintln!("warning: shelf WAL: {warn}");
@@ -645,11 +668,12 @@ impl SqliteStore {
         let mut conn = Connection::open_in_memory().db()?;
         conn.busy_timeout(DEFAULT_BUSY_TIMEOUT).db()?;
         conn.pragma_update(None, "foreign_keys", true).db()?;
-        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL").db()?;
+        conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
+            .db()?;
         conn.pragma_update(None, "synchronous", "NORMAL").db()?;
         let fts = schema::migrate(&mut conn)?;
         sync::ensure_triggers(&mut conn).db()?;
-    library_sync::begin_session(&mut conn)?;
+        library_sync::begin_session(&mut conn)?;
         schema::ensure_shelf_indexes(&conn)?;
         let store = Self {
             conn: Mutex::new(conn),
@@ -665,7 +689,7 @@ impl SqliteStore {
             }),
             fts,
             keep_grain_out_of_all: AtomicBool::new(true),
-                    peer_feed_wake: Default::default(),
+            peer_feed_wake: Default::default(),
             gc_scan: Mutex::new(None),
             sealer: Mutex::new(None),
         };
@@ -751,7 +775,12 @@ impl SqliteStore {
         }
     }
 
-    pub(super) fn record_storage_error(&self, kind: StorageHealthKind, detail: &str, is_write: bool) {
+    pub(super) fn record_storage_error(
+        &self,
+        kind: StorageHealthKind,
+        detail: &str,
+        is_write: bool,
+    ) {
         if kind.is_ok() {
             return;
         }
@@ -762,7 +791,11 @@ impl SqliteStore {
                 StorageHealthKind::Corrupt | StorageHealthKind::NewerSchema
             );
             let prev = state.snapshot.kind;
-            if !sticky || matches!(kind, StorageHealthKind::Corrupt | StorageHealthKind::NewerSchema)
+            if !sticky
+                || matches!(
+                    kind,
+                    StorageHealthKind::Corrupt | StorageHealthKind::NewerSchema
+                )
             {
                 state.snapshot.kind = kind;
                 state.snapshot.message = Some(default_message(kind));
@@ -780,7 +813,10 @@ impl SqliteStore {
             }
             state.snapshot.kind != prev
         };
-        if matches!(kind, StorageHealthKind::Corrupt | StorageHealthKind::DiskFull) {
+        if matches!(
+            kind,
+            StorageHealthKind::Corrupt | StorageHealthKind::DiskFull
+        ) {
             if let Some(marker) = &self.check_marker {
                 let _ = fs::write(marker, format!("{kind}\n"));
             }
@@ -891,10 +927,7 @@ impl SqliteStore {
 
     /// Page file metadata and return jobs whose cached PNG is absent. The cursor advances
     /// across cached entries as well, so recovery also reaches older missing thumbnails.
-    pub fn pending_thumbnail_jobs(
-        &self,
-        after: i64,
-    ) -> Result<(Option<i64>, Vec<ThumbnailJob>)> {
+    pub fn pending_thumbnail_jobs(&self, after: i64) -> Result<(Option<i64>, Vec<ThumbnailJob>)> {
         let limit = 16;
         let page = {
             let conn = self.lock();
@@ -1133,11 +1166,8 @@ impl SqliteStore {
                     if !protected || !flat.is_empty() {
                         if let Ok(resolved) = fs::canonicalize(path) {
                             flat.remove(&resolved);
-                            for name in
-                                resolved.ancestors().skip(1).filter_map(Path::file_name)
-                            {
-                                candidates
-                                    .remove(&name.to_string_lossy().to_ascii_lowercase());
+                            for name in resolved.ancestors().skip(1).filter_map(Path::file_name) {
+                                candidates.remove(&name.to_string_lossy().to_ascii_lowercase());
                             }
                         }
                     }
@@ -1331,8 +1361,11 @@ impl SqliteStore {
             if n == 0 {
                 return Err(ShelfError::ItemNotFound(item.id.0.clone()));
             }
-            tx.execute("DELETE FROM item_categories WHERE item_id = ?1", [&item.id.0])
-                .db()?;
+            tx.execute(
+                "DELETE FROM item_categories WHERE item_id = ?1",
+                [&item.id.0],
+            )
+            .db()?;
             for cat in &cats {
                 tx.execute(
                     "INSERT OR IGNORE INTO item_categories (item_id, category_id) VALUES (?1, ?2)",
@@ -1607,7 +1640,9 @@ impl SqliteStore {
                 search: search.clone(),
                 ..Default::default()
             };
-            return self.library_page(&filter, limit, offset).map(|page| page.items);
+            return self
+                .library_page(&filter, limit, offset)
+                .map(|page| page.items);
         }
         let res = (|| -> rusqlite::Result<Vec<Item>> {
             let conn = self.lock();
@@ -1918,18 +1953,24 @@ fn source_icon_id(conn: &Connection, app: Option<&SourceApp>) -> Result<Option<i
     let Some((name, png)) = app.and_then(|app| Some((&app.name, app.icon_png.as_deref()?))) else {
         return Ok(None);
     };
-    if let Some(id) = conn.query_row(
-        "SELECT id FROM source_icons WHERE app_name = ?1 AND png = ?2",
-        params![name, png],
-        |row| row.get(0),
-    ).optional().db()? {
+    if let Some(id) = conn
+        .query_row(
+            "SELECT id FROM source_icons WHERE app_name = ?1 AND png = ?2",
+            params![name, png],
+            |row| row.get(0),
+        )
+        .optional()
+        .db()?
+    {
         return Ok(Some(id));
     }
-    let id = conn.query_row(
-        "INSERT INTO source_icons(app_name, png) VALUES (?1, ?2) RETURNING id",
-        params![name, png],
-        |row| row.get(0),
-    ).db()?;
+    let id = conn
+        .query_row(
+            "INSERT INTO source_icons(app_name, png) VALUES (?1, ?2) RETURNING id",
+            params![name, png],
+            |row| row.get(0),
+        )
+        .db()?;
     Ok(Some(id))
 }
 
@@ -2188,9 +2229,9 @@ fn try_open_file(
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")
             .db()?;
     }
-    let wal_warning = match conn.pragma_update_and_check(None, "journal_mode", "WAL", |r| {
-        r.get::<_, String>(0)
-    }) {
+    let wal_warning = match conn
+        .pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))
+    {
         Ok(mode) if mode.eq_ignore_ascii_case("wal") => None,
         Ok(mode) => Some(format!(
             "SQLite stayed in '{mode}' journal mode instead of WAL"
@@ -2276,7 +2317,9 @@ fn insert_or_refresh(
     if !item.secret_concealed {
         if let Some(key) = dedupe_key(&item.payload) {
             let name = match &item.payload {
-                Payload::File { name, .. } => Some(name.as_str()),
+                Payload::File { name, .. } | Payload::PendingFile { name, .. } => {
+                    Some(name.as_str())
+                }
                 _ => None,
             };
             let lo = to_db(item.created_at.saturating_sub(DEDUPE_WINDOW_SECS));
@@ -2351,11 +2394,17 @@ fn insert_or_refresh(
 
 fn stored_events(item: &Item, inserted: bool, refreshed: bool) -> impl Iterator<Item = ShelfEvent> {
     [
-        if inserted { Some(ShelfEvent::Added(item.id.clone())) }
-        else if refreshed { Some(ShelfEvent::Changed(item.id.clone())) }
-        else { None },
+        if inserted {
+            Some(ShelfEvent::Added(item.id.clone()))
+        } else if refreshed {
+            Some(ShelfEvent::Changed(item.id.clone()))
+        } else {
+            None
+        },
         inserted.then_some(ShelfEvent::CountsChanged),
-    ].into_iter().flatten()
+    ]
+    .into_iter()
+    .flatten()
 }
 
 impl ItemStore for SqliteStore {
@@ -2366,10 +2415,7 @@ impl ItemStore for SqliteStore {
     fn release_memory(&self) {
         // Flush cached prepared statements first (compiled VDBE programs + pinned schema/pages),
         // then release SQLite's clean page-cache pages back to the allocator.
-        let conn = self
-            .conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.flush_prepared_statement_cache();
         let _ = conn.release_memory();
     }
@@ -2742,11 +2788,23 @@ impl ItemStore for SqliteStore {
                   WHERE id = ?1",
                 params![
                     item.id.0,
-                    if item.secret_concealed { Some("") } else { c.text },
+                    if item.secret_concealed {
+                        Some("")
+                    } else {
+                        c.text
+                    },
                     item.custom_title,
-                    if item.secret_concealed { None } else { dedupe_key(&item.payload) },
+                    if item.secret_concealed {
+                        None
+                    } else {
+                        dedupe_key(&item.payload)
+                    },
                     search_body(&item),
-                    if item.secret_concealed { false } else { library::payload_is_code(&item.payload) },
+                    if item.secret_concealed {
+                        false
+                    } else {
+                        library::payload_is_code(&item.payload)
+                    },
                     i64::from(item.has_rich),
                 ],
             )
@@ -2778,12 +2836,7 @@ impl ItemStore for SqliteStore {
         self.observe(res, true)
     }
 
-    fn set_rich_formats(
-        &self,
-        id: &ItemId,
-        html: Option<&[u8]>,
-        rtf: Option<&[u8]>,
-    ) -> Result<()> {
+    fn set_rich_formats(&self, id: &ItemId, html: Option<&[u8]>, rtf: Option<&[u8]>) -> Result<()> {
         let html = html.filter(|b| !b.is_empty());
         let rtf = rtf.filter(|b| !b.is_empty());
         let has_rich = i64::from(html.is_some() || rtf.is_some());
@@ -2807,7 +2860,8 @@ impl ItemStore for SqliteStore {
                         params![id.0, format],
                         |r| r.get(0),
                     )
-                    .optional().db()?;
+                    .optional()
+                    .db()?;
                 changed |= current.as_deref() != new;
             }
             if !changed && prev_has_rich == has_rich {
@@ -2846,9 +2900,8 @@ impl ItemStore for SqliteStore {
     fn get_rich_formats(&self, id: &ItemId) -> Result<RichFormats> {
         let res = (|| -> rusqlite::Result<RichFormats> {
             let conn = self.lock();
-            let mut stmt = conn.prepare_cached(
-                "SELECT format, data FROM item_formats WHERE item_id = ?1",
-            )?;
+            let mut stmt =
+                conn.prepare_cached("SELECT format, data FROM item_formats WHERE item_id = ?1")?;
             let mut rich = RichFormats::default();
             let mut rows = stmt.query([&id.0])?;
             while let Some(row) = rows.next()? {
