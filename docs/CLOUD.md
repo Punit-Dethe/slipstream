@@ -39,13 +39,20 @@ route ([COLLECTION_SYNC.md](COLLECTION_SYNC.md)). The cloud adds a route, not a 
 
 | What | Cloud |
 | --- | --- |
-| Shared collections and their items: text, rich text, code, links, colours | Always |
-| Their images, videos and files | Up to the file limit |
+| Shared collection records, including their stamped `cloud` field | Always |
+| Items in a cloud-on shared collection: text, rich text, code, links, colours | With cloud-on shared memberships only |
+| Eligible items' images, videos and files | Up to the file limit |
 | Larger files | LAN only, marked "Only on your network" |
 | **All** (clipboard history) | Off by default; optional backup in phase 3 |
 | Private collections, secrets, protected items | Never |
 | Link previews | Never: rebuilt from the link |
 | Thumbnails of images, videos and PDFs | Yes, at most about 30 KB each |
+
+“Back up to Google Drive” is a replicated collection setting shared by your devices. When it is off, the collection record
+keeps syncing through Drive, but its memberships and items travel only directly over the local network. A mixed item still
+qualifies through a cloud-on shared collection, with only its cloud-on shared memberships. An item with only cloud-off shared
+memberships sends no payload, file or thumbnail. The change leaves existing Drive data in place. Turning backup on again
+makes current items eligible. A private collection and its memberships are excluded entirely. See [COLLECTION_SYNC.md](COLLECTION_SYNC.md).
 
 A thumbnail is worth its space because a phone away from home cannot make one without downloading the whole file: a thousand of them
 are about 30 MB.
@@ -142,6 +149,9 @@ slipstream/v1/
   joins them. A complete view can still contain a new collection or item before a different writer or shard publishes the rename or edit that made room for it.
   Ordinary changes only rebuild affected shards. Item aliases can connect shards, so they are merged together. A changed collection alias can affect memberships in
   every shard. A verified local publication updates coverage without being imported back into the library. SQLite tracks changed library rows and file work by shard.
+  Shard replacement, missing objects, and omitted rows or memberships only change cloud coverage. They never retract fields from
+  the local library. Only explicit stamped changes can remove an item or membership. Existing Drive data withheld by the
+  backup switch is retained when publishing other changes and during cleanup.
 - Unreadable state objects remain in place, do not count as coverage, and are surfaced in status. Other objects still merge. Readers cap headers at 4 KiB,
   record lines at 8 MiB, and each gzip stream at 256 MiB after decompression. Unknown versions and non-null `enc` headers are unreadable.
   Before deleting a replaced shard, the engine checks the current Drive checksum by file ID, or reads the bytes if the checksum is unavailable. A takeover
