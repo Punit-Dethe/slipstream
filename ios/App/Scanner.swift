@@ -19,13 +19,13 @@ struct ScannerScreen: View {
                     ProgressView()
                 }
             }
-            .navigationTitle("Scan PC Code")
+            .navigationTitle("Scan Computer Code")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .task {
                 let granted = await AVCaptureDevice.requestAccess(for: .video)
                 if granted { allowed = true }
-                else { error = "Camera access is required to scan the PC code." }
+                else { error = "Camera access is required to scan the code." }
             }
         }
     }

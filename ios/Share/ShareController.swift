@@ -23,6 +23,13 @@ final class ShareController: UIViewController {
     }
 }
 
+private func shareSwatch(_ value: String?) -> Color? {
+    guard let value, matches(value, #"^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"#),
+          let rgb = UInt32(value.dropFirst().prefix(6), radix: 16) else { return nil }
+    return Color(red: Double((rgb >> 16) & 255) / 255, green: Double((rgb >> 8) & 255) / 255,
+                 blue: Double(rgb & 255) / 255)
+}
+
 private struct ShareScreen: View {
     var providers: [NSItemProvider]
     var done: () -> Void
@@ -58,7 +65,9 @@ private struct ShareScreen: View {
             List {
                 if let result {
                     Label(result, systemImage: "checkmark.circle")
-                    Button("Done") { cleanup(); done() }
+                    Button { cleanup(); done() } label: {
+                        Text("Done").foregroundStyle(Color.blue)
+                    }
                 } else if busy {
                     ProgressView("Preparing share…")
                 } else if localPairing == nil {
@@ -72,14 +81,27 @@ private struct ShareScreen: View {
                                 } else {
                                     send(computer: orderedReachable.first?.id)
                                 }
-                            } label: { Label("Quick Send", systemImage: "paperplane") }
+                            } label: {
+                                Label("Quick Send", systemImage: "paperplane")
+                                    .foregroundStyle(Color.blue)
+                            }
                         }
                     }
                     Section("Add to a Category") {
                         ForEach(categories) { category in
-                            Button { send(category: category.id) } label: { Label(category.name, systemImage: "folder") }
+                            Button { send(category: category.id) } label: {
+                                Label {
+                                    Text(category.name).lineLimit(1)
+                                } icon: {
+                                    Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                        .foregroundStyle(shareSwatch(category.color) ?? .secondary)
+                                }
+                            }
                         }
-                        Button { newCategory = true } label: { Label("New Category", systemImage: "plus") }
+                        Button { newCategory = true } label: {
+                            Label("New Category", systemImage: "plus")
+                                .foregroundStyle(Color.blue)
+                        }
                     }
                 }
             }
@@ -106,9 +128,10 @@ private struct ShareScreen: View {
                 TextField("Name", text: $name)
                 Button("Create and Add") {
                     let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    name = ""
                     if !clean.isEmpty { send(newName: clean) }
                 }
-                Button("Cancel", role: .cancel) {}
+                Button("Cancel", role: .cancel) { name = "" }
             }
             .alert("Item Too Large", isPresented: $tooLarge) {
                 Button("Quick Send Instead") {

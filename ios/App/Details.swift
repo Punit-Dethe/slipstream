@@ -517,7 +517,7 @@ struct ClipGrid: View {
             if let category {
                 Button("Delete Category", role: .destructive) { model.edit(path(category, "delete")) }
             }
-        } message: { Text(model.usesGroup ? "Its items remain on your computers." : model.pairing != nil ? "Its items remain on the PC." : "Items in other categories stay there.") }
+        } message: { Text(model.usesGroup ? "Its items remain on your computers." : model.pairing != nil ? "Its items remain on your computer." : "Items in other categories stay there.") }
     }
 
     private func path(_ category: Category, _ operation: String) -> String {
@@ -536,6 +536,10 @@ private struct ClipTile: View {
         clip.kind == "image" || clip.mime?.hasPrefix("image/") == true || clip.mime?.hasPrefix("video/") == true
     }
 
+    private var showsTopLeadingCloudBadge: Bool {
+        thumbnail != nil || isVideoOrImage || clip.kind == "file"
+    }
+
     var body: some View {
         Group {
             if thumbnail != nil || isVideoOrImage {
@@ -550,12 +554,23 @@ private struct ClipTile: View {
                 standardTile
             }
         }
+        .overlay(alignment: .topLeading) {
+            if model.cloudFileIsRemote(clip) && showsTopLeadingCloudBadge {
+                Image(systemName: "icloud")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 22, height: 22)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .padding(9)
+                    .accessibilityLabel("In Google Drive")
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
-            if model.cloudFileIsRemote(clip) {
+            if model.cloudFileIsRemote(clip) && !showsTopLeadingCloudBadge {
                 Image(systemName: "icloud")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                    .padding(8)
+                    .padding(10)
                     .accessibilityLabel("In Google Drive")
             }
         }
@@ -573,7 +588,7 @@ private struct ClipTile: View {
                 if clip.favorite {
                     Image(systemName: "star.fill")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.yellow)
                 }
             }
             .frame(height: 14)
@@ -643,7 +658,7 @@ private struct ClipTile: View {
                 if clip.favorite {
                     Image(systemName: "star.fill")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.yellow)
                 }
             }
         }
@@ -684,7 +699,7 @@ private struct ClipTile: View {
                 if clip.favorite {
                     Image(systemName: "star.fill")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.yellow)
                 }
             }
         }
@@ -719,7 +734,7 @@ private struct ClipTile: View {
                     Image(systemName: clipIcon(clip.kind, clip.mime))
                         .foregroundStyle(swatch(clip.color) ?? .secondary)
                     Spacer()
-                    if clip.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.secondary) }
+                    if clip.favorite { Image(systemName: "star.fill").font(.caption).foregroundStyle(.yellow) }
                 }
             }
             Text(clip.label).font(.subheadline.weight(.medium)).lineLimit(3)
@@ -729,7 +744,7 @@ private struct ClipTile: View {
             }
         }
         .padding(14)
-        .frame(minHeight: 121, alignment: .topLeading)
+        .frame(minHeight: 152, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 14))
     }
@@ -810,7 +825,7 @@ struct ItemDetail: View {
         if let source = current?.source, !source.isEmpty {
             parts.append(source)
         } else if received != nil {
-            parts.append(model.usesGroup ? "From Your Devices" : "From PC")
+            parts.append(model.usesGroup ? "From Your Devices" : "From Computer")
         }
         let epoch = current?.created ?? received?.item.created ?? 0
         if epoch > 0 {
@@ -825,7 +840,16 @@ struct ItemDetail: View {
             let words = bodyText.split(whereSeparator: \.isWhitespace).count
             if words > 1 { parts.append("\(words) words") }
         }
+        if let current, model.cloudFileIsRemote(current) {
+            parts.append("In Google Drive")
+        }
         return parts.joined(separator: " · ")
+    }
+
+    private var loadingText: String {
+        if let current, model.cloudFileIsRemote(current) { return "Downloading from Google Drive…" }
+        if isFileHero || isMedia { return "Downloading…" }
+        return "Loading…"
     }
 
     var body: some View {
@@ -844,7 +868,7 @@ struct ItemDetail: View {
                     if loading {
                         HStack(spacing: 10) {
                             ProgressView()
-                            Text(model.usesGroup ? "Loading…" : "Loading from PC…")
+                            Text(loadingText)
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
@@ -917,7 +941,7 @@ struct ItemDetail: View {
                     }
                 } else {
                     ToolbarItem(placement: .principal) {
-                        Text(model.usesGroup ? "From Your Devices" : "From PC").font(.headline)
+                        Text(model.usesGroup ? "From Your Devices" : "From Computer").font(.headline)
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
@@ -1114,6 +1138,9 @@ struct ItemDetail: View {
                         }
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CardPalette.codeFunction)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
                     }
                 }
                 ScrollView(.horizontal, showsIndicators: false) {

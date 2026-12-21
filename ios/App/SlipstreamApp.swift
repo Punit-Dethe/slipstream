@@ -60,7 +60,10 @@ struct ShelfHome: View {
                         if model.pairingInProgress {
                             ProgressView("Connecting…")
                         } else {
-                            Button { scanning = true } label: { Label("Join Your Devices", systemImage: "qrcode.viewfinder") }
+                            Button { scanning = true } label: {
+                                Label("Join Your Devices", systemImage: "qrcode.viewfinder")
+                                    .foregroundStyle(Color.blue)
+                            }
                         }
                     } footer: {
                         Text("Scan the pairing code on one of your computers.")
@@ -76,10 +79,13 @@ struct ShelfHome: View {
                                 path.append(.settings)
                             } label: {
                                 HStack {
-                                    Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "Computer",
+                                    Label(model.usesGroup ? "Your Devices" : model.pairing?.pcName ?? "Computer",
                                           systemImage: "desktopcomputer")
+                                        .lineLimit(1)
                                     Spacer()
-                                    Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
+                                    Text(model.connected ? "Online" : model.connectionState.label)
+                                        .font(.subheadline)
+                                        .foregroundStyle(model.connected ? Color.green : Color.secondary)
                                 }
                             }
                             if model.queued > 0 {
@@ -137,7 +143,10 @@ struct ShelfHome: View {
                                 }
                             }
                         }
-                        Button { newCategory = true } label: { Label("New Category", systemImage: "plus") }
+                        Button { newCategory = true } label: {
+                            Label("New Category", systemImage: "plus")
+                                .foregroundStyle(Color.blue)
+                        }
                     }
                 }
             }
@@ -160,7 +169,7 @@ struct ShelfHome: View {
                         ForEach(model.inbox.pending) { pendingRow($0) }
                         ForEach(model.inbox.received) { receivedRow($0) }
                     }
-                    .navigationTitle(model.usesGroup ? "From Your Devices" : "From PC")
+                    .navigationTitle(model.usesGroup ? "From Your Devices" : "From Computer")
                 case .all:
                     ClipGrid(model: model, mode: .all)
                 case .favorites:
@@ -378,32 +387,84 @@ struct SettingsView: View {
                     name = model.phoneName
                     editing = true
                 } label: {
-                    LabeledContent("Device Name", value: model.phoneName)
+                    LabeledContent("Device Name") {
+                        HStack(spacing: 6) {
+                            Text(model.phoneName)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
                 }
             }
-            Section("Your devices") {
-                LabeledContent(model.phoneName, value: "this iPhone")
+            Section("Your Devices") {
+                LabeledContent {
+                    Text("This iPhone")
+                        .foregroundStyle(.secondary)
+                } label: {
+                    Label {
+                        Text(model.phoneName)
+                            .lineLimit(1)
+                    } icon: {
+                        Image(systemName: "iphone")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 if let pairing = model.pairing {
                     if model.usesGroup {
                         ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
-                            LabeledContent(device.name.v, value: model.deviceOnline(device.id) ? "Online" : "Offline")
-                                .swipeActions {
-                                    Button("Remove", role: .destructive) { selectedDevice = device }
+                            let online = model.deviceOnline(device.id)
+                            LabeledContent {
+                                Text(online ? "Online" : "Offline")
+                                    .foregroundStyle(online ? Color.green : Color.secondary)
+                            } label: {
+                                Label {
+                                    Text(device.name.v)
+                                        .lineLimit(1)
+                                } icon: {
+                                    Image(systemName: device.kind == "computer" ? "desktopcomputer" : "iphone")
+                                        .foregroundStyle(.secondary)
                                 }
-                                .contextMenu {
-                                    Button("Remove", role: .destructive) { selectedDevice = device }
-                                }
+                            }
+                            .swipeActions {
+                                Button("Remove", role: .destructive) { selectedDevice = device }
+                            }
+                            .contextMenu {
+                                Button("Remove", role: .destructive) { selectedDevice = device }
+                            }
                         }
                     } else {
-                        LabeledContent(pairing.pcName ?? "Computer", value: model.connectionState.label)
+                        LabeledContent {
+                            Text(model.connected ? "Online" : model.connectionState.label)
+                                .foregroundStyle(model.connected ? Color.green : Color.secondary)
+                        } label: {
+                            Label {
+                                Text(pairing.pcName ?? "Computer")
+                                    .lineLimit(1)
+                            } icon: {
+                                Image(systemName: "desktopcomputer")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                     if let lastSync = model.lastSync {
-                        LabeledContent("Last Sync") { Text(lastSync, style: .relative).foregroundStyle(.secondary) }
+                        LabeledContent("Last Sync") {
+                            TimelineView(.periodic(from: .now, by: 30)) { context in
+                                Text(relativeSyncTime(lastSync, now: context.date))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
-                    Button("Sync Now") { model.syncNow() }
+                    Button { model.syncNow() } label: {
+                        Text("Sync Now").foregroundStyle(Color.blue)
+                    }
                     Button("Leave", role: .destructive) { removing = true }
                 } else if model.cloudState.email == nil {
-                    Button("Scan Pairing Code", action: scan)
+                    Button { scan() } label: {
+                        Text("Scan a Computer's Code").foregroundStyle(Color.blue)
+                    }
                 }
             }
             CloudBackupSection(model: model)
@@ -445,6 +506,24 @@ struct SettingsView: View {
     }
 }
 
+private func relativeSyncTime(_ date: Date, now: Date) -> String {
+    let diff = max(0, Int(now.timeIntervalSince(date)))
+    if diff < 45 { return "Just now" }
+    if diff < 3600 { return "\(max(1, diff / 60)) min ago" }
+    if diff < 86400 { return "\(diff / 3600) hr ago" }
+    if diff < 86400 * 2 { return "1 day ago" }
+    return "\(diff / 86400) days ago"
+}
+
+private func isCloudWarning(_ info: CloudBackup.ViewState) -> Bool {
+    info.needsSignIn || (
+        !info.status.isEmpty
+            && info.status != "Up to date"
+            && info.status != "Syncing…"
+            && !info.status.contains("waiting for")
+    )
+}
+
 private struct CloudBackupSection: View {
     @ObservedObject var model: ShelfModel
     var onboarding = false
@@ -453,34 +532,78 @@ private struct CloudBackupSection: View {
         Section {
             let info = model.cloudState
             if let email = info.email {
-                LabeledContent("Account", value: email)
-                if !info.status.isEmpty { Text(info.status).foregroundStyle(.secondary) }
-                if info.needsSignIn { signIn("Sign in again") }
-                else { Button("Sync now") { model.syncCloudNow() } }
-                Button("Sign out", role: .destructive) { model.signOutOfCloud() }
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(email)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        let shownStatus = info.status == "Sign in again" ? "" : info.status
+                        if !shownStatus.isEmpty {
+                            Text(shownStatus)
+                                .font(.footnote)
+                                .foregroundStyle(isCloudWarning(info) ? Color.orange : Color.secondary)
+                        }
+                    }
+                } icon: {
+                    Image(systemName: "icloud")
+                        .foregroundStyle(Color.blue)
+                }
+                if info.needsSignIn {
+                    signInButton("Sign In Again", withIcon: false)
+                } else {
+                    let busy = info.signingIn || info.status == "Syncing…"
+                    Button {
+                        model.syncCloudNow()
+                    } label: {
+                        Text("Sync Now")
+                            .foregroundStyle(busy ? Color.blue.opacity(0.45) : Color.blue)
+                    }
+                    .disabled(busy)
+                }
+                Button("Sign Out", role: .destructive) { model.signOutOfCloud() }
                     .disabled(info.signingIn)
             } else {
-                if !onboarding { Text("Back up your collections and keep them in sync away from home.") }
-                signIn("Sign in with Google")
-                if !info.status.isEmpty { Text(info.status).foregroundStyle(.secondary) }
+                signInButton("Sign in with Google", withIcon: true)
+                if !info.status.isEmpty {
+                    Text(info.status)
+                        .font(.footnote)
+                        .foregroundStyle(Color.orange)
+                }
             }
         } header: {
-            if !onboarding { Text("Cloud backup") }
+            if !onboarding { Text("Cloud Backup") }
         } footer: {
             if model.cloudState.email == nil {
-                Text("Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                if onboarding {
+                    Text("Gets the collections you back up. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                } else {
+                    Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                }
             } else {
-                Text("Your backup stays in Google Drive when you sign out.")
+                Text("Your files are stored in your Google Drive without additional encryption from Slipstream. Your backup stays there when you sign out.")
             }
         }
     }
 
-    private func signIn(_ title: String) -> some View {
+    private func signInButton(_ title: String, withIcon: Bool) -> some View {
         Button {
             Task { await model.signInToCloud() }
         } label: {
-            if model.cloudState.signingIn { ProgressView() }
-            else { Label(title, systemImage: "icloud") }
+            if model.cloudState.signingIn {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Signing in…")
+                        .foregroundStyle(.secondary)
+                }
+            } else if withIcon {
+                Label {
+                    Text(title).foregroundStyle(Color.blue)
+                } icon: {
+                    Image(systemName: "icloud").foregroundStyle(Color.blue)
+                }
+            } else {
+                Text(title).foregroundStyle(Color.blue)
+            }
         }
         .disabled(model.cloudState.signingIn)
     }
