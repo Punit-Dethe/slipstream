@@ -172,7 +172,7 @@ enum CloudWire {
 
     static func id() -> String { UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "") }
     static func hash(_ text: String) -> String { hex(SHA256.hash(data: Data(text.utf8))) }
-    static func bucket(_ uid: String) -> Int { Int(SHA256.hash(data: Data(uid.utf8)).first! & 63) }
+    static func bucket(_ uid: String) -> Int { Int(Array(SHA256.hash(data: Data(uid.utf8)))[0] & 63) }
     static func isHex(_ text: some StringProtocol, _ count: Int) -> Bool {
         text.utf8.count == count && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }

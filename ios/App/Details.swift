@@ -517,7 +517,7 @@ struct ClipGrid: View {
             if let category {
                 Button("Delete Category", role: .destructive) { model.edit(path(category, "delete")) }
             }
-        } message: { Text("Items in other categories stay there.") }
+        } message: { Text(model.usesGroup ? "Its items remain on your computers." : model.pairing != nil ? "Its items remain on the PC." : "Items in other categories stay there.") }
     }
 
     private func path(_ category: Category, _ operation: String) -> String {
@@ -560,7 +560,6 @@ private struct ClipTile: View {
             }
         }
         .task(id: "\(clip.updated)-\(model.connected)-\(model.hasThumbnail(clip))") {
-            thumbnail = nil
             guard model.hasThumbnail(clip),
                   let url = try? await model.clipFile(clip, thumbnail: true) else { return }
             thumbnail = UIImage(contentsOfFile: url.path)
