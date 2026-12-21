@@ -138,6 +138,157 @@ fn cloud_text(cloud: &Fake) -> String {
     result
 }
 
+fn connect_hub(
+    server: &hub::tests::FakeHub,
+    cloud: &Fake,
+    scope: &str,
+    device: &str,
+    shelf: Arc<SqliteStore>,
+) -> hub::Hub {
+    let clock = shelf.clone();
+    let connection = hub::Hub::start(
+        server.url.clone(),
+        shelf.clone(),
+        true,
+        || {},
+        move |offset| {
+            clock.set_library_clock_offset(offset).unwrap();
+        },
+    )
+    .unwrap();
+    let room = hub::KeySync::new(scope)
+        .refresh(cloud, &shelf, device, true, |_| {})
+        .unwrap();
+    connection.socket().set_room(room);
+    connection
+}
+
+#[test]
+fn hub_edit_is_visible_before_drive_and_uploaded_once() {
+    let server = hub::tests::FakeHub::start();
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let cat = cat(&a, "Shared notes");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+
+    let ha = connect_hub(&server, &cloud, "account", "a-device", a.clone());
+    let hb = connect_hub(&server, &cloud, "account", "b-device", b.clone());
+    ca.attach_hub(ha.socket().clone());
+    cb.attach_hub(hb.socket().clone());
+    hub::tests::wait_for(|| ha.socket().online("b-device") && hb.socket().online("a-device"));
+    let before = (cloud.operations(), cloud.uploads());
+    note(&a, &cat, "Only inside sealed records");
+    hub::tests::wait_for(|| remote_texts(&b).contains("Only inside sealed records"));
+    cb.tick(Tick::default()).unwrap();
+    assert_eq!((cloud.operations(), cloud.uploads()), before);
+    assert!(server
+        .frames()
+        .iter()
+        .all(|frame| !frame.contains("Only inside sealed records")
+            && !frame.contains("a-device")
+            && !frame.contains("b-device")));
+    cloud.advance(61);
+    flush(&mut ca);
+    cloud.advance(301);
+    cb.tick(Tick::default()).unwrap();
+    assert_eq!(cloud.uploads(), before.1 + 1);
+}
+
+#[test]
+fn hub_rooms_are_isolated_and_disconnects_can_recover_through_drive() {
+    let server = hub::tests::FakeHub::start();
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let other_cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let other = shelf(&dir.path().join("unrelated"), 3);
+    let category = cat(&a, "Shared notes");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    let ha = connect_hub(&server, &cloud, "account", "a", a.clone());
+    let hb = connect_hub(&server, &cloud, "account", "b", b.clone());
+    let unrelated = connect_hub(
+        &server,
+        &other_cloud,
+        "another account",
+        "other",
+        other.clone(),
+    );
+    hub::tests::wait_for(|| {
+        ha.socket().online("b") && hb.socket().online("a") && unrelated.socket().connected()
+    });
+    assert!(!ha.socket().online("other"));
+    assert!(!unrelated.socket().online("a"));
+
+    server.delivery(false);
+    note(&a, &category, "Reordered first");
+    hub::tests::wait_for(|| server.frames().len() == 1);
+    note(&a, &category, "Reordered second");
+    hub::tests::wait_for(|| remote_texts(&b).len() == 2);
+    assert!(remote_texts(&other).is_empty());
+
+    server.delivery(true);
+    note(&a, &category, "Dropped");
+    hub::tests::wait_for(|| server.frames().len() == 3);
+    server.disconnect(false);
+    hub::tests::wait_for(|| server.connects() >= 6 && ha.socket().online("b"));
+    server.disconnect(true);
+    hub::tests::wait_for(|| !ha.socket().connected() && !hb.socket().connected());
+    std::thread::sleep(std::time::Duration::from_millis(1250));
+    assert_eq!(server.connects(), 6);
+    ha.socket().reconnect();
+    hub::tests::wait_for(|| ha.socket().connected());
+    drop(server);
+    flush(&mut ca);
+    flush(&mut cb);
+    assert_eq!(remote_texts(&a), remote_texts(&b));
+    assert_eq!(remote_texts(&b).len(), 3);
+}
+
+#[test]
+fn hub_corrects_the_clock_before_a_local_edit() {
+    let server = hub::tests::FakeHub::start();
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let category = cat(&a, "Before either edit");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    a.set_library_clock_offset(2 * 60 * 60 * 1000).unwrap();
+    let ha = connect_hub(&server, &cloud, "account", "clock-a", a.clone());
+    let hb = connect_hub(&server, &cloud, "account", "clock-b", b.clone());
+    hub::tests::wait_for(|| ha.socket().online("clock-b") && hb.socket().online("clock-a"));
+    a.update_category(&category, Some("First"), None).unwrap();
+    let find = |shelf: &SqliteStore, name: &str| {
+        shelf
+            .library_changes(None, 500)
+            .unwrap()
+            .collections
+            .into_iter()
+            .any(|cat| cat.name.is_some_and(|n| n.v == name))
+    };
+    hub::tests::wait_for(|| find(&b, "First"));
+    let b_category = b
+        .categories()
+        .into_iter()
+        .find(|cat| cat.name == "First")
+        .unwrap();
+    b.update_category(&b_category.id, Some("Later"), None)
+        .unwrap();
+    hub::tests::wait_for(|| find(&a, "Later"));
+}
+
 #[test]
 fn fresh_restore_joins_after_all_names_and_texts_are_current() {
     let dir = tempfile::tempdir().unwrap();
@@ -497,6 +648,9 @@ fn randomized_partitions_converge_and_uploads_stop() {
             .enumerate()
             .map(|(i, shelf)| cat(shelf, &format!("Collection {i}")))
             .collect();
+        for device in &devices {
+            device.hub_capture(true).unwrap();
+        }
         let mut state = seed;
         let mut expected = BTreeSet::new();
         for step in 0..36 {
@@ -510,11 +664,15 @@ fn randomized_partitions_converge_and_uploads_stop() {
                 expected.insert(text);
             }
             cloud.advance((state % 200) + 11);
-            match state % 4 {
+            match state % 5 {
                 0 => (),
                 1 => {
                     let j = (i + 1) % 4;
                     lan(&devices[i], &devices[j], &format!("lan {i}"));
+                }
+                2 => {
+                    let j = (i + 2) % 4;
+                    hub::tests::deliver_records(&devices[i], &devices[j], step % 3 == 0);
                 }
                 _ if i < 3 => {
                     cloud.disorder(step % 2, true, step % 3 == 0);
@@ -532,6 +690,9 @@ fn randomized_partitions_converge_and_uploads_stop() {
                 }
                 _ => (),
             }
+        }
+        for device in &devices {
+            device.hub_capture(false).unwrap();
         }
         cloud.disorder(0, true, true);
         cloud.next_put_fault(Fault::Fail);

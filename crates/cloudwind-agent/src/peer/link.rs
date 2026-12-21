@@ -56,6 +56,8 @@ pub(crate) struct PeerManager {
     cloud_departed: AtomicBool,
     #[cfg(feature = "shelf")]
     cloud_leaving: AtomicBool,
+    #[cfg(feature = "shelf")]
+    cloud_hooks: OnceLock<(ChangeHook, ChangeHook)>,
     addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
 }
 
@@ -300,6 +302,8 @@ impl PeerManager {
             cloud_departed: AtomicBool::new(departed),
             #[cfg(feature = "shelf")]
             cloud_leaving: AtomicBool::new(false),
+            #[cfg(feature = "shelf")]
+            cloud_hooks: OnceLock::new(),
             addresses,
         });
         manager.refresh_network(false);
@@ -319,6 +323,15 @@ impl PeerManager {
 
     pub(crate) fn set_changed_hook(&self, hook: impl Fn() + Send + Sync + 'static) {
         *self.change_hook.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn set_cloud_hooks(
+        &self,
+        removed: impl Fn() + Send + Sync + 'static,
+        network: impl Fn() + Send + Sync + 'static,
+    ) {
+        let _ = self.cloud_hooks.set((Arc::new(removed), Arc::new(network)));
     }
 
     pub(super) fn notify_pair(&self) {
@@ -629,6 +642,12 @@ impl PeerManager {
         // Send the signed removal before dropping the affected link or clearing our own list.
         // A subsequent exchange between any remaining computers also carries the tombstone.
         let leaving = id == self.members.key.id;
+        #[cfg(feature = "shelf")]
+        if !leaving {
+            if let Some((removed, _)) = self.cloud_hooks.get() {
+                removed();
+            }
+        }
         let records = if leaving {
             self.store.list()
         } else {
@@ -919,6 +938,10 @@ impl PeerManager {
             }
         }
         if changed {
+            #[cfg(feature = "shelf")]
+            if let Some((_, network)) = self.cloud_hooks.get() {
+                network();
+            }
             self.refresh_member_profile();
         }
     }

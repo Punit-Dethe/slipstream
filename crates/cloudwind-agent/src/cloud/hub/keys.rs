@@ -1,0 +1,450 @@
+use std::{
+    io::{self, Cursor, Read},
+    sync::Arc,
+};
+
+use cloudwind_core::base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine as _,
+};
+use cloudwind_shelf_core::sqlite::SqliteStore;
+use ring::{
+    aead, hmac,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::cloud::{wire::hex, ObjectStore, Upload};
+
+pub(in crate::cloud) const PREFIX: &str = "slipstream/v1/hub/";
+const MAX_KEY_BYTES: u64 = 4096;
+
+pub(in crate::cloud) struct Room {
+    key: hmac::Key,
+    pub secret: Zeroizing<String>,
+    seal: aead::LessSafeKey,
+    pub address: String,
+}
+
+impl Room {
+    pub(super) fn new(raw: &[u8; 32], device: &str) -> Self {
+        let key = hmac::Key::new(hmac::HMAC_SHA256, raw);
+        let secret = Zeroizing::new(
+            URL_SAFE_NO_PAD.encode(hmac::sign(&key, b"slipstream-hub/1 room").as_ref()),
+        );
+        let seal = hmac::sign(&key, b"slipstream-hub/1 seal");
+        let seal = aead::LessSafeKey::new(
+            aead::UnboundKey::new(&aead::AES_256_GCM, seal.as_ref()).unwrap(),
+        );
+        let address = Self::device_address(&key, device);
+        Self {
+            key,
+            secret,
+            seal,
+            address,
+        }
+    }
+
+    fn device_address(key: &hmac::Key, device: &str) -> String {
+        hmac::sign(key, format!("slipstream-hub/1 device\n{device}").as_bytes()).as_ref()[..16]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    pub fn address_of(&self, device: &str) -> String {
+        Self::device_address(&self.key, device)
+    }
+
+    fn aad(from: &str, to: Option<&str>) -> String {
+        format!("slipstream-hub/1\n{from}\n{}", to.unwrap_or("*"))
+    }
+
+    pub fn seal(&self, plain: &[u8]) -> Option<String> {
+        let mut nonce = [0; 12];
+        SystemRandom::new().fill(&mut nonce).ok()?;
+        self.seal_with_nonce(plain, &self.address, None, nonce)
+    }
+
+    fn seal_with_nonce(
+        &self,
+        plain: &[u8],
+        from: &str,
+        to: Option<&str>,
+        nonce: [u8; 12],
+    ) -> Option<String> {
+        let mut bytes = Zeroizing::new(Vec::with_capacity(plain.len() + 28));
+        bytes.extend_from_slice(&nonce);
+        bytes.extend_from_slice(plain);
+        let tag = self
+            .seal
+            .seal_in_place_separate_tag(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(Self::aad(from, to)),
+                &mut bytes[12..],
+            )
+            .ok()?;
+        bytes.extend_from_slice(tag.as_ref());
+        Some(STANDARD.encode(&*bytes))
+    }
+
+    pub fn open(&self, from: &str, to: Option<&str>, sealed: &str) -> Option<Zeroizing<Vec<u8>>> {
+        if !hex(from, 32) || to.is_some_and(|to| !hex(to, 32)) {
+            return None;
+        }
+        let mut bytes = Zeroizing::new(STANDARD.decode(sealed).ok()?);
+        let nonce = bytes.get(..12)?.try_into().ok()?;
+        let len = self
+            .seal
+            .open_within(
+                aead::Nonce::assume_unique_for_key(nonce),
+                aead::Aad::from(Self::aad(from, to)),
+                &mut bytes,
+                12..,
+            )
+            .ok()?
+            .len();
+        bytes.truncate(len);
+        Some(bytes)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct KeyBody<T> {
+    v: u32,
+    key: T,
+}
+
+fn decode(bytes: &[u8]) -> Option<Zeroizing<[u8; 32]>> {
+    let body: KeyBody<Zeroizing<String>> = serde_json::from_slice(bytes).ok()?;
+    if body.v != 1 {
+        return None;
+    }
+    let raw = Zeroizing::new(STANDARD.decode(body.key.as_str()).ok()?);
+    Some(Zeroizing::new(raw.as_slice().try_into().ok()?))
+}
+
+fn generation(path: &str) -> Option<u32> {
+    let (gen, suffix) = path
+        .strip_prefix(PREFIX)?
+        .strip_suffix(".json")?
+        .split_once('-')?;
+    (hex(gen, 8) && hex(suffix, 32))
+        .then(|| u32::from_str_radix(gen, 16).ok())
+        .flatten()
+}
+
+fn fresh_path(gen: u32) -> String {
+    format!("{PREFIX}{gen:08x}-{:032x}.json", rand::random::<u128>())
+}
+
+fn load(store: &impl ObjectStore, path: &str) -> io::Result<Option<Zeroizing<[u8; 32]>>> {
+    let mut bytes = Zeroizing::new(Vec::new());
+    match store.get(path, 0) {
+        Ok(body) => body.take(MAX_KEY_BYTES + 1).read_to_end(&mut bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok((bytes.len() as u64 <= MAX_KEY_BYTES)
+        .then(|| decode(&bytes))
+        .flatten())
+}
+
+fn create(store: &impl ObjectStore, path: &str, key: &[u8]) -> io::Result<Zeroizing<[u8; 32]>> {
+    let encoded = Zeroizing::new(STANDARD.encode(key));
+    let bytes = Zeroizing::new(serde_json::to_vec(&KeyBody {
+        v: 1,
+        key: encoded.as_str(),
+    })?);
+    store.put_new(
+        path,
+        Upload {
+            bytes: bytes.len() as u64,
+            reader: &mut Cursor::new(&*bytes),
+        },
+    )?;
+    load(store, path)?.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct Rotation {
+    completed: String,
+    pending: Option<(String, ProtectedKey)>,
+    current: Option<ProtectedKey>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ProtectedKey {
+    path: String,
+    sealed: String,
+}
+
+impl ProtectedKey {
+    fn new(shelf: &SqliteStore, path: String, raw: &[u8]) -> anyhow::Result<Self> {
+        let sealed = STANDARD.encode(shelf.seal_local_metadata(raw)?);
+        Ok(Self { path, sealed })
+    }
+
+    fn open(&self, shelf: &SqliteStore) -> Option<Zeroizing<[u8; 32]>> {
+        let raw = Zeroizing::new(
+            shelf
+                .unseal_local_metadata(&STANDARD.decode(&self.sealed).ok()?)
+                .ok()?,
+        );
+        Some(Zeroizing::new(raw.as_slice().try_into().ok()?))
+    }
+}
+
+pub(in crate::cloud) struct KeySync {
+    request: String,
+    journal: String,
+    current: Option<(String, Arc<Room>)>,
+    completed: String,
+    cleanup: bool,
+}
+
+impl KeySync {
+    pub fn new(scope: &str) -> Self {
+        let hash = format!("{:x}", Sha256::digest(scope.as_bytes()));
+        Self {
+            request: format!("cloud_hub_rotation_request_{hash}"),
+            journal: format!("cloud_hub_rotation_{hash}"),
+            current: None,
+            completed: String::new(),
+            cleanup: false,
+        }
+    }
+
+    pub fn request_rotation(shelf: &SqliteStore, scope: &str) -> anyhow::Result<()> {
+        let key = Self::new(scope).request;
+        Ok(shelf.set_meta(&key, &format!("{:032x}", rand::random::<u128>()))?)
+    }
+
+    pub fn rotation_requested(&self, shelf: &SqliteStore) -> anyhow::Result<bool> {
+        Ok(shelf.try_meta(&self.request)?.unwrap_or_default() != self.completed)
+    }
+
+    pub fn needs_cleanup(&self) -> bool {
+        self.cleanup
+    }
+
+    fn journal(&self, shelf: &SqliteStore) -> anyhow::Result<Rotation> {
+        Ok(shelf
+            .try_meta(&self.journal)?
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()?
+            .unwrap_or_default())
+    }
+
+    pub fn cached(&mut self, shelf: &SqliteStore, device: &str) -> Option<Arc<Room>> {
+        let journal = self.journal(shelf).ok()?;
+        self.completed = journal.completed;
+        let current = journal.current?;
+        let key = current.open(shelf)?;
+        let room = Arc::new(Room::new(&key, device));
+        self.current = Some((current.path, room.clone()));
+        Some(room)
+    }
+
+    /// The journal stores the intended path before putting it. On an ambiguous put we read the
+    /// same object back, including after a restart. Local key material is sealed by the OS.
+    pub(in crate::cloud) fn refresh(
+        &mut self,
+        store: &impl ObjectStore,
+        shelf: &SqliteStore,
+        device: &str,
+        rotate: bool,
+        publish: impl Fn(&str),
+    ) -> anyhow::Result<Arc<Room>> {
+        let mut rotation = self.journal(shelf)?;
+        let mut paths = store
+            .list(PREFIX)?
+            .map(|object| object.map(|object| object.key))
+            .collect::<io::Result<Vec<_>>>()?;
+        paths.sort_unstable();
+        paths.dedup();
+        let mut chosen = None;
+        let mut protect = None;
+        for path in paths.iter().rev().filter(|path| generation(path).is_some()) {
+            if let Some(key) = load(store, path)? {
+                let room = Room::new(&key, device);
+                if self
+                    .current
+                    .as_ref()
+                    .is_none_or(|(current, old)| current != path || old.address != room.address)
+                {
+                    protect = Some(ProtectedKey::new(shelf, path.clone(), &*key)?);
+                }
+                chosen = Some((path.clone(), Arc::new(room)));
+                break;
+            }
+        }
+        let requested = shelf.try_meta(&self.request)?.unwrap_or_default();
+        if rotation.pending.is_none()
+            && (rotate && rotation.completed != requested || chosen.is_none())
+        {
+            let gen = chosen
+                .as_ref()
+                .or(self.current.as_ref())
+                .and_then(|(key, _)| generation(key))
+                .unwrap_or(0);
+            let gen = gen
+                .checked_add(1)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+            let mut key = Zeroizing::new([0; 32]);
+            SystemRandom::new()
+                .fill(&mut *key)
+                .map_err(|_| io::Error::other("Could not create hub key"))?;
+            let request = if rotate {
+                requested
+            } else {
+                rotation.completed.clone()
+            };
+            rotation.pending = Some((request, ProtectedKey::new(shelf, fresh_path(gen), &*key)?));
+            shelf.set_meta(&self.journal, &serde_json::to_string(&rotation)?)?;
+        }
+        if let Some((request, pending)) = rotation.pending.take() {
+            if chosen
+                .as_ref()
+                .is_none_or(|(current, _)| &pending.path >= current)
+            {
+                let key = match load(store, &pending.path)? {
+                    Some(key) => key,
+                    None => {
+                        let key = pending
+                            .open(shelf)
+                            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+                        create(store, &pending.path, &*key)?
+                    }
+                };
+                publish(&pending.path);
+                chosen = Some((pending.path.clone(), Arc::new(Room::new(&key, device))));
+                protect = Some(ProtectedKey::new(shelf, pending.path, &*key)?);
+            }
+            rotation.completed = request;
+        }
+        let (path, room) = chosen.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        if let Some(protected) = protect {
+            rotation.current = Some(protected);
+        }
+        shelf.set_meta(&self.journal, &serde_json::to_string(&rotation)?)?;
+        self.completed = rotation.completed;
+        self.cleanup = false;
+        for other in paths.iter().filter(|other| **other != path) {
+            if let Err(error) = store.delete(other) {
+                self.cleanup |= error.kind() != io::ErrorKind::NotFound;
+            }
+        }
+        self.current = Some((path, room.clone()));
+        Ok(room)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cloud::fake::{Fake, Fault};
+
+    #[test]
+    fn shared_fixture_matches_key_selection_and_sealing() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../../docs/fixtures/hub.json")).unwrap();
+        let key = STANDARD.decode(fixture["key"].as_str().unwrap()).unwrap();
+        let id = fixture["devices"][0]["id"].as_str().unwrap();
+        let room = Room::new(&key.try_into().unwrap(), id);
+        assert!(room.secret.as_str() == fixture["room_secret"].as_str().unwrap());
+        assert_eq!(
+            format!("{:x}", Sha256::digest(room.secret.as_bytes())),
+            fixture["room"]
+        );
+        assert!(
+            STANDARD.encode(hmac::sign(&room.key, b"slipstream-hub/1 seal").as_ref())
+                == fixture["seal_key"].as_str().unwrap()
+        );
+        for device in fixture["devices"].as_array().unwrap() {
+            assert_eq!(
+                room.address_of(device["id"].as_str().unwrap()),
+                device["address"]
+            );
+        }
+        for (index, example) in fixture["sealed"].as_array().unwrap().iter().enumerate() {
+            let plain = example["plain"].as_str().unwrap();
+            let from = example["from"].as_str().unwrap();
+            let to = example["to"].as_str();
+            let sealed = example["b"].as_str().unwrap();
+            assert!(
+                room.seal_with_nonce(plain.as_bytes(), from, to, [index as u8 + 1; 12])
+                    .unwrap()
+                    == sealed
+            );
+            assert!(room.open(from, to, sealed).unwrap().as_slice() == plain.as_bytes());
+            let wrong = "f".repeat(32);
+            assert!(room.open(&wrong, to, sealed).is_none());
+            assert!(room.open(from, Some(&wrong), sealed).is_none());
+            assert!(Room::new(&[0; 32], id).open(from, to, sealed).is_none());
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = SqliteStore::open_in_memory(dir.path())
+            .unwrap()
+            .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default()));
+        let drive = Fake::default();
+        for object in fixture["keys"]["objects"].as_array().unwrap() {
+            let key = object["path"].as_str().unwrap();
+            let body = object["body"].as_str().unwrap();
+            drive
+                .put(
+                    key,
+                    Upload {
+                        bytes: body.len() as u64,
+                        reader: &mut Cursor::new(body),
+                    },
+                )
+                .unwrap();
+        }
+        let winner = fixture["keys"]["chosen"].as_str().unwrap();
+        let room = KeySync::new("account")
+            .refresh(&drive, &shelf, id, true, |_| {})
+            .unwrap();
+        assert_eq!(drive.keys(), [winner]);
+        assert_eq!(room.address, fixture["devices"][0]["address"]);
+    }
+
+    #[test]
+    fn rotation_resumes_the_same_key_after_an_interrupted_put_and_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || {
+            SqliteStore::open_in_state_dir(dir.path())
+                .unwrap()
+                .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default()))
+        };
+        let drive = Fake::default();
+        let shelf = open();
+        let mut sync = KeySync::new("account");
+        let first = sync
+            .refresh(&drive, &shelf, "computer", true, |_| {})
+            .unwrap();
+        let old_path = drive.keys().pop().unwrap();
+        assert_eq!(generation(&old_path), Some(1));
+        KeySync::request_rotation(&shelf, "account").unwrap();
+        drive.next_put_fault(Fault::Cut(35));
+        assert!(sync
+            .refresh(&drive, &shelf, "computer", true, |_| {})
+            .is_err());
+        assert_eq!(drive.keys(), [old_path]);
+        let pending = sync.journal(&shelf).unwrap().pending.unwrap().1;
+        let key = pending.open(&shelf).unwrap();
+        drop(shelf);
+        let shelf = open();
+        let mut sync = KeySync::new("account");
+        let second = sync
+            .refresh(&drive, &shelf, "computer", true, |_| {})
+            .unwrap();
+        assert_ne!(first.address, second.address);
+        assert_eq!(second.address, Room::new(&key, "computer").address);
+        assert_eq!(generation(&pending.path), Some(2));
+        assert_eq!(drive.keys(), [pending.path]);
+        assert!(!sync.rotation_requested(&shelf).unwrap());
+    }
+}

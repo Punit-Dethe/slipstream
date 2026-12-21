@@ -27,6 +27,7 @@ shelf = [
     "dep:futures-lite", "dep:zbus", "dep:softbuffer",
     "dep:mdns-sd", "dep:flume", "dep:mio", "dep:spake2", "dep:hmac", "dep:subtle", "dep:webpki", "zeroize/serde",
     "dep:log", "dep:time", "dep:url", "dep:ureq3",
+    "dep:ring", "dep:rustls-platform-verifier", "dep:tungstenite",
 ]
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
 # for `shelf_perf --memdump` (very slow; never for a shipped build).
@@ -49,6 +50,9 @@ serde_json = { version = "1", features = ["raw_value"] }
 anyhow = "1"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = { version = "0.17", optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"], optional = true }
 httparse = "1"
 sha2 = "0.10"
 flate2 = { version = "1", optional = true }
@@ -58,7 +62,7 @@ if-addrs = "0.15.0"
 rand = { version = "0.8", optional = true }
 mdns-sd = { version = "0.23.1", default-features = false, optional = true }
 flume = { version = "0.12", default-features = false, features = ["select"], optional = true }
-mio = { version = "1", default-features = false, features = ["net", "os-poll"], optional = true }
+mio = { version = "1", default-features = false, features = ["net", "os-poll", "os-ext"], optional = true }
 spake2 = { version = "0.4", optional = true }
 hmac = { version = "0.12", optional = true }
 subtle = { version = "2", optional = true }
@@ -101,6 +105,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
+    "Win32_System_Power",
     "Win32_System_StationsAndDesktops",
     "Win32_Security",
     "Win32_Storage_FileSystem",

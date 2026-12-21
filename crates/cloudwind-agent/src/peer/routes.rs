@@ -438,10 +438,24 @@ impl PeerManager {
     }
 
     fn snapshot(&self, runtime: &Runtime) -> Snapshot {
+        let hub_online = |id: &str| {
+            #[cfg(feature = "shelf")]
+            if let Some(service) = runtime.cloud_backup.get() {
+                return service.hub_online(id);
+            }
+            let _ = id;
+            false
+        };
         let records = self.store.list();
         let mut peers: Vec<_> = records
             .iter()
-            .map(|record| json!(self.view(record)))
+            .map(|record| {
+                let mut view = json!(self.view(record));
+                if view["state"] != "connected" && hub_online(&record.id) {
+                    view["state"] = json!("online");
+                }
+                view
+            })
             .collect();
         for member in self
             .members
@@ -450,8 +464,9 @@ impl PeerManager {
             .filter(|member| member.kind == Kind::Phone && member.live())
         {
             let seen = self.phone_seen(&member.id);
-            let online = crate::paired_devices::now_secs().saturating_sub(seen)
-                < crate::paired_devices::ONLINE_SECS;
+            let online = hub_online(&member.id)
+                || crate::paired_devices::now_secs().saturating_sub(seen)
+                    < crate::paired_devices::ONLINE_SECS;
             peers.push(json!({
                 "id": member.id, "name": member.name.v, "kind": member.kind, "os": member.os,
                 "state": if online { "connected" } else { "offline" }, "last_seen": seen, "legacy": false

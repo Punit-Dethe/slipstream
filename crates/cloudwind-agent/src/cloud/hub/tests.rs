@@ -1,0 +1,301 @@
+use std::{
+    net::{TcpListener, TcpStream},
+    sync::atomic::{AtomicI64, AtomicU8, AtomicUsize},
+};
+
+use serde_json::{json, Value};
+use tungstenite::{
+    handshake::server::{Request, Response},
+    protocol::{frame::coding::CloseCode, CloseFrame},
+};
+
+use super::*;
+
+struct Client {
+    room: String,
+    address: String,
+    ws: WebSocket<TcpStream>,
+}
+
+#[derive(Default)]
+struct FakeNetwork {
+    count: AtomicUsize,
+    connects: AtomicUsize,
+    cut: AtomicU8,
+    mode: AtomicU8,
+    stop: AtomicBool,
+    now: AtomicI64,
+    forwarded: Mutex<Vec<String>>,
+}
+
+pub(in crate::cloud) struct FakeHub {
+    network: Arc<FakeNetwork>,
+    thread: Option<JoinHandle<()>>,
+    pub url: Url,
+}
+
+impl FakeHub {
+    pub fn start() -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = resolve_url(Some(&format!("ws://{}", listener.local_addr().unwrap()))).unwrap();
+        let network = Arc::new(FakeNetwork::default());
+        let server = network.clone();
+        let thread = thread::spawn(move || serve(listener, server));
+        Self {
+            network,
+            thread: Some(thread),
+            url,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.network.count.load(Relaxed)
+    }
+
+    pub fn connects(&self) -> usize {
+        self.network.connects.load(Relaxed)
+    }
+
+    pub fn disconnect(&self, replaced: bool) {
+        self.network
+            .cut
+            .store(if replaced { 2 } else { 1 }, Relaxed);
+    }
+
+    pub fn delivery(&self, loss: bool) {
+        self.network.mode.store(if loss { 1 } else { 2 }, Relaxed);
+    }
+
+    pub fn frames(&self) -> Vec<String> {
+        self.network.forwarded.lock().unwrap().clone()
+    }
+}
+
+impl Drop for FakeHub {
+    fn drop(&mut self) {
+        self.network.stop.store(true, Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+fn send(client: &mut Client, message: &Value) {
+    let _ = client.ws.send(Message::Text(message.to_string().into()));
+}
+
+fn serve(listener: TcpListener, network: Arc<FakeNetwork>) {
+    let mut clients = Vec::<Client>::new();
+    let mut held = None;
+    while !network.stop.load(Relaxed) {
+        if let Ok((tcp, _)) = listener.accept() {
+            tcp.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            let mut room = String::new();
+            let mut address = String::new();
+            if let Ok(ws) = tungstenite::accept_hdr(tcp, |req: &Request, res: Response| {
+                assert_eq!(req.uri().path(), "/v1/connect");
+                room = req.headers()["authorization"]
+                    .to_str()
+                    .unwrap()
+                    .strip_prefix("Bearer ")
+                    .unwrap()
+                    .into();
+                address = req.headers()["x-slipstream-address"]
+                    .to_str()
+                    .unwrap()
+                    .into();
+                assert_eq!(room.len(), 43);
+                assert!(wire::hex(&address, 32));
+                Ok(res)
+            }) {
+                let mut client = Client { room, address, ws };
+                client.ws.get_ref().set_nonblocking(true).unwrap();
+                let online: Vec<_> = clients
+                    .iter()
+                    .filter(|old| old.room == client.room)
+                    .map(|old| old.address.clone())
+                    .collect();
+                let clock = network.now.load(Relaxed);
+                send(
+                    &mut client,
+                    &json!({
+                        "t":"hello", "v":1, "online":online,
+                        "now": if clock == 0 { devices::wall_ms() as i64 } else { clock },
+                    }),
+                );
+                for old in clients.iter_mut().filter(|old| old.room == client.room) {
+                    send(old, &json!({"t":"on", "id":client.address}));
+                }
+                clients.push(client);
+                network.connects.fetch_add(1, Relaxed);
+            }
+        }
+        let cut = network.cut.swap(0, Relaxed);
+        if cut != 0 {
+            if cut == 2 {
+                for client in &mut clients {
+                    let _ = client.ws.close(Some(CloseFrame {
+                        code: CloseCode::Library(4001),
+                        reason: "".into(),
+                    }));
+                }
+            }
+            clients.clear();
+            held = None;
+        }
+        let mut dropped = Vec::new();
+        let mut messages = Vec::new();
+        for (index, client) in clients.iter_mut().enumerate() {
+            loop {
+                match client.ws.read() {
+                    Ok(Message::Text(text)) => {
+                        let wire: Value = serde_json::from_str(text.as_str()).unwrap();
+                        network.forwarded.lock().unwrap().push(text.to_string());
+                        let outgoing = (
+                            client.room.clone(),
+                            client.address.clone(),
+                            json!({"t":"msg", "from":client.address, "b":wire["b"]}),
+                        );
+                        match network.mode.load(Relaxed) {
+                            1 => {}
+                            2 => {
+                                if let Some(previous) = held.take() {
+                                    messages.push(outgoing.clone());
+                                    messages.push(previous);
+                                    messages.push(outgoing);
+                                } else {
+                                    held = Some(outgoing);
+                                }
+                            }
+                            _ => messages.push(outgoing),
+                        }
+                    }
+                    Ok(Message::Close(_)) => {
+                        dropped.push(index);
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(error) if blocked(&error) => break,
+                    Err(_) => {
+                        dropped.push(index);
+                        break;
+                    }
+                }
+            }
+        }
+        for index in dropped.into_iter().rev() {
+            let client = clients.remove(index);
+            for other in clients.iter_mut().filter(|other| other.room == client.room) {
+                send(other, &json!({"t":"off", "id":client.address}));
+            }
+        }
+        for (room, address, message) in messages {
+            for client in clients
+                .iter_mut()
+                .filter(|client| client.room == room && client.address != address)
+            {
+                send(client, &message);
+            }
+        }
+        network.count.store(clients.len(), Relaxed);
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+pub(in crate::cloud) fn wait_for(mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while !condition() {
+        assert!(
+            Instant::now() < deadline,
+            "hub did not reach the expected state"
+        );
+        thread::sleep(Duration::from_millis(3));
+    }
+}
+
+/// Exercise the production wire and capture code in the randomized test without sleeping
+/// for a debounce on each simulated delivery.
+pub(in crate::cloud) fn deliver_records(from: &SqliteStore, to: &SqliteStore, duplicate: bool) {
+    let key = [3; 32];
+    let sender = Room::new(&key, "sender");
+    let receiver = Room::new(&key, "receiver");
+    let mut records = Records::new();
+    from.hub_take_records(|record| records.push(record))
+        .unwrap();
+    for message in records.finish().into_iter().rev() {
+        let sealed = sender.seal(&message).unwrap();
+        let plain = receiver.open(&sender.address, None, &sealed).unwrap();
+        for _ in 0..=usize::from(duplicate) {
+            let Payload::Records { collections, items } = serde_json::from_slice(&plain).unwrap()
+            else {
+                panic!("expected records");
+            };
+            apply_records(to, collections, items).unwrap();
+        }
+    }
+}
+
+#[test]
+fn jitter_and_cap() {
+    for (attempt, ms) in [
+        1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000, 300000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(backoff(attempt as u32, 100).as_millis(), ms);
+        assert_eq!(backoff(attempt as u32, 80).as_millis(), ms * 8 / 10);
+        assert_eq!(backoff(attempt as u32, 120).as_millis(), ms * 12 / 10);
+    }
+}
+
+#[test]
+fn look_retries_stop_when_all_keys_arrive_and_extend_on_new_hints() {
+    let now = Instant::now();
+    let later = now + Duration::from_secs(3);
+    let mut looks = LookRetries::default();
+    assert_eq!(looks.deadline(), None);
+    looks.request(now);
+    assert_eq!(looks.deadline(), Some(now));
+    looks.checked(true);
+    assert_eq!(looks.deadline(), Some(now + Duration::from_secs(2)));
+    looks.request(later);
+    for delay in [0, 2, 4, 8] {
+        assert_eq!(looks.deadline(), Some(later + Duration::from_secs(delay)));
+        looks.checked(true);
+    }
+    assert_eq!(looks.deadline(), None);
+    looks.request(later);
+    looks.checked(false);
+    assert_eq!(looks.deadline(), None);
+}
+
+#[test]
+fn record_batches_are_bounded_and_ordered() {
+    let mut batch = Records::new();
+    assert!(
+        batch.push(CloudRecord::Collection(Box::new(LibraryCollection {
+            uid: "collection".into(),
+            ..Default::default()
+        })))
+    );
+    for _ in 0..5 {
+        let keep = batch.push(CloudRecord::Item(Box::new(LibraryItem {
+            uid: "x".repeat(140_000),
+            ..Default::default()
+        })));
+        if !keep {
+            break;
+        }
+    }
+    let messages = batch.finish();
+    assert_eq!(messages.len(), 4);
+    for (index, message) in messages.iter().enumerate() {
+        assert!(message.len() <= MAX_RECORDS);
+        let Payload::Records { collections, items } = serde_json::from_slice(message).unwrap()
+        else {
+            panic!("expected a record batch");
+        };
+        assert_eq!(collections.len(), usize::from(index == 0));
+        assert_eq!(items.len(), 1);
+    }
+}

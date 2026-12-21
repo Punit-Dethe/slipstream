@@ -23,12 +23,17 @@ use crate::peer::{
 
 use super::{Change, ObjectStore, Upload};
 
-const PREFIX: &str = "slipstream/v1/device/";
+pub(super) const PREFIX: &str = "slipstream/v1/device/";
 const MAX_BYTES: u64 = 256 * 1024;
 const MAX_OBJECTS: usize = 2 * LIMIT;
 const CLOCK_SKEW_MS: u64 = 24 * 60 * 60 * 1_000;
 
+#[cfg(test)]
 pub(super) fn now_ms() -> u64 {
+    wall_ms()
+}
+
+pub(super) fn wall_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -322,6 +327,10 @@ impl Devices {
         self.inbox.lock().unwrap().dirty = true;
     }
 
+    pub fn observed(&self, key: &str) -> bool {
+        self.inbox.lock().unwrap().objects.contains_key(key)
+    }
+
     /// Apply the newest valid object of each writer: everyone signed in to the account is one of
     /// your devices. Any of them can introduce or remove another, so repeat until nothing changes.
     /// Returns the names of devices that signed in after this one. Never hold the inbox during hooks.
@@ -460,6 +469,18 @@ impl Publication {
         members: &crate::peer::members::Members,
         now: u64,
     ) -> Result<()> {
+        self.publish_observed(store, shelf, scope, members, now, |_| {})
+    }
+
+    pub fn publish_observed(
+        &mut self,
+        store: &impl ObjectStore,
+        shelf: &SqliteStore,
+        scope: &str,
+        members: &crate::peer::members::Members,
+        now: u64,
+        published: impl Fn(&str),
+    ) -> Result<()> {
         self.cleanup(store, shelf, scope)?;
         if self.since == 0 {
             self.since = 1;
@@ -479,6 +500,7 @@ impl Publication {
                         intro.at == pending.at && intro.digest == pending.digest
                     }) =>
                 {
+                    published(&pending.key);
                     self.obsolete = self.current.replace(pending).map(|old| old.key);
                     self.save(shelf, scope)?;
                     self.cleanup(store, shelf, scope)?;
@@ -541,6 +563,7 @@ impl Publication {
             None => hash(&get_bytes(store, &key)?) == expected,
         };
         ensure!(verified, "Could not verify device publication.");
+        published(&key);
         self.obsolete = self.current.take().map(|old| old.key);
         self.current = self.pending.take();
         self.save(shelf, scope)?;

@@ -218,6 +218,7 @@ struct Transfers<S> {
     stopped: AtomicBool,
     done: Condvar,
     on_work: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    hub: OnceLock<std::sync::Weak<super::hub::Socket>>,
     lan: Mutex<Option<Arc<dyn LanFiles>>>,
     work: Mutex<Work>,
     now: AtomicI64,
@@ -281,6 +282,7 @@ impl<S: ObjectStore> FileHandle<S> {
                 stopped: AtomicBool::new(false),
                 done: Condvar::new(),
                 on_work: OnceLock::new(),
+                hub: OnceLock::new(),
                 lan: Mutex::new(None),
                 work: Mutex::new(Work::default()),
                 now: AtomicI64::new(0),
@@ -303,6 +305,16 @@ impl<S: ObjectStore> FileHandle<S> {
 
     pub(super) fn on_work(&self, wake: impl Fn() + Send + Sync + 'static) {
         let _ = self.inner.on_work.set(Box::new(wake));
+    }
+
+    pub(super) fn attach_hub(&self, hub: std::sync::Weak<super::hub::Socket>) {
+        let _ = self.inner.hub.set(hub);
+    }
+
+    fn published(&self, key: &str) {
+        if let Some(hub) = self.inner.hub.get().and_then(std::sync::Weak::upgrade) {
+            hub.published(key);
+        }
     }
 
     fn wake(&self) {
@@ -714,6 +726,7 @@ impl<S: ObjectStore> FileHandle<S> {
                                 if !valid {
                                     return Err(io::Error::from(io::ErrorKind::InvalidData).into());
                                 }
+                                self.published(&key);
                                 shelf.cloud_clear_file_error(&row.hash, false)?;
                                 backed = true;
                             } else {
@@ -871,6 +884,7 @@ impl<S: ObjectStore> FileHandle<S> {
             },
         )?;
         self.inner.shelf.cloud_object_put(&object, None)?;
+        self.published(&key);
         Ok(())
     }
 
