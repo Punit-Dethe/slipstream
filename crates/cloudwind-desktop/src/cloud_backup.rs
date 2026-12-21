@@ -188,6 +188,13 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         },
         _ => String::new(),
     };
+    let activity_tone = match (snapshot.account.as_str(), snapshot.activity.as_str()) {
+        ("waiting_for_browser", _) | (_, "syncing") => "blue",
+        ("signed_out" | "sign_in_again", _) if snapshot.deletion_pending => "red",
+        ("sign_in_again", _) | (_, "delete_failed" | "error") => "red",
+        ("signed_in", "up_to_date") if snapshot.enabled => "green",
+        _ => "neutral",
+    };
     let usage = match snapshot.drive_free {
         Some(free) => format!(
             "{} used by Slipstream · {} free in Google Drive",
@@ -196,6 +203,10 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
         ),
         None => format!("{} used by Slipstream", size(snapshot.bytes_used)),
     };
+    if snapshot.account != "signed_in" {
+        settings.set_cloud_confirming(false);
+        settings.set_cloud_editing(false);
+    }
     settings.set_cloud_account(snapshot.account.into());
     settings.set_cloud_email(snapshot.email.unwrap_or_default().into());
     settings.set_cloud_enabled(snapshot.enabled);
@@ -204,6 +215,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     settings.set_cloud_deleting(snapshot.activity == "deleting");
     settings.set_cloud_delete_pending(snapshot.deletion_pending);
     settings.set_cloud_activity(activity.into());
+    settings.set_cloud_activity_tone(activity_tone.into());
     settings.set_cloud_usage(usage.into());
     let mut counts = format!("{} backed up", snapshot.backed_up);
     if snapshot.waiting > 0 {
@@ -237,10 +249,19 @@ fn ago(when: u64) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(when, |time| time.as_secs());
-    match now.saturating_sub(when) / 60 {
+    ago_from(when, now)
+}
+
+fn ago_from(when: u64, now: u64) -> String {
+    let minutes = now.saturating_sub(when) / 60;
+    match minutes {
         0 => "just now".into(),
         1 => "1 minute ago".into(),
-        minutes => format!("{minutes} minutes ago"),
+        2..60 => format!("{minutes} minutes ago"),
+        60..120 => "1 hour ago".into(),
+        120..1440 => format!("{} hours ago", minutes / 60),
+        1440..2880 => "1 day ago".into(),
+        _ => format!("{} days ago", minutes / 1440),
     }
 }
 
@@ -250,4 +271,20 @@ pub(crate) fn opened(api: &crate::api::Api) {
         &serde_json::json!({ "action": "opened" }),
         std::time::Duration::from_secs(1),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ago_from;
+
+    #[test]
+    fn ago_formats_minutes_hours_and_days() {
+        assert_eq!(ago_from(1000, 1020), "just now");
+        assert_eq!(ago_from(1000, 1060), "1 minute ago");
+        assert_eq!(ago_from(1000, 1300), "5 minutes ago");
+        assert_eq!(ago_from(1000, 4600), "1 hour ago");
+        assert_eq!(ago_from(1000, 11_800), "3 hours ago");
+        assert_eq!(ago_from(1000, 87_400), "1 day ago");
+        assert_eq!(ago_from(1000, 260_200), "3 days ago");
+    }
 }

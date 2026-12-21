@@ -4,6 +4,7 @@ import { DesktopTheme } from "../desktop_theme.slint";
 import {
     SurfaceCard,
     PillButton,
+    StatusPill,
     DarkInput,
     FeedbackBar,
 } from "../settings/controls.slint";
@@ -147,13 +148,10 @@ export component ThisDeviceCard inherits SurfaceCard {
                         vertical-alignment: center;
                         overflow: elide;
                     }
-                    Text {
+                    StatusPill {
+                        y: (parent.height - self.height) / 2;
                         text: "This device";
-                        color: DesktopTheme.accent;
-                        font-family: Theme.font-sans;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                        tone: "blue";
                     }
                 }
 

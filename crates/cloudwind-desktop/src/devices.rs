@@ -248,7 +248,7 @@ fn fetch_devices(weak: Weak<MainWindow>, api: Api) {
                     }
                     apply_devices(&w, data);
                 }
-                Err(err) => state.set_load_error(format!("Could not reach agent: {err}").into()),
+                Err(err) => state.set_load_error(format!("Could not reach Slipstream: {err}").into()),
             }
         });
     });
@@ -401,7 +401,7 @@ fn fetch_pair_qr(weak: Weak<MainWindow>, api: Api) {
                 Err(_) => {
                     s.set_pair_available(false);
                     s.set_pair_error(
-                        "Could not generate a pairing code. Make sure the Slipstream agent is running, then try again."
+                        "Could not generate a pairing code. Make sure Slipstream is running, then try again."
                             .into(),
                     );
                 }

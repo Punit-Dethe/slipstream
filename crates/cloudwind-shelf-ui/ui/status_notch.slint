@@ -32,8 +32,9 @@ export component StatusNotch inherits Window {
     // 0 = check (green), 1 = queued dots (blue), 2 = error "!" (red),
     // 3 = batch progress ring (accent), 4 = partial failure "!" (amber), 5 = computer (pairing).
     in property <int> notice-icon: 0;
-    // The device name, drawn brighter after `lead`. Empty hides it.
+    // The device name, drawn brighter after `lead` (or before `lead` when `device-first` or `code` is set). Empty hides it.
     in property <string> device;
+    in property <bool> device-first: false;
     // Pairing code. When set the notch reads "<device> <lead>  <code>" and ignores clicks.
     in property <string> code;
     // Determinate transfer progress (0..=1) when `notice-icon == 3`.
@@ -243,7 +244,7 @@ export component StatusNotch inherits Window {
                 height: parent.height;
                 spacing: 4px;
 
-                if root.code != "" : Text {
+                if root.device != "" && (root.device-first || root.code != "") : Text {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     text: root.device;
@@ -255,12 +256,15 @@ export component StatusNotch inherits Window {
                     overflow: elide;
                 }
                 Text {
+                    horizontal-stretch: root.device == "" ? 1 : 0;
+                    min-width: root.device == "" ? 0px : self.preferred-width;
                     text: root.lead;
                     color: Theme.ink-2;
                     font-family: Theme.font-sans;
                     font-size: 12px;
                     font-weight: 500;
                     vertical-alignment: center;
+                    overflow: elide;
                 }
                 if root.code != "" : Text {
                     text: "  " + root.code;
@@ -270,7 +274,7 @@ export component StatusNotch inherits Window {
                     font-weight: 700;
                     vertical-alignment: center;
                 }
-                if root.device != "" && root.code == "" : Text {
+                if root.device != "" && !root.device-first && root.code == "" : Text {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     text: root.device;

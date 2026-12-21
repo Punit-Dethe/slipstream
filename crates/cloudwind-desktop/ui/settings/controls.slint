@@ -135,12 +135,12 @@ export component PillButton inherits Rectangle {
     border-radius: 8px;
     opacity: root.enabled ? 1.0 : 0.45;
     background: root.variant == "primary"
-        ? (ta.pressed ? DesktopTheme.accent-pressed : ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
+        ? (!root.enabled ? DesktopTheme.accent : ta.pressed ? DesktopTheme.accent-pressed : ta.has-hover ? DesktopTheme.accent-hover : DesktopTheme.accent)
         : root.variant == "danger"
-        ? (ta.pressed || ta.has-hover ? DesktopTheme.danger-hover : DesktopTheme.danger-bg)
+        ? (!root.enabled ? DesktopTheme.danger-bg : ta.pressed ? DesktopTheme.danger-pressed : ta.has-hover ? DesktopTheme.danger-hover : DesktopTheme.danger-bg)
         : root.variant == "ghost"
-        ? (ta.has-hover ? DesktopTheme.nav-hover-bg : transparent)
-        : (ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg);
+        ? (!root.enabled ? transparent : ta.pressed ? DesktopTheme.nav-pressed-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent)
+        : (!root.enabled ? DesktopTheme.btn-bg : ta.pressed ? DesktopTheme.btn-pressed : ta.has-hover ? DesktopTheme.btn-hover : DesktopTheme.btn-bg);
     border-width: focus.has-focus ? 1.5px : root.variant == "primary" || root.variant == "ghost" ? 0px : 1px;
     border-color: focus.has-focus ? DesktopTheme.accent
         : root.variant == "danger" ? DesktopTheme.danger-border
@@ -242,7 +242,7 @@ export component DarkInput inherits Rectangle {
     opacity: root.enabled ? 1 : 0.45;
     border-radius: 8px;
     background: DesktopTheme.recessed-bg;
-    border-width: 1px;
+    border-width: ti.has-focus ? 1.5px : 1px;
     border-color: ti.has-focus ? DesktopTheme.accent : DesktopTheme.recessed-border;
 
     Rectangle {
@@ -304,7 +304,7 @@ export component SegChoice inherits Rectangle {
     height: 24px;
     min-width: 56px;
     border-radius: 6px;
-    background: root.active ? DesktopTheme.seg-thumb : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
+    background: root.active ? DesktopTheme.seg-thumb : ta.pressed ? DesktopTheme.nav-pressed-bg : ta.has-hover ? DesktopTheme.nav-hover-bg : transparent;
     border-width: focus.has-focus ? 1.5px : (root.active ? 1px : 0px);
     border-color: focus.has-focus ? DesktopTheme.accent : DesktopTheme.seg-thumb-border;
     drop-shadow-blur: root.active ? 4px : 0px;

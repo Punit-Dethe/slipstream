@@ -112,7 +112,7 @@ fn main() -> anyhow::Result<()> {
         window.on_start_agent(move || {
             if let Some(window) = weak.upgrade() {
                 let message = match start_agent() {
-                    Ok(()) => "Waiting for Slipstream to start...".into(),
+                    Ok(()) => "Waiting for Slipstream to start…".into(),
                     Err(err) => format!("Could not start Slipstream. {err}"),
                 };
                 window.set_agent_message(message.into());

@@ -2,6 +2,7 @@
 // Clean Apple macOS System Settings design system in independent Light & Dark mode.
 import { ComboBox } from "std-widgets.slint";
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
+import { CloudIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 import { DesktopTheme } from "../desktop_theme.slint";
 import { ThisDeviceCard, DevicesState } from "devices.slint";
 import { ComputersState } from "computers.slint";
@@ -111,6 +112,7 @@ export global SettingsState {
     in property <string> cloud-account: "not_available";
     in property <string> cloud-email;
     in property <string> cloud-activity;
+    in property <string> cloud-activity-tone: "neutral";
     in property <string> cloud-usage;
     in property <string> cloud-counts;
     in property <string> cloud-message;
@@ -120,6 +122,9 @@ export global SettingsState {
     in property <bool> cloud-deleting;
     in property <bool> cloud-delete-pending;
     in property <bool> cloud-busy;
+    in-out property <bool> cloud-confirming: false;
+    in-out property <bool> cloud-turning-off: false;
+    in-out property <bool> cloud-editing: false;
     in property <string> cloud-file-gb;
     in property <string> cloud-total-gb;
     in property <string> cloud-reserve-gb;
@@ -575,7 +580,7 @@ component AppleSteppedSlider inherits Rectangle {
 
     Rectangle {
         x: root.pad;
-        y: 8px;
+        y: 10px;
         width: root.track-w;
         height: 4px;
         border-radius: 2px;
@@ -584,7 +589,7 @@ component AppleSteppedSlider inherits Rectangle {
 
     Rectangle {
         x: root.center-fill ? min(root.center-cx, root.knob-cx) : root.pad;
-        y: 8px;
+        y: 10px;
         width: root.center-fill ? abs(root.knob-cx - root.center-cx) : (root.knob-cx - root.pad);
         height: 4px;
         border-radius: 2px;
@@ -595,7 +600,7 @@ component AppleSteppedSlider inherits Rectangle {
         property <float> frac: root.tick-count > 1 ? (t / (root.tick-count - 1)) : 0.0;
         property <bool> is-center: root.center-fill && (t * 2 == root.tick-count - 1);
         x: root.pad + root.track-w * self.frac - (self.is-center ? 0.75px : 0.5px);
-        y: self.is-center ? 16px : 17px;
+        y: self.is-center ? 19px : 20px;
         width: self.is-center ? 1.5px : 1px;
         height: self.is-center ? 7px : 5px;
         border-radius: 0.5px;
@@ -604,7 +609,7 @@ component AppleSteppedSlider inherits Rectangle {
 
     Rectangle {
         x: root.knob-cx - 8px;
-        y: 2px;
+        y: 4px;
         width: 16px;
         height: 16px;
         border-radius: 8px;
@@ -756,6 +761,11 @@ component ShortcutKey inherits HorizontalLayout {
             }
         }
     }
+
+    if root.compact && root.clearable && (!root.has-value || root.active): Rectangle {
+        width: 22px;
+        height: 26px;
+    }
 }
 
 component PathInfoRow inherits HorizontalLayout {
@@ -805,140 +815,311 @@ component CloudNote inherits Text {
     wrap: word-wrap;
 }
 
+component CloudErrorNote inherits Text {
+    font-family: Theme.font-sans;
+    font-size: 12px;
+    color: DesktopTheme.danger-fg;
+    wrap: word-wrap;
+}
+
 component CloudLimit inherits HorizontalLayout {
     in property <string> label;
     in-out property <string> value <=> field.text;
-    spacing: 10px;
-    CloudNote {
+    spacing: 12px;
+    Text {
         text: root.label;
+        color: DesktopTheme.ink;
+        font-family: Theme.font-sans;
+        font-size: 12.5px;
         vertical-alignment: center;
         horizontal-stretch: 1;
+        overflow: elide;
     }
-    field := DarkInput { width: 94px; }
+    field := DarkInput { width: 94px; mono: true; }
 }
 
 component CloudBackupSection inherits VerticalLayout {
     spacing: 8px;
-    property <bool> confirming;
-    property <bool> turning-off;
-    property <bool> editing;
     property <bool> signed-in: SettingsState.cloud-account == "signed_in";
     property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
+    property <bool> sign-in-again: SettingsState.cloud-account == "sign_in_again";
     property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting;
-    property <string> file-gb;
-    property <string> total-gb;
-    property <string> reserve-gb;
+    property <bool> is-error: SettingsState.cloud-activity-tone == "red";
+    property <bool> is-green: SettingsState.cloud-activity-tone == "green";
+    property <bool> is-blue: SettingsState.cloud-activity-tone == "blue";
+    property <string> file-gb: SettingsState.cloud-file-gb;
+    property <string> total-gb: SettingsState.cloud-total-gb;
+    property <string> reserve-gb: SettingsState.cloud-reserve-gb;
     SectionHeader { title: "Cloud backup"; }
     SurfaceCard {
         VerticalLayout {
-            padding: 16px;
-            spacing: 9px;
-            if !root.signed-in: CloudNote {
-                text: "Keeps your collections safe and in sync on every device you sign in on. They become your devices, with nothing else to set up.";
-            }
-            if !root.signed-in: CloudNote {
-                text: "Slipstream stores your files in your Google Drive without adding its own encryption.";
-            }
-            if !root.signed-in: HorizontalLayout {
-                alignment: start;
-                PillButton {
-                    label: root.waiting ? "Cancel" : "Sign in with Google";
-                    variant: root.waiting ? "default" : "primary";
-                    enabled: !root.busy;
-                    clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
-                }
-            }
-            if root.signed-in: HorizontalLayout {
-                spacing: 12px;
-                Text {
-                    text: SettingsState.cloud-email;
-                    font-family: Theme.font-sans;
-                    font-size: 13px;
-                    font-weight: 500;
-                    color: DesktopTheme.ink;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
-                }
-                ToggleSwitch {
-                    checked <=> SettingsState.cloud-toggle;
-                    enabled: !root.busy && !SettingsState.cloud-delete-pending;
-                    toggled(value) => {
-                        SettingsState.cloud-toggle = SettingsState.cloud-enabled;
-                        if value { SettingsState.cloud-action("enable"); }
-                        else { root.turning-off = true; root.confirming = true; }
-                    }
-                }
-            }
-            if SettingsState.cloud-activity != "": CloudNote { text: SettingsState.cloud-activity; }
-            if root.signed-in && !SettingsState.cloud-delete-pending: CloudNote { text: SettingsState.cloud-usage; }
-            if root.signed-in && !SettingsState.cloud-delete-pending: CloudNote { text: SettingsState.cloud-counts; }
-            if SettingsState.cloud-message != "": CloudNote { text: SettingsState.cloud-message; }
-            if root.signed-in && !root.confirming && !root.editing: HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                if !SettingsState.cloud-delete-pending: PillButton {
-                    label: "Sync now";
-                    enabled: !root.busy && SettingsState.cloud-can-sync;
-                    clicked => { SettingsState.cloud-action("sync_now"); }
-                }
-                if !SettingsState.cloud-delete-pending: PillButton {
-                    label: "Limits";
-                    enabled: !root.busy;
-                    clicked => {
-                        root.file-gb = SettingsState.cloud-file-gb;
-                        root.total-gb = SettingsState.cloud-total-gb;
-                        root.reserve-gb = SettingsState.cloud-reserve-gb;
-                        root.editing = true;
-                    }
-                }
-                if SettingsState.cloud-delete-pending: PillButton {
-                    label: "Retry deletion";
-                    enabled: !root.busy;
-                    clicked => { SettingsState.cloud-action("delete_backup"); }
-                }
-                PillButton {
-                    label: "Sign out";
-                    enabled: !root.busy;
-                    clicked => { root.turning-off = false; root.confirming = true; }
-                }
-            }
-            if root.signed-in && root.confirming: VerticalLayout {
-                spacing: 8px;
-                CloudNote {
-                    text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use Cloud backup will upload theirs again.";
-                }
+            if !root.signed-in: VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 11px;
                     alignment: start;
-                    PillButton {
-                        label: "Keep backup";
-                        clicked => { root.confirming = false; SettingsState.cloud-action(root.turning-off ? "disable" : "sign_out"); }
-                    }
-                    PillButton {
-                        label: "Delete backup";
-                        variant: "danger";
-                        clicked => { root.confirming = false; SettingsState.cloud-action("delete_backup"); }
-                    }
-                    PillButton { label: "Cancel"; clicked => { root.confirming = false; } }
-                }
-            }
-            if root.signed-in && root.editing: VerticalLayout {
-                spacing: 8px;
-                CloudLimit { label: "Maximum per file (GB)"; value <=> root.file-gb; }
-                CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
-                CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: start;
-                    PillButton {
-                        label: "Save limits";
-                        clicked => {
-                            SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
-                            root.editing = false;
+
+                    SettingIconBadge {
+                        bg: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
+                            ? DesktopTheme.danger-bg
+                            : DesktopTheme.tile-blue-bg;
+                        y: 1px;
+                        CloudIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 16px;
+                            height: 16px;
+                            icon-color: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
+                                ? DesktopTheme.danger-fg
+                                : DesktopTheme.tile-blue-fg;
                         }
                     }
-                    PillButton { label: "Cancel"; clicked => { root.editing = false; } }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 3px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            Text {
+                                text: "Google Drive";
+                                color: DesktopTheme.ink;
+                                font-family: Theme.font-sans;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            if root.waiting: StatusPill {
+                                y: (parent.height - self.height) / 2;
+                                text: "Waiting";
+                                tone: "blue";
+                                show-dot: true;
+                            }
+                        }
+
+                        CloudNote {
+                            text: "Keeps your collections safe and in sync on every device you sign in on. They become your devices, with nothing else to set up.";
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    padding-left: 41px;
+                    spacing: 10px;
+
+                    CloudNote {
+                        text: "Slipstream stores your files in your Google Drive without adding its own encryption.";
+                    }
+
+                    if SettingsState.cloud-activity != "": Text {
+                        text: SettingsState.cloud-activity;
+                        font-family: Theme.font-sans;
+                        font-size: 12px;
+                        font-weight: 500;
+                        color: root.is-error || root.sign-in-again || SettingsState.cloud-delete-pending
+                            ? DesktopTheme.danger-fg
+                            : root.waiting ? DesktopTheme.tile-blue-fg : DesktopTheme.ink-2;
+                        wrap: word-wrap;
+                    }
+
+                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
+
+                    HorizontalLayout {
+                        padding-top: 2px;
+                        alignment: start;
+                        PillButton {
+                            label: root.waiting ? "Cancel" : "Sign in with Google";
+                            variant: root.waiting ? "default" : "primary";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
+                        }
+                    }
+                }
+            }
+
+            if root.signed-in: VerticalLayout {
+                // Account & status header
+                HorizontalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 13px;
+                    padding-bottom: 13px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    HorizontalLayout {
+                        spacing: 11px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+
+                        SettingIconBadge {
+                            bg: root.is-error ? DesktopTheme.danger-bg
+                                : root.is-green ? DesktopTheme.tile-green-bg
+                                : root.is-blue ? DesktopTheme.tile-blue-bg
+                                : DesktopTheme.tile-slate-bg;
+                            y: (parent.height - self.height) / 2;
+                            CloudIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 16px;
+                                height: 16px;
+                                icon-color: root.is-error ? DesktopTheme.danger-fg
+                                    : root.is-green ? DesktopTheme.tile-green-fg
+                                    : root.is-blue ? DesktopTheme.tile-blue-fg
+                                    : DesktopTheme.tile-slate-fg;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 2px;
+                            alignment: center;
+
+                            Text {
+                                text: SettingsState.cloud-email;
+                                font-family: Theme.font-sans;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: DesktopTheme.ink;
+                                overflow: elide;
+                            }
+
+                            if SettingsState.cloud-activity != "": Text {
+                                text: SettingsState.cloud-activity;
+                                font-family: Theme.font-sans;
+                                font-size: 11.5px;
+                                color: root.is-error ? DesktopTheme.danger-fg : DesktopTheme.ink-2;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    ToggleSwitch {
+                        y: (parent.height - self.height) / 2;
+                        checked <=> SettingsState.cloud-toggle;
+                        enabled: !root.busy && !SettingsState.cloud-delete-pending;
+                        toggled(value) => {
+                            SettingsState.cloud-toggle = SettingsState.cloud-enabled;
+                            if value { SettingsState.cloud-action("enable"); }
+                            else {
+                                SettingsState.cloud-editing = false;
+                                SettingsState.cloud-turning-off = true;
+                                SettingsState.cloud-confirming = true;
+                            }
+                        }
+                    }
+                }
+
+                Hairline { }
+
+                // Storage details, errors, and actions
+                VerticalLayout {
+                    padding-left: 16px;
+                    padding-right: 16px;
+                    padding-top: 12px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+
+                    if !SettingsState.cloud-delete-pending && (SettingsState.cloud-usage != "" || SettingsState.cloud-counts != ""): VerticalLayout {
+                        spacing: 3px;
+                        if SettingsState.cloud-usage != "": CloudNote { text: SettingsState.cloud-usage; }
+                        if SettingsState.cloud-counts != "": CloudNote { text: SettingsState.cloud-counts; }
+                    }
+
+                    if SettingsState.cloud-message != "": CloudErrorNote { text: SettingsState.cloud-message; }
+
+                    if !SettingsState.cloud-confirming && !SettingsState.cloud-editing: HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if !SettingsState.cloud-delete-pending: PillButton {
+                            label: "Sync now";
+                            enabled: !root.busy && SettingsState.cloud-can-sync;
+                            clicked => { SettingsState.cloud-action("sync_now"); }
+                        }
+                        if !SettingsState.cloud-delete-pending: PillButton {
+                            label: "Limits";
+                            enabled: !root.busy;
+                            clicked => {
+                                root.file-gb = SettingsState.cloud-file-gb;
+                                root.total-gb = SettingsState.cloud-total-gb;
+                                root.reserve-gb = SettingsState.cloud-reserve-gb;
+                                SettingsState.cloud-editing = true;
+                            }
+                        }
+                        if SettingsState.cloud-delete-pending: PillButton {
+                            label: "Retry deletion";
+                            variant: "danger";
+                            enabled: !root.busy;
+                            clicked => { SettingsState.cloud-action("delete_backup"); }
+                        }
+                        PillButton {
+                            label: "Sign out";
+                            enabled: !root.busy;
+                            clicked => {
+                                SettingsState.cloud-turning-off = false;
+                                SettingsState.cloud-confirming = true;
+                            }
+                        }
+                    }
+
+                    if SettingsState.cloud-confirming: VerticalLayout {
+                        spacing: 10px;
+                        CloudNote {
+                            text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use cloud backup will upload theirs again.";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            PillButton {
+                                label: "Keep backup";
+                                clicked => {
+                                    SettingsState.cloud-confirming = false;
+                                    SettingsState.cloud-action(SettingsState.cloud-turning-off ? "disable" : "sign_out");
+                                }
+                            }
+                            PillButton {
+                                label: "Delete backup";
+                                variant: "danger";
+                                clicked => {
+                                    SettingsState.cloud-confirming = false;
+                                    SettingsState.cloud-action("delete_backup");
+                                }
+                            }
+                            PillButton {
+                                label: "Cancel";
+                                clicked => { SettingsState.cloud-confirming = false; }
+                            }
+                        }
+                    }
+
+                    if SettingsState.cloud-editing: VerticalLayout {
+                        spacing: 9px;
+                        CloudLimit { label: "Maximum per file (GB)"; value <=> root.file-gb; }
+                        CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
+                        CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
+                        HorizontalLayout {
+                            padding-top: 2px;
+                            spacing: 8px;
+                            alignment: start;
+                            PillButton {
+                                label: "Save limits";
+                                variant: "primary";
+                                clicked => {
+                                    SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
+                                    SettingsState.cloud-editing = false;
+                                }
+                            }
+                            PillButton {
+                                label: "Cancel";
+                                clicked => { SettingsState.cloud-editing = false; }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1020,7 +1201,7 @@ export component SettingsPage inherits Rectangle {
                         spacing: 0px;
 
                         HomeStatTile {
-                            label: "THIS DEVICE";
+                            label: "This device";
                             value: DevicesState.pc-name != "" ? DevicesState.pc-name : "This device";
                             sub: DevicesState.pc-lan-info != "" ? DevicesState.pc-lan-info : "Ready on local network";
                             accent-dot: true;
@@ -1037,7 +1218,7 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         HomeStatTile {
-                            label: "YOUR DEVICES";
+                            label: "Your devices";
                             value: ComputersState.devices.length > 0
                                 ? (ComputersState.devices.length + 1) + " devices"
                                 : "Only this device";
@@ -1058,7 +1239,7 @@ export component SettingsPage inherits Rectangle {
                         }
 
                         HomeStatTile {
-                            label: "OPEN SHELF";
+                            label: "Open Shelf";
                             value: SettingsState.hotkey-label != "" ? SettingsState.hotkey-label : "Not set";
                             sub: "Customize shortcuts";
                             clicked => { SettingsState.category = "Shortcuts"; }
@@ -1566,7 +1747,7 @@ export component SettingsPage inherits Rectangle {
                                         y: (parent.height - self.height) / 2;
                                         label: "Save";
                                         variant: "default";
-                                        btn-height: 28px;
+                                        btn-height: 30px;
                                         hpad: 11px;
                                         clicked => { SettingsState.save-clipboard-retention(SettingsState.clipboard-max-items, SettingsState.clipboard-max-days); }
                                     }
@@ -1812,32 +1993,44 @@ export component SettingsPage inherits Rectangle {
                                         font-size: 11px;
                                         font-weight: 600;
                                     }
-                                    Text {
+                                    Rectangle {
                                         width: 112px;
-                                        text: "Open";
-                                        color: DesktopTheme.ink-3;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        horizontal-alignment: right;
+                                        Text {
+                                            x: 0px;
+                                            width: parent.width - 26px;
+                                            text: "Open";
+                                            color: DesktopTheme.ink-3;
+                                            font-family: Theme.font-sans;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            horizontal-alignment: right;
+                                        }
                                     }
-                                    Text {
+                                    Rectangle {
                                         width: 112px;
-                                        text: "Capture";
-                                        color: DesktopTheme.ink-3;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        horizontal-alignment: right;
+                                        Text {
+                                            x: 0px;
+                                            width: parent.width - 26px;
+                                            text: "Capture";
+                                            color: DesktopTheme.ink-3;
+                                            font-family: Theme.font-sans;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            horizontal-alignment: right;
+                                        }
                                     }
-                                    Text {
+                                    Rectangle {
                                         width: 112px;
-                                        text: "Screenshot";
-                                        color: DesktopTheme.ink-3;
-                                        font-family: Theme.font-sans;
-                                        font-size: 11px;
-                                        font-weight: 600;
-                                        horizontal-alignment: right;
+                                        Text {
+                                            x: 0px;
+                                            width: parent.width - 26px;
+                                            text: "Screenshot";
+                                            color: DesktopTheme.ink-3;
+                                            font-family: Theme.font-sans;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            horizontal-alignment: right;
+                                        }
                                     }
                                     Text {
                                         width: 82px;

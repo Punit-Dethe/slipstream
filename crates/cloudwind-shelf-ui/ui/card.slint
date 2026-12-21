@@ -1011,7 +1011,7 @@ export component ShelfCard inherits Rectangle {
     HorizontalLayout {
         x: root.pad;
         y: root.footer-y;
-        width: root.content-w;
+        width: max(0px, root.content-w - (data.pending-file ? CardMetrics.button + 4px : 0px));
         height: root.footer-h;
         spacing: CardMetrics.size == 0 ? 5px : 6px;
 
@@ -1286,10 +1286,20 @@ export component ShelfCard inherits Rectangle {
         if root.data.pending-file : Rectangle {
             width: CardMetrics.button;
             height: self.width;
-            x: parent.width - self.width - 6px;
-            y: parent.height - self.height - 6px;
+            x: parent.width - self.width - 7px;
+            y: root.footer-y + (root.footer-h - self.height) / 2;
             border-radius: self.width / 2;
-            background: Theme.toast-bg;
+            background: root.is-media || (root.is-color && !root.light-swatch)
+                ? #10151fc4
+                : root.effective-light-surface
+                    ? #ffffffeb
+                    : #242730eb;
+            border-width: 1px;
+            border-color: root.is-media || (root.is-color && !root.light-swatch)
+                ? #ffffff2e
+                : root.effective-light-surface
+                    ? #00000018
+                    : #ffffff1c;
             accessible-role: image;
             accessible-label: root.data.download-hint;
             if root.data.download-progress >= 0 : SendRing {
@@ -1298,13 +1308,18 @@ export component ShelfCard inherits Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 progress: root.data.download-progress;
+                ring-color: root.is-media || (root.is-color && !root.light-swatch) ? #5aa9ff : Theme.accent;
             }
             if root.data.download-progress < 0 : CloudIcon {
                 width: 14px;
                 height: 14px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
-                icon-color: Theme.ink-2;
+                icon-color: root.is-media || (root.is-color && !root.light-swatch)
+                    ? Theme.glass-btn-ink-media
+                    : root.effective-light-surface
+                        ? Theme.ink-2
+                        : Theme.glass-btn-ink;
             }
         }
 
@@ -1413,7 +1428,7 @@ export component ShelfCard inherits Rectangle {
             on-media: root.dark-hover-band;
             on-light-surface: root.effective-light-surface;
             on-light-swatch: root.light-swatch;
-            label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to PC" : "Save to PC";
+            label: data.save-state == "saving" ? "Saving" : data.save-state == "saved" ? "Saved to computer" : "Save to computer";
             clicked => { if data.save-state == "" { root.save-clicked(data.id); } }
             right-clicked(x, y) => { root.menu-requested(data.id, x, y, false); }
             ExportIcon {

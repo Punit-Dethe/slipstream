@@ -562,6 +562,10 @@ fn main() -> anyhow::Result<()> {
         return computers_shots(&window, &out);
     }
 
+    if std::env::args().nth(1).as_deref() == Some("cloud-backup") {
+        return cloud_backup_shots(&window, &out);
+    }
+
     let settings_only = std::env::args().nth(1).as_deref() == Some("settings");
     window.global::<TitleBarState>().set_maximized(false);
     window.global::<DesktopTheme>().set_dark(false);
@@ -625,4 +629,126 @@ fn main() -> anyhow::Result<()> {
     }
 
     computers_shots(&window, &out)
+}
+
+fn cloud_backup_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
+    window.set_page("settings".into());
+    let s = window.global::<SettingsState>();
+    s.set_category("General".into());
+    s.set_cloud_file_gb("2".into());
+    s.set_cloud_total_gb("10".into());
+    s.set_cloud_reserve_gb("1".into());
+
+    let reset = |s: &SettingsState| {
+        s.set_cloud_email("".into());
+        s.set_cloud_activity("".into());
+        s.set_cloud_activity_tone("neutral".into());
+        s.set_cloud_usage("".into());
+        s.set_cloud_counts("".into());
+        s.set_cloud_message("".into());
+        s.set_cloud_enabled(false);
+        s.set_cloud_can_sync(false);
+        s.set_cloud_toggle(false);
+        s.set_cloud_deleting(false);
+        s.set_cloud_delete_pending(false);
+        s.set_cloud_busy(false);
+        s.set_cloud_confirming(false);
+        s.set_cloud_turning_off(false);
+        s.set_cloud_editing(false);
+    };
+
+    window.global::<DesktopTheme>().set_dark(true);
+
+    // 1. Signed out
+    reset(&s);
+    s.set_cloud_account("signed_out".into());
+    render_window_to_png(window, 820.0, 680.0, &out.join("cb_01_signed_out_dark.png"))?;
+
+    // 2. Waiting for browser
+    reset(&s);
+    s.set_cloud_account("waiting_for_browser".into());
+    s.set_cloud_activity("Finish signing in in your browser.".into());
+    s.set_cloud_activity_tone("blue".into());
+    render_window_to_png(window, 820.0, 680.0, &out.join("cb_02_waiting_browser_dark.png"))?;
+
+    // 3. Syncing
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("alex.morgan@example.com".into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_can_sync(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Syncing…".into());
+    s.set_cloud_activity_tone("blue".into());
+    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
+    s.set_cloud_counts("124 backed up · 3 waiting".into());
+    render_window_to_png(window, 820.0, 720.0, &out.join("cb_03_syncing_dark.png"))?;
+
+    // 4. Up to date (dark + light)
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("alex.morgan@example.com".into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_can_sync(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_activity_tone("green".into());
+    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
+    s.set_cloud_counts("127 backed up".into());
+    render_window_to_png(window, 820.0, 720.0, &out.join("cb_04_up_to_date_dark.png"))?;
+    window.global::<DesktopTheme>().set_dark(false);
+    render_window_to_png(window, 820.0, 720.0, &out.join("cb_04_up_to_date_light.png"))?;
+    window.global::<DesktopTheme>().set_dark(true);
+
+    // 5. Error with long email + long error message + narrow window (720px)
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("alexandra.montgomery.design.studio+slipstream@very-long-company-domain.example.com".into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_can_sync(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Some changes could not sync.".into());
+    s.set_cloud_activity_tone("red".into());
+    s.set_cloud_usage("9.8 GB used by Slipstream · 0.4 GB free in Google Drive".into());
+    s.set_cloud_counts("120 backed up · 4 waiting · 3 over the limit".into());
+    s.set_cloud_message("Google Drive returned a temporary server error while uploading large attachments. Slipstream will keep trying automatically.".into());
+    render_window_to_png(window, 720.0, 760.0, &out.join("cb_05_error_narrow_dark.png"))?;
+
+    // 6. Sign in again
+    reset(&s);
+    s.set_cloud_account("sign_in_again".into());
+    s.set_cloud_activity("Sign in again to resume cloud backup.".into());
+    s.set_cloud_activity_tone("red".into());
+    render_window_to_png(window, 820.0, 680.0, &out.join("cb_06_sign_in_again_dark.png"))?;
+
+    // 7. Delete failed / retry deletion
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("alex.morgan@example.com".into());
+    s.set_cloud_delete_pending(true);
+    s.set_cloud_activity("Could not finish deleting the backup. You can retry.".into());
+    s.set_cloud_activity_tone("red".into());
+    s.set_cloud_message("Sign in to the Google account whose backup you were deleting.".into());
+    render_window_to_png(window, 820.0, 720.0, &out.join("cb_07_delete_pending_dark.png"))?;
+
+    // 8. Sign out / delete backup confirmation
+    reset(&s);
+    s.set_cloud_account("signed_in".into());
+    s.set_cloud_email("alex.morgan@example.com".into());
+    s.set_cloud_enabled(true);
+    s.set_cloud_can_sync(true);
+    s.set_cloud_toggle(true);
+    s.set_cloud_activity("Up to date · checked 2 minutes ago".into());
+    s.set_cloud_activity_tone("green".into());
+    s.set_cloud_usage("1.4 GB used by Slipstream · 12.6 GB free in Google Drive".into());
+    s.set_cloud_counts("127 backed up".into());
+    s.set_cloud_confirming(true);
+    render_window_to_png(window, 820.0, 760.0, &out.join("cb_08_sign_out_confirm_dark.png"))?;
+
+    // 9. Limits editing
+    s.set_cloud_confirming(false);
+    s.set_cloud_editing(true);
+    render_window_to_png(window, 820.0, 780.0, &out.join("cb_09_limits_edit_dark.png"))?;
+
+    Ok(())
 }

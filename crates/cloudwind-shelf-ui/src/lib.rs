@@ -7845,7 +7845,12 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             return (format!("{name} wants to pair"), String::new());
         }
         StatusNotice::DeviceJoined => {
-            return (format!("{device} joined your devices"), String::new());
+            let name = if device.is_empty() {
+                "A device"
+            } else {
+                &device
+            };
+            return (format!("{name} joined your devices"), String::new());
         }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
@@ -7915,16 +7920,21 @@ pub fn configure_status_notch(
     device: &str,
     reduced_motion: bool,
 ) {
-    let (lead, device, code) = match notice {
-        // The name may be shortened, the code never: they are separate text runs.
+    let (lead, device, code, device_first) = match notice {
+        // The name may be shortened, the code / verb never: they are separate text runs.
         StatusNotice::PairCode(code) => {
             let name = device.split_whitespace().collect::<Vec<_>>().join(" ");
             let name = if name.is_empty() { "A computer".to_owned() } else { name };
-            ("wants to pair".to_owned(), name, code.grouped())
+            ("wants to pair".to_owned(), name, code.grouped(), true)
+        }
+        StatusNotice::DeviceJoined => {
+            let name = device.split_whitespace().collect::<Vec<_>>().join(" ");
+            let name = if name.is_empty() { "A device".to_owned() } else { name };
+            ("joined your devices".to_owned(), name, String::new(), true)
         }
         _ => {
             let (lead, device) = status_notch_text(notice, device);
-            (lead, device, String::new())
+            (lead, device, String::new(), false)
         }
     };
     notch.set_edge(NotchEdge::Top);
@@ -7940,7 +7950,13 @@ pub fn configure_status_notch(
         } if failed > 0 && succeeded > 0 => (4, 1.0),
         StatusNotice::BatchComplete { failed, .. } if failed > 0 => (2, 0.0),
         StatusNotice::FileDownload(progress) => (3, f32::from(progress) / 1000.0),
-        StatusNotice::FileReady => (4, 1.0),
+        StatusNotice::FileReady => {
+            if lead.starts_with("File unavailable") {
+                (4, 1.0)
+            } else {
+                (0, 0.0)
+            }
+        }
         StatusNotice::CaptureNote(CaptureNote::Failed) => (2, 0.0),
         StatusNotice::CaptureNote(_) => (4, 1.0),
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),
@@ -7953,6 +7969,7 @@ pub fn configure_status_notch(
     notch.set_transfer_progress(progress);
     notch.set_lead(lead.into());
     notch.set_device(device.into());
+    notch.set_device_first(device_first);
     notch.set_code(code.into());
     notch.set_reduced_motion(reduced_motion);
 }
