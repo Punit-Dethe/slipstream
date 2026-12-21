@@ -278,7 +278,7 @@ fn concurrent_takeovers_leave_verified_replacements() {
     let now = cloud.now();
     for engine in [&mut cb, &mut cc] {
         let writer = engine.shelf.cloud_identity().unwrap().0;
-        engine.refresh(&writer, now, None).unwrap();
+        engine.refresh(&writer, now, None, true).unwrap();
         engine.scan(now).unwrap();
         for &bucket in &engine.work {
             engine
@@ -1283,7 +1283,7 @@ fn a_cross_shard_alias_rebuilds_both_shards_without_opening_the_rest() {
     put_state_record(&cloud, &"1".repeat(32), CloudRecord::Item(alias_base));
     put_state_record(&cloud, &"2".repeat(32), CloudRecord::Item(alias_target));
     let writer = b.cloud_identity().unwrap().0;
-    cb.refresh(&writer, cloud.now(), None).unwrap();
+    cb.refresh(&writer, cloud.now(), None, true).unwrap();
     assert_eq!(cb.work, BTreeSet::from([base_bucket, alias_bucket]));
     let values = remote_texts(&b);
     assert!(!values.contains("first version"));
@@ -1500,7 +1500,7 @@ fn a_collection_rename_with_unchanged_aliases_leaves_item_shards_alone() {
         CloudRecord::Collection(Box::new(collection)),
     );
     let b_writer = b.cloud_identity().unwrap().0;
-    cb.refresh(&b_writer, cloud.now(), None).unwrap();
+    cb.refresh(&b_writer, cloud.now(), None, true).unwrap();
     assert_eq!(cb.work, BTreeSet::from([COLLECTIONS]));
     assert!(remote_texts(&b).contains("belongs to the renamed collection"));
 }

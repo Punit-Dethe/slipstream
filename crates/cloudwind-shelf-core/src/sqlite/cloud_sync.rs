@@ -143,6 +143,14 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     ).db()
 }
 
+pub(super) fn migrate_v24(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE cloud_inventory ADD COLUMN sha256 TEXT;
+         ALTER TABLE drive_objects ADD COLUMN sha256 TEXT;",
+    )
+    .db()
+}
+
 #[cfg(test)]
 #[test]
 fn upgrade_v22_preserves_writer_and_unfinished_publication() {
@@ -175,12 +183,14 @@ pub struct CloudObject {
     pub key: String,
     pub bytes: u64,
     pub modified: i64,
+    pub sha256: Option<String>,
 }
 
 pub struct CloudStateObject {
     pub key: String,
     pub bytes: u64,
     pub modified: i64,
+    pub sha256: Option<String>,
     pub bucket: u8,
     pub health: i8,
     pub device: Option<String>,
@@ -297,11 +307,11 @@ impl SqliteStore {
     pub fn cloud_object_put(&self, object: &CloudObject, state: Option<(&str, u8)>) -> Result<()> {
         let (writer, bucket) = state.unzip();
         self.lock().execute(
-            "INSERT INTO cloud_inventory(key, bytes, modified, writer, bucket) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, modified = excluded.modified,
-               health = CASE WHEN bytes = excluded.bytes AND modified = excluded.modified THEN health ELSE 0 END,
+            "INSERT INTO cloud_inventory(key, bytes, modified, writer, bucket, sha256) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(key) DO UPDATE SET bytes = excluded.bytes, modified = excluded.modified, sha256 = excluded.sha256,
+               health = CASE WHEN bytes = excluded.bytes AND modified = excluded.modified AND sha256 IS excluded.sha256 THEN health ELSE 0 END,
                unused_since = CASE WHEN modified = excluded.modified THEN unused_since END",
-            params![object.key, to_db(object.bytes), object.modified, writer, bucket],
+            params![object.key, to_db(object.bytes), object.modified, writer, bucket, object.sha256],
         ).db()?;
         Ok(())
     }
@@ -316,12 +326,12 @@ impl SqliteStore {
         Ok(())
     }
 
-    pub fn cloud_object_version(&self, key: &str) -> Result<Option<(u64, i64)>> {
+    pub fn cloud_object_version(&self, key: &str) -> Result<Option<(u64, i64, Option<String>)>> {
         self.lock()
             .query_row(
-                "SELECT bytes, modified FROM cloud_inventory WHERE key = ?1",
+                "SELECT bytes, modified, sha256 FROM cloud_inventory WHERE key = ?1",
                 [key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()
             .db()
@@ -347,7 +357,7 @@ impl SqliteStore {
     pub fn cloud_bucket_objects(&self, bucket: u8, after: &str) -> Result<Option<CloudObject>> {
         self.lock()
             .query_row(
-                "SELECT key, bytes, modified FROM cloud_inventory
+                "SELECT key, bytes, modified, sha256 FROM cloud_inventory
              WHERE bucket = ?1 AND key > ?2 AND health = 1 ORDER BY key LIMIT 1",
                 params![bucket, after],
                 |r| {
@@ -355,6 +365,7 @@ impl SqliteStore {
                         key: r.get(0)?,
                         bytes: r.get(1)?,
                         modified: r.get(2)?,
+                        sha256: r.get(3)?,
                     })
                 },
             )
@@ -366,7 +377,7 @@ impl SqliteStore {
         let conn = self.lock();
         let mut q = conn
             .prepare(
-                "SELECT key, bytes, modified, bucket, health, device, aliases
+                "SELECT key, bytes, modified, bucket, health, device, aliases, sha256
              FROM cloud_inventory WHERE bucket IS NOT NULL",
             )
             .db()?;
@@ -380,6 +391,7 @@ impl SqliteStore {
                     health: r.get(4)?,
                     device: r.get(5)?,
                     aliases: r.get(6)?,
+                    sha256: r.get(7)?,
                 })
             })
             .db()?;
@@ -490,7 +502,7 @@ impl SqliteStore {
     pub fn cloud_next_object(&self, after: &str, end: &str) -> Result<Option<CloudObject>> {
         self.lock()
             .query_row(
-                "SELECT key, bytes, modified FROM cloud_inventory WHERE key > ?1 AND key < ?2
+                "SELECT key, bytes, modified, sha256 FROM cloud_inventory WHERE key > ?1 AND key < ?2
              ORDER BY key LIMIT 1",
                 params![after, end],
                 |r| {
@@ -498,6 +510,7 @@ impl SqliteStore {
                         key: r.get(0)?,
                         bytes: r.get(1)?,
                         modified: r.get(2)?,
+                        sha256: r.get(3)?,
                     })
                 },
             )

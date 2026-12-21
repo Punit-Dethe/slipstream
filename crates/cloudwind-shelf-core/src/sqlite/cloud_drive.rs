@@ -55,11 +55,11 @@ impl Index {
             conn.execute_batch(
                 "CREATE TEMP TABLE IF NOT EXISTS drive_scan (
                      scan TEXT NOT NULL, id TEXT NOT NULL, key TEXT,
-                     bytes INTEGER, modified INTEGER, PRIMARY KEY(scan, id)
+                     bytes INTEGER, modified INTEGER, sha256 TEXT, PRIMARY KEY(scan, id)
                  ) WITHOUT ROWID;
                  CREATE INDEX IF NOT EXISTS drive_scan_key ON drive_scan(scan, key, id);
                  CREATE TEMP TABLE IF NOT EXISTS drive_results (
-                     scan TEXT NOT NULL, key TEXT NOT NULL, bytes INTEGER, modified INTEGER,
+                     scan TEXT NOT NULL, key TEXT NOT NULL, bytes INTEGER, modified INTEGER, sha256 TEXT,
                      PRIMARY KEY(scan, key)
                  ) WITHOUT ROWID;",
             )
@@ -200,8 +200,8 @@ impl Scan<'_> {
         {
             let mut stmt = tx
                 .prepare_cached(
-                    "INSERT OR REPLACE INTO temp.drive_scan(scan, id, key, bytes, modified)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                    "INSERT OR REPLACE INTO temp.drive_scan(scan, id, key, bytes, modified, sha256)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 )
                 .db()?;
             for (id, object) in files {
@@ -211,6 +211,7 @@ impl Scan<'_> {
                     object.as_ref().map(|obj| &obj.key),
                     object.as_ref().map(|obj| to_db(obj.bytes)),
                     object.as_ref().map(|obj| obj.modified),
+                    object.as_ref().and_then(|obj| obj.sha256.as_deref()),
                 ])
                 .db()?;
             }
@@ -224,7 +225,7 @@ impl Scan<'_> {
             .lock()
             .execute(
                 "INSERT INTO temp.drive_results
-             SELECT scan, key, bytes, modified FROM temp.drive_scan s
+             SELECT scan, key, bytes, modified, sha256 FROM temp.drive_scan s
              WHERE scan = ?1 AND id = (SELECT min(id) FROM temp.drive_scan
                                         WHERE scan = s.scan AND key = s.key)",
                 [&self.id],
@@ -263,8 +264,8 @@ impl Scan<'_> {
             )
             .db()?;
             tx.execute(
-                "UPDATE temp.drive_results AS r SET (bytes, modified) = (
-                     SELECT bytes, modified FROM drive_objects
+                "UPDATE temp.drive_results AS r SET (bytes, modified, sha256) = (
+                     SELECT bytes, modified, sha256 FROM drive_objects
                      WHERE account = ?2 AND key = r.key
                        AND id NOT IN (SELECT id FROM temp.drive_scan WHERE scan = ?1)
                      ORDER BY id LIMIT 1
@@ -273,8 +274,8 @@ impl Scan<'_> {
             )
             .db()?;
             tx.execute(
-                "UPDATE temp.drive_results AS r SET (bytes, modified) = (
-                     SELECT bytes, modified FROM temp.drive_scan
+                "UPDATE temp.drive_results AS r SET (bytes, modified, sha256) = (
+                     SELECT bytes, modified, sha256 FROM temp.drive_scan
                      WHERE scan = ?1 AND key = r.key
                      ORDER BY id LIMIT 1
                  ) WHERE scan = ?1
@@ -292,7 +293,7 @@ impl Scan<'_> {
         } else {
             tx.execute(
                 "INSERT INTO temp.drive_results
-                 SELECT scan, key, bytes, modified FROM temp.drive_scan s
+                 SELECT scan, key, bytes, modified, sha256 FROM temp.drive_scan s
                  WHERE scan = ?1 AND key IS NOT NULL
                    AND id = (SELECT min(id) FROM temp.drive_scan
                              WHERE scan = s.scan AND key = s.key)",
@@ -334,7 +335,7 @@ impl Scan<'_> {
         }
         tx.execute(
             "INSERT INTO drive_objects
-             SELECT ?1, id, key, bytes, modified FROM temp.drive_scan
+             SELECT ?1, id, key, bytes, modified, sha256 FROM temp.drive_scan
              WHERE scan = ?2 AND key IS NOT NULL",
             params![account, self.id],
         )
@@ -349,11 +350,33 @@ impl Scan<'_> {
         Ok(true)
     }
 
+    // Only pairs affected by this scan. Both checksums will be checked again before deleting.
+    pub fn duplicate_batch(&self, after: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.index.shelf.lock();
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT e.key, w.id, e.id FROM temp.drive_results r
+             JOIN drive_objects e ON e.account = ?2 AND e.key = r.key AND e.id > ?3
+             JOIN drive_objects w ON w.account = ?2 AND w.id = (
+                 SELECT min(id) FROM drive_objects WHERE account = ?2 AND key = r.key
+             )
+             WHERE r.scan = ?1 AND w.id < e.id AND w.sha256 = e.sha256 AND w.bytes = e.bytes
+             ORDER BY e.id LIMIT 64",
+            )
+            .db()?;
+        let rows = stmt
+            .query_map(params![self.id, self.index.account, after], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .db()?;
+        rows.collect::<rusqlite::Result<_>>().db()
+    }
+
     pub fn batch(&self, after: &str) -> Result<Vec<(String, Option<CloudObject>)>> {
         let conn = self.index.shelf.lock();
         let mut stmt = conn
             .prepare_cached(
-                "SELECT key, bytes, modified FROM temp.drive_results WHERE scan = ?1 AND key > ?2
+                "SELECT key, bytes, modified, sha256 FROM temp.drive_results WHERE scan = ?1 AND key > ?2
                  ORDER BY key LIMIT 64",
             )
             .db()?;
@@ -366,6 +389,7 @@ impl Scan<'_> {
                         key: key.clone(),
                         bytes,
                         modified: row.get(2)?,
+                        sha256: row.get(3)?,
                     }),
                     None => None,
                 };

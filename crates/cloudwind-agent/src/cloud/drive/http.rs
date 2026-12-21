@@ -11,6 +11,16 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use time::{format_description::well_known::Rfc2822, OffsetDateTime};
 use ureq::Response;
+use ureq3::{
+    http::request::Builder,
+    unversioned::{
+        resolver::DefaultResolver,
+        transport::{ConnectionDetails, Connector, DefaultConnector, Transport},
+    },
+    AsSendBody, Body,
+};
+
+pub(super) type DriveResponse = ureq3::http::Response<Body>;
 use url::Url;
 
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
@@ -79,9 +89,29 @@ impl Shutdown {
     }
 }
 
+// The connector retains TLS sessions when an idle connection pool is dropped.
+#[derive(Clone, Debug)]
+struct DriveConnector(Arc<DefaultConnector>);
+
+impl Connector<()> for DriveConnector {
+    type Out = Box<dyn Transport>;
+
+    fn connect(
+        &self,
+        details: &ConnectionDetails,
+        proxy: Option<()>,
+    ) -> std::result::Result<Option<Self::Out>, ureq3::Error> {
+        self.0.connect(details, proxy)
+    }
+}
+
 pub(super) struct Http {
     pub agent: ureq::Agent,
-    pub transfer: ureq::Agent,
+    drive: Mutex<Option<ureq3::Agent>>,
+    connector: DriveConnector,
+    rate_until: Mutex<Option<std::time::Instant>>,
+    config: ureq3::config::Config,
+    short: Duration,
     delay: Duration,
 }
 
@@ -103,8 +133,6 @@ impl Http {
 
     /// `short` is an overall deadline for JSON/control calls.
     /// `progress` is a per-read/per-write stall limit for transfers (no overall limit).
-    /// Transfers disable connection pooling because ureq 2's `Stream::reset` clears
-    /// socket read/write timeouts when returning a socket to the pool without restoring them.
     pub fn with_timeouts(
         delay: Duration,
         connect: Duration,
@@ -114,26 +142,97 @@ impl Http {
         Self {
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
-                .max_idle_connections(8)
-                .max_idle_connections_per_host(4)
+                .max_idle_connections(0)
                 .timeout_connect(connect)
                 .timeout(short)
                 .build(),
-            transfer: ureq::AgentBuilder::new()
-                .redirects(0)
-                .max_idle_connections(0)
-                .timeout_connect(connect)
-                .timeout_read(progress)
-                .timeout_write(progress)
+            drive: Mutex::new(None),
+            connector: DriveConnector(Arc::new(DefaultConnector::default())),
+            rate_until: Mutex::new(None),
+            config: ureq3::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .max_idle_connections(8)
+                .max_idle_connections_per_host(6)
+                .max_idle_age(Duration::from_secs(15))
+                .timeout_connect(Some(connect))
+                .timeout_per_read(Some(progress))
+                .timeout_per_write(Some(progress))
+                .input_buffer_size(32 * 1024)
+                .output_buffer_size(64 * 1024)
+                .user_agent("Slipstream (gzip)")
+                .tls_config(
+                    ureq3::tls::TlsConfig::builder()
+                        .root_certs(ureq3::tls::RootCerts::PlatformVerifier)
+                        .unversioned_rustls_crypto_provider(Arc::new(
+                            rustls::crypto::ring::default_provider(),
+                        ))
+                        .build(),
+                )
                 .build(),
+            short,
             delay,
+        }
+    }
+
+    pub fn close_idle(&self) {
+        *self.drive.lock().unwrap() = None;
+    }
+
+    pub fn send(
+        &self,
+        request: Builder,
+        body: impl AsSendBody,
+        control: bool,
+    ) -> Result<DriveResponse> {
+        let request = request
+            .body(body)
+            .map_err(|_| invalid("Invalid Drive request"))?;
+        let agent = self
+            .drive
+            .lock()
+            .unwrap()
+            .get_or_insert_with(|| {
+                ureq3::Agent::with_parts(
+                    self.config.clone(),
+                    self.connector.clone(),
+                    DefaultResolver::default(),
+                )
+            })
+            .clone();
+        let request = agent
+            .configure_request(request)
+            .timeout_global(control.then_some(self.short))
+            .build();
+        let response = agent.run(request).map_err(|_| Error::Network)?;
+        let status = response.status().as_u16();
+        if (200..300).contains(&status) || status == 308 {
+            return Ok(response);
+        }
+        let after = header(&response, "Retry-After").and_then(parse_retry_after);
+        let reason = match status {
+            400 | 401 | 403 => drive_json::<Value>(response, 16 * 1024)
+                .ok()
+                .map_or(Reason::Other, |value| reason(&value)),
+            _ => Reason::Other,
+        };
+        Err(Error::Status(status, reason, after))
+    }
+
+    pub fn wait_for_rate_limit(&self, stop: &Shutdown) -> io::Result<()> {
+        loop {
+            let until = *self.rate_until.lock().unwrap();
+            match until.and_then(|until| until.checked_duration_since(std::time::Instant::now())) {
+                Some(wait) if !wait.is_zero() => stop.wait(wait)?,
+                _ => return stop.check(),
+            }
         }
     }
 
     pub fn pause(
         &self,
         attempts: &mut u32,
-        retry_after: Option<Duration>,
+        error: Option<&Error>,
         stop: &Shutdown,
     ) -> io::Result<bool> {
         const MAX_RETRIES: u32 = 4;
@@ -143,24 +242,27 @@ impl Http {
         }
         let base = self.delay * (1 << *attempts);
         let jitter = self.delay.mul_f64(rand::random::<f64>());
-        let wait = retry_after.map_or(base, |after| after.max(base)) + jitter;
+        let wait = error
+            .and_then(Error::retry_after)
+            .map_or(base, |after| after.max(base));
+        if error.is_some_and(Error::rate_limited) {
+            let mut until = self.rate_until.lock().unwrap();
+            let next = std::time::Instant::now() + wait;
+            *until = Some(until.map_or(next, |prior| prior.max(next)));
+        }
+        let wait = wait + jitter;
         *attempts += 1;
         stop.wait(wait)?;
         Ok(true)
     }
 
-    pub fn retry(
-        &self,
-        stop: &Shutdown,
-        mut send: impl FnMut() -> Result<Response>,
-    ) -> Result<Response> {
+    pub fn retry<T>(&self, stop: &Shutdown, mut send: impl FnMut() -> Result<T>) -> Result<T> {
         let mut attempts = 0;
         loop {
-            stop.check()?;
+            self.wait_for_rate_limit(stop)?;
             match send() {
                 Err(error)
-                    if error.retryable()
-                        && self.pause(&mut attempts, error.retry_after(), stop)? => {}
+                    if error.retryable() && self.pause(&mut attempts, Some(&error), stop)? => {}
                 result => return result,
             }
         }
@@ -196,6 +298,13 @@ impl Error {
 
     pub fn status(&self, status: u16) -> bool {
         matches!(self, Self::Status(s, _, _) if *s == status)
+    }
+
+    fn rate_limited(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(429, _, _) | Self::Status(403, Reason::RateLimit, _)
+        )
     }
 
     pub fn retry_after(&self) -> Option<Duration> {
@@ -308,10 +417,24 @@ fn reason(value: &Value) -> Reason {
     result
 }
 
+pub(super) fn header<'a>(response: &'a DriveResponse, name: &str) -> Option<&'a str> {
+    response.headers().get(name)?.to_str().ok()
+}
+
+pub(super) fn drive_json<T: DeserializeOwned>(
+    response: DriveResponse,
+    limit: u64,
+) -> io::Result<T> {
+    read_json(response.into_body().into_reader(), limit)
+}
+
 pub(super) fn json<T: DeserializeOwned>(response: Response, limit: u64) -> io::Result<T> {
+    read_json(response.into_reader(), limit)
+}
+
+fn read_json<T: DeserializeOwned>(reader: impl Read, limit: u64) -> io::Result<T> {
     let mut body = zeroize::Zeroizing::new(Vec::new());
-    response
-        .into_reader()
+    reader
         .take(limit + 1)
         .read_to_end(&mut body)
         .map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "Incomplete Google response"))?;

@@ -23,12 +23,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
-use ureq::{Request, Response};
+use ureq3::{http::request::Builder, SendBody};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{Change, Changes, Listing, Object, ObjectStore, Upload, Usage, CHUNK_BYTES};
-use http::{invalid, Error};
+use super::{Change, Changes, Listing, Object, ObjectStore, Upload, Usage};
+use http::{header, invalid, DriveResponse as Response, Error};
 
 const FILE_FIELDS: &str =
     "id,appProperties,trashed,mimeType,size,modifiedTime,sha256Checksum,ownedByMe";
@@ -120,7 +120,7 @@ impl Drive {
         &self,
         method: &str,
         url: &Url,
-        mut send: impl FnMut(Request) -> http::Result<Response>,
+        mut send: impl FnMut(Builder) -> http::Result<Response>,
     ) -> http::Result<Response> {
         self.auth.request(self.generation, &self.stop, |token| {
             self.auth.http.retry(&self.stop, || {
@@ -129,40 +129,24 @@ impl Drive {
         })
     }
 
-    fn authorized(&self, method: &str, url: &Url, token: &str) -> Request {
-        self.auth
-            .http
-            .agent
-            .request(method, url.as_str())
-            .set("Authorization", &format!("Bearer {token}"))
+    fn authorized(&self, method: &str, url: &Url, token: &str) -> Builder {
+        ureq3::http::Request::builder()
+            .method(method)
+            .uri(url.as_str())
+            .header("Authorization", format!("Bearer {token}"))
     }
 
-    fn authorized_transfer(&self, method: &str, url: &Url, token: &str) -> Request {
-        self.auth
-            .http
-            .transfer
-            .request(method, url.as_str())
-            .set("Authorization", &format!("Bearer {token}"))
-    }
-
-    fn transfer_request(
-        &self,
-        method: &str,
-        url: &Url,
-        mut send: impl FnMut(Request) -> http::Result<Response>,
-    ) -> http::Result<Response> {
-        self.auth.request(self.generation, &self.stop, |token| {
-            self.auth.http.retry(&self.stop, || {
-                http::timed(method, url, || {
-                    send(self.authorized_transfer(method, url, token))
-                })
-            })
-        })
+    fn send_json(&self, request: Builder, value: &Value) -> http::Result<Response> {
+        self.auth.http.send(
+            request.header("Content-Type", "application/json"),
+            value.to_string().as_bytes(),
+            true,
+        )
     }
 
     fn json<T: serde::de::DeserializeOwned>(&self, url: &Url) -> http::Result<T> {
-        let response = self.request("GET", url, |request| http::response(request.call()))?;
-        Ok(http::json(response, PAGE_LIMIT)?)
+        let response = self.request("GET", url, |r| self.auth.http.send(r, (), true))?;
+        Ok(http::drive_json(response, PAGE_LIMIT)?)
     }
 
     fn api(&self, path: &str) -> Url {
@@ -324,7 +308,8 @@ impl Drive {
     }
 
     fn next_id(&self) -> io::Result<String> {
-        if let Some(id) = self.ids.lock().unwrap().pop_front() {
+        let mut pool = self.ids.lock().unwrap();
+        if let Some(id) = pool.pop_front() {
             return Ok(id);
         }
         #[derive(Deserialize)]
@@ -345,7 +330,6 @@ impl Drive {
         let first = iter
             .next()
             .ok_or_else(|| invalid("Google Drive did not reserve a file ID"))?;
-        let mut pool = self.ids.lock().unwrap();
         for id in iter {
             if pool.len() >= ID_BATCH {
                 break;
@@ -414,7 +398,7 @@ impl Drive {
             });
             let mut url = self.api("files");
             url.query_pairs_mut().append_pair("fields", FILE_FIELDS);
-            let result = self.request("POST", &url, |r| http::response(r.send_json(&body)));
+            let result = self.request("POST", &url, |r| self.send_json(r, &body));
             self.resolve_creation(FOLDER_KEY, &reservation.id, result)?
         };
         let mut reader = Cursor::new(README);
@@ -427,6 +411,7 @@ impl Drive {
                 bytes: README.len() as u64,
                 reader: &mut reader,
             },
+            false,
         ) {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -443,11 +428,18 @@ impl Drive {
         mime: &str,
         folder: &str,
         data: &mut Upload<'_>,
+        known_absent: bool,
     ) -> io::Result<File> {
         let mut reservation = self.index.reservation(key).map_err(db)?;
         if reservation.as_ref().is_some_and(|row| row.complete) {
             let id = &reservation.as_ref().unwrap().id;
-            if let Some(file) = self.find_existing(key, valid_key(key))? {
+            let existing = if known_absent {
+                self.metadata(id)?
+                    .filter(|file| !file.trashed && self.matches(file, key))
+            } else {
+                self.find_existing(key, valid_key(key))?
+            };
+            if let Some(file) = existing {
                 verify_size(&file, data.bytes)?;
                 return Ok(file);
             }
@@ -457,9 +449,11 @@ impl Drive {
         let reservation = match reservation {
             Some(row) => row,
             None => {
-                if let Some(file) = self.find_existing(key, valid_key(key))? {
-                    verify_size(&file, data.bytes)?;
-                    return Ok(file);
+                if !known_absent {
+                    if let Some(file) = self.find_existing(key, valid_key(key))? {
+                        verify_size(&file, data.bytes)?;
+                        return Ok(file);
+                    }
                 }
                 self.reserve(key)?
             }
@@ -491,7 +485,7 @@ impl Drive {
             Err(error) if error.status(409) => self
                 .metadata(id)?
                 .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?,
-            result => http::json(result?, PAGE_LIMIT)?,
+            result => http::drive_json(result?, PAGE_LIMIT)?,
         };
         if file.id != id || file.trashed || !self.matches(&file, key) {
             return Err(invalid("Google Drive returned unexpected upload metadata"));
@@ -518,12 +512,12 @@ impl Drive {
         let end = format!("\r\n--{boundary}--\r\n");
         let len = start.len() as u64 + data.bytes + end.len() as u64;
         let url = self.upload_url("multipart");
-        self.transfer_request("POST", &url, |r| {
+        self.request("POST", &url, |r| {
             data.reader
                 .seek(SeekFrom::Start(0))
                 .map_err(|error| io::Error::from(error.kind()))?;
             let mut source_err = None;
-            let body = start
+            let mut body = start
                 .as_bytes()
                 .chain(CheckedRead::with_source_error(
                     &mut *data.reader,
@@ -532,13 +526,14 @@ impl Drive {
                     &mut source_err,
                 ))
                 .chain(end.as_bytes());
-            let result = http::response(
-                r.set(
+            let result = self.auth.http.send(
+                r.header(
                     "Content-Type",
-                    &format!("multipart/related; boundary={boundary}"),
+                    format!("multipart/related; boundary={boundary}"),
                 )
-                .set("Content-Length", &len.to_string())
-                .send(body),
+                .header("Content-Length", len),
+                SendBody::from_reader(&mut body),
+                false,
             );
             if let Some(kind) = source_err {
                 return Err(Error::Io(io::Error::from(kind)));
@@ -569,14 +564,13 @@ impl Drive {
                 (uri, true)
             } else {
                 let start = self.request("POST", &self.upload_url("resumable"), |r| {
-                    http::response(
-                        r.set("X-Upload-Content-Type", mime)
-                            .set("X-Upload-Content-Length", &data.bytes.to_string())
-                            .send_json(metadata),
+                    self.send_json(
+                        r.header("X-Upload-Content-Type", mime)
+                            .header("X-Upload-Content-Length", data.bytes),
+                        metadata,
                     )
                 })?;
-                let location = start
-                    .header("Location")
+                let location = header(&start, "Location")
                     .ok_or_else(|| invalid("Missing Drive upload session"))?;
                 let uri = self.session_url(location)?;
                 let sealed = self.auth.seal_session(uri.as_str())?;
@@ -592,7 +586,7 @@ impl Drive {
                 }
                 (uri, false)
             };
-            match self.send_chunks(&uri, probe, data, &mut attempts) {
+            match self.send_remaining(&uri, probe, data, &mut attempts) {
                 Err(error) if (error.status(404) || error.status(410)) && !restart => {
                     self.index.save_session(key, &row.id, None).map_err(db)?;
                     self.sessions.lock().unwrap().remove(&session_key);
@@ -616,7 +610,7 @@ impl Drive {
         Ok(url)
     }
 
-    fn send_chunks(
+    fn send_remaining(
         &self,
         uri: &Url,
         mut probe: bool,
@@ -628,32 +622,35 @@ impl Drive {
             self.stop.check()?;
             let sent = if probe {
                 self.request("PUT", uri, |r| {
-                    http::response(
-                        r.set("Content-Length", "0")
-                            .set("Content-Range", &format!("bytes */{}", data.bytes))
-                            .send_bytes(&[]),
+                    self.auth.http.send(
+                        r.header("Content-Length", "0")
+                            .header("Content-Range", format!("bytes */{}", data.bytes)),
+                        (),
+                        true,
                     )
                 })
             } else {
-                let count = (data.bytes - offset).min(CHUNK_BYTES as u64);
+                let count = data.bytes - offset;
                 let header = format!("bytes {offset}-{}/{}", offset + count - 1, data.bytes);
                 self.auth.request(self.generation, &self.stop, |token| {
                     data.reader
                         .seek(SeekFrom::Start(offset))
                         .map_err(|error| io::Error::from(error.kind()))?;
+                    self.auth.http.wait_for_rate_limit(&self.stop)?;
                     let mut source_err = None;
-                    let body = CheckedRead::with_source_error(
+                    let mut body = CheckedRead::with_source_error(
                         &mut *data.reader,
                         count,
                         self.stop.clone(),
                         &mut source_err,
                     );
                     let result = http::timed("PUT", uri, || {
-                        http::response(
-                            self.authorized_transfer("PUT", uri, token)
-                                .set("Content-Length", &count.to_string())
-                                .set("Content-Range", &header)
-                                .send(body),
+                        self.auth.http.send(
+                            self.authorized("PUT", uri, token)
+                                .header("Content-Length", count)
+                                .header("Content-Range", &header),
+                            SendBody::from_reader(&mut body),
+                            false,
                         )
                     });
                     if let Some(kind) = source_err {
@@ -666,17 +663,14 @@ impl Drive {
                 Err(error)
                     if !probe
                         && error.retryable()
-                        && self
-                            .auth
-                            .http
-                            .pause(attempts, error.retry_after(), &self.stop)? =>
+                        && self.auth.http.pause(attempts, Some(&error), &self.stop)? =>
                 {
                     probe = true;
                     continue;
                 }
                 result => result?,
             };
-            if response.status() != 308 {
+            if response.status().as_u16() != 308 {
                 return Ok(response);
             }
             let next = acknowledged(&response)?;
@@ -695,9 +689,11 @@ impl Drive {
 
     fn purge_id(&self, id: &str) -> io::Result<()> {
         let url = self.file_url(id)?;
-        match self.request("DELETE", &url, |r| http::response(r.call())) {
+        match self.request("DELETE", &url, |r| self.auth.http.send(r, (), true)) {
             Err(error) if error.status(404) => Ok(()),
-            result if (200..=299).contains(&result.as_ref().map_or(0, Response::status)) => Ok(()),
+            result if (200..=299).contains(&result.as_ref().map_or(0, |r| r.status().as_u16())) => {
+                Ok(())
+            }
             Ok(_) => Err(invalid("Unexpected Drive delete response")),
             Err(error) => Err(error.into()),
         }
@@ -727,7 +723,16 @@ impl Drive {
     }
 
     fn stage_listing(&self, prefix: &str, scan: &Scan<'_>) -> io::Result<()> {
+        let mut layout = (None::<String>, false);
         self.walk_files(&self.query(None, false), |files| {
+            for file in &files {
+                if self.matches(file, FOLDER_KEY)
+                    && layout.0.as_ref().is_none_or(|id| file.id < *id)
+                {
+                    layout.0 = Some(file.id.clone());
+                }
+                layout.1 |= self.matches(file, README_KEY);
+            }
             let files = files
                 .into_iter()
                 .filter_map(|file| {
@@ -737,7 +742,12 @@ impl Drive {
                 })
                 .collect::<io::Result<Vec<_>>>()?;
             scan.stage(&files).map_err(db)
-        })
+        })?;
+        if let (Some(id), true) = layout {
+            validate_id(&id)?;
+            self.folder.lock().unwrap().get_or_insert(id);
+        }
+        Ok(())
     }
 
     fn object<'a>(&self, file: &'a File) -> Option<&'a str> {
@@ -808,7 +818,7 @@ impl Drive {
     }
 
     fn changes_from<'a>(
-        &self,
+        &'a self,
         scan: Scan<'a>,
         previous: Option<&str>,
         start: &str,
@@ -824,9 +834,13 @@ impl Drive {
             full: previous.is_none(),
             entries: Box::new(
                 rows(scan, move |scan| {
-                    scan.commit_changes(previous.as_deref(), &commit_tip)
-                        .map_err(db)
-                        .map(|_| ())
+                    if scan
+                        .commit_changes(previous.as_deref(), &commit_tip)
+                        .map_err(db)?
+                    {
+                        self.prune_duplicates(scan)?;
+                    }
+                    Ok(())
                 })
                 .map(|row| {
                     row.map(|(key, object)| object.map_or(Change::Delete(key), Change::Put))
@@ -834,43 +848,110 @@ impl Drive {
             ),
         }))
     }
+    fn prune_duplicates(&self, scan: &Scan<'_>) -> io::Result<()> {
+        let mut after = String::new();
+        loop {
+            let pairs = scan.duplicate_batch(&after).map_err(db)?;
+            if pairs.is_empty() {
+                return Ok(());
+            }
+            for (key, winner, extra) in pairs {
+                let _guard = self.keys.lock(&key);
+                if let (Some(keep), Some(remove)) =
+                    (self.metadata(&winner)?, self.metadata(&extra)?)
+                {
+                    if self.matches(&keep, &key)
+                        && self.matches(&remove, &key)
+                        && keep.owned_by_me
+                        && remove.owned_by_me
+                        && !keep.trashed
+                        && !remove.trashed
+                        && keep.size == remove.size
+                        && keep.sha256_checksum.is_some()
+                        && keep.sha256_checksum == remove.sha256_checksum
+                    {
+                        self.purge_id(&extra)?;
+                    }
+                }
+                after = extra;
+            }
+        }
+    }
+
     fn download(&self, id: &str, length: u64, offset: u64) -> http::Result<Box<dyn Read + Send>> {
         let mut url = self.file_url(id)?;
         url.query_pairs_mut().append_pair("alt", "media");
         let range = format!("bytes={offset}-");
-        let result = self.transfer_request("GET", &url, |r| {
-            let r = r.set("Accept-Encoding", "identity");
-            http::response(if offset == 0 {
-                r.call()
+        let result = self.request("GET", &url, |r| {
+            let r = r.header("Accept-Encoding", "identity");
+            let r = if offset == 0 {
+                r
             } else {
-                r.set("Range", &range).call()
-            })
+                r.header("Range", &range)
+            };
+            self.auth.http.send(r, (), false)
         })?;
         if offset == 0 {
             let expected_len = length.to_string();
             if result.status() != 200
-                || result
-                    .header("Content-Length")
-                    .is_some_and(|len| len != expected_len)
+                || header(&result, "Content-Length").is_some_and(|len| len != expected_len)
             {
                 return Err(invalid("Google Drive returned an unexpected download range").into());
             }
         } else {
             let expected = format!("bytes {offset}-{}/{length}", length - 1);
-            if result.status() != 206 || result.header("Content-Range") != Some(&expected) {
+            if result.status() != 206 || header(&result, "Content-Range") != Some(&expected) {
                 return Err(invalid("Google Drive returned an unexpected download range").into());
             }
         }
         Ok(Box::new(CheckedRead::new(
-            result.into_reader(),
+            result.into_body().into_reader(),
             length - offset,
             self.stop.clone(),
         )))
     }
-}
 
-impl ObjectStore for Drive {
-    fn put(&self, key: &str, mut stream: Upload<'_>) -> io::Result<Object> {
+    fn check_changes(&self, token: Option<&str>, direct: bool) -> io::Result<Changes<'_>> {
+        let start = if direct {
+            None
+        } else {
+            Some(self.start_token()?)
+        };
+        if let Some(token) = token {
+            if self.index.checkpoint().map_err(db)?.as_deref() == Some(token) {
+                if start.as_deref() == Some(token) {
+                    return Ok(Changes {
+                        token: token.to_owned(),
+                        full: false,
+                        entries: Box::new(std::iter::empty()),
+                    });
+                }
+                match self.changes_from(self.index.scan().map_err(db)?, Some(token), token) {
+                    Ok(Some(changes)) => return Ok(changes),
+                    Ok(None) | Err(Error::Status(400 | 404 | 410, http::Reason::Other, _)) => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        let start = start.map_or_else(|| self.start_token(), Ok)?;
+        let scan = self.index.scan().map_err(db)?;
+        self.stage_listing("", &scan)?;
+        self.changes_from(scan, None, &start)?
+            .ok_or_else(|| invalid("Drive inventory could not be committed"))
+    }
+
+    fn forget_upload(&self, key: &str, id: String) -> io::Result<()> {
+        self.index.forget_upload(key, &id).map_err(db)?;
+        self.sessions.lock().unwrap().remove(&(key.to_owned(), id));
+        Ok(())
+    }
+
+    fn put_object(
+        &self,
+        key: &str,
+        mut stream: Upload<'_>,
+        known_absent: bool,
+    ) -> io::Result<Object> {
         check_key(key)?;
         let _key_guard = self.keys.lock(key);
         let name = key
@@ -879,45 +960,47 @@ impl ObjectStore for Drive {
             .filter(|name| !name.is_empty())
             .unwrap_or("Backup data");
         let folder = self.ensure_folder()?;
-        let file = match self.create(key, name, BINARY, &folder, &mut stream) {
+        let file = match self.create(key, name, BINARY, &folder, &mut stream, known_absent) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 let Some(folder) = self.recreate_folder(&folder)? else {
                     return Err(error);
                 };
-                self.create(key, name, BINARY, &folder, &mut stream)?
+                self.create(key, name, BINARY, &folder, &mut stream, known_absent)?
             }
             result => result?,
         };
         file.object(key)
     }
+}
+
+impl ObjectStore for Drive {
+    fn put(&self, key: &str, stream: Upload<'_>) -> io::Result<Object> {
+        self.put_object(key, stream, false)
+    }
+
+    fn put_new(&self, key: &str, stream: Upload<'_>) -> io::Result<Object> {
+        self.put_object(key, stream, true)
+    }
 
     fn get(&self, key: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
         check_key(key)?;
-        let mut tried = None;
-        if let Some(row) = self.index.reservation(key).map_err(db)? {
-            if row.complete {
-                if let Some(length) = row.bytes {
-                    if offset > 0 && offset >= length {
-                        return Ok(Box::new(io::empty()));
-                    }
-                    match self.download(&row.id, length, offset) {
-                        Ok(reader) => return Ok(reader),
-                        Err(error) if error.status(404) => tried = Some(row.id),
-                        Err(error) => return Err(error.into()),
-                    }
-                }
+        let indexed = self.index.first_object(key).map_err(db)?;
+        let reservation = self
+            .index
+            .reservation(key)
+            .map_err(db)?
+            .filter(|row| row.complete)
+            .and_then(|row| Some((row.id, row.bytes?)));
+        let reserved =
+            reservation.filter(|row| indexed.as_ref().is_none_or(|first| first.0 != row.0));
+        for (id, length) in indexed.into_iter().chain(reserved) {
+            if offset > 0 && offset >= length {
+                return Ok(Box::new(io::empty()));
             }
-        }
-        if let Some((id, length)) = self.index.first_object(key).map_err(db)? {
-            if tried.as_deref() != Some(id.as_str()) {
-                if offset > 0 && offset >= length {
-                    return Ok(Box::new(io::empty()));
-                }
-                match self.download(&id, length, offset) {
-                    Ok(reader) => return Ok(reader),
-                    Err(error) if error.status(404) => {}
-                    Err(error) => return Err(error.into()),
-                }
+            match self.download(&id, length, offset) {
+                Ok(reader) => return Ok(reader),
+                Err(error) if error.status(404) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         let file = self.winner(key)?.ok_or(io::ErrorKind::NotFound)?;
@@ -938,27 +1021,39 @@ impl ObjectStore for Drive {
     }
 
     fn changed(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
-        let start = self.start_token()?;
-        if let Some(token) = token {
-            if self.index.checkpoint().map_err(db)?.as_deref() == Some(token) {
-                if token == start {
-                    return Ok(Changes {
-                        token: start,
-                        full: false,
-                        entries: Box::new(std::iter::empty()),
-                    });
-                }
-                match self.changes_from(self.index.scan().map_err(db)?, Some(token), token) {
-                    Ok(Some(changes)) => return Ok(changes),
-                    Ok(None) | Err(Error::Status(400 | 404 | 410, http::Reason::Other, _)) => {}
-                    Err(error) => return Err(error.into()),
-                }
+        self.check_changes(token, false)
+    }
+
+    fn changed_now(&self, token: Option<&str>) -> io::Result<Changes<'_>> {
+        self.check_changes(token, true)
+    }
+
+    fn delete_verified(&self, key: &str, sha256: &str) -> io::Result<Option<bool>> {
+        check_key(key)?;
+        let _guard = self.keys.lock(key);
+        let reservation = self.index.reservation(key).map_err(db)?;
+        let indexed = self.index.first_object(key).map_err(db)?;
+        let file = match (reservation.as_ref(), indexed.as_ref()) {
+            (Some(row), None) => self.metadata(&row.id)?,
+            (Some(row), Some((id, _))) if row.id == *id => self.metadata(id)?,
+            (None, Some((id, _))) => self.metadata(id)?,
+            (None, None) => self.winner(key)?,
+            _ => return Ok(None),
+        };
+        if let Some(file) = file {
+            if !self.matches(&file, key) {
+                return Ok(Some(false));
+            }
+            match file.sha256_checksum.as_deref() {
+                Some(actual) if actual != sha256 => return Ok(Some(false)),
+                None => return Ok(None),
+                _ => self.purge_id(&file.id)?,
             }
         }
-        let scan = self.index.scan().map_err(db)?;
-        self.stage_listing("", &scan)?;
-        self.changes_from(scan, None, &start)?
-            .ok_or_else(|| invalid("Drive inventory could not be committed"))
+        if let Some(row) = reservation {
+            self.forget_upload(key, row.id)?;
+        }
+        Ok(Some(true))
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {
@@ -994,6 +1089,10 @@ impl ObjectStore for Drive {
                 after = id;
             }
         }
+    }
+
+    fn close_idle(&self) {
+        self.auth.http.close_idle();
     }
 
     fn usage(&self) -> io::Result<Usage> {
@@ -1067,6 +1166,7 @@ impl File {
             key: key.into(),
             bytes: self.bytes()?,
             modified,
+            sha256: self.sha256_checksum.clone(),
         })
     }
 }
@@ -1180,7 +1280,7 @@ fn verify_size(file: &File, bytes: u64) -> io::Result<()> {
 }
 
 fn acknowledged(response: &Response) -> io::Result<u64> {
-    let Some(range) = response.header("Range") else {
+    let Some(range) = header(response, "Range") else {
         return Ok(0);
     };
     range

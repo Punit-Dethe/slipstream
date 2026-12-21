@@ -212,6 +212,7 @@ impl ObjectStore for Fake {
             key: key.into(),
             bytes,
             modified: data.now,
+            sha256: None,
         };
         let entry = (object.clone(), Arc::new(body));
         data.objects.insert(key.into(), entry.clone());

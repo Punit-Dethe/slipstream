@@ -312,12 +312,12 @@ impl SignIn {
         self.state.lock().unwrap().session(generation).map(|_| ())
     }
 
-    pub(super) fn request(
+    pub(super) fn request<T>(
         &self,
         generation: u64,
         stop: &Shutdown,
-        mut send: impl FnMut(&str) -> http::Result<ureq::Response>,
-    ) -> http::Result<ureq::Response> {
+        mut send: impl FnMut(&str) -> http::Result<T>,
+    ) -> http::Result<T> {
         stop.check()?;
         let token = self.access(generation, None, stop)?;
         let result = match send(&token) {
