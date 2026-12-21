@@ -67,15 +67,17 @@ miss anything: it only decides what is lost if the device itself is destroyed in
   still lacks it (the first one was switched off). Check the cloud before relaying, even when the next regular check is later. Should both do it, nothing breaks.
 - An item counts as **backed up** only when its record and its file are both in the cloud. Settings shows how many are waiting and which are over the limit.
 - A cloneable file handle starts immediate requests without waiting for a sync tick or the engine lock. It runs up to four requests concurrently, including
-  while a background transfer waits for I/O. No transfer workers stay alive while idle. Background transfers pause between chunks when the engine starts
-  state work or a user requests a download. Transfer errors back off per file hash and direction, starting at five seconds and growing to five minutes.
-  A disconnected store ends the current background pass. Blob and thumbnail uploads honor the free-space reserve. State uploads can use it.
+  while a background transfer waits for I/O. The engine sends up to four state shards or four small local files at a time. Larger files follow the small
+  files. Background uploads pause between buffer reads when state work or a requested download arrives. Transfer errors back off per file hash and direction,
+  starting at five seconds and growing to five minutes. A disconnected store ends the current background pass. Upload workers reserve the bytes they need
+  against both file quotas before sending blobs or thumbnails. State uploads can use the free-space reserve. No transfer workers stay alive while idle.
 
 ## When devices look
 
 - A computer checks every 60 seconds while it is in use, and only if one of your devices is not connected over the LAN. Otherwise every 15 minutes.
   A phone checks on opening, on pull to refresh, and when the system grants background time.
-- The check is `changes.getStartPageToken` (5 quota units). Only when the token moved does it call `changes.list` (100 units).
+- A timed idle poll uses `changes.getStartPageToken` (5 quota units) and calls `changes.list` (100 units) if the token advanced. A wake, flush or pass already
+  processing changes calls `changes.list` directly with the saved token and gets both the changes and the next checkpoint.
 - Drive's own notifications need a public web server, so they are not used. Our existing wake relay can later tell phones "look now", without content.
 
 ## Deleting
@@ -139,10 +141,10 @@ slipstream/v1/
   every shard. A verified local publication updates coverage without being imported back into the library. SQLite tracks changed library rows and file work by shard.
 - Unreadable state objects remain in place, do not count as coverage, and are surfaced in status. Other objects still merge. Readers cap headers at 4 KiB,
   record lines at 8 MiB, and each gzip stream at 256 MiB after decompression. Unknown versions and non-null `enc` headers are unreadable.
-  The engine checks an object's bytes again before deleting a replaced or taken-over shard. Blob cleanup waits while a state file is unreadable because it
-  could contain the only reference.
-- **Replacing a file** means uploading the new one and then deleting the old one, not updating it, because Drive keeps old versions of updated files for a while. A reader
-  that finds a file gone lists again.
+  Before deleting a replaced shard, the engine checks the current Drive checksum by file ID, or reads the bytes if the checksum is unavailable. A takeover
+  still reads the source to check that every record is covered. Blob cleanup waits while a state file is unreadable because it could contain the only reference.
+- **Replacing a file** means uploading a new key and verifying it before recording the previous key for cleanup. This avoids Drive retaining old file versions.
+  The cleanup phase is persisted, runs after publication and resumes after a restart. A reader that finds a file gone lists again.
 - **Writer id:** random per database. The write id is stored locally before the upload. If a device finds a file in its folder that it does not remember writing (restored
   backup, cloned disk), it treats the folder as another device's, takes a new writer id and publishes there what is missing.
 - **Folders of removed devices, or ones not updated for 180 days:** another device publishes whatever only that folder holds, checks it by reading it back, then deletes the folder.
@@ -153,8 +155,8 @@ slipstream/v1/
 
 **Store interface:** `put(key, stream)`, `get(key, offset)`, `list(prefix)`, `changed(token)`, `delete(key)`, `usage()`. No locks and no conditional writes. An
 initial or expired checkpoint returns a complete inventory. Incremental results can lag or repeat, and give the final outcome per key at the returned checkpoint.
-On S3, `changed` compares listings. The upload stream is seekable for 8 MiB retries. The engine keeps its inventory and staged library on disk and processes
-records and blob ranges incrementally.
+On S3, `changed` compares listings. The upload stream is seekable so an adapter can resume a partial upload. The engine keeps its inventory and staged library on disk
+and processes records and blob ranges incrementally.
 
 ## Google Drive specifics (checked 2026-12-20)
 
@@ -171,9 +173,17 @@ records and blob ranges incrementally.
   listing, search by app properties, download and the change feed (each visible within about 0.7 s), and each can change and delete the other's files.
   So access belongs to the project, not to the client id, and phones can use their own normal sign-in. Android is expected to behave the same but has no client id yet: check it first there.
 
-- **Real Drive run, 2026-12-21** (`examples/drive_probe.rs`, two computers with empty libraries): backing up a collection, a note and a 3 MB file took 3.5 s;
-  the second computer saw the note after 2.8 s and downloaded the selected file in 3.5 s; an edit and a deletion each reached the other computer in about 17 s while both asked to
-  sync every half second. Why it is 17 s and not 3 s is not known yet. A "sync now" request pauses file transfers, so the app asks for it only after something the user did, never on a timer.
+- Drive supplies `sha256Checksum` in upload responses, listings and changes. The engine compares it with the local state checksum or blob key and reads the object
+  for verification when the checksum is absent. It caches the verified local state on disk. Fresh write IDs and absent blob or thumbnail keys skip the search before creation.
+  The change index selects the same file ID on all devices and removes byte-identical duplicates after checking both files' current metadata.
+- Drive requests reuse connections while work is active and release sockets when the engine and transfers go idle. Control requests have an overall deadline,
+  transfers have read and write stall limits, and JSON can use gzip. Large resumable uploads stream the remaining bytes in one PUT and ask for the acknowledged offset
+  after interruption. [Google Drive upload guide](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+- **Real Drive run, 2026-12-21.** The original 15.6 s edit trace spent time on sequential searches, upload readbacks, old-file checks and new TLS connections.
+  With the first round of changes, publication took 2.70 s and the edit appeared on the other computer after 8.17 s. Drive needed several change-feed polls
+  before the edit came through. A sync-now request pauses file transfers, so the app reserves it for an explicit user action.
+  The probe has separate `edits`, `files`, `large` and `contract` runs under disposable namespaces. Wrappers can set `SLIPSTREAM_DRIVE_PROBE_PART`
+  instead of forwarding an argument. Run the large-file measurement separately from the other probes.
 ## How the app uses it
 
 - **One service** (`cloud/service.rs`) owns sign-in, the engine, its schedule and the files. Signed out it uses no thread, timer or connection. Signed in and idle, one parked thread.
