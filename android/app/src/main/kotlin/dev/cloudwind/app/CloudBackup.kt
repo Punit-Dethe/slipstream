@@ -319,6 +319,8 @@ internal class CloudBackup(
             }
         }
         launch { DeviceLinks.online.drop(1).collect { nudges.trySend(Unit) } }
+        // The hub notices this too, but only once there is one.
+        launch { networkChanges().drop(1).collect { if (it != -1L) ask() } }
         launch {
             // At once, without waiting for a request that is on its way.
             try { awaitCancellation() } finally {

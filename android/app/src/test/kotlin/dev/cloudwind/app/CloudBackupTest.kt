@@ -50,6 +50,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowStatFs
 
 /** Signing in and out, and the files of the app, with a pretended Google and a pretended Drive. */
@@ -315,6 +316,23 @@ class CloudBackupTest {
         cancel()
         assertEquals("Sign in again", state.status)
         assertTrue(state.signInAgain)
+    }
+
+    @Test fun aReturningConnectionIsUsedAtOnce() = runBlocking {
+        signIn()
+        drive.fault = { _, _, _, _ -> throw IOException("no route") }
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        try {
+            withTimeout(20_000) { cloud.state.first { it.status == "Waiting for an internet connection." } }
+            drive.fault = { _, _, _, _ -> null }
+            val network = ShadowNetwork.newInstance(77)
+            shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).networkCallbacks.toList().forEach { it.onAvailable(network) }
+            // The next regular attempt is at least five seconds away.
+            withTimeout(4_000) { cloud.state.first { it.status == "Up to date" } }
+            Unit
+        } finally {
+            screen.cancelAndJoin()
+        }
     }
 
     @Test fun queuedBackupWaitsForTheUserAfterGoogleAccessIsLost() {

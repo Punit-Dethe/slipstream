@@ -283,8 +283,13 @@ final class CloudBackup {
     }
 
     func networkChanged() {
-        guard active, !signingOut, !state.needsSignIn, let client = hub?.client else { return }
-        client.update(active: true, key: client.key, wake: true)
+        guard active, !signingOut, !state.needsSignIn else { return }
+        if let client = hub?.client { client.update(active: true, key: client.key, wake: true) }
+        // Without a hub nothing else notices that the connection is back before the next retry.
+        if retryDelay > 0 {
+            retryDelay = 0
+            run()
+        }
     }
 
     private func updatePolling() {
