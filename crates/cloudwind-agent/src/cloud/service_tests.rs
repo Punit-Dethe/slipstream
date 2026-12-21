@@ -1,0 +1,380 @@
+use std::{io::Cursor, time::Instant};
+
+use serde_json::{json, Value};
+
+use super::*;
+use crate::cloud::{
+    fake::{Fake, Fault},
+    Upload,
+};
+
+#[derive(Clone)]
+struct FakeLogin {
+    store: Fake,
+    account: Arc<Mutex<Account>>,
+    stops: Arc<Mutex<Vec<Shutdown>>>,
+}
+
+impl FakeLogin {
+    fn new(account: Account) -> Self {
+        Self {
+            store: Fake::default(),
+            account: Arc::new(Mutex::new(account)),
+            stops: Arc::default(),
+        }
+    }
+}
+
+impl Login for FakeLogin {
+    type Store = Fake;
+
+    fn state(&self) -> SignInState {
+        match *self.account.lock().unwrap() {
+            Account::SignedIn => SignInState::SignedIn {
+                email: "test@example.invalid".into(),
+            },
+            Account::SignInAgain => SignInState::NeedsSignInAgain,
+            Account::WaitingForBrowser => SignInState::WaitingForBrowser,
+            _ => SignInState::SignedOut,
+        }
+    }
+
+    fn start(&self, done: SignInDone) -> io::Result<()> {
+        *self.account.lock().unwrap() = Account::SignedIn;
+        thread::spawn(move || done(&Ok(())));
+        Ok(())
+    }
+
+    fn cancel(&self) {}
+
+    fn sign_out(&self) -> io::Result<()> {
+        *self.account.lock().unwrap() = Account::SignedOut;
+        Ok(())
+    }
+
+    fn sign_in_again(&self) {
+        *self.account.lock().unwrap() = Account::SignInAgain;
+    }
+
+    fn scope(&self) -> io::Result<String> {
+        if matches!(self.state(), SignInState::SignedIn { .. }) {
+            Ok("fake-account".into())
+        } else {
+            Err(io::ErrorKind::NotConnected.into())
+        }
+    }
+
+    fn connect(&self, _: Arc<SqliteStore>) -> io::Result<(Fake, Shutdown)> {
+        let stop = Shutdown::default();
+        self.stops.lock().unwrap().push(stop.clone());
+        Ok((self.store.clone(), stop))
+    }
+
+    fn delete_backup(store: &Fake) -> io::Result<()> {
+        for object in store.list(BACKUP_PREFIX)? {
+            store.delete(&object?.key)?;
+        }
+        Ok(())
+    }
+}
+
+struct NoLan;
+
+impl LanFiles for NoLan {
+    fn fetch(&self, _: &LibraryPending, _: &dyn Fn() -> bool) -> io::Result<bool> {
+        Ok(false)
+    }
+}
+
+fn setup(auth: Option<FakeLogin>) -> (tempfile::TempDir, Arc<Runtime>, Arc<Service<FakeLogin>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let rt = Arc::new(Runtime::new(
+        None,
+        dir.path().join("received"),
+        3600,
+        0,
+        0,
+        String::new(),
+        None,
+        String::new(),
+    ));
+    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let clock = auth
+        .as_ref()
+        .map(|auth| auth.store.clone())
+        .unwrap_or_default();
+    clock.advance(1_000);
+    let service = Service::new(
+        &rt,
+        shelf,
+        "computer".into(),
+        auth,
+        Arc::new(NoLan),
+        move || clock.now(),
+    )
+    .unwrap();
+    (dir, rt, service)
+}
+
+fn wait_for(mut condition: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_secs(4);
+    while !condition() {
+        assert!(
+            Instant::now() < until,
+            "cloud worker did not reach the expected state"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn deadlines_back_off_and_only_explicit_sync_flushes() {
+    let mut schedule = Schedule::default();
+    assert_eq!(schedule.tick(30, 60, 0), None);
+    assert_eq!(schedule.tick(60, 60, 0), Some(false));
+    for (failure, delay) in [5, 10, 20, 40, 80, 160, 320, 640, 900, 900]
+        .into_iter()
+        .enumerate()
+    {
+        let now = 120 + 1000 * failure as i64;
+        schedule.fail(now);
+        assert_eq!(schedule.deadline(now), now + delay);
+        assert_eq!(schedule.tick(now + delay - 1, now, FILES), None);
+    }
+    assert_eq!(schedule.tick(99, 100, RESET), Some(false));
+    assert_eq!(schedule.tick(100, 200, RESET | FLUSH), Some(true));
+    assert_eq!(schedule.tick(101, 200, FILES), Some(false));
+    assert_eq!(schedule.tick(102, 200, 0), None);
+}
+
+#[test]
+fn idle_and_signed_out_do_no_cloud_work() {
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (_dir, rt, service) = setup(Some(auth.clone()));
+    service.reconcile();
+    assert!(service.state.lock().unwrap().job.is_none());
+    assert!(auth.stops.lock().unwrap().is_empty());
+    assert!(Arc::ptr_eq(
+        rt.item_files.read().unwrap().as_ref().unwrap(),
+        &service.lan_only
+    ));
+
+    service.action(Action::SignIn).unwrap();
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    assert_eq!(auth.stops.lock().unwrap().len(), 1);
+    let before = auth.store.operations();
+    service.wake(false);
+    assert_eq!(auth.store.operations(), before);
+    auth.store.advance(59);
+    service.wake(false);
+    assert_eq!(auth.store.operations(), before);
+    auth.store.advance(1);
+    service.wake(false);
+    wait_for(|| service.snapshot().last_sync == Some(1060));
+
+    service.action(Action::SignOut).unwrap();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+    assert!(Arc::ptr_eq(
+        rt.item_files.read().unwrap().as_ref().unwrap(),
+        &service.lan_only
+    ));
+    let before = auth.store.operations();
+    auth.store.advance(900);
+    service.wake(true);
+    assert_eq!(auth.store.operations(), before);
+    assert_eq!(service.snapshot().account, Account::SignedOut);
+
+    let (_dir, _rt, service) = setup(None);
+    service.reconcile();
+    assert_eq!(service.snapshot().account, Account::NotAvailable);
+    assert!(service.state.lock().unwrap().job.is_none());
+}
+
+#[test]
+fn network_failure_waits_and_resume_resets_backoff() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    auth.store.fault(1, Fault::NetworkDown);
+    service.reconcile();
+    wait_for(|| service.snapshot().activity == Activity::Offline);
+    let before = auth.store.operations();
+    auth.store.advance(4);
+    service.wake(false);
+    assert_eq!(auth.store.operations(), before);
+    service.wake(true);
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+
+    let started = Instant::now();
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+    assert!(started.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+fn delete_failure_stays_pending_across_restart_and_retries_only_this_namespace() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, rt, service) = setup(Some(auth.clone()));
+    for key in [
+        "slipstream/v1/blob/one",
+        "slipstream/v1/blob/two",
+        "unrelated",
+    ] {
+        auth.store
+            .put(
+                key,
+                Upload {
+                    bytes: 1,
+                    reader: &mut Cursor::new(b"x"),
+                },
+            )
+            .unwrap();
+    }
+    auth.store.fault(3, Fault::NetworkDown);
+    service.action(Action::DeleteBackup).unwrap();
+    wait_for(|| service.snapshot().activity == Activity::DeleteFailed);
+    assert!(service.snapshot().deletion_pending);
+    assert_eq!(service.snapshot().account, Account::SignedIn);
+    assert_eq!(auth.store.keys(), ["slipstream/v1/blob/two", "unrelated"]);
+
+    let resumed = Service::new(
+        &rt,
+        service.shelf.clone(),
+        "computer".into(),
+        Some(auth.clone()),
+        Arc::new(NoLan),
+        unix_time,
+    )
+    .unwrap();
+    assert!(resumed.snapshot().deletion_pending);
+    resumed.reconcile();
+    wait_for(|| {
+        resumed.snapshot().account == Account::SignedOut && !resumed.snapshot().deletion_pending
+    });
+    assert_eq!(auth.store.keys(), ["unrelated"]);
+}
+
+#[test]
+fn local_api_round_trips_limits_and_account() {
+    use std::net::TcpListener;
+
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (_dir, _rt, service) = setup(Some(auth));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/api/cloud-backup", listener.local_addr().unwrap());
+    let worker = thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Read};
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = BufReader::new(&mut stream);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            let method = line.split_ascii_whitespace().next().unwrap().to_owned();
+            let mut len = 0;
+            loop {
+                line.clear();
+                input.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; len];
+            input.read_exact(&mut body).unwrap();
+            handle_service(&mut stream, Some(&service), &method, &body);
+        }
+    });
+    let response: Value = ureq::post(&endpoint)
+        .send_json(json!({
+            "action":"set_limits", "file_bytes":12, "total_bytes":42, "reserve_bytes":19
+        }))
+        .unwrap()
+        .into_json()
+        .unwrap();
+    assert_eq!(response["account"], "signed_out");
+    assert_eq!(response["limits"]["file_bytes"], 12);
+    let response: Value = ureq::get(&endpoint).call().unwrap().into_json().unwrap();
+    assert_eq!(response["limits"]["total_bytes"], 42);
+    assert_eq!(response["limits"]["reserve_bytes"], 19);
+    worker.join().unwrap();
+}
+
+#[test]
+fn lan_route_without_peers_returns_immediately() {
+    let (_dir, rt, service) = setup(None);
+    let library =
+        Arc::new(LibrarySync::new(service.shelf.clone(), &"a".repeat(64), |_| Some(1024)).unwrap());
+    let lan = Lan {
+        runtime: Arc::downgrade(&rt),
+        library,
+    };
+    let item = LibraryPending {
+        uid: "item".into(),
+        sha256: "a".repeat(64),
+        size: 10,
+        kind: "file".into(),
+        name: None,
+    };
+    let start = Instant::now();
+    for _ in 0..100 {
+        assert!(!lan
+            .fetch(&item, &|| panic!(
+                "started a transfer without a connected device"
+            ))
+            .unwrap());
+    }
+    assert!(start.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
+fn revocation_stops_cloud_and_restores_lan_only_files() {
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, rt, service) = setup(Some(auth.clone()));
+    service.reconcile();
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    auth.store.fault(1, Fault::NotConnected);
+    service.action(Action::SyncNow).unwrap();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+    assert_eq!(service.snapshot().account, Account::SignInAgain);
+    assert!(Arc::ptr_eq(
+        rt.item_files.read().unwrap().as_ref().unwrap(),
+        &service.lan_only
+    ));
+}
+
+#[test]
+fn library_change_wakes_worker_and_publishes_after_quiet_time() {
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    service.shelf.library_set_device(&"a".repeat(64)).unwrap();
+    service.reconcile();
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    let category = service
+        .shelf
+        .sync_create_category("cloud-test", "Cloud test", None)
+        .unwrap()
+        .category
+        .id;
+    service
+        .shelf
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "note", Origin::pc(None), 1000)
+                .in_category(Some(category)),
+            false,
+        )
+        .unwrap();
+    wait_for(|| service.snapshot().waiting == 1);
+    assert_eq!(auth.store.uploads(), 0);
+    auth.store.advance(9);
+    service.wake(false);
+    assert_eq!(auth.store.uploads(), 0);
+    auth.store.advance(1);
+    service.wake(false);
+    wait_for(|| service.snapshot().backed_up == 1);
+    assert!(auth.store.uploads() > 0);
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+}

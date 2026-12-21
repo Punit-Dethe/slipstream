@@ -314,7 +314,7 @@ impl LibrarySync {
                     return Err(PeerError::Stopped);
                 }
                 if item.size <= max {
-                    self.download(conn, &peer, &item)?;
+                    self.download(conn, &peer, &item, &|| true)?;
                 }
                 last = item.uid;
             }
@@ -458,14 +458,38 @@ impl LibrarySync {
         }))
     }
 
+    pub(crate) fn fetch_from_lan(
+        &self,
+        peers: &super::PeerManager,
+        item: &LibraryPending,
+        allowed: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        for conn in peers.collection_connections() {
+            let peer = conn.peer();
+            if !allowed() {
+                break;
+            }
+            if conn.stopped() || self.permitted(&peer).is_none_or(|max| item.size > max) {
+                continue;
+            }
+            if self.download(conn.as_ref(), &peer, item, allowed).is_ok()
+                && self.store.cloud_file_here(item).map_err(io::Error::other)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn download(
         &self,
         conn: &dyn PeerConn,
         peer: &Peer,
         item: &LibraryPending,
+        requested: &dyn Fn() -> bool,
     ) -> Result<(), PeerError> {
         let path = self.parts(&peer.id).join(format!("{}.part", item.sha256));
-        if conn.stopped() || self.permitted(&conn.peer()).is_none() {
+        if !requested() || conn.stopped() || self.permitted(&conn.peer()).is_none() {
             return Ok(());
         }
         let Some(transfer) = self.begin_transfer(&path)? else {
@@ -503,7 +527,8 @@ impl LibrarySync {
             response.body
         };
         let allowed = || {
-            transfer.active()
+            requested()
+                && transfer.active()
                 && !conn.stopped()
                 && self
                     .permitted(&conn.peer())

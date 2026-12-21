@@ -196,16 +196,37 @@ impl SignIn {
     }
 
     pub fn start_sign_in(self: &Arc<Self>) -> io::Result<JoinHandle<io::Result<()>>> {
-        self.start_with(TIMEOUT, |url| {
-            crate::runtime::open_target(url);
-            Ok(())
-        })
+        self.start_notifying(|_| {})
     }
 
+    pub(crate) fn start_notifying(
+        self: &Arc<Self>,
+        done: impl FnOnce(&io::Result<()>) + Send + 'static,
+    ) -> io::Result<JoinHandle<io::Result<()>>> {
+        self.start_with_result(
+            TIMEOUT,
+            |url| {
+                crate::runtime::open_target(url);
+                Ok(())
+            },
+            done,
+        )
+    }
+
+    #[cfg(test)]
     pub(super) fn start_with(
         self: &Arc<Self>,
         timeout: Duration,
         open: impl FnOnce(&str) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<JoinHandle<io::Result<()>>> {
+        self.start_with_result(timeout, open, |_| {})
+    }
+
+    fn start_with_result(
+        self: &Arc<Self>,
+        timeout: Duration,
+        open: impl FnOnce(&str) -> io::Result<()> + Send + 'static,
+        done: impl FnOnce(&io::Result<()>) + Send + 'static,
     ) -> io::Result<JoinHandle<io::Result<()>>> {
         let mut state = self.state.lock().unwrap();
         if state.session.is_some() || state.waiting.is_some() {
@@ -219,6 +240,7 @@ impl SignIn {
         let worker_stop = stop.clone();
         let worker = thread::Builder::new()
             .name("google-sign-in".into())
+            .stack_size(512 * 1024)
             .spawn(move || {
                 let result = worker_stop
                     .check()
@@ -227,23 +249,45 @@ impl SignIn {
                         let code = flow.receive(deadline, &worker_stop)?;
                         sign_in.exchange(&flow, &code, &worker_stop)
                     });
-                let mut state = sign_in.state.lock().unwrap();
-                if state.generation != generation || worker_stop.check().is_err() {
-                    return Err(io::ErrorKind::Interrupted.into());
-                }
-                state.waiting = None;
-                let session = result?;
-                sign_in.save(SavedState::SignedIn {
-                    account: session.account.clone(),
-                    refresh: session.refresh.clone(),
-                })?;
-                state.session = Some(session);
-                state.needs_sign_in = false;
-                Ok(())
+                let result = (|| {
+                    let mut state = sign_in.state.lock().unwrap();
+                    if state.generation != generation || worker_stop.check().is_err() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    state.waiting = None;
+                    let session = result?;
+                    sign_in.save(SavedState::SignedIn {
+                        account: session.account.clone(),
+                        refresh: session.refresh.clone(),
+                    })?;
+                    state.session = Some(session);
+                    state.needs_sign_in = false;
+                    Ok(())
+                })();
+                done(&result);
+                result
             })?;
         state.generation = generation;
         state.waiting = Some(stop);
         Ok(worker)
+    }
+
+    pub(crate) fn sign_in_again(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.session.take().is_some() {
+            state.generation = state.generation.wrapping_add(1);
+            state.needs_sign_in = true;
+            let _ = self.save(SavedState::NeedsSignInAgain);
+        }
+    }
+
+    pub(crate) fn account_scope(&self) -> io::Result<String> {
+        use sha2::Digest;
+        let (_, account) = self.binding()?;
+        Ok(format!(
+            "{:x}",
+            sha2::Sha256::digest(format!("{}\0{account}", self.credentials.id))
+        ))
     }
 
     pub fn cancel_sign_in(&self) {

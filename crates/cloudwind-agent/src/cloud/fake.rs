@@ -40,6 +40,7 @@ struct Data {
 pub enum Fault {
     Fail,
     NetworkDown,
+    NotConnected,
     ReadNetworkDown,
     Cut(usize),
     CrashBefore,
@@ -103,6 +104,10 @@ impl Fake {
         self.0.lock().unwrap().quota = limit;
     }
 
+    pub(super) fn operations(&self) -> usize {
+        self.0.lock().unwrap().operations
+    }
+
     pub fn uploads(&self) -> usize {
         self.0.lock().unwrap().uploads
     }
@@ -128,6 +133,7 @@ impl Fake {
         match fault {
             Some(Fault::Fail) => Err(io::Error::other("fake store failure")),
             Some(Fault::NetworkDown) => Err(io::Error::from(io::ErrorKind::NetworkDown)),
+            Some(Fault::NotConnected) => Err(io::Error::from(io::ErrorKind::NotConnected)),
             Some(Fault::CrashBefore) => {
                 drop(data);
                 panic!("fake caller crash");
