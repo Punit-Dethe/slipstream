@@ -234,10 +234,10 @@ final class CloudTests: XCTestCase {
         let fake = try FakeDrive(root: root)
         let input = root.appendingPathComponent("large")
         let output = root.appendingPathComponent("large-received")
-        let chunk = Data(repeating: 29, count: Int(DriveStore.chunk))
+        let chunk = Data(repeating: 29, count: Int(DriveStore.uploadChunk))
         XCTAssertTrue(FileManager.default.createFile(atPath: input.path, contents: nil))
         let writer = try FileHandle(forWritingTo: input)
-        for _ in 0..<12 { try writer.write(contentsOf: chunk) }
+        for _ in 0..<10 { try writer.write(contentsOf: chunk) }
         try writer.close()
         let digest = try fileDigest(input)
         let key = CloudWire.blob + digest.sha
@@ -249,13 +249,112 @@ final class CloudTests: XCTestCase {
         let resumed = fake.store()
         let object = try await resumed.put(key, file: input, size: digest.size, sha: digest.sha, directory: root)
         XCTAssertEqual(fake.probes, 1)
-        XCTAssertEqual(fake.largestChunk, Int(DriveStore.chunk))
+        XCTAssertEqual(fake.largestChunk, Int(DriveStore.uploadChunk))
         XCTAssertEqual(fake.published.count, 1)
         try chunk.write(to: output)
+        let resumeOffset = DriveStore.uploadChunk + DriveStore.downloadRange
+        fake.cutDownloadAt = resumeOffset
+        do {
+            try await resumed.download(object, to: output, maximum: digest.size)
+            XCTFail("The next range should have lost its connection")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .networkConnectionLost) }
+        XCTAssertEqual(fileSize(output), resumeOffset)
         try await resumed.download(object, to: output, maximum: digest.size)
         XCTAssertEqual(try fileDigest(output).sha, digest.sha)
-        XCTAssertEqual(fake.largestRange, Int(DriveStore.chunk))
-        XCTAssertEqual(fake.firstRange, "bytes=\(DriveStore.chunk)-\(2 * DriveStore.chunk - 1)")
+        XCTAssertEqual(fake.largestRange, Int(DriveStore.downloadRange))
+        XCTAssertEqual(fake.ranges.first, "bytes=\(DriveStore.uploadChunk)-\(resumeOffset - 1)")
+        XCTAssertEqual(fake.ranges.dropFirst().prefix(2).map { $0 }, Array(repeating:
+            "bytes=\(resumeOffset)-\(resumeOffset + DriveStore.downloadRange - 1)", count: 2))
+    }
+
+    func testThreeSmallUploadsInParallelAndOneFailureDoesNotBlockTheOthers() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let (library, hashes) = try makeFiles(root, count: 3, bytes: 2048)
+        let engine = try CloudEngine(store: library, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        fake.delayBlobUploads = 0.2
+        fake.failedBlob = hashes[0]
+        let result = try await engine.backupFiles(wifi: true)
+        XCTAssertEqual(fake.maxBlobUploads, 3)
+        XCTAssertEqual(fake.idRequests, 1)
+        XCTAssertEqual(fake.blobSearches, 0)
+        XCTAssertEqual(result.blobs, Set(hashes.dropFirst()))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: library.awaiting(hashes[0]).path))
+    }
+
+    func testQuotaIsReservedBeforeStartingParallelUploads() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let (library, hashes) = try makeFiles(root, count: 3, bytes: 2048)
+        let engine = try CloudEngine(store: library, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        fake.quota = CloudEngine.diskReserve + 4096
+        fake.delayBlobUploads = 0.2
+        let result = try await engine.backupFiles(wifi: true)
+        XCTAssertEqual(fake.maxBlobUploads, 2)
+        XCTAssertEqual(result.blobs.intersection(hashes).count, 2)
+        XCTAssertEqual(result.overLimit, 1)
+    }
+
+    func testSignOutDuringAnUploadKeepsTheOnlyCopyOnThePhone() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let (library, hashes) = try makeFiles(root, count: 1, bytes: 2048)
+        let drive = fake.store()
+        let engine = try CloudEngine(store: library, drive: drive, account: "account")
+        _ = try await engine.sync()
+        fake.delayBlobUploads = 5
+        let started = expectation(description: "Upload is waiting for Drive response")
+        fake.onBlobUpload = { started.fulfill() }
+        let upload = Task { try await engine.backupFiles(wifi: true) }
+        await fulfillment(of: [started], timeout: 3)
+        upload.cancel()
+        await drive.invalidate()
+        do { _ = try await upload.value; XCTFail("Signed-out upload completed") }
+        catch { XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: library.awaiting(hashes[0]).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: library.blob(hashes[0]).path))
+    }
+
+    @MainActor
+    func testPollingRunsOnlyOnScreenWithAMissingComputer() async throws {
+        let timer = CloudPoll(interval: .milliseconds(20))
+        var ticks = 0
+        timer.update(active: true, signedIn: true, allComputersConnected: true) { ticks += 1 }
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(ticks, 0)
+        let checked = expectation(description: "Drive check")
+        checked.assertForOverFulfill = false
+        timer.update(active: true, signedIn: true, allComputersConnected: false) {
+            ticks += 1
+            if ticks == 1 { checked.fulfill() }
+        }
+        await fulfillment(of: [checked], timeout: 2)
+        timer.update(active: true, signedIn: true, allComputersConnected: true) { ticks += 1 }
+        let connected = ticks
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(ticks, connected)
+        timer.update(active: false, signedIn: true, allComputersConnected: false) { ticks += 1 }
+        let before = ticks
+        try await Task.sleep(for: .milliseconds(70))
+        XCTAssertEqual(ticks, before)
+    }
+
+    private func makeFiles(_ root: URL, count: Int, bytes: Int) throws -> (LibraryStore, [String]) {
+        let library = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                   writer: String(repeating: "e", count: 64))
+        try library.migrate()
+        let shelf = try library.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Files"}"#.utf8)))
+        let category = try XCTUnwrap(shelf.ordered.first?.id)
+        var hashes: [String] = []
+        for index in 0..<count {
+            let path = root.appendingPathComponent("file-\(index)")
+            try Data(repeating: UInt8(index), count: bytes).write(to: path)
+            hashes.append(try fileDigest(path).sha)
+            _ = try library.add([.file(path, name: path.lastPathComponent, mime: "application/octet-stream")], category: category)
+        }
+        return (library, hashes)
     }
 
     func testOnlyCopyWaitsForMatchingDriveChecksum() async throws {
@@ -298,13 +397,24 @@ private final class FakeDrive {
     var holdChanges = false
     var expireCheckpoint = false
     var cutUpload = false
+    var cutDownloadAt: Int64?
     var wrongUploadChecksum = false
     var startRequests = 0
     var probes = 0
     var largestChunk = 0
     var largestRange = 0
-    var firstRange: String?
+    var ranges: [String] = []
     var published: [String] = []
+    var quota: Int64 = 15_000_000_000
+    var idRequests = 0
+    var blobSearches = 0
+    var failedBlob: String?
+    var delayBlobUploads: Double = 0
+    var onBlobUpload: (() -> Void)?
+    private let transferLock = NSLock()
+    private var blobUploads = 0
+    private var peakBlobUploads = 0
+    var maxBlobUploads: Int { transferLock.withLock { peakBlobUploads } }
     private var next = 0
     private var entries: [String: Entry] = [:]
     private var staged: [String: Entry] = [:]
@@ -332,6 +442,17 @@ private final class FakeDrive {
     }
 
     private func id() -> String { next += 1; return "test-\(next)" }
+
+    func startBlob() -> Double {
+        transferLock.withLock {
+            blobUploads += 1
+            peakBlobUploads = max(peakBlobUploads, blobUploads)
+        }
+        onBlobUpload?()
+        return delayBlobUploads
+    }
+
+    func finishBlob() { transferLock.withLock { blobUploads -= 1 } }
 
     func seed(_ key: String, _ data: Data, mime: String = "application/octet-stream", changed: Bool = false) throws {
         let id = id()
@@ -400,7 +521,7 @@ private final class FakeDrive {
         }
         if path.hasSuffix("/about") {
             return try json(["user": ["emailAddress": "test@example.invalid", "permissionId": "account"],
-                             "storageQuota": ["limit": "15000000000", "usage": "0"]])
+                             "storageQuota": ["limit": String(quota), "usage": "0"]])
         }
         if path.hasSuffix("/changes/startPageToken") {
             startRequests += 1
@@ -415,9 +536,13 @@ private final class FakeDrive {
             return try json(["newStartPageToken": String(holdChanges ? after : events.count),
                              "changes": holdChanges ? [] : Array(events.dropFirst(after))])
         }
-        if path.hasSuffix("/generateIds") { return try json(["ids": [id()]]) }
+        if path.hasSuffix("/generateIds") {
+            idRequests += 1
+            return try json(["ids": (0..<(Int(query["count"] ?? "") ?? 1)).map { _ in id() }])
+        }
         if path == "/drive/v3/files", method == "GET" {
             let filter = query["q"] ?? ""
+            if filter.contains(CloudWire.blob) { blobSearches += 1 }
             let objects = entries.values.filter { entry in
                 let key = (entry.metadata["appProperties"] as? [String: String])?["k"] ?? ""
                 if lagListing && key.hasPrefix(CloudStateKey.prefix) { return false }
@@ -442,10 +567,13 @@ private final class FakeDrive {
             let bodyStart = try XCTUnwrap(data.range(of: metadataDelimiter, in: bodyHeader.lowerBound..<data.endIndex))
             let bodyEnd = try XCTUnwrap(data.range(of: Data("\r\n--".utf8), options: .backwards))
             let metadata = try XCTUnwrap(JSONSerialization.jsonObject(with: data[first.upperBound..<boundary.lowerBound]) as? [String: Any])
+            let key = (metadata["appProperties"] as? [String: String])?["k"] ?? ""
+            if key == CloudWire.blob + (failedBlob ?? "") { return (400, ["X-Test-Blob": "1"], Data()) }
             let id = try XCTUnwrap(metadata["id"] as? String)
             let file = root.appendingPathComponent(id)
             try data[bodyStart.upperBound..<bodyEnd.lowerBound].write(to: file)
-            return try json(complete(Entry(metadata: metadata, path: file)))
+            let (status, headers, result) = try json(complete(Entry(metadata: metadata, path: file)))
+            return (status, key.hasPrefix(CloudWire.blob) ? headers.merging(["X-Test-Blob": "1"]) { _, value in value } : headers, result)
         }
         let id = url.lastPathComponent
         if path.hasPrefix("/upload/test/"), method == "PUT" {
@@ -474,9 +602,10 @@ private final class FakeDrive {
         }
         if query["alt"] != "media" { return try json(entry.metadata) }
         if let range = request.value(forHTTPHeaderField: "Range") {
-            if firstRange == nil { firstRange = range }
+            ranges.append(range)
             let numbers = range.dropFirst(6).split(separator: "-").compactMap { Int64($0) }
             guard numbers.count == 2 else { throw CloudError.invalid }
+            if cutDownloadAt == numbers[0] { cutDownloadAt = nil; throw URLError(.networkConnectionLost) }
             let file = try FileHandle(forReadingFrom: entry.path)
             defer { try? file.close() }
             let count = Int(numbers[1] - numbers[0] + 1)
@@ -492,6 +621,9 @@ private final class FakeDrive {
 private final class FakeDriveProtocol: URLProtocol {
     private static let lock = NSLock()
     private static weak var store: FakeDrive?
+    private let completionLock = NSLock()
+    private var stopped = false
+    private var pending: FakeDrive?
 
     static func register(_ store: FakeDrive) {
         lock.withLock { self.store = store }
@@ -502,16 +634,43 @@ private final class FakeDriveProtocol: URLProtocol {
 
     override func startLoading() {
         do {
-            let (status, headers, data) = try Self.lock.withLock {
-                try XCTUnwrap(Self.store).reply(request)
+            let (store, reply) = try Self.lock.withLock {
+                let store = try XCTUnwrap(Self.store)
+                return (store, try store.reply(request))
             }
+            let (status, headers, data) = reply
             let response = try XCTUnwrap(HTTPURLResponse(url: XCTUnwrap(request.url), statusCode: status,
                                                          httpVersion: "HTTP/1.1", headerFields: headers))
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            if !data.isEmpty { client?.urlProtocol(self, didLoad: data) }
-            client?.urlProtocolDidFinishLoading(self)
+            if headers["X-Test-Blob"] != nil, store.delayBlobUploads > 0 {
+                let delay = store.startBlob()
+                let scheduled = completionLock.withLock {
+                    guard !stopped else { return false }
+                    pending = store
+                    return true
+                }
+                if scheduled {
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { self.deliver(response, data) }
+                } else { store.finishBlob() }
+            } else { deliver(response, data) }
         } catch { client?.urlProtocol(self, didFailWithError: error) }
     }
 
-    override func stopLoading() {}
+    private func deliver(_ response: HTTPURLResponse, _ data: Data) {
+        guard complete() else { return }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if !data.isEmpty { client?.urlProtocol(self, didLoad: data) }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    private func complete() -> Bool {
+        completionLock.withLock {
+            guard !stopped else { return false }
+            stopped = true
+            pending?.finishBlob()
+            pending = nil
+            return true
+        }
+    }
+
+    override func stopLoading() { _ = complete() }
 }

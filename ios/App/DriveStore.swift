@@ -638,7 +638,11 @@ actor DriveStore {
         let output = try FileHandle(forWritingTo: target)
         defer { try? output.close() }
         var offset = Int64(try output.seekToEnd())
-        if offset > size { try output.truncate(atOffset: 0); offset = 0 }
+        if offset > size {
+            try output.truncate(atOffset: 0)
+            try output.seek(toOffset: 0)
+            offset = 0
+        }
         while offset < size {
             let end = offset + min(size - offset, Self.downloadRange) - 1
             let ranged = offset != 0 || end + 1 != size

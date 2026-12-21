@@ -49,6 +49,7 @@ actor CloudEngine {
         let payload: URL
         let abandoned: Write?
     }
+    private typealias PublicationOutcome = (Publication, Swift.Result<DriveObject, Error>)
 
     private struct FileRow {
         let uid, hash: String
@@ -116,6 +117,7 @@ actor CloudEngine {
     private var transfers = 0
     private var backupRunning = false
     private var syncing = false
+    private var fileCheckpointFresh = false
     private var retry: [String: (date: Date, delay: Double)] = [:]
     private var filesToUpload: [FileRow] = []
     private var mediaIndex: [String: [DriveObject]]?
@@ -140,6 +142,7 @@ actor CloudEngine {
     func sync(now: Date = Date(), deferFetch: Bool = false) async throws -> Result {
         guard !syncing, !backupRunning else { throw CancellationError() }
         syncing = true
+        fileCheckpointFresh = false
         defer { syncing = false }
         try store.migrate()
         // When every computer has caught up on the LAN, defer a read-only check. Relay and
@@ -208,6 +211,7 @@ actor CloudEngine {
         if !refreshCoverage, lastRevision == revision, journal.pending.isEmpty,
            journal.relay.values.allSatisfy({ $0 > now }) {
             if !journal.obsolete.isEmpty { try await cleanReplaced() }
+            fileCheckpointFresh = true
             return result()
         }
         let aggregate = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
@@ -226,6 +230,7 @@ actor CloudEngine {
         try await cleanReplaced()
         lastRevision = revision == (try store.revision()) ? revision : nil
         filesToUpload = files.sorted { ($0.size, $0.uid) < ($1.size, $1.uid) }
+        fileCheckpointFresh = true
         return result()
     }
 
@@ -543,10 +548,15 @@ actor CloudEngine {
                 (write, payload) = try prepare(rows, bucket: bucket, digest: digest)
             }
             let abandoned = pending.flatMap { $0.key == write.key ? nil : $0 }
+            let large = write.size > DriveStore.smallUpload
+            if large, !batch.isEmpty {
+                try await publishBatch(batch)
+                batch.removeAll(keepingCapacity: true)
+            }
             if let abandoned { journal.obsolete[abandoned.key] = Previous(sha: abandoned.sha, id: abandoned.id) }
             journal.pending[bucket] = write
             batch.append(Publication(bucket: bucket, write: write, payload: payload, abandoned: abandoned))
-            if batch.count == 3 {
+            if large || batch.count == 3 {
                 try await publishBatch(batch)
                 batch.removeAll(keepingCapacity: true)
             }
@@ -563,7 +573,7 @@ actor CloudEngine {
             }
         }
         let drive = self.drive, directory = self.directory
-        let outcomes = await withTaskGroup(of: (Publication, Swift.Result<DriveObject, Error>).self) { group in
+        let outcomes = await withTaskGroup(of: PublicationOutcome.self) { group in
             for job in batch {
                 group.addTask {
                     let write = job.write
@@ -573,7 +583,7 @@ actor CloudEngine {
                     } catch { return (job, .failure(error)) }
                 }
             }
-            var outcomes: [(Publication, Swift.Result<DriveObject, Error>)] = []
+            var outcomes: [PublicationOutcome] = []
             for await outcome in group { outcomes.append(outcome) }
             return outcomes
         }
@@ -703,6 +713,8 @@ actor CloudEngine {
     func backupFiles(wifi: Bool) async throws -> Result {
         guard !backupRunning, !syncing else { return result() }
         backupRunning = true
+        let freshCheckpoint = fileCheckpointFresh
+        fileCheckpointFresh = false
         defer { backupRunning = false }
         overLimit = 0
         var available: Int64?
@@ -722,7 +734,8 @@ actor CloudEngine {
                 let large = row.size > DriveStore.smallUpload
                 if large, !jobs.isEmpty { break }
                 index += 1
-                guard let job = try await fileJob(row, wifi: wifi, known: mediaObjects()[CloudWire.blob + row.hash] ?? [],
+                guard let job = try await fileJob(row, wifi: wifi, freshCheckpoint: freshCheckpoint,
+                                                  known: mediaObjects()[CloudWire.blob + row.hash] ?? [],
                                                   changed: &changed) else { continue }
                 if available == nil { available = try await drive.available() }
                 try Task.checkCancellation()
@@ -791,7 +804,7 @@ actor CloudEngine {
         return result()
     }
 
-    private func fileJob(_ row: FileRow, wifi: Bool, known initial: [DriveObject],
+    private func fileJob(_ row: FileRow, wifi: Bool, freshCheckpoint: Bool, known initial: [DriveObject],
                          changed: inout Bool) async throws -> FileJob? {
         let key = CloudWire.blob + row.hash
         let thumb = CloudWire.thumb + row.hash
@@ -828,7 +841,7 @@ actor CloudEngine {
         let uploadThumb = (uploadBlob || backed) && !hasThumbnail && canThumbnail && (retry[thumb]?.date ?? .distantPast) <= Date()
         guard uploadBlob || uploadThumb else { return nil }
         return FileJob(row: row, uploadBlob: uploadBlob, uploadThumb: uploadThumb,
-                       search: journal.token == nil, known: known)
+                       search: !freshCheckpoint, known: known)
     }
 
     private func sendFile(_ job: FileJob) async -> FileOutcome {
