@@ -217,6 +217,44 @@ fn network_failure_waits_and_resume_resets_backoff() {
 }
 
 #[test]
+fn an_unreadable_backup_is_reported_while_other_edits_are_waiting() {
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    service.shelf.library_set_device(&"a".repeat(64)).unwrap();
+    let key = crate::cloud::wire::StateKey::path(&"b".repeat(32), 4, &"c".repeat(32));
+    auth.store
+        .put(
+            &key,
+            Upload {
+                bytes: 3,
+                reader: &mut Cursor::new(b"bad"),
+            },
+        )
+        .unwrap();
+    let category = service
+        .shelf
+        .sync_create_category("shared", "Shared", None)
+        .unwrap()
+        .category
+        .id;
+    service
+        .shelf
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "new note", Origin::pc(None), 1000)
+                .in_category(Some(category)),
+            false,
+        )
+        .unwrap();
+    service.reconcile();
+    wait_for(|| service.snapshot().waiting == 1);
+    assert_eq!(service.snapshot().activity, Activity::Error);
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+}
+
+#[test]
 fn delete_failure_stays_pending_across_restart_and_retries_only_this_namespace() {
     let auth = FakeLogin::new(Account::SignedIn);
     let (_dir, rt, service) = setup(Some(auth.clone()));

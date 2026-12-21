@@ -1227,12 +1227,12 @@ impl<A: Login> Service<A> {
                         Ok(status) => {
                             schedule.reset();
                             due = engine.next_due(now)?;
-                            let activity = if status.waiting != 0 || due <= now + 1 {
-                                Activity::Syncing
-                            } else if status.over_limit != 0 {
+                            let activity = if status.over_limit != 0 {
                                 Activity::OverLimit
                             } else if status.error || status.unreadable_state {
                                 Activity::Error
+                            } else if status.waiting != 0 || due <= now + 1 {
+                                Activity::Syncing
                             } else {
                                 Activity::UpToDate
                             };
