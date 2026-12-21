@@ -418,6 +418,56 @@ class ScreenshotTest {
         }
     }
 
+    // ==================== Collection switches ====================
+
+    private fun collectionSheet(editing: dev.cloudwind.core.ShelfCategory) = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize(), color = dev.cloudwind.app.ui.CwTheme.colors.sheetBg) {
+                dev.cloudwind.app.ui.CategoryEditorBody(editing, switches = true, onSave = { _, _, _ -> }, onDelete = {})
+            }
+        }
+    }
+
+    private val ideas = dev.cloudwind.core.ShelfCategory("c1", "Ideas", "#30D158", 0, now * 1000L)
+
+    @Test
+    fun collection_switches_on_dark() = collectionSheet(ideas)
+
+    @Test
+    fun collection_switches_sync_off_dark() = collectionSheet(ideas.copy(shared = false, cloud = false))
+
+    @Test
+    fun collection_switches_cloud_off_dark() = collectionSheet(ideas.copy(cloud = false))
+
+    @Test
+    fun collection_switch_marks_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                val state = sampleShelfState()
+                dev.cloudwind.app.ui.ShelfHomeScreen(
+                    ui = state.copy(
+                        sharedCollections = true,
+                        shelfCategories = state.shelfCategories.mapIndexed { i, cat ->
+                            when (i) {
+                                1 -> cat.copy(name = "Passwords and private notes kept on this phone", shared = false)
+                                2 -> cat.copy(cloud = false)
+                                else -> cat
+                            }
+                        },
+                    ),
+                    onOpenClips = {},
+                    onNewCollection = {},
+                    onEditCollection = {},
+                    onOpenSettings = {},
+                    onSyncNow = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun cloud_settings_signed_out_with_devices_dark() = cloudSettings(sampleShelfState().copy(devices = devices, cloud = CloudState()))
+
     @Test
     fun brand_adaptive_icons() = paparazzi.snapshot {
         val squircle = GenericShape { size, _ ->

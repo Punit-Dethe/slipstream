@@ -391,15 +391,22 @@ fun ShelfHomeScreen(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
                                 FolderFilledIcon(folderColor, Modifier.size(20.dp))
-                                Text(
-                                    text = cat.name,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Normal,
-                                    color = col.ink1,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
                                     modifier = Modifier.weight(1f),
-                                )
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = cat.name,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Normal,
+                                        color = col.ink1,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    )
+                                    CollectionMarks(cat)
+                                }
                                 if (count > 0) {
                                     Text(
                                         text = count.toString(),
@@ -908,5 +915,16 @@ private fun ConnectionPopoverDisconnectedPreview() {
                 onAction = {},
             )
         }
+    }
+}
+
+/** A lock for a collection kept only on this device, a crossed-out cloud for one kept out of Google Drive. */
+@Composable
+internal fun CollectionMarks(cat: ShelfCategory) {
+    val tint = CwTheme.colors.ink3
+    if (!cat.shared) {
+        LockIcon(tint, Modifier.size(14.dp).semantics { contentDescription = "Only on this device" })
+    } else if (!cat.cloud) {
+        CloudOffIcon(tint, Modifier.size(16.dp).semantics { contentDescription = "Not backed up to Google Drive" })
     }
 }

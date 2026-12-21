@@ -901,12 +901,13 @@ fun ClipboardFirstHost(
                     showNewCategory = false
                     editingCategory = null
                 },
-                onSave = { name, hex ->
+                switches = ui.sharedCollections,
+                onSave = { name, hex, switches ->
                     if (currentEdit == null) {
-                        vm.createCategory(name, hex)
+                        vm.createCategory(name, hex, switches)
                         showToast("Created $name")
                     } else {
-                        vm.updateCategory(currentEdit.id, name, hex)
+                        vm.updateCategory(currentEdit.id, name, hex, switches.takeIf { ui.sharedCollections })
                         showToast("Updated $name")
                     }
                     showNewCategory = false

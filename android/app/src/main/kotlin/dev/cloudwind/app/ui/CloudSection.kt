@@ -38,7 +38,7 @@ private fun isCalmCloudStatus(status: String): Boolean =
     status.isEmpty() || status == "Up to date" || status == "Syncing…" || "waiting for" in status
 
 @Composable
-internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions) {
+internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions, otherDevices: String? = null) {
     val col = CwTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         SectionLabel("Cloud Backup")
@@ -54,7 +54,10 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions) {
                     onClick = actions.signIn,
                 )
             }
-            SectionFootnote("Back up your collections and keep them in sync away from home. $NOT_ENCRYPTED")
+            SectionFootnote(
+                if (otherDevices != null) "Sign in with the same Google account as $otherDevices to keep your collections in sync away from home. $NOT_ENCRYPTED"
+                else "Back up your collections and keep them in sync away from home. $NOT_ENCRYPTED",
+            )
             return
         }
         InsetCard {

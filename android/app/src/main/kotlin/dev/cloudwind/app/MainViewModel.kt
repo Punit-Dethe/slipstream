@@ -102,6 +102,9 @@ data class UiState(
     )
 }
 
+/** "Sync with your devices" (this phone only) and "Back up to Google Drive" (all devices) of a collection. */
+data class CollectionSwitches(val shared: Boolean = true, val cloud: Boolean = true)
+
 /** One line of "Your devices". */
 data class DeviceRow(
     val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean,
@@ -823,19 +826,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun createCategory(name: String, color: String?) {
+    fun createCategory(name: String, color: String?, switches: CollectionSwitches = CollectionSwitches()) {
         val clean = name.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
-            shelfDb.enqueueCreateCategory(clean, color)
+            shelfDb.enqueueCreateCategory(clean, color, shared = switches.shared, cloud = switches.cloud)
             refreshShelf()
             replayNudge.trySend(Unit)
         }
     }
 
-    fun updateCategory(categoryId: String, name: String?, color: String?) {
+    fun updateCategory(categoryId: String, name: String?, color: String?, switches: CollectionSwitches? = null) {
         viewModelScope.launch(Dispatchers.IO) {
             shelfDb.enqueueUpdateCategory(categoryId, name?.trim()?.takeIf { it.isNotEmpty() }, color)
+            switches?.let { shelfDb.setCategorySwitches(categoryId, it.shared, it.cloud) }
             refreshShelf()
             replayNudge.trySend(Unit)
         }

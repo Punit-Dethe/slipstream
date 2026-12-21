@@ -210,7 +210,15 @@ fun SettingsScreen(
             }
         }
 
-        CloudBackupSection(ui.cloud, cloud)
+        // Each device signs in to Google Drive itself, also one that joined by QR code.
+        CloudBackupSection(
+            ui.cloud, cloud,
+            otherDevices = when {
+                ui.devices.any { it.computer && !it.thisPhone } -> "your computer"
+                ui.devices.any { !it.thisPhone } -> "your other devices"
+                else -> null
+            },
+        )
 
         // ---- Notifications & Theme ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
