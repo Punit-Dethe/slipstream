@@ -340,12 +340,16 @@ class CloudBackupTest {
     @Test fun aReturningConnectionIsUsedAtOnce() = runBlocking {
         signIn()
         drive.fault = { _, _, _, _ -> throw IOException("no route") }
+        val connectivity = shadowOf(ctx.getSystemService(ConnectivityManager::class.java))
+        val listening = connectivity.networkCallbacks.size
         val screen = launch(Dispatchers.Default) { cloud.follow() }
         try {
             withTimeout(20_000) { cloud.state.first { it.status == "Waiting for an internet connection." } }
+            // The first pass can fail before the app listens for the network.
+            withTimeout(5_000) { while (connectivity.networkCallbacks.size <= listening) delay(10) }
             drive.fault = { _, _, _, _ -> null }
             val network = ShadowNetwork.newInstance(77)
-            shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).networkCallbacks.toList().forEach { it.onAvailable(network) }
+            connectivity.networkCallbacks.toList().forEach { it.onAvailable(network) }
             // The next regular attempt is at least five seconds away.
             withTimeout(4_000) { cloud.state.first { it.status == "Up to date" } }
             Unit
