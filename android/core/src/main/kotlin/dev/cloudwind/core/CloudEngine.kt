@@ -148,7 +148,7 @@ class CloudEngine(
         val next = drive.changes(token, stop) { page ->
             db.transaction { for ((id, file) in page) if (file == null) gone(id) else seen(file, pass) }
         }
-        if (next != token) db.run("UPDATE cloud_state SET token = ?", next)
+        db.run("UPDATE cloud_state SET token = ? WHERE token IS NOT ?", next, next)
     }
 
     private fun seen(file: DriveObject, pass: Long, read: Int = 0) {

@@ -172,7 +172,7 @@ class FakeDrive(private val root: File) {
                 putJsonObject("user") { put("emailAddress", "someone@example.invalid"); put("permissionId", "account") }
                 putJsonObject("storageQuota") { limit?.let { put("limit", it.toString()) }; put("usage", usage.toString()) }
             }.toString())
-            at == "/drive/v3/changes/startPageToken" -> Reply(200, "{\"startPageToken\":\"${events.size}\"}")
+            at == "/drive/v3/changes/startPageToken" -> Reply(200, "{\"startPageToken\":\"${if (lagging) 0 else events.size}\"}")
             at == "/drive/v3/changes" -> {
                 val from = query.getValue("pageToken").toInt()
                 val until = if (lagging) from else minOf(events.size, from + query.getValue("pageSize").toInt())
@@ -249,7 +249,10 @@ class CloudPhone(number: Int, private val cloud: FakeDrive, root: File) : CloudF
     var unmetered = true
     lateinit var drive: DriveStore
     lateinit var engine: CloudEngine
-    init { restart() }
+    init {
+        device.files.root = dir
+        restart()
+    }
 
     fun restart(access: DriveAccess = DriveAccess { "good" }) {
         device.restart()
