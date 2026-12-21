@@ -82,9 +82,9 @@ internal fun SendTargetList(computers: List<SendTarget>, onPick: (SendTarget) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .clickable { onPick(computer) }
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
@@ -114,16 +114,8 @@ private fun BottomSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = col.sheetBg,
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 5.dp)
-                    .clip(CircleShape)
-                    .background(col.ink3),
-            )
-        },
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -202,15 +194,15 @@ private fun HomePcSheetContent(
         ConnectionState.NEEDS_PAIRING -> "Needs Pairing"
     }
 
-    val pcTitle = ui.pcName.ifBlank { "Home PC" }
+    val pcTitle = ui.pcName.ifBlank { "Computer" }
     CenteredSheetHeader(
         title = pcTitle,
         subtitle = statusSub,
         icon = { SheetIconBadge(col.slateTile) { PcTileIcon(Color.White, Modifier.size(30.dp)) } },
     )
 
-    InsetCard(containerColor = col.sheetSurface) {
-        if (!ui.pcHost.isNullOrBlank()) {
+    if (!ui.pcHost.isNullOrBlank()) {
+        InsetCard(containerColor = col.sheetSurface) {
             SheetKvRow("Address", ui.pcHost)
         }
     }
@@ -218,7 +210,7 @@ private fun HomePcSheetContent(
     if (confirmDisconnect) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "You can pair again from the Devices page on your PC.",
+                text = "You can pair again from the Devices page on your computer.",
                 fontSize = 13.5.sp,
                 lineHeight = 18.5.sp,
                 color = col.ink2,
@@ -308,8 +300,8 @@ private fun SheetKvRow(key: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
-            .padding(horizontal = 16.dp),
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {

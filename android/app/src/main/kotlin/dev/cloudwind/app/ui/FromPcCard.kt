@@ -33,7 +33,7 @@ import dev.cloudwind.core.ShelfSync
 @Composable
 fun FromPcCard(ui: UiState, a: HomeActions) {
     val col = CwTheme.colors
-    val source = ui.pcName.ifBlank { "PC" }
+    val source = ui.pcName.ifBlank { "Computer" }
     var selectedReceivedId by remember { mutableStateOf<String?>(null) }
     var selectedPendingId by remember { mutableStateOf<String?>(null) }
 
@@ -46,7 +46,12 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
     ) {
         if (ui.pendingFromPc.isEmpty() && ui.fromPc.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Text("Nothing yet", fontSize = 16.sp, color = col.ink2)
+                Text(
+                    text = "Nothing yet",
+                    fontSize = 16.sp,
+                    color = col.ink2,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 12.dp),
+                )
             }
         }
         items(ui.pendingFromPc, key = { "pending-${it.id}" }) { entry ->
@@ -68,7 +73,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 InsetCard {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -88,7 +93,7 @@ fun FromPcCard(ui: UiState, a: HomeActions) {
             val note = if (ui.pushWakeStatus == PushWakeStatus.NO_PLAY_SERVICES || ui.pushWakeStatus == PushWakeStatus.NOT_BUILT_IN ||
                 ui.pushWakeStatus == PushWakeStatus.NOT_WORKING
             ) {
-                "Received files are saved to Downloads. Open Slipstream to receive new items from your PC."
+                "Received files are saved to Downloads. Open Slipstream to receive new items from your computer."
             } else {
                 "Received files are saved to Downloads."
             }

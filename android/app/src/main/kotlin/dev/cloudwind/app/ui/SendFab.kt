@@ -48,7 +48,7 @@ fun SendToPcFab(
     modifier: Modifier = Modifier,
 ) {
     SlipstreamFab(
-        contentDescription = "Send files to PC",
+        contentDescription = "Send files to computer",
         onClick = onClick,
         modifier = modifier,
     ) {
@@ -148,15 +148,7 @@ fun CategoryFileTooLargeSheet(
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = col.sheetBg,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 5.dp)
-                    .clip(CircleShape)
-                    .background(col.ink3),
-            )
-        },
+        dragHandle = { SheetDragHandle() },
     ) {
         Column(
             modifier = Modifier
@@ -173,14 +165,14 @@ fun CategoryFileTooLargeSheet(
                 color = col.amber,
             )
             Text(
-                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your PC.",
+                text = "“${SendNaming.shortDisplayName(fileName, 34)}” (${formatBytes(sizeBytes)}) exceeds the 50 MB limit for categories. Quick Send sends larger files straight to your computer.",
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = col.ink2,
                 textAlign = TextAlign.Center,
             )
             PillPrimaryButton(
-                text = "Quick Send to PC instead",
+                text = "Quick Send instead",
                 onClick = onQuickSendInstead,
                 modifier = Modifier.fillMaxWidth(),
             )
