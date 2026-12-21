@@ -13,8 +13,10 @@ import dev.cloudwind.core.MdnsDiscovery
 import dev.cloudwind.core.MdnsEndpoint
 import java.io.Closeable
 import java.net.InetAddress
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -52,7 +54,6 @@ internal class MdnsBrowser(
     private val closed = AtomicBoolean(false)
     private var discoveryActive = false
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var executor: ExecutorService? = null
 
     // API 34+ ServiceInfoCallback tracking (Any to keep pre-34 bytecode verification safe).
     private val infoCallbacks = HashMap<String, Any>()
@@ -125,15 +126,8 @@ internal class MdnsBrowser(
             return false
         }
         acquireMulticastLockIfRequired()
-        val exec = Executors.newSingleThreadExecutor { r ->
-            Thread(r, "cw-mdns").apply { isDaemon = true }
-        }
         synchronized(lock) {
-            if (closed.get()) {
-                exec.shutdownNow()
-                return false
-            }
-            executor = exec
+            if (closed.get()) return false
             discoveryActive = true
         }
         return try {
@@ -142,7 +136,7 @@ internal class MdnsBrowser(
                     MdnsDiscovery.SERVICE_TYPE,
                     NsdManager.PROTOCOL_DNS_SD,
                     network,
-                    exec,
+                    CALLBACKS,
                     discoveryListener,
                 )
             } else {
@@ -168,14 +162,11 @@ internal class MdnsBrowser(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             unregisterAllInfoCallbacksApi34()
         }
-        val execToStop: ExecutorService?
         val mlToRelease: WifiManager.MulticastLock?
         synchronized(lock) {
             pendingResolves.clear()
             queuedNames.clear()
             resolveInFlight = false
-            execToStop = executor
-            executor = null
             mlToRelease = multicastLock
             multicastLock = null
         }
@@ -183,7 +174,6 @@ internal class MdnsBrowser(
             if (mlToRelease?.isHeld == true) mlToRelease.release()
         } catch (_: Exception) {
         }
-        execToStop?.shutdownNow()
     }
 
     private fun stopDiscoverySafe() {
@@ -229,7 +219,6 @@ internal class MdnsBrowser(
     private fun registerInfoCallbackApi34(serviceInfo: NsdServiceInfo) {
         val mgr = nsdManager ?: return
         val name = serviceInfo.serviceName ?: return
-        val exec = synchronized(lock) { executor } ?: return
         val cb = object : NsdManager.ServiceInfoCallback {
             override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
                 synchronized(lock) { infoCallbacks.remove(name) }
@@ -272,7 +261,7 @@ internal class MdnsBrowser(
             try { mgr.unregisterServiceInfoCallback(prev) } catch (_: Exception) {}
         }
         try {
-            mgr.registerServiceInfoCallback(serviceInfo, exec, cb)
+            mgr.registerServiceInfoCallback(serviceInfo, CALLBACKS, cb)
         } catch (_: Exception) {
             synchronized(lock) { infoCallbacks.remove(name) }
         }
@@ -359,5 +348,13 @@ internal class MdnsBrowser(
 
     companion object {
         private const val TAG = "CloudwindMdns"
+
+        /**
+         * Android may answer after a browser is closed, and an executor that was shut down then
+         * crashes the app. This one is never shut down; its one thread ends when idle.
+         */
+        private val CALLBACKS: Executor = ThreadPoolExecutor(0, 1, 30, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+            Thread(r, "cw-mdns").apply { isDaemon = true }
+        }
     }
 }
