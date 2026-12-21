@@ -74,6 +74,11 @@ final class CloudTests: XCTestCase {
         let cancelled = NSError(domain: ASWebAuthenticationSessionError.errorDomain,
                                 code: ASWebAuthenticationSessionError.Code.canceledLogin.rawValue)
         XCTAssertEqual(GoogleSignIn.callbackError(cancelled), .cancelled)
+        let presentationFailed = NSError(domain: ASWebAuthenticationSessionError.errorDomain,
+                                         code: ASWebAuthenticationSessionError.Code.presentationContextNotProvided.rawValue)
+        XCTAssertEqual(GoogleSignIn.callbackError(presentationFailed), .signInFailed)
+        XCTAssertEqual(GoogleSignIn.callbackError(nil), .signInFailed)
+        XCTAssertEqual(CloudError.signInFailed.localizedDescription, "Couldn’t open Google sign-in. Try again.")
         let fake = try FakeDrive(root: directory())
         fake.tokenScope = ""
         let signIn = fake.store(signedIn: false)
@@ -402,6 +407,209 @@ final class CloudTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.awaiting(hash).path))
         XCTAssertEqual(try fileDigest(library.blob(hash)).sha, hash)
     }
+
+    func testCloudOffWithholdsItemsAndFilesRetainsExistingDriveDataAndDoesNotDeleteOnReceive() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let writerA = String(repeating: "e", count: 64)
+        let writerB = String(repeating: "f", count: 64)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")), writer: writerA)
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")), writer: writerB)
+        try storeA.migrate()
+        try storeB.migrate()
+
+        let s1 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"LocalOnly"}"#.utf8)))
+        let offID = try XCTUnwrap(s1.ordered.first { $0.name == "LocalOnly" }?.id)
+        let s2 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"BackedUp"}"#.utf8)))
+        let onID = try XCTUnwrap(s2.ordered.first { $0.name == "BackedUp" }?.id)
+        let s3 = try storeA.add([.text("Already in Drive")], category: offID)
+        let existingID = try XCTUnwrap(s3.items.values.first { $0.text == "Already in Drive" }?.id)
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        _ = try await engineA.sync()
+        XCTAssertTrue(try fake.ownRecords().contains {
+            if case .item(let row) = $0 { return row.uid == existingID }
+            return false
+        })
+
+        // Turn off Drive backup for LocalOnly: collection record goes to Drive, existing Drive item stays there.
+        _ = try storeA.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":false}"#.utf8)))
+        let writesBeforeOff = fake.published.count
+        _ = try await engineA.sync()
+        XCTAssertEqual(fake.published.count, writesBeforeOff + 1)
+        let recordsAfterOff = try fake.ownRecords()
+        XCTAssertTrue(recordsAfterOff.contains {
+            if case .collection(let row) = $0 { return row.uid == offID && row.cloud?.v == false }
+            return false
+        })
+        XCTAssertTrue(recordsAfterOff.contains {
+            if case .item(let row) = $0 { return row.uid == existingID && row.content?.v.text == "Already in Drive" }
+            return false
+        })
+
+        // Add new items while cloud is off: off-only text & file are withheld, mixed goes with only BackedUp membership.
+        let s4 = try storeA.add([.text("WiFi only note")], category: offID)
+        let offOnlyID = try XCTUnwrap(s4.items.values.first { $0.text == "WiFi only note" }?.id)
+        let fileURL = root.appendingPathComponent("wifi-only.bin")
+        try Data([10, 20, 30, 40]).write(to: fileURL)
+        let fileHash = try fileDigest(fileURL).sha
+        let s5 = try storeA.add([.file(fileURL, name: "wifi-only.bin", mime: "application/octet-stream")], category: offID)
+        let offFileID = try XCTUnwrap(s5.items.values.first { $0.blobHash == fileHash }?.id)
+        let s6 = try storeA.add([.text("Mixed item")], category: offID)
+        let mixedID = try XCTUnwrap(s6.items.values.first { $0.text == "Mixed item" }?.id)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(mixedID)/update",
+                                     body: try JSONSerialization.data(withJSONObject: ["add_category": onID])))
+        // Also place a cloud-on item in the exact same shard bucket as existingID to test shard rewrite retention.
+        let targetBucket = CloudWire.bucket(existingID)
+        var sameBucketID = CloudWire.id()
+        while sameBucketID == existingID || CloudWire.bucket(sameBucketID) != targetBucket {
+            sameBucketID = CloudWire.id()
+        }
+        let sameBucketStamp = LibraryClock.at(LibraryClock.wallTime() + 1_000, 1, writerA)
+        let sameBucketItem = LibraryItem(uid: sameBucketID,
+                                         content: Field(v: LibraryContent(kind: "text", text: "Same bucket live"), t: sameBucketStamp),
+                                         membership: [onID: Field(v: true, t: sameBucketStamp)])
+        try storeA.applyCloud(collections: [], items: [sameBucketItem], identities: [])
+
+        _ = try await engineA.sync()
+        let backupResult = try await engineA.backupFiles(wifi: true)
+        XCTAssertFalse(backupResult.blobs.contains(fileHash))
+        let driveRecords = try fake.ownRecords()
+        XCTAssertFalse(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offOnlyID || row.uid == offFileID }
+            return false
+        })
+        let mixedInDrive = driveRecords.compactMap { record -> LibraryItem? in
+            if case .item(let row) = record, row.uid == mixedID { return row }
+            return nil
+        }.first
+        XCTAssertEqual(mixedInDrive?.membership?.keys.sorted(), [onID])
+        // Existing item previously in Drive is still retained even after its shard was rewritten with sameBucketID.
+        XCTAssertTrue(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == existingID }
+            return false
+        })
+        XCTAssertTrue(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == sameBucketID }
+            return false
+        })
+
+        // Device B received everything over LAN first, then syncs from Drive: missing items/memberships never delete locally.
+        var outgoingA = try storeA.outgoing(after: 0)
+        let (lanCols, lanItems) = try storeA.nextPage(&outgoingA)
+        _ = try storeB.apply(LibraryPage(cursor: "lan.1", full: true, more: false, collections: lanCols, items: lanItems),
+                             from: "deviceA", since: nil)
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await engineB.sync()
+        let shelfB = try storeB.shelf()
+        XCTAssertEqual(shelfB.categories[offID]?.isCloudBackedUp, false)
+        XCTAssertEqual(shelfB.items[offOnlyID]?.text, "WiFi only note")
+        XCTAssertEqual(Set(shelfB.items[mixedID]?.effectiveCategories ?? []), [offID, onID])
+
+        // Turning cloud back on uploads the withheld items and file to Drive.
+        _ = try storeA.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":true}"#.utf8)))
+        _ = try await engineA.sync()
+        let resumedResult = try await engineA.backupFiles(wifi: true)
+        XCTAssertTrue(resumedResult.blobs.contains(fileHash))
+        let finalRecords = try fake.ownRecords()
+        XCTAssertTrue(finalRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offOnlyID && row.content?.v.text == "WiFi only note" }
+            return false
+        })
+        XCTAssertTrue(finalRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offFileID }
+            return false
+        })
+    }
+
+    func testPrivateCollectionNeverUploadsToDriveAndIgnoresDriveUpdates() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "e", count: 64))
+        try store.migrate()
+
+        let created = try store.edit(Mutation(path: "shelf/categories",
+                                              body: Data(#"{"name":"PrivateOnly","shared":false}"#.utf8)))
+        let secretID = try XCTUnwrap(created.ordered.first?.id)
+        _ = try store.add([.text("Never leaves")], category: secretID)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        XCTAssertTrue(fake.published.isEmpty)
+
+        // Seed a shared collection, back it up, then turn it private: Drive keeps old copy and ignores Drive edits.
+        let s = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Shared"}"#.utf8)))
+        let sharedID = try XCTUnwrap(s.ordered.first { $0.name == "Shared" }?.id)
+        _ = try store.add([.text("Shared item")], category: sharedID)
+        _ = try await engine.sync()
+        let publishedCount = fake.published.count
+        XCTAssertEqual(publishedCount, 2)
+
+        _ = try store.edit(Mutation(path: "shelf/categories/\(sharedID)/update", body: Data(#"{"shared":false}"#.utf8)))
+        _ = try store.edit(Mutation(path: "shelf/categories/\(sharedID)/update", body: Data(#"{"name":"Local Rename"}"#.utf8)))
+        _ = try await engine.sync()
+        XCTAssertEqual(fake.published.count, publishedCount)
+
+        // Another writer publishes a newer rename to Drive for the same collection: ignored locally while private.
+        let remoteWriter = CloudWire.id()
+        let key = CloudStateKey(writer: remoteWriter, bucket: CloudStateKey.collections)
+        let file = root.appendingPathComponent("remote-col.gz")
+        let futureStamp = LibraryClock.at(LibraryClock.wallTime() + 60_000, 1, String(repeating: "b", count: 16))
+        try CloudWire.write(file, key: key, device: String(repeating: "b", count: 64)) { append in
+            try append(.collection(LibraryCollection(uid: sharedID, name: Field(v: "Remote Rename", t: futureStamp))))
+        }
+        try fake.seed(key.path, Data(contentsOf: file), changed: true)
+        _ = try await engine.sync()
+        XCTAssertEqual(try store.shelf().categories[sharedID]?.name, "Local Rename")
+    }
+
+    func testDriveRateLimitAndSignInRetriesDistinguishErrors() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let auth = GoogleAuthorization(client: "123.apps.googleusercontent.com", verifier: "verifier", state: "state")
+
+        // Drive rate limit (403 userRateLimitExceeded, 403 rateLimitExceeded, 429) -> .rateLimited.
+        let rateLimits: [(Int, String?)] = [(403, "userRateLimitExceeded"), (403, "rateLimitExceeded"), (429, nil)]
+        for (status, reason) in rateLimits {
+            fake.filesError = (status, reason)
+            do {
+                _ = try await fake.store(retryScale: 0.001).list()
+                XCTFail("Expected rate limit error for \(status) \(reason ?? "")")
+            } catch {
+                XCTAssertEqual(error as? CloudError, .rateLimited)
+                XCTAssertEqual(error.localizedDescription, "Google Drive is busy. Slipstream will try again shortly.")
+            }
+        }
+
+        // Real Drive outage (503) -> .unavailable.
+        fake.filesError = (503, nil)
+        do {
+            _ = try await fake.store(retryScale: 0.001).list()
+            XCTFail("Expected unavailable error for 503")
+        } catch {
+            XCTAssertEqual(error as? CloudError, .unavailable)
+            XCTAssertEqual(error.localizedDescription, "Google Drive is temporarily unavailable.")
+        }
+        fake.filesError = nil
+
+        // During sign-in, transient rate limits on /about are retried longer (up to 6 attempts) so sign-in succeeds.
+        fake.aboutError = (429, nil, 4)
+        let account = try await fake.store(signedIn: false, retryScale: 0.001).completeSignIn(auth, code: "123")
+        XCTAssertEqual(account.email, "test@example.invalid")
+        XCTAssertEqual(fake.aboutRequests, 5)
+
+        // Persistent rate limit during sign-in ends in .rateLimited after 6 attempts.
+        fake.aboutRequests = 0
+        fake.aboutError = (403, "userRateLimitExceeded", 10)
+        do {
+            _ = try await fake.store(signedIn: false, retryScale: 0.001).completeSignIn(auth, code: "123")
+            XCTFail("Expected persistent rate limit to fail sign-in with .rateLimited")
+        } catch {
+            XCTAssertEqual(error as? CloudError, .rateLimited)
+            XCTAssertEqual(fake.aboutRequests, 6)
+        }
+    }
 }
 
 final class FakeDrive {
@@ -420,6 +628,9 @@ final class FakeDrive {
     var cutDownloadAt: Int64?
     var mediaError: String?
     var mediaFailures = 0
+    var filesError: (status: Int, reason: String?)?
+    var aboutError: (status: Int, reason: String?, remaining: Int)?
+    var aboutRequests = 0
     var wrongUploadChecksum = false
     var startRequests = 0
     var probes = 0
@@ -451,7 +662,7 @@ final class FakeDrive {
         try seed("@readme", Data())
     }
 
-    func store(signedIn: Bool = true) -> DriveStore {
+    func store(signedIn: Bool = true, retryScale: Double = 1) -> DriveStore {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FakeDriveProtocol.self]
         FakeDriveProtocol.register(self)
@@ -461,7 +672,7 @@ final class FakeDrive {
             remove: { [self] id in sessionLock.withLock { sessions[id] = nil } }
         )
         return DriveStore(client: "test-client", account: signedIn ? .init(id: "account", email: "test@example.invalid", refresh: "test-refresh") : nil,
-                          configuration: config, uploadSessions: storage, saveCredentials: { _ in })
+                          configuration: config, uploadSessions: storage, saveCredentials: { _ in }, retryScale: retryScale)
     }
 
     private func id() -> String { next += 1; return "test-\(next)" }
@@ -543,6 +754,15 @@ final class FakeDrive {
             return try json(["access_token": "test-access", "refresh_token": "test-refresh", "expires_in": 3600, "scope": tokenScope])
         }
         if path.hasSuffix("/about") {
+            aboutRequests += 1
+            if var failure = aboutError, failure.remaining > 0 {
+                failure.remaining -= 1
+                aboutError = failure
+                if let reason = failure.reason {
+                    return try json(["error": ["errors": [["reason": reason]]]], status: failure.status)
+                }
+                return try json([:], status: failure.status)
+            }
             return try json(["user": ["emailAddress": "test@example.invalid", "permissionId": "account"],
                              "storageQuota": ["limit": String(quota), "usage": "0"]])
         }
@@ -565,6 +785,12 @@ final class FakeDrive {
             return try json(["ids": (0..<(Int(query["count"] ?? "") ?? 1)).map { _ in self.id() }])
         }
         if path == "/drive/v3/files", method == "GET" {
+            if let failure = filesError {
+                if let reason = failure.reason {
+                    return try json(["error": ["errors": [["reason": reason]]]], status: failure.status)
+                }
+                return try json([:], status: failure.status)
+            }
             let filter = query["q"] ?? ""
             if filter.contains(CloudWire.blob) { blobSearches += 1 }
             let objects = entries.values.filter { entry in

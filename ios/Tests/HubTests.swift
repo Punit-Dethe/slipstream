@@ -177,6 +177,78 @@ final class HubTests: XCTestCase {
     }
 
     @MainActor
+    func testHubWithholdsCloudOffAndPrivateItemsWithoutDeletingOnReceiver() async throws {
+        let (fixture, _) = try fixture()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drive = try FakeDrive(root: root)
+        let a = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")), writer: fixture.devices[0].id)
+        let b = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")), writer: fixture.devices[1].id)
+        try a.migrate()
+        try b.migrate()
+        let engineA = try CloudEngine(store: a, drive: drive.store(), account: "fake")
+        let engineB = try CloudEngine(store: b, drive: drive.store(), account: "fake")
+
+        let s1 = try a.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"On"}"#.utf8)))
+        let onID = try XCTUnwrap(s1.ordered.first { $0.name == "On" }?.id)
+        let s2 = try a.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Off"}"#.utf8)))
+        let offID = try XCTUnwrap(s2.ordered.first { $0.name == "Off" }?.id)
+        let s3 = try a.add([.text("Mixed")], category: offID)
+        let mixedID = try XCTUnwrap(s3.items.values.first { $0.text == "Mixed" }?.id)
+        _ = try a.edit(Mutation(path: "shelf/items/\(mixedID)/update",
+                                body: try JSONSerialization.data(withJSONObject: ["add_category": onID])))
+
+        // Sync initial state over LAN so B has both collections and mixed in both.
+        var rest = try a.outgoing(after: 0)
+        let (cols, items) = try a.nextPage(&rest)
+        _ = try b.apply(LibraryPage(cursor: "lan.1", full: true, more: false, collections: cols, items: items),
+                        from: "a", since: nil)
+
+        // Turning Off cloud-off emits the collection record with cloud=false over the hub.
+        let beforeCloudOff = try a.revision()
+        _ = try a.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":false}"#.utf8)))
+        let cloudOffFrames = try await engineA.liveRecords(after: beforeCloudOff)
+        XCTAssertEqual(cloudOffFrames.count, 1)
+        let cloudOffMsg = try JSONDecoder().decode(HubMessage.self, from: try XCTUnwrap(cloudOffFrames.first))
+        XCTAssertEqual(cloudOffMsg.collections?.first?.uid, offID)
+        XCTAssertEqual(cloudOffMsg.collections?.first?.cloud?.v, false)
+        _ = try await engineB.mergeHubRecords(cloudOffMsg)
+        XCTAssertEqual(try b.shelf().categories[offID]?.isCloudBackedUp, false)
+
+        // Adding an item only to Off produces no hub records.
+        let beforeOffItem = try a.revision()
+        _ = try a.add([.text("WiFi only")], category: offID)
+        XCTAssertTrue(try await engineA.liveRecords(after: beforeOffItem).isEmpty)
+
+        // Editing mixed sends ONLY On membership over the hub, and B keeps both On and Off memberships.
+        let beforeMixedEdit = try a.revision()
+        _ = try a.edit(Mutation(path: "shelf/items/\(mixedID)/update", body: Data(#"{"title":"Updated"}"#.utf8)))
+        let mixedFrames = try await engineA.liveRecords(after: beforeMixedEdit)
+        let mixedMsg = try JSONDecoder().decode(HubMessage.self, from: try XCTUnwrap(mixedFrames.first))
+        XCTAssertEqual(mixedMsg.items?.first?.uid, mixedID)
+        XCTAssertEqual(mixedMsg.items?.first?.membership?.keys.sorted(), [onID])
+        _ = try await engineB.mergeHubRecords(mixedMsg)
+        XCTAssertEqual(try b.shelf().items[mixedID]?.custom_title, "Updated")
+        XCTAssertEqual(Set(try b.shelf().items[mixedID]?.effectiveCategories ?? []), [onID, offID])
+
+        // Private collection and its item never leave over the hub; receiver ignores hub edits to a local private collection.
+        let beforePrivate = try a.revision()
+        let sPriv = try a.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Secret","shared":false}"#.utf8)))
+        let privID = try XCTUnwrap(sPriv.ordered.first { $0.name == "Secret" }?.id)
+        _ = try a.add([.text("Private note")], category: privID)
+        XCTAssertTrue(try await engineA.liveRecords(after: beforePrivate).isEmpty)
+
+        _ = try b.edit(Mutation(path: "shelf/categories/\(onID)/update", body: Data(#"{"shared":false}"#.utf8)))
+        let beforeRename = try a.revision()
+        _ = try a.edit(Mutation(path: "shelf/categories/\(onID)/update", body: Data(#"{"name":"Renamed"}"#.utf8)))
+        let renameFrames = try await engineA.liveRecords(after: beforeRename)
+        let renameMsg = try JSONDecoder().decode(HubMessage.self, from: try XCTUnwrap(renameFrames.first))
+        _ = try await engineB.mergeHubRecords(renameMsg)
+        XCTAssertEqual(try b.shelf().categories[onID]?.name, "On")
+    }
+
+    @MainActor
     private func waitFor(_ condition: () throws -> Bool) async throws {
         for _ in 0..<200 {
             if try condition() { return }
