@@ -143,6 +143,8 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
+    // The pretended Drive.
+    testImplementation(testFixtures(project(":core")))
     // Runs the phone database on Android's own SQLite classes.
     testImplementation("org.robolectric:robolectric:4.14.1")
 }

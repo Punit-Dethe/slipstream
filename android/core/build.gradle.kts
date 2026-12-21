@@ -1,4 +1,5 @@
 plugins {
+    `java-test-fixtures`
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
@@ -11,6 +12,7 @@ java {
 
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+    testFixturesImplementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     testImplementation(kotlin("test"))
     // The SQLite of Android 11, the oldest supported version, so the tests accept nothing newer.
     testImplementation("org.xerial:sqlite-jdbc:3.28.0")

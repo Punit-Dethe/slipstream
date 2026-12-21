@@ -104,8 +104,9 @@ internal class CloudBackup(
     }
 
     /** One signed-in account until it is signed out. */
-    private inner class Session(account: DriveAccount, val drive: DriveStore) : CloudFiles {
+    private inner class Session(account: DriveAccount, val access: Access) : CloudFiles {
         private val db = ShelfDb(ctx)
+        val drive = drive(access)
         @Volatile var ended = false
         val engine = CloudEngine(db, db.library, drive, this, dir, YourDevices.current(ctx)?.own.orEmpty()).also { it.open(account.id) }
         val devices = CloudDevices(db, drive, secrets, YourDevices.keeper(ctx), dir)
@@ -123,19 +124,20 @@ internal class CloudBackup(
         }
     }
 
-    private inner class Access(private val email: String?, private var first: String? = null) : DriveAccess {
-        override fun token(rejected: String?): String {
-            first?.takeIf { it != rejected }?.let { token -> first = null; return token }
-            rejected?.let(google::forget)
-            return google.authorize(email).token ?: throw CloudException(Reason.SIGN_IN)
+    private inner class Access(private val email: String?, private var token: String? = null) : DriveAccess {
+        @Synchronized override fun token(rejected: String?): String {
+            if (rejected == null) token?.let { return it } else google.forget(rejected)
+            return google.authorize(email).token?.also { token = it } ?: throw CloudException(Reason.SIGN_IN)
         }
+
+        @Synchronized fun forget() { token?.let(google::forget) }
     }
 
     private fun drive(access: DriveAccess) = DriveStore(ShelfDb(ctx), connect(), access, secrets)
 
     private fun session(): Session? = session ?: synchronized(opening) {
         session ?: secure.loadCloud()?.takeIf { YourDevices.current(ctx) != null }
-            ?.let { (id, email) -> Session(DriveAccount(id, email), drive(Access(email))).also { session = it } }
+            ?.let { (id, email) -> Session(DriveAccount(id, email), Access(email)).also { session = it } }
     }
 
     // ==================== Signing in and out ====================
@@ -173,7 +175,7 @@ internal class CloudBackup(
         YourDevices.begin(ctx)
         end()
         if (!secure.saveCloud(account.id to account.email)) throw IOException("Couldn't save the account")
-        val next = Session(account, drive(Access(account.email, token)))
+        val next = Session(account, Access(account.email, token))
         next.devices.signedIn()
         session = next
         _state.update { CloudState(it.missing, account.email, busy = true) }
@@ -193,6 +195,7 @@ internal class CloudBackup(
             // Without a connection the request to be added stays there; it says nothing new.
             try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
             last?.drive?.close()
+            last?.access?.forget()
             _state.update { CloudState(it.missing) }
         }
     }
