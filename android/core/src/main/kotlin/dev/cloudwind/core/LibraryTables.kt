@@ -155,21 +155,21 @@ internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>
     )
 
 /** As it goes to the computers, or with [cloud] through Google Drive and the hub. */
-internal fun SqlDb.readItem(uid: String, cloud: Boolean = false): LibraryItem? =
-    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), { private(it) || cloud && cloudOff(it) }) { itemKeys(uid) }
+internal fun SqlDb.readItem(uid: String, cloud: Boolean = false, bareRedacted: Boolean = false): LibraryItem? =
+    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), { private(it) || cloud && cloudOff(it) }, bareRedacted) { itemKeys(uid) }
 
 /**
- * Memberships of [withheld] collections are left out. An item whose only collections are such ones is
- * not told about at all, so that nothing of it leaves on this route.
+ * Memberships of [withheld] collections are left out. An item with no remaining membership is withheld
+ * unless [bareRedacted] asks for a bare delete or withdrawal record to reach the cloud or hub.
  */
 internal fun itemRecord(
-    uid: String, fields: Fields, aliases: List<String>, withheld: (String) -> Boolean = { false }, keys: () -> List<String>,
+    uid: String, fields: Fields, aliases: List<String>,
+    withheld: (String) -> Boolean = { false }, bareRedacted: Boolean = false, keys: () -> List<String>,
 ): LibraryItem? {
     val all = fields.filterKeys(::isMember)
-    val memberships = all.filterKeys { !withheld(it) }.mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
-    if (memberships.size < all.size && memberships.values.none { it.v } &&
-        (memberships.isEmpty() || all.any { it.key !in memberships && it.value.v == "true" })) return null
     val redacted = withdrawn(fields) || deleted(fields)
+    val memberships = all.filterKeys { !withheld(it) }.mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
+    if (memberships.isEmpty() && all.isNotEmpty() && !(bareRedacted && redacted)) return null
     if (memberships.isEmpty() && !redacted) return null
     // An item that has left all collections tells the others no more than where it was removed.
     val hidden = redacted || memberships.values.none { it.v }
