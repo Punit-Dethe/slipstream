@@ -26,8 +26,6 @@ import dev.cloudwind.core.CloudHttp
 import dev.cloudwind.core.CloudSchedule
 import dev.cloudwind.core.CloudSecrets
 import dev.cloudwind.core.CloudStatus
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.DeviceList
 import dev.cloudwind.core.DriveAccess
 import dev.cloudwind.core.DriveAccount
@@ -45,6 +43,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.drop
@@ -69,7 +68,6 @@ data class CloudState(
     val waiting: Int = 0,
     /** Every computer has signed in as well, so what is in the cloud has reached them all. */
     val everywhere: Boolean = false,
-    val devices: List<DeviceCard> = emptyList(),
     /** Moves when other files or pictures are in the cloud. */
     val files: Long = 0,
 )
@@ -96,6 +94,8 @@ internal class CloudBackup(
     @Volatile private var told: String? = null
     private val _state = MutableStateFlow(CloudState(email = if (secure.hasCloud()) secure.loadCloud()?.second else null))
     val state: StateFlow<CloudState> = _state
+    private val _joined = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val joined = _joined
 
     val signedIn: Boolean get() = session != null || secure.hasCloud()
 
@@ -177,7 +177,7 @@ internal class CloudBackup(
         end()
         if (!secure.saveCloud(account.id to account.email)) throw IOException("Couldn't save the account")
         val next = Session(account, Access(account.email, token))
-        next.devices.signedIn()
+        next.devices.signedIn(secure.lastRemoval())
         session = next
         _state.update { CloudState(it.missing, account.email, busy = true) }
         schedule.watch()
@@ -193,7 +193,7 @@ internal class CloudBackup(
             session = null
             last?.ended = true
             cancelWork(ctx)
-            // Without a connection the request to be added stays there; it says nothing new.
+            // Without a connection the last introduction stays there.
             try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
             last?.drive?.close()
             last?.access?.forget()
@@ -299,7 +299,11 @@ internal class CloudBackup(
         var failure: IOException? = null
         val result = current.engine.sync(until) {
             // The collections do not depend on it.
-            try { current.devices.sync(until) } catch (e: LanRevoked) { throw e } catch (e: IOException) { failure = e }
+            try {
+                current.devices.sync(until) { names ->
+                    if (!stop() && !current.ended) _joined.tryEmit("${names.joinToString(", ")} joined your devices")
+                }
+            } catch (e: LanRevoked) { throw e } catch (e: IOException) { failure = e }
         }
         told = YourDevices.current(ctx)?.digest
         failure?.let { throw it }
@@ -322,7 +326,7 @@ internal class CloudBackup(
         if (current.ended) return
         _state.update {
             it.copy(status = cloudStatusText(result), signInAgain = false, waiting = result.waiting, everywhere = current.releases,
-                devices = current.devices.cards, files = current.engine.count())
+                files = current.engine.count())
         }
     }
 
@@ -337,22 +341,9 @@ internal class CloudBackup(
         val reason = (e as? CloudException)?.reason
         if (!current.ended && reason != Reason.STOPPED) {
             Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
-            _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER, devices = current.devices.cards) }
+            _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER) }
         }
         e
-    }
-
-    // ==================== Devices ====================
-
-    /** Throws with a message for the user. */
-    suspend fun decide(card: DeviceCard, decision: DeviceDecision) = withContext(Dispatchers.IO) {
-        val current = session() ?: return@withContext
-        current.devices.decide(card, decision)
-        _state.update { it.copy(devices = current.devices.cards) }
-        if (decision == DeviceDecision.ADD) {
-            schedule.watch()
-            ask()
-        }
     }
 
     // ==================== Files ====================

@@ -3,7 +3,6 @@ package dev.cloudwind.app
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import dev.cloudwind.core.ClockState
 import dev.cloudwind.core.DeviceGroup
 import dev.cloudwind.core.DeviceKeeper
 import dev.cloudwind.core.DeviceList
@@ -11,6 +10,7 @@ import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.GroupIdentity
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPairReply
+import dev.cloudwind.core.Stamps
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.exchangeMembers
 import java.io.IOException
@@ -81,10 +81,11 @@ internal object YourDevices {
         if (record.id != own) throw IOException("Invalid device enrollment")
         synchronized(lock) {
             val before = current(ctx)?.takeIf { it.own == own }
-            val group = DeviceGroup(before?.records.orEmpty(), before?.clock ?: ClockState())
+            val group = before?.group() ?: DeviceGroup()
             val offered = reply.members.filterNot { it.id == own } + record
             if (!group.join(pin.lowercase(), own, offered, System.currentTimeMillis())) throw IOException("Invalid device list")
-            save(ctx, (before ?: DeviceList(own, emptyList())).with(group))
+            val joined = (before ?: DeviceList(own, emptyList())).with(group)
+            save(ctx, joined.copy(waiting = joined.waiting - pin.lowercase()))
         }
         finishJoining(ctx)
         return true
@@ -145,7 +146,7 @@ internal object YourDevices {
         var removed: DeviceList? = null
         synchronized(lock) {
             val state = current(ctx) ?: return null
-            val group = DeviceGroup(state.records, state.clock)
+            val group = state.group()
             if (!group.remove(id, state.own, System.currentTimeMillis(), ::sign)) return null
             removed = state.with(group)
             // Leaving is not stored: until the others are told, only the records of this call know it.
@@ -169,17 +170,17 @@ internal object YourDevices {
     fun forgetTold(id: String) { told.remove(id) }
 
     /** Ends the membership on this phone. Everything the user has here stays. */
-    fun clear(ctx: Context) {
+    fun clear(ctx: Context, removalMillis: Long = 0) {
         synchronized(lock) {
             known = null
             told.clear()
-            SecureStore(ctx).clear()
+            SecureStore(ctx).clearAfterRemoval(removalMillis)
         }
         DataChangeBus.notifyDevicesChanged()
     }
 
     private fun DeviceList.edit(change: (DeviceGroup) -> Boolean): DeviceList {
-        val group = DeviceGroup(records, clock)
+        val group = group()
         return if (change(group)) with(group) else this
     }
 
@@ -195,7 +196,10 @@ internal object YourDevices {
             val state = current(ctx) ?: return
             val next = edit(state)
             if (next === state) return
-            if (next.ownRecord?.live != true) throw LanRevoked(removed = true)
+            if (next.ownRecord?.live != true) {
+                val removal = next.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0
+                throw LanRevoked(removed = true, removalMillis = removal)
+            }
             save(ctx, next)
             state to next
         }

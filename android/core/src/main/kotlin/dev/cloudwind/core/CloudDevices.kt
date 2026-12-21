@@ -2,8 +2,6 @@ package dev.cloudwind.core
 
 import dev.cloudwind.core.CloudException.Reason
 import java.io.File
-import java.io.IOException
-import java.nio.ByteBuffer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
@@ -15,27 +13,9 @@ interface DeviceKeeper {
     fun sign(text: String): String
 }
 
-/** A computer that signed in to the same account: to be added, or [waiting] for the user to confirm there. */
-data class DeviceCard(
-    val id: String,
-    val name: String,
-    val os: String,
-    /** Names of other devices that come along. */
-    val brings: List<String>,
-    /** Both screens show the same six digits. */
-    val check: String,
-    val alreadyAdded: Boolean,
-    val waiting: Boolean,
-    /** Which request this is, so that one that changed meanwhile is not answered. */
-    val revision: String = "",
-)
-
-enum class DeviceDecision { ADD, NOT_NOW, IGNORE }
-
 /** What one device tells about itself, signed by its own key over the exact text of its list. */
-internal class Introduction(val id: String, val since: Long, val at: Long, val members: List<DeviceMember>, private val digest: String) {
+internal class Introduction(val id: String, val since: Long, val at: Long, val members: List<DeviceMember>) {
     val writer: DeviceMember get() = members.first { it.id == id }
-    val revision: String get() = sha256Hex(input(id, since, at, digest).toByteArray())
 
     @Serializable private class Envelope(val v: Int, val id: String, val since: Long, val at: Long, val sig: String)
 
@@ -58,7 +38,7 @@ internal class Introduction(val id: String, val since: Long, val at: Long, val m
             val list = membersIn(text).orEmpty()
             val members = groupJson.decodeFromString(records, list)
             val digest = sha256Hex(list.toByteArray())
-            Introduction(envelope.id, envelope.since, envelope.at, members, digest).takeIf {
+            Introduction(envelope.id, envelope.since, envelope.at, members).takeIf {
                 now == null || envelope.v == 1 && it.id == writer(key) && it.since > 0 && it.at >= it.since && it.at <= now + Stamps.MAX_AHEAD_MS &&
                     members.size <= DeviceGroup.LIMIT && members.distinctBy(DeviceMember::id).size == members.size &&
                     DeviceGroup(members).introduces(it.id) && GroupIdentity.verify(it.writer, input(it.id, it.since, it.at, digest), envelope.sig)
@@ -100,7 +80,7 @@ internal class Introduction(val id: String, val since: Long, val at: Long, val m
 /**
  * Adding devices by signing in (docs/CLOUD.md): this phone leaves its signed list in the cloud and
  * reads those of others. Lists of accepted devices are merged as over the local network, a computer
- * that is not one of the devices becomes a question. It shares the change feed of [CloudEngine].
+ * that is not one of the devices joins automatically. It shares the change feed of [CloudEngine].
  */
 class CloudDevices(
     private val db: SqlDb,
@@ -111,17 +91,27 @@ class CloudDevices(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val passes = Any()
-    private val deciding = Any()
-    @Volatile var cards: List<DeviceCard> = emptyList()
-        private set
-
-    /** An explicit sign-in is a new request, also to computers that were told to ignore this phone. */
-    fun signedIn() { db.run("UPDATE cloud_state SET since = ?", now()) }
+    /** Explicit sign-in renews the admission, even if this phone already belongs to the devices. */
+    fun signedIn(removalMillis: Long = 0) = synchronized(passes) {
+        var since = maxOf(now(), removalMillis + 1)
+        keeper.change { list ->
+            val group = list.group()
+            since = group.cloudSignIn(list.own, since, keeper::sign)
+            list.with(group)
+        }
+        db.run("UPDATE cloud_state SET since = ?", since)
+    }
 
     /** Belongs right after the engine has looked for changes. */
-    fun sync(stop: () -> Boolean = DriveStore.NEVER) = synchronized(passes) {
+    fun sync(stop: () -> Boolean = DriveStore.NEVER, joined: (List<String>) -> Unit = {}) = synchronized(passes) {
         read(stop)
+        val before = keeper.list?.devices.orEmpty().mapTo(HashSet(), DeviceMember::id)
         resolve()
+        val ownSince = db.first("SELECT since FROM cloud_state") { it.long(0) } ?: 1
+        val names = keeper.list?.devices.orEmpty().filter { it.id !in before &&
+            (db.first("SELECT since FROM cloud_devices WHERE writer = ?", it.id) { row -> row.long(0) } ?: 0) > ownSince
+        }.map { it.name.v }
+        if (names.isNotEmpty()) joined(names)
         keeper.list?.let { publish(it, stop) }
     }
 
@@ -178,85 +168,47 @@ class CloudDevices(
         db.first("SELECT key, body FROM cloud_devices WHERE writer = ?", writer) { it.string(0) to it.string(1) }
             ?.let { (key, body) -> secrets.open(body)?.let { Introduction.decode(key, it, null) } }
 
-    internal enum class Case { MERGE, OFFER, IGNORE }
+    internal enum class Case { MERGE, JOIN, IGNORE }
 
-    internal fun case(list: DeviceList, group: DeviceGroup, found: Introduction): Case {
+    internal fun case(group: DeviceGroup, found: Introduction): Case {
         val writer = found.writer
         val known = group[found.id]
-        if (known?.live == true || group.rejoins(writer)) return Case.MERGE
-        val choice = list.choices[found.id]
-        val asksAgain = known == null || known.removed?.let { found.since > (Stamps.clock(it.t)?.millis ?: 0) } == true
-        val dismissed = choice != null && choice.since >= found.since && now() < choice.until
-        // Only computers can admit a device, so two phones have nothing to ask each other.
-        return if (writer.live && writer.isComputer && asksAgain && !dismissed && found.at >= now() - MONTH_MS) Case.OFFER else Case.IGNORE
+        if (group.live(writer.id) || group.rejoins(writer)) return Case.MERGE
+        val afterRemovals = listOfNotNull(known?.removed, writer.removed)
+            .all { found.since > (Stamps.clock(it.t)?.millis ?: 0) }
+        return if (writer.live && writer.isComputer && afterRemovals) Case.JOIN else Case.IGNORE
     }
 
-    /** Merges the lists of accepted devices, and works out what to ask the user. */
-    fun resolve() = synchronized(deciding) {
+    private fun resolve() {
         val writers = db.query("SELECT writer FROM cloud_devices ORDER BY writer") { it.string(0) }
-        val merged = HashSet<String>()
-        // One list can make the writer of another one acceptable.
-        do {
-            var changed = false
-            for (writer in writers) if (writer !in merged) {
-                val found = introduction(writer) ?: continue
-                keeper.change { list ->
-                    val group = DeviceGroup(list.records, list.clock)
-                    if (case(list, group, found) != Case.MERGE) return@change list
-                    merged += writer
-                    if (!group.merge(writer, found.members, now()) && !group.readmit(found.writer, found.members, now())) return@change list
-                    changed = true
-                    list.with(group)
+        val at = now()
+        keeper.change { list ->
+            val group = list.group()
+            val before = list.computers.mapTo(HashSet(), DeviceMember::id)
+            do {
+                var changed = false
+                for (writer in writers) {
+                    val found = introduction(writer) ?: continue
+                    when (case(group, found)) {
+                        Case.MERGE -> changed = (group.merge(writer, found.members, at) ||
+                            group.readmit(found.writer, found.members, at)) || changed
+                        Case.JOIN -> if (group[list.own]?.live == true && group.joinCloud(found.writer, found.members, found.since, at)) {
+                            changed = true
+                        }
+                        Case.IGNORE -> Unit
+                    }
                 }
+            } while (changed)
+
+            val waiting = group.snapshot().filter { it.isComputer && it.id !in before }.mapTo(list.waiting.toMutableSet(), DeviceMember::id)
+            waiting.retainAll { id ->
+                group.live(id) && introduction(id)?.let { found ->
+                    found.writer.live && found.members.any { it.id == list.own && group.confirms(it) }
+                } != true
             }
-        } while (changed)
-
-        val list = keeper.list ?: return@synchronized
-        val group = DeviceGroup(list.records, list.clock)
-        val confirmed = HashSet<String>()
-        val questions = ArrayList<DeviceCard>()
-        for (writer in writers) {
-            val found = introduction(writer) ?: continue
-            val there = found.writer.live && found.members.any { it.id == list.own && it.live }
-            if (there && group[writer]?.live == true) confirmed += writer
-            else if (case(list, group, found) == Case.OFFER) questions += DeviceCard(
-                writer, found.writer.name.v, found.writer.os, brings(list, found), checkNumber(list.own, writer), there, false, found.revision,
-            )
+            val next = list.with(group).copy(waiting = waiting)
+            if (next == list) list else next
         }
-        val waiting = list.waiting.filterTo(HashSet()) { it !in confirmed && group[it]?.live == true }
-        if (waiting != list.waiting) keeper.change { it.copy(waiting = it.waiting intersect waiting) }
-        cards = questions + waiting.sorted().map { id ->
-            val device = group[id]!!
-            DeviceCard(id, device.name.v, device.os, emptyList(), checkNumber(list.own, id), false, true)
-        }
-    }
-
-    private fun brings(list: DeviceList, found: Introduction): List<String> {
-        val group = DeviceGroup(list.records, list.clock)
-        group.join(found.id, list.own, found.members, now())
-        val known = list.records.mapTo(hashSetOf(found.id)) { it.id }
-        return group.snapshot().filter { it.live && it.id !in known }.map { it.name.v }
-    }
-
-    /** The user's answer to [card]. The message of an [IOException] can be shown. */
-    fun decide(card: DeviceCard, decision: DeviceDecision) {
-        synchronized(deciding) {
-            val found = introduction(card.id)?.takeIf { it.revision == card.revision } ?: throw IOException("This device request changed. Try again.")
-            keeper.change { list ->
-                val group = DeviceGroup(list.records, list.clock)
-                val gone = "This device can no longer be added."
-                if (case(list, group, found) != Case.OFFER) throw IOException(gone)
-                if (decision == DeviceDecision.ADD) {
-                    if (!group.accept(found.id, list.own, found.members, now(), keeper::sign)) throw IOException(gone)
-                    list.with(group).copy(waiting = list.waiting + found.id, choices = list.choices - found.id)
-                } else {
-                    val until = if (decision == DeviceDecision.IGNORE) Long.MAX_VALUE else now() + DAY_MS
-                    val others = (list.choices - found.id).entries.filter { it.value.until > now() }.sortedBy { it.value.since }.takeLast(DeviceGroup.LIMIT - 1)
-                    list.copy(choices = others.associate { it.toPair() } + (found.id to DeviceChoice(found.since, until)))
-                }
-            }
-        }
-        resolve()
     }
 
     // ==================== What this phone tells ====================
@@ -329,16 +281,9 @@ class CloudDevices(
 
     companion object {
         private const val MAX_DEVICES = 2 * DeviceGroup.LIMIT
-        private const val DAY_MS = 24 * 60 * 60_000L
-        private const val MONTH_MS = 30 * DAY_MS
         private const val PENDING = 0
         private const val CURRENT = 1
         private const val REPLACED = 2
 
-        fun checkNumber(a: String, b: String): String {
-            val digest = Digests.sha256().digest("slipstream-check/1\n${minOf(a, b)}\n${maxOf(a, b)}".toByteArray())
-            val number = (ByteBuffer.wrap(digest).int.toLong() and 0xffffffffL) % 1_000_000
-            return "%03d %03d".format(java.util.Locale.ROOT, number / 1000, number % 1000)
-        }
     }
 }

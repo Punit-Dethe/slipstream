@@ -107,7 +107,16 @@ class SecureStore(context: Context) {
         }.apply()
     }
 
-    fun clear() = sp.edit().clear().apply()
+    internal fun lastRemoval(): Long = sp.getLong("own_removal", 0)
+
+    fun clear() = clearAfterRemoval(0)
+
+    internal fun clearAfterRemoval(millis: Long) {
+        val removal = maxOf(lastRemoval(), millis)
+        sp.edit().clear().apply {
+            if (removal > 0) putLong("own_removal", removal)
+        }.apply()
+    }
 
     private companion object { const val ALIAS = "cloudwind_wrap_v1" }
 }

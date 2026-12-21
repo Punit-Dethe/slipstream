@@ -7,8 +7,6 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cloudwind.core.ConnectionState
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanInvalidPairToken
 import dev.cloudwind.core.LanRevoked
@@ -167,6 +165,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         settings.addChangeListener(statusListener)
+        viewModelScope.launch { cloud.joined.collect { message(it) } }
         viewModelScope.launch(Dispatchers.IO) {
             combine(DataChangeBus.devicesVersion, DeviceLinks.online) { _, online -> online }.collect { online ->
                 val list = YourDevices.current(app)
@@ -205,16 +204,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncCloudNow() = cloud.ask()
-
-    fun decide(device: DeviceCard, decision: DeviceDecision, onError: (String) -> Unit) {
-        viewModelScope.launch {
-            try {
-                cloud.decide(device, decision)
-            } catch (e: IOException) {
-                onError(e.message ?: "Couldn't save that. Try again.")
-            }
-        }
-    }
 
     override fun onCleared() {
         settings.removeChangeListener(statusListener)

@@ -146,7 +146,7 @@ class LanInvalidPairToken(message: String = "Pairing code expired or already use
  * The paired PC explicitly revoked this phone's credential (`401 {"error":"device_revoked"}`), or,
  * with [removed], this phone is no longer one of the user's devices.
  */
-class LanRevoked(val removed: Boolean = false) :
+class LanRevoked(val removed: Boolean = false, val removalMillis: Long = 0) :
     IOException(if (removed) "This phone was removed from your devices" else "This phone was unpaired from the PC")
 
 /** Another event listener is already parked for this phone or the PC hit its 4-listener cap (`409 {"error":"event_listener_busy"}`). */

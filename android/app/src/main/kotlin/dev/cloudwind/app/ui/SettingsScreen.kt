@@ -157,7 +157,6 @@ fun SettingsScreen(
         // ---- Your devices, or the paired PC ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             SectionLabel(if (ui.devices.isEmpty()) ui.pcName.ifBlank { "Home PC" } else "Your Devices")
-            for (device in ui.cloud.devices) DeviceQuestion(device, cloud.decide)
             val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
             InsetCard {
                 if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)

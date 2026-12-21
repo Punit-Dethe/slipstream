@@ -1,6 +1,5 @@
 package dev.cloudwind.core
 
-import dev.cloudwind.core.CloudDevices.Case
 import dev.cloudwind.core.CloudException.Reason
 import java.io.File
 import java.io.IOException
@@ -48,14 +47,13 @@ class CloudDevicesTest {
 
         override fun sign(text: String) = signer.sign(text)
 
-        fun sync(): List<DeviceCard> {
+        fun sync() {
             at.device.time = time
-            at.engine.sync(looked = devices::sync)
-            return devices.cards
+            at.engine.sync { devices.sync() }
         }
 
         val told get() = cloud.objects.values.filter { it.key.startsWith(CloudWire.DEVICE + signer.id) }
-        fun live(id: String) = list!!.records.any { it.id == id && it.live }
+        fun live(id: String) = list!!.devices.any { it.id == id }
     }
 
     /** Leaves in the cloud what a computer would. */
@@ -73,10 +71,6 @@ class CloudDevicesTest {
 
     @Test fun theExamplesOfTheComputersAreDecidedAlike() {
         val now = fixture.getValue("now").jsonPrimitive.long
-        val check = fixture.getValue("check_number").jsonObject
-        val ids = check.getValue("ids").jsonArray.map { it.jsonPrimitive.content }
-        assertEquals(check.getValue("digits").jsonPrimitive.content, CloudDevices.checkNumber(ids[0], ids[1]))
-        assertEquals(check.getValue("digits").jsonPrimitive.content, CloudDevices.checkNumber(ids[1], ids[0]))
         val objects = fixture.getValue("objects").jsonArray.map { it.jsonObject }.map {
             it.getValue("key").jsonPrimitive.content to it.getValue("body").jsonPrimitive.content
         }
@@ -88,8 +82,13 @@ class CloudDevicesTest {
             val (key, body) = objects[case.getValue("object").jsonPrimitive.content.toInt()]
             val found = assertNotNull(Introduction.decode(key, body, now))
             val members = case.getValue("reader_members").jsonArray.map { groupJson.decodeFromJsonElement(DeviceMember.serializer(), it) }
-            val list = DeviceList(reader.signer.id, members)
-            assertEquals(case.getValue("expected").jsonPrimitive.content, reader.devices.case(list, DeviceGroup(members), found).name.lowercase())
+            val group = DeviceGroup(members)
+            val expected = case.getValue("expected").jsonPrimitive.content
+            assertEquals(expected, reader.devices.case(group, found).name.lowercase())
+            if (expected == "join") {
+                assertTrue(group.joinCloud(found.writer, found.members, found.since, now))
+                assertTrue(group.live(found.id))
+            }
         }
         // Passed on by this phone, the records still carry valid signatures.
         for ((key, body) in objects) {
@@ -127,136 +126,114 @@ class CloudDevicesTest {
 
     // ==================== Adding ====================
 
-    @Test fun aNewPhoneAndAComputerAddEachOther() {
+    @Test fun oldStoredListsWithChoicesStillLoad() {
+        val list = Phone(1).list!!
+        val old = list.encode().decodeToString().dropLast(1) + ""","choices":{"old":{"since":1,"until":2}}}"""
+        assertEquals(list, DeviceList.decode(old.toByteArray()))
+    }
+
+    @Test fun aNewPhoneAndAComputerJoinBySigningIn() {
         val phone = Phone(1)
         phone.devices.signedIn()
-        assertEquals(emptyList(), phone.sync())
-        // The computer reads the request of the phone.
-        val request = Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!
-        assertEquals(time, request.since)
-        assertFalse(request.writer.admitted)
-        assertTrue(phone.list!!.reachable.isEmpty())
+        phone.sync()
+        val intro = Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!
+        assertEquals(time, intro.since)
+        assertEquals(Stamps.format(ClockState(time), phone.signer.id), intro.writer.added.t)
+        assertFalse(intro.writer.admitted)
 
         val tablet = Signer.phone()
-        val founder = laptop.founder("Punit's laptop")
-        val others = listOf(founder, laptop.admit(tablet, time - 4000, "iPhone"))
-        laptop.tell(others)
-        val card = phone.sync().single()
-        assertEquals("Punit's laptop", card.name)
-        assertEquals(listOf("iPhone"), card.brings)
-        assertEquals(CloudDevices.checkNumber(laptop.id, phone.signer.id), card.check)
-        assertFalse(card.alreadyAdded || card.waiting)
-
-        phone.devices.decide(card, DeviceDecision.ADD)
+        val old = time - 40 * 86_400_000L
+        val others = listOf(laptop.admit(laptop, old, "Laptop"), laptop.admit(tablet, old, "Tablet"))
+        laptop.tell(others, since = old, at = old)
+        phone.sync()
         assertTrue(phone.live(laptop.id) && phone.live(tablet.id))
-        phone.devices.cards.single().run { assertTrue(waiting); assertEquals(card.check, check) }
-        // It is not known there yet, so it does not connect.
         assertTrue(phone.list!!.reachable.isEmpty())
-        time += 1000
-        assertTrue(phone.sync().single().waiting)
         assertEquals(3, Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!.members.size)
 
         time += 1000
         laptop.tell(others + laptop.admit(phone.signer, time, "My phone"))
-        assertEquals(emptyList(), phone.sync())
+        phone.sync()
         assertEquals(listOf(laptop.id), phone.list!!.reachable.map { it.id })
-        assertTrue(phone.list!!.ownRecord!!.run { admitted && grants.isEmpty() && added.by == laptop.id })
     }
 
     @Test fun theComputerMayGoFirst() {
         val phone = Phone(1)
         laptop.tell(listOf(laptop.founder("Laptop"), laptop.admit(phone.signer, time, "My phone")))
-        val card = phone.sync().single()
-        assertTrue(card.alreadyAdded)
-        phone.devices.decide(card, DeviceDecision.ADD)
-        assertEquals(emptyList(), phone.devices.cards)
+        phone.sync()
         assertEquals(listOf(laptop.id), phone.list!!.reachable.map { it.id })
     }
 
-    @Test fun aPhoneThatWasRemovedBeforeCanAskAgain() {
+    @Test fun aComputerLearnedThroughAnotherAlsoHasToKnowThePhoneBeforeLan() {
         val phone = Phone(1)
-        // The clock of the computer that removed it was ahead.
-        val removed = laptop.remove(laptop.admit(phone.signer, time - 9000), time + 60_000)
-        laptop.tell(listOf(laptop.founder("Laptop"), removed))
-        phone.devices.decide(phone.sync().single(), DeviceDecision.ADD)
-        assertTrue(phone.live(phone.signer.id))
-        assertTrue(phone.list!!.reachable.isEmpty())
-        time += 1000
-        assertTrue(phone.sync().single().waiting)
-        val again = laptop.admit(phone.signer, time + 61_000).copy(removed = removed.removed)
-        laptop.tell(listOf(laptop.founder("Laptop"), again), at = time + 1)
-        assertEquals(emptyList(), phone.sync())
-        assertTrue(phone.list!!.ownRecord!!.run { live && admitted && added.by == laptop.id })
-        // A later removal does count.
-        time += 120_000
-        laptop.tell(listOf(laptop.founder("Laptop"), laptop.remove(again, time)))
-        assertFailsWith<LanRevoked> { phone.sync() }
-    }
-
-    @Test fun notNowAndIgnoreLast() {
-        val phone = Phone(1)
-        laptop.tell(listOf(laptop.founder("Laptop")))
-        phone.devices.decide(phone.sync().single(), DeviceDecision.NOT_NOW)
-        assertEquals(emptyList(), phone.devices.cards)
-        val since = time
-        time += 3_600_000
-        laptop.tell(listOf(laptop.describe(laptop.founder("Laptop"), time, "Renamed")), since = since)
-        assertEquals(emptyList(), phone.sync())
-        time += 24 * 3_600_000
-        val card = phone.sync().single()
-        assertEquals("Renamed", card.name)
-        phone.devices.decide(card, DeviceDecision.IGNORE)
-        time += 9 * 24 * 3_600_000L
-        phone.start()
-        assertEquals(emptyList(), phone.sync())
-        laptop.tell(listOf(laptop.founder("Laptop")))
-        assertEquals(1, phone.sync().size)
-        time += 31 * 24 * 3_600_000L
-        assertEquals(emptyList(), phone.sync())
-    }
-
-    @Test fun aCardThatChangedIsNotAnswered() {
-        val phone = Phone(1)
-        laptop.tell(listOf(laptop.founder("Laptop")))
-        val card = phone.sync().single()
-        time += 1
-        laptop.tell(listOf(laptop.founder("Laptop"), laptop.admit(desk, time)))
-        phone.sync()
-        assertEquals("This device request changed. Try again.", assertFailsWith<IOException> { phone.devices.decide(card, DeviceDecision.ADD) }.message)
-        assertFalse(phone.live(laptop.id))
-    }
-
-    @Test fun phonesDoNotOfferEachOther() {
-        val phones = listOf(Phone(1), Phone(2))
-        repeat(2) { for (phone in phones) assertEquals(emptyList(), phone.sync()) }
-    }
-
-    @Test fun changesOfAcceptedDevicesTravelThroughTheCloud() {
-        val phone = Phone(1)
+        val own = laptop.admit(phone.signer, time)
         val founder = laptop.founder("Laptop")
-        val own = laptop.admit(phone.signer, time, "My phone")
-        phone.list = DeviceList(phone.signer.id, listOf(founder, own))
-        // The desk is only acceptable once the list of the laptop is merged, whichever is read first.
-        val added = laptop.admit(desk, time, "Desk")
-        val tablet = Signer.phone()
-        desk.tell(listOf(founder, added, desk.admit(tablet, time, "Tablet")))
-        laptop.tell(listOf(founder, own, added))
-        assertEquals(emptyList(), phone.sync())
-        assertTrue(phone.live(desk.id) && phone.live(tablet.id))
-        // A device that leaves says so itself, and is not offered again.
-        time += 1000
-        desk.tell(listOf(desk.remove(added, time)))
-        assertEquals(emptyList(), phone.sync())
-        assertFalse(phone.live(desk.id))
-        // Unless it signs in once more, or a computer adds it.
-        time += 1000
-        desk.tell(listOf(desk.founder("Desk").let { desk.admit(desk, time, "Desk") }))
-        assertEquals("Desk", phone.sync().single().name)
-        time += 1000
-        val again = laptop.admit(desk, time, "Desk").copy(removed = desk.remove(added, time - 2000).removed)
-        desk.tell(listOf(founder, again))
-        assertEquals(emptyList(), phone.sync())
+        val other = laptop.admit(desk, time, "Desk")
+        laptop.tell(listOf(founder, own, other))
+        phone.sync()
         assertTrue(phone.live(desk.id))
+        assertEquals(listOf(laptop.id), phone.list!!.reachable.map { it.id })
+        time += 1
+        desk.tell(listOf(founder, other, own))
+        phone.sync()
+        assertEquals(setOf(laptop.id, desk.id), phone.list!!.reachable.map { it.id }.toSet())
+    }
+
+    @Test fun signInIsAfterTheNewestKnownRemovalEvenWithASlowClock() {
+        val phone = Phone(1)
+        val removedAt = time + 60_000
+        val own = laptop.remove(laptop.admit(phone.signer, time - 9000), removedAt)
+        phone.list = DeviceList(phone.signer.id, listOf(laptop.founder("Laptop"), own))
+        phone.devices.signedIn()
+        phone.sync()
+        val intro = Introduction.decode(phone.told.single().key, phone.told.single().file.readText(), time)!!
+        assertEquals(removedAt + 1, intro.since)
+        assertEquals(Stamps.format(ClockState(removedAt + 1), phone.signer.id), intro.writer.added.t)
+        assertEquals(own.removed, intro.writer.removed)
+        assertFalse(intro.writer.admitted)
+    }
+
+    @Test fun phonesLearnOfEachOtherThroughAComputer() {
+        val phones = listOf(Phone(1), Phone(2))
+        repeat(2) { phones.forEach { it.sync() } }
+        for (phone in phones) assertEquals(listOf(phone.signer.id), phone.list!!.devices.map { it.id })
+        laptop.tell(listOf(laptop.founder("Laptop")) + phones.map { laptop.admit(it.signer, time) })
+        for (phone in phones) {
+            phone.sync()
+            assertTrue(phones.all { phone.live(it.signer.id) })
+        }
+    }
+
+    @Test fun removalAndSignInUseTheSameTimelineInEitherWriterOrder() {
+        for ((number, writers) in listOf(listOf(laptop, desk), listOf(desk, laptop)).withIndex()) {
+            val (founder, joining) = writers
+            val phone = Phone(number + 1)
+            val first = time
+            val anchor = founder.admit(founder, first)
+            val joined = joining.admit(joining, first)
+            val removed = founder.remove(joined, first + 1)
+            joining.tell(listOf(joined))
+            time += 2
+            val mine = founder.admit(phone.signer, time)
+            founder.tell(listOf(anchor, mine, removed))
+            phone.sync()
+            assertFalse(phone.live(joining.id))
+
+            time += 1
+            val back = joining.admit(joining, time).copy(removed = removed.removed)
+            joining.tell(listOf(back))
+            phone.sync()
+            assertTrue(phone.live(joining.id))
+            assertEquals(back.added.t, phone.list!!.records.single { it.id == joining.id }.added.t)
+            assertTrue(joining.id in phone.list!!.waiting)
+
+            time += 1
+            val cut = founder.remove(back, time)
+            founder.tell(listOf(anchor, mine, cut))
+            phone.sync()
+            assertFalse(phone.live(joining.id))
+            assertFalse(joining.id in phone.list!!.waiting)
+            time += 100
+        }
     }
 
     // ==================== Publishing ====================
@@ -330,13 +307,16 @@ class CloudDevicesTest {
         // An older object counts again when the newest is deleted.
         time += 1000
         val newer = laptop.tell(listOf(laptop.describe(laptop.founder("Laptop"), time, "Newer")))
-        assertEquals("Newer", phone.sync().single().name)
+        phone.sync()
+        assertEquals("Newer", phone.list!!.computer(laptop.id)?.name?.v)
         cloud.remove(newer.id)
-        assertEquals("Laptop", phone.sync().single().name)
+        phone.sync()
+        assertEquals("Newer", phone.list!!.computer(laptop.id)?.name?.v)
         assertFalse(phone.at.engine.status().unreadable)
         cloud.seed(Introduction.key(desk.id), "nonsense".toByteArray())
         cloud.seed(Introduction.key(desk.id), ByteArray(Introduction.MAX_BYTES + 1))
-        assertEquals(1, phone.sync().size)
+        phone.sync()
+        assertEquals(1, phone.list!!.computers.size)
         assertFalse(phone.at.engine.status().unreadable)
     }
 }
