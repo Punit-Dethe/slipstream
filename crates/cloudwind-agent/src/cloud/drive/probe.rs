@@ -136,6 +136,11 @@ fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
         check_listing_and_downloads(observer, &keys)?;
         println!("The second OAuth client listed and read all three objects.");
     }
+    let mut tail = Vec::new();
+    drive.get(SMALL[0].0, 2)?.read_to_end(&mut tail)?;
+    if tail != SMALL[0].1[2..] {
+        return Err(invalid("A ranged Drive download did not match"));
+    }
     for key in &keys {
         drive.delete(key)?;
     }
@@ -251,6 +256,31 @@ fn many_files(drive: &Drive) -> io::Result<()> {
             reader: &mut Cursor::new(warm),
         },
     )?;
+    let size = 3 * 1024 * 1024;
+    let mut source = tempfile::tempfile()?;
+    io::copy(&mut io::repeat(0x72).take(size), &mut source)?;
+    let started = Instant::now();
+    drive.put_new(
+        "probe/warm-3m",
+        Upload {
+            bytes: size,
+            reader: &mut source,
+        },
+    )?;
+    println!(
+        "Warm 3 MiB upload: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    let started = Instant::now();
+    let mut verify = RepeatCheck { bytes: 0 };
+    io::copy(&mut drive.get("probe/warm-3m", 0)?, &mut verify)?;
+    if verify.bytes != size {
+        return Err(invalid("The warm download was incomplete"));
+    }
+    println!(
+        "Warm 3 MiB download: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
     let body = vec![0xc2; 200 * 1024];
     let started = Instant::now();
     for batch in (0..20).collect::<Vec<_>>().chunks(4) {
@@ -303,7 +333,7 @@ fn cleanup(drive: &Drive, part: &str) -> io::Result<()> {
     let keys = match part {
         "contract" => SMALL.into_iter().map(|(key, _)| key.to_owned()).collect(),
         "large" => vec![LARGE_KEY.to_owned()],
-        "files" => ["probe/warm".to_owned()]
+        "files" => ["probe/warm".to_owned(), "probe/warm-3m".to_owned()]
             .into_iter()
             .chain((0..20).map(|i| format!("probe/files/{i}")))
             .collect::<Vec<_>>(),
@@ -528,49 +558,46 @@ fn share(
     .ok_or_else(|| anyhow::anyhow!("The second computer does not know the file"))?;
     let download = Instant::now();
     let ticket = second.fetch_now([uid]);
-    until(
-        "Downloaded the selected 3 MB file",
-        || Ok(ticket.finished()),
-    )?;
+    while !ticket.finished() {
+        anyhow::ensure!(
+            download.elapsed() < VISIBILITY_WAIT,
+            "The selected file timed out"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     anyhow::ensure!(ticket.all_here(), "The selected file did not arrive");
     println!(
         "3 MiB requested to installed: {:.2} s",
         download.elapsed().as_secs_f64()
     );
-    let item = items(b)?
-        .into_iter()
-        .find(|item| matches!(item.payload, Payload::Text(_)))
-        .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
-    b.update_item(&item.id, Some("edited on two".into()), None)?;
-    let started = Instant::now();
-    second.tick(flush)?;
-    println!("Edit published: {:.2} s", started.elapsed().as_secs_f64());
-    let published = Instant::now();
-    let seen = thread::scope(|scope| -> anyhow::Result<Instant> {
-        let monitor = scope.spawn(|| -> anyhow::Result<Instant> {
-            while !has_text(a, "edited on two")? {
-                anyhow::ensure!(
-                    started.elapsed() < VISIBILITY_WAIT,
-                    "The edit did not arrive"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-            Ok(Instant::now())
-        });
-        until("Receiving pass finished", || {
-            first.tick(flush)?;
-            has_text(a, "edited on two")
-        })?;
-        monitor.join().map_err(|_| invalid("Edit monitor failed"))?
-    })?;
-    println!(
-        "Edit seen after publication: {:.2} s",
-        seen.duration_since(published).as_secs_f64()
-    );
-    println!(
-        "Edit total until seen: {:.2} s",
-        seen.duration_since(started).as_secs_f64()
-    );
+    let edit = |shelf: &SqliteStore, text| -> anyhow::Result<()> {
+        let item = items(shelf)?
+            .into_iter()
+            .find(|item| matches!(item.payload, Payload::Text(_)))
+            .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+        shelf.update_item(&item.id, Some(String::from(text)), None)?;
+        Ok(())
+    };
+    edit(b, "edited on two")?;
+    measure_edit(
+        "B to A",
+        || second.tick(flush),
+        || {
+            first.wake();
+            first.tick(Tick::default())
+        },
+        || has_text(a, "edited on two"),
+    )?;
+    edit(a, "edited on one")?;
+    measure_edit(
+        "A to B",
+        || first.tick(flush),
+        || {
+            second.wake();
+            second.tick(Tick::default())
+        },
+        || has_text(b, "edited on one"),
+    )?;
     let item = items(a)?
         .into_iter()
         .find(|item| matches!(item.payload, Payload::Text(_)))
@@ -581,9 +608,50 @@ fn share(
         || {
             first.tick(flush)?;
             second.tick(flush)?;
-            Ok(!has_text(b, "edited on two")?)
+            Ok(!has_text(b, "edited on one")?)
         },
     )
+}
+
+fn measure_edit(
+    label: &str,
+    publish: impl FnOnce() -> anyhow::Result<crate::cloud::Status>,
+    mut receive: impl FnMut() -> anyhow::Result<crate::cloud::Status>,
+    visible: impl Fn() -> anyhow::Result<bool> + Sync,
+) -> anyhow::Result<()> {
+    let started = Instant::now();
+    publish()?;
+    let published = Instant::now();
+    println!(
+        "{label} edit published: {:.2} s",
+        published.duration_since(started).as_secs_f64()
+    );
+    let seen = thread::scope(|scope| -> anyhow::Result<Instant> {
+        let monitor = scope.spawn(|| -> anyhow::Result<Instant> {
+            while !visible()? {
+                anyhow::ensure!(
+                    published.elapsed() < VISIBILITY_WAIT,
+                    "The edit did not arrive"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Instant::now())
+        });
+        until("Receiving pass finished", || {
+            receive()?;
+            visible()
+        })?;
+        monitor.join().map_err(|_| invalid("Edit monitor failed"))?
+    })?;
+    println!(
+        "{label} edit seen after publication: {:.2} s",
+        seen.duration_since(published).as_secs_f64()
+    );
+    println!(
+        "{label} edit total until seen: {:.2} s",
+        seen.duration_since(started).as_secs_f64()
+    );
+    Ok(())
 }
 
 fn until(what: &str, mut done: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {

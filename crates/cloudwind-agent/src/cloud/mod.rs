@@ -78,6 +78,13 @@ pub struct Tick<'a> {
     pub removed_devices: Option<&'a BTreeSet<String>>,
 }
 
+struct PreparedWrite {
+    write: CloudWrite,
+    aliases: i64,
+    body: tempfile::NamedTempFile,
+    bytes: u64,
+}
+
 pub struct Engine<S, C> {
     shelf: Arc<SqliteStore>,
     store: Arc<S>,
@@ -757,21 +764,19 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 }
             }
             let store = self.store.clone();
-            let sent = parallel(pending, |(write, aliases, mut body, bytes)| {
+            let sent = parallel(pending, |mut pending| {
                 let object = store.put_new(
-                    &write.key,
+                    &pending.write.key,
                     Upload {
-                        bytes,
-                        reader: &mut body,
+                        bytes: pending.bytes,
+                        reader: pending.body.as_file_mut(),
                     },
                 );
-                (write, aliases, object)
+                (pending, object)
             });
-            for (write, aliases, object) in sent {
+            for (pending, object) in sent {
                 match object {
-                    Ok(object) => {
-                        changed |= self.install_write(writer, &write, aliases, &object)?
-                    }
+                    Ok(object) => changed |= self.install_write(writer, pending, &object)?,
                     Err(err) => {
                         if err.kind() != io::ErrorKind::StorageFull {
                             failure = Some(err);
@@ -798,7 +803,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         bucket: u8,
         now: i64,
         flush: bool,
-    ) -> anyhow::Result<Option<(CloudWrite, i64, File, u64)>> {
+    ) -> anyhow::Result<Option<PreparedWrite>> {
         let active = writes
             .iter()
             .find(|write| write.bucket == bucket && write.phase == 1);
@@ -866,33 +871,37 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             || StateKey::path(writer, bucket, &format!("{:032x}", random::<u128>())),
             |write| write.key.clone(),
         );
-        let mut body = write_state(
+        let mut body = tempfile::NamedTempFile::new_in(self.cache.path())?;
+        write_state_to(
             &StateKey::parse(&key).ok_or_else(invalid)?,
             &self.device,
             &mut records,
+            body.as_file_mut(),
         )?;
-        let mut checksum = file_checksum(&mut body)?;
+        let mut checksum = file_checksum(body.as_file_mut())?;
         if let Some(pending) = pending {
             if pending.key != key || pending.checksum != checksum {
                 self.abandon_write(pending)?;
                 if pending.key == key {
                     key = StateKey::path(writer, bucket, &format!("{:032x}", random::<u128>()));
-                    body = write_state(
+                    body.as_file().set_len(0)?;
+                    write_state_to(
                         &StateKey::parse(&key).ok_or_else(invalid)?,
                         &self.device,
                         &mut records,
+                        body.as_file_mut(),
                     )?;
-                    checksum = file_checksum(&mut body)?;
+                    checksum = file_checksum(body.as_file_mut())?;
                 }
             }
         }
-        let bytes = body.metadata()?.len();
+        let bytes = body.as_file().metadata()?.len();
         if pending.is_none_or(|write| write.key != key) {
             self.shelf
                 .cloud_begin_write(&key, bucket, &digest, &checksum)?;
         }
-        Ok(Some((
-            CloudWrite {
+        Ok(Some(PreparedWrite {
+            write: CloudWrite {
                 key,
                 bucket,
                 digest,
@@ -902,21 +911,26 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             aliases,
             body,
             bytes,
-        )))
+        }))
     }
 
     fn install_write(
         &mut self,
         writer: &str,
-        write: &CloudWrite,
-        aliases: i64,
+        pending: PreparedWrite,
         object: &Object,
     ) -> anyhow::Result<bool> {
+        let PreparedWrite {
+            write,
+            aliases,
+            body,
+            ..
+        } = pending;
         let bucket = write.bucket;
         self.shelf
             .cloud_object_put(object, Some((writer, bucket)))?;
         match object.sha256.as_deref().map_or_else(
-            || self.verify_write(write),
+            || self.verify_write(&write),
             |hash| {
                 if hash == write.checksum {
                     Ok(())
@@ -933,6 +947,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
             Err(err) => return Err(err),
         }
+        let _ = body.persist(self.cache_path(&write.key));
         self.shelf
             .cloud_index_state(&write.key, Some(&self.device), aliases)?;
         self.shelf.cloud_own_references(&write.key, bucket)?;

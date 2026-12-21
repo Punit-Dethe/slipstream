@@ -148,11 +148,23 @@ struct Header {
     enc: Option<String>,
 }
 
+#[cfg(test)]
 pub fn write_state(key: &StateKey<'_>, device: &str, records: &mut File) -> io::Result<File> {
+    let mut body = tempfile::tempfile()?;
+    write_state_to(key, device, records, &mut body)?;
+    Ok(body)
+}
+
+pub fn write_state_to(
+    key: &StateKey<'_>,
+    device: &str,
+    records: &mut File,
+    body: &mut File,
+) -> io::Result<()> {
     if records.metadata()?.len().saturating_add(HEADER_BYTES) > STATE_BYTES {
         return Err(invalid());
     }
-    let mut gzip = GzEncoder::new(tempfile::tempfile()?, Compression::fast());
+    let mut gzip = GzEncoder::new(body, Compression::fast());
     let header = Header {
         v: 1,
         writer: key.writer.into(),
@@ -164,9 +176,7 @@ pub fn write_state(key: &StateKey<'_>, device: &str, records: &mut File) -> io::
     gzip.write_all(b"\n")?;
     records.seek(SeekFrom::Start(0))?;
     io::copy(records, &mut gzip)?;
-    let mut body = gzip.finish()?;
-    body.seek(SeekFrom::Start(0))?;
-    Ok(body)
+    gzip.finish()?.rewind()
 }
 
 pub fn read_state(
