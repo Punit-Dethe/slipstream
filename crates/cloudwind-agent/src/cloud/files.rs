@@ -72,7 +72,11 @@ impl<S: ObjectStore> ItemFiles for FileHandle<S> {
     }
 
     fn automatic_download_bytes(&self) -> u64 {
-        Limits::default().automatic_download_bytes
+        if self.inner.cache.is_none() {
+            u64::MAX
+        } else {
+            Limits::default().automatic_download_bytes
+        }
     }
 
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>> {

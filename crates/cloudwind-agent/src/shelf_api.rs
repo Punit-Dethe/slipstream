@@ -1,7 +1,5 @@
 //! In-process Shelf actions and Quick Send transfer routing.
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashSet,
     io::{Cursor, Read},
@@ -518,8 +516,9 @@ impl ShelfApi for AgentShelfApi {
         let uids = ids
             .iter()
             .map(|id| self.bridge.store().cloud_item_uid(id).ok().flatten())
-            .collect::<Option<Vec<_>>>()?;
-        let ticket = files.fetch(uids);
+            .collect::<Vec<_>>();
+        let requested: Vec<_> = uids.iter().map(Option::is_some).collect();
+        let ticket = files.fetch(uids.into_iter().flatten().collect());
         let files = Arc::downgrade(&files);
         let runtime = Arc::downgrade(&self.runtime);
         let count = ids.len();
@@ -530,18 +529,23 @@ impl ShelfApi for AgentShelfApi {
             if !current.is_some_and(|current| files.ptr_eq(&Arc::downgrade(&current))) {
                 return vec![DownloadState::Unavailable; count];
             }
-            ticket
-                .progress()
-                .into_iter()
-                .map(|progress| match progress.state {
-                    FileState::Waiting => DownloadState::Waiting,
-                    FileState::Transferring => DownloadState::Transferring(
-                        (progress.bytes.saturating_mul(1000) / progress.total.max(1)).min(1000)
-                            as u16,
-                    ),
-                    FileState::Here => DownloadState::Here,
-                    FileState::Unavailable => DownloadState::Unavailable,
-                    FileState::Error => DownloadState::Error,
+            let mut progress = ticket.progress().into_iter();
+            requested
+                .iter()
+                .map(|requested| {
+                    let Some(progress) = requested.then(|| progress.next()).flatten() else {
+                        return DownloadState::Unavailable;
+                    };
+                    match progress.state {
+                        FileState::Waiting => DownloadState::Waiting,
+                        FileState::Transferring => DownloadState::Transferring(
+                            (progress.bytes.saturating_mul(1000) / progress.total.max(1)).min(1000)
+                                as u16,
+                        ),
+                        FileState::Here => DownloadState::Here,
+                        FileState::Unavailable => DownloadState::Unavailable,
+                        FileState::Error => DownloadState::Error,
+                    }
                 })
                 .collect()
         }))
@@ -575,11 +579,14 @@ impl ShelfApi for AgentShelfApi {
         });
     }
 
-    fn request_shared_thumbnail(&self, id: &ItemId) -> bool {
+    fn request_shared_thumbnail(&self, id: &ItemId, wake: EventWake) -> bool {
         let Some(job) = self.begin_shared_thumbnail(id) else {
             return false;
         };
-        std::thread::spawn(job);
+        std::thread::spawn(move || {
+            job();
+            wake();
+        });
         true
     }
 

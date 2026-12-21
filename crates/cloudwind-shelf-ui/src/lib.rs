@@ -235,6 +235,7 @@ fn drain_shelf_events(controller_id: u64, pending: Arc<AtomicBool>) {
             state.sync_devices(&window);
         }
         state.drain_async_thumbs();
+        state.request_visible_shared_thumbs();
         if store.len() == MAX_BATCH || devices == MAX_BATCH {
             schedule_shelf_events(controller_id, &pending);
         }
@@ -246,6 +247,7 @@ fn drain_shelf_events(controller_id: u64, pending: Arc<AtomicBool>) {
 }
 
 struct OpenShelfEvents {
+    wake: cloudwind_shelf_core::EventWake,
     store: std::sync::mpsc::Receiver<cloudwind_shelf_core::ShelfEvent>,
     devices: std::sync::mpsc::Receiver<()>,
 }
@@ -2080,6 +2082,21 @@ impl ControllerState {
         }
     }
 
+    fn request_visible_shared_thumbs(&mut self) {
+        let Some(events) = &self.open_events else { return };
+        self.downloads.thumbnails.retain(|id| self.visible_ids.contains(id));
+        let start = self.first_visible.saturating_sub(self.window_offset).min(self.window_items.len());
+        let end = start.saturating_add(self.visible_count).min(self.window_items.len());
+        for item in &self.window_items[start..end] {
+            if item.payload.is_pending() && item.thumb.is_none()
+                && !self.downloads.thumbnails.contains(&item.id)
+                && self.api.request_shared_thumbnail(&item.id, Arc::clone(&events.wake))
+            {
+                self.downloads.thumbnails.insert(item.id.clone());
+            }
+        }
+    }
+
     fn sync_visible_cards(&mut self, window: &ShelfWindow) {
         if self.suspended {
             return;
@@ -2108,19 +2125,6 @@ impl ControllerState {
             ..(rel_end + ARTWORK_MARGIN).min(self.window_items.len());
         self.artwork_range = self.window_offset + art_rel.start..self.window_offset + art_rel.end;
         let slice = &self.window_items[rel_start..rel_end];
-        self.downloads
-            .thumbnails
-            .retain(|id| slice.iter().any(|item| &item.id == id));
-        for item in slice
-            .iter()
-            .filter(|item| item.payload.is_pending() && item.thumb.is_none())
-        {
-            if !self.downloads.thumbnails.contains(&item.id)
-                && self.api.request_shared_thumbnail(&item.id)
-            {
-                self.downloads.thumbnails.insert(item.id.clone());
-            }
-        }
         let stack_orders: Vec<i32> = {
             let stack = self.paste_stack.lock().unwrap_or_else(|e| e.into_inner());
             slice
@@ -2314,6 +2318,7 @@ impl ControllerState {
         let artwork_cards = &self.window_items[art_rel];
         self.thumbs.retain_window(artwork_cards);
         self.thumbs.prefetch(artwork_cards);
+        self.request_visible_shared_thumbs();
 
         self.visible_dirty = false;
         self.visible_time_minute = minute;
@@ -3928,7 +3933,8 @@ impl ShelfController {
             state.thumbs.enable_async(Arc::clone(&wake));
             state.open_events = Some(OpenShelfEvents {
                 store: state.api.store().subscribe_with_wake(Arc::clone(&wake)),
-                devices: state.api.subscribe_devices_with_wake(wake),
+                devices: state.api.subscribe_devices_with_wake(Arc::clone(&wake)),
+                wake,
             });
             let window = self.window.as_weak();
             let weak = Rc::downgrade(&self.state);

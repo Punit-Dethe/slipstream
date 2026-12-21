@@ -228,14 +228,8 @@ fn render_edge_to_png(path: &Path, light_backdrop: bool, edge: ShelfEdge) -> any
 fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
     use cloudwind_shelf_core::{Kind, Payload};
     let store = Arc::new(FakeStore::new());
-    let api = FakeShelfApi::with_now(FIXED_NOW);
-    let originals = api
-        .fake_store()
-        .list(&cloudwind_shelf_core::Query::All, 100, 0);
-    let thumb = originals
-        .iter()
-        .find(|item| item.kind == Kind::Image && item.thumb.is_some())
-        .and_then(|item| item.thumb.clone());
+    let artwork = tempfile::tempdir()?;
+    let thumb = write_studio_landscape(artwork.path(), "studio.png")?;
     for (kind, name, mime, size) in [
         (Kind::Image, "Studio.jpg", "image/jpeg", 740_000),
         (Kind::Video, "Workshop.mp4", "video/mp4", 83_400_000),
@@ -250,7 +244,7 @@ fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
             sha256: "0".repeat(64),
         };
         if kind == Kind::Image {
-            item.thumb = thumb.clone();
+            item.thumb = Some(thumb.clone());
         }
         store.insert(item)?;
     }
@@ -258,18 +252,22 @@ fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
     let ui = ctrl.window();
     ui.set_download_message("Downloading…".into());
     ui.set_download_progress(0.54);
-    let cards = ui.get_visible_cards();
-    for i in 0..cards.row_count() {
-        if let Some(mut card) = cards.row_data(i) {
-            if card.kind == cloudwind_shelf_ui::CardKind::Video {
-                card.download_progress = 0.54;
-                cards.set_row_data(i, card);
+    for (theme, light, name) in [
+        (ThemeMode::Dark, false, "pending-files-dark.png"),
+        (ThemeMode::Light, true, "pending-files-light.png"),
+    ] {
+        ctrl.set_theme(theme);
+        let cards = ui.get_visible_cards();
+        for i in 0..cards.row_count() {
+            if let Some(mut card) = cards.row_data(i) {
+                if card.kind == cloudwind_shelf_ui::CardKind::Video {
+                    card.download_progress = 0.54;
+                    cards.set_row_data(i, card);
+                }
             }
         }
+        render_window_to_png(&out.join(name), light)?;
     }
-    render_window_to_png(&out.join("pending-files-dark.png"), false)?;
-    ctrl.set_theme(ThemeMode::Light);
-    render_window_to_png(&out.join("pending-files-light.png"), true)?;
     Ok(())
 }
 

@@ -160,6 +160,7 @@ struct State {
     generation: u64,
     /// Items shown are from before a reload; the first page of the new generation replaces them.
     stale: bool,
+    reset_items: bool,
     total: usize,
     items: Vec<Option<Summary>>,
     pending_pages: HashSet<usize>,
@@ -340,6 +341,7 @@ impl Library {
             let mut st = self.st.borrow_mut();
             st.generation += 1;
             st.stale = true;
+            st.reset_items = reset_scroll;
             st.pending_pages.clear();
             st.loading = true;
             if reset_scroll {
@@ -386,13 +388,21 @@ impl Library {
             match res {
                 Ok(p) => {
                     if st.stale {
-                        st.items = vec![None; p.total];
+                        if st.reset_items || st.total != p.total {
+                            st.items = vec![None; p.total];
+                        }
                         st.stale = false;
                     }
                     st.total = p.total;
                     st.items.resize(p.total, None);
                     for (i, item) in p.items.into_iter().enumerate() {
-                        if let Some(slot) = st.items.get_mut(p.offset + i) {
+                        let index = p.offset + i;
+                        if st.items.get(index).and_then(Option::as_ref).is_some_and(|old| {
+                            old.id == item.id && old.pending_file && !item.pending_file
+                        }) && st.thumbs.get(&item.id).is_some_and(|entry| entry.0.is_none()) {
+                            st.thumbs.remove(&item.id);
+                        }
+                        if let Some(slot) = st.items.get_mut(index) {
                             *slot = Some(item);
                         }
                     }
