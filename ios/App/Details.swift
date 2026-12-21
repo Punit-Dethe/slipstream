@@ -479,6 +479,7 @@ struct ClipGrid: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(navigationTitle)
+        .refreshable { model.syncNow() }
         .searchable(text: $search, prompt: "Search items")
         .toolbar {
             if let category {
@@ -516,7 +517,7 @@ struct ClipGrid: View {
             if let category {
                 Button("Delete Category", role: .destructive) { model.edit(path(category, "delete")) }
             }
-        } message: { Text(model.usesGroup ? "Its items remain on your computers." : "Its items remain on the PC.") }
+        } message: { Text("Items in other categories stay there.") }
     }
 
     private func path(_ category: Category, _ operation: String) -> String {
@@ -549,8 +550,18 @@ private struct ClipTile: View {
                 standardTile
             }
         }
-        .task(id: "\(clip.updated)-\(model.connected)") {
-            guard clip.has_thumb,
+        .overlay(alignment: .bottomTrailing) {
+            if model.cloudFileIsRemote(clip) {
+                Image(systemName: "icloud")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(8)
+                    .accessibilityLabel("In Google Drive")
+            }
+        }
+        .task(id: "\(clip.updated)-\(model.connected)-\(model.hasThumbnail(clip))") {
+            thumbnail = nil
+            guard model.hasThumbnail(clip),
                   let url = try? await model.clipFile(clip, thumbnail: true) else { return }
             thumbnail = UIImage(contentsOfFile: url.path)
         }
@@ -922,8 +933,8 @@ struct ItemDetail: View {
                     loadedURL = cached
                 }
             }
-            .task(id: current?.updated) {
-                guard let current, current.has_thumb, isMedia,
+            .task(id: current.map { "\($0.updated)-\(model.hasThumbnail($0))" }) {
+                guard let current, model.hasThumbnail(current), isMedia,
                       let url = try? await model.clipFile(current, thumbnail: true) else { return }
                 thumbnail = UIImage(contentsOfFile: url.path)
             }

@@ -3,7 +3,7 @@ import Darwin
 import Foundation
 import SQLite3
 
-private final class LibraryDatabase {
+final class LibraryDatabase {
     let handle: OpaquePointer
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -90,12 +90,22 @@ private final class LibraryDatabase {
     }
 
     func ids(_ kind: Int32, after revision: Int64) throws -> [String] {
+        try recordIDs(kind, tail: "revision > ?", revision: revision)
+    }
+
+    func ids(_ kind: Int32, inRevisions revisions: Set<Int>) throws -> [String] {
+        guard !revisions.isEmpty else { return [] }
+        let list = revisions.sorted().map(String.init).joined(separator: ",")
+        return try recordIDs(kind, tail: "revision IN (\(list))")
+    }
+
+    private func recordIDs(_ kind: Int32, tail: String, revision: Int64? = nil) throws -> [String] {
         var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, "SELECT id FROM records WHERE kind=? AND revision>? ORDER BY id", -1, &statement, nil) == SQLITE_OK,
+        guard sqlite3_prepare_v2(handle, "SELECT id FROM records WHERE kind=? AND \(tail) ORDER BY id", -1, &statement, nil) == SQLITE_OK,
               let statement else { throw LANError(status: 0, code: "storage") }
         defer { sqlite3_finalize(statement) }
         sqlite3_bind_int(statement, 1, kind)
-        sqlite3_bind_int64(statement, 2, revision)
+        if let revision { sqlite3_bind_int64(statement, 2, revision) }
         var result: [String] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -373,6 +383,50 @@ struct LibraryStore {
         }
     }
 
+    func applyCloud(collections: [LibraryCollection], items: [LibraryItem], identities: Set<String>) throws {
+        let page = LibraryPage(cursor: "", full: false, more: false, collections: collections, items: items)
+        let _: Void = try update { state, _, _ in
+            ((), state.applyTracking(page, cloudCollections: identities))
+        }
+    }
+
+    func visitCloudRows(collections: Bool, ids: [String]? = nil,
+                        collection: (LibraryCollection) throws -> Void,
+                        item: (LibraryItem) throws -> Void) throws {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return }
+            if collections {
+                for uid in ids ?? state.collections.keys.sorted() {
+                    if let row = state.collections[uid] {
+                        if !row.stamps.isEmpty { try collection(row) }
+                    }
+                }
+            } else {
+                for uid in ids ?? state.items.keys.sorted() {
+                    guard var row = state.items[uid] else { continue }
+                    if !row.suppressed, !(row.membership ?? [:]).contains(where: {
+                        $0.value.v && (state.collections[$0.key]?.visible != false)
+                    }) {
+                        row.content = nil
+                        row.title = nil
+                        row.favorite = nil
+                        row.origin = nil
+                        row.app = nil
+                        row.created = nil
+                        row.meta_t = nil
+                        row.keys = nil
+                    }
+                    row = row.wire
+                    if !row.stamps.isEmpty, row.membership?.isEmpty == false || row.suppressed { try item(row) }
+                }
+            }
+        }
+    }
+
     private func progress(_ computer: String, db: LibraryDatabase) throws -> Progress {
         // Progress is kept in one row per computer so updating a cursor never rewrites library records.
         guard let data = try db.row(Self.progress, id: computer) else { return Progress() }
@@ -449,7 +503,23 @@ struct LibraryStore {
                 if let body = try db.row(Self.item, id: id) {
                     if !items.isEmpty, bytes + body.count > maxBytes { break }
                     bytes += body.count
-                    items.append(try decoder.decode(LibraryItem.self, from: body).wire)
+                    var row = try decoder.decode(LibraryItem.self, from: body).wire
+                    // Cloud stores long text inline. LAN peers expect it through the blob endpoint.
+                    if var content = row.content, let text = content.v.text, text.utf8.count > 64 * 1024 {
+                        let bytes = Data(text.utf8)
+                        let hash = hex(SHA256.hash(data: bytes))
+                        let file = blob(hash)
+                        if !FileManager.default.fileExists(atPath: file.path) {
+                            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                                   withIntermediateDirectories: true)
+                            try bytes.write(to: file, options: .atomic)
+                        }
+                        content.v.text = nil
+                        content.v.sha256 = hash
+                        content.v.size = Int64(bytes.count)
+                        row.content = content
+                    }
+                    items.append(row)
                 }
                 rest.items.removeFirst()
             }

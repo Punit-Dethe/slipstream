@@ -1,6 +1,6 @@
 # Slipstream for iOS
 
-Slipstream runs on iOS 17 and later. The SwiftUI app and its share extension use Apple frameworks and connect directly to the paired PC over pinned HTTPS. In Slipstream, tap **Pair a PC**, then scan the code from the PC. Allow Local Network access when prompted. The shelf syncs while Slipstream is open. The share extension can send while its sheet is open and leaves queued work for the app if the PC is unreachable.
+Slipstream runs on iOS 17 and later. Tap **Join Your Devices** and scan a code from one of your computers to sync over pinned HTTPS. Allow Local Network access when prompted. Or tap **Sign in with Google** to restore and sync collections from Google Drive without a computer nearby. The share extension queues items for Slipstream to send when the app opens.
 
 ## Build and test
 

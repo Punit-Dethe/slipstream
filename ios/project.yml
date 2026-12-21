@@ -24,12 +24,15 @@ targets:
     dependencies:
       - target: SlipstreamShare
         embed: true
+      - sdk: libz.tbd
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(SLIPSTREAM_BUNDLE_ID)
         INFOPLIST_FILE: Config/App.plist
         CODE_SIGN_ENTITLEMENTS: Config/Shared.entitlements
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SLIPSTREAM_GOOGLE_CLIENT_ID: 640204562772-n2gg2li615supqhq7ntbtkak9etndaub.apps.googleusercontent.com
+        SLIPSTREAM_GOOGLE_REDIRECT_SCHEME: com.googleusercontent.apps.640204562772-n2gg2li615supqhq7ntbtkak9etndaub
   SlipstreamShare:
     type: app-extension
     platform: iOS
@@ -54,8 +57,11 @@ targets:
         buildPhase: resources
       - path: ../docs/fixtures/device_group.json
         buildPhase: resources
+      - path: ../docs/fixtures/cloud_state.json
+        buildPhase: resources
     dependencies:
       - target: Slipstream
+      - sdk: libz.tbd
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
