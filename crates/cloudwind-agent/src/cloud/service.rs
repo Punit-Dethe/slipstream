@@ -1012,6 +1012,7 @@ impl<A: Login> Service<A> {
         });
         let result = (|| {
             let mut schedule = Schedule::default();
+            let mut pending_flush = 0;
             let mut due = i64::MIN;
             let mut quota_due = i64::MIN;
             let mut polling = Polling::new();
@@ -1026,7 +1027,8 @@ impl<A: Login> Service<A> {
                     return Ok(());
                 };
                 let now = (self.clock)();
-                let flags = job.flags.swap(0, Ordering::Relaxed);
+                let flags = job.flags.swap(0, Ordering::Relaxed) | pending_flush;
+                pending_flush = flags & FLUSH;
                 let (new_limits, signing_out, since, waiting_for_clock) = {
                     let mut state = self.state.lock().unwrap();
                     let mut waiting = false;
@@ -1226,6 +1228,7 @@ impl<A: Login> Service<A> {
                     let (activity, status) = match result {
                         Ok(status) => {
                             schedule.reset();
+                            pending_flush = 0;
                             due = engine.next_due(now)?;
                             let activity = if status.over_limit != 0 {
                                 Activity::OverLimit

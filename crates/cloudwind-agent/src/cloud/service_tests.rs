@@ -217,6 +217,40 @@ fn network_failure_waits_and_resume_resets_backoff() {
 }
 
 #[test]
+fn sync_now_still_flushes_pending_edits_after_a_network_failure() {
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    service.shelf.library_set_device(&"a".repeat(64)).unwrap();
+    service.reconcile();
+    wait_for(|| service.snapshot().activity == Activity::UpToDate);
+    let category = service
+        .shelf
+        .sync_create_category("shared", "Shared", None)
+        .unwrap()
+        .category
+        .id;
+    service
+        .shelf
+        .insert_with_status(
+            NewItem::from_text(Lane::Clipboard, "save now", Origin::pc(None), 1000)
+                .in_category(Some(category)),
+            false,
+        )
+        .unwrap();
+    wait_for(|| service.snapshot().waiting == 1);
+    auth.store.fault(1, Fault::NetworkDown);
+    service.action(Action::SyncNow).unwrap();
+    wait_for(|| service.snapshot().activity == Activity::Offline);
+    auth.store.advance(5);
+    service.wake(false);
+    wait_for(|| service.snapshot().backed_up == 1);
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+}
+
+#[test]
 fn an_unreadable_backup_is_reported_while_other_edits_are_waiting() {
     use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
 
