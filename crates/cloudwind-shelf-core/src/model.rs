@@ -206,9 +206,7 @@ impl Origin {
         }
     }
 
-    pub fn is_local(&self) -> bool {
-        !self.desktop_peer && self.device == Self::THIS_PC
-    }
+    pub fn is_local(&self) -> bool { !self.desktop_peer && self.device == Self::THIS_PC }
 
     /// An item received from a peer device.
     pub fn device(alias: impl Into<String>) -> Self {
@@ -534,51 +532,21 @@ pub struct CategoryColorPreset {
 /// Row 1 of the category palette: 5 cool & classic low-saturation Liquid Glass shades
 /// (navy, wine, pine, teal, slate).
 pub const CATEGORY_COLORS_MUTED: [CategoryColorPreset; 5] = [
-    CategoryColorPreset {
-        name: "Navy",
-        hex: "#1A2B45",
-    },
-    CategoryColorPreset {
-        name: "Wine",
-        hex: "#3E1D24",
-    },
-    CategoryColorPreset {
-        name: "Pine",
-        hex: "#1B3328",
-    },
-    CategoryColorPreset {
-        name: "Teal",
-        hex: "#18353B",
-    },
-    CategoryColorPreset {
-        name: "Slate",
-        hex: "#262F3D",
-    },
+    CategoryColorPreset { name: "Navy", hex: "#1A2B45" },
+    CategoryColorPreset { name: "Wine", hex: "#3E1D24" },
+    CategoryColorPreset { name: "Pine", hex: "#1B3328" },
+    CategoryColorPreset { name: "Teal", hex: "#18353B" },
+    CategoryColorPreset { name: "Slate", hex: "#262F3D" },
 ];
 
 /// Row 2 of the category palette: 5 warm, earth & dusk low-saturation Liquid Glass shades
 /// (indigo, rose, terracotta, ochre, olive) — all calm smoked glass, zero neon saturation.
 pub const CATEGORY_COLORS_TONAL: [CategoryColorPreset; 5] = [
-    CategoryColorPreset {
-        name: "Indigo",
-        hex: "#282442",
-    },
-    CategoryColorPreset {
-        name: "Rose",
-        hex: "#3D2433",
-    },
-    CategoryColorPreset {
-        name: "Terracotta",
-        hex: "#40271E",
-    },
-    CategoryColorPreset {
-        name: "Ochre",
-        hex: "#3A2E1B",
-    },
-    CategoryColorPreset {
-        name: "Olive",
-        hex: "#2B3321",
-    },
+    CategoryColorPreset { name: "Indigo", hex: "#282442" },
+    CategoryColorPreset { name: "Rose", hex: "#3D2433" },
+    CategoryColorPreset { name: "Terracotta", hex: "#40271E" },
+    CategoryColorPreset { name: "Ochre", hex: "#3A2E1B" },
+    CategoryColorPreset { name: "Olive", hex: "#2B3321" },
 ];
 
 /// A user-created category (e.g. Prompts, Colors). Items in a category are permanent.

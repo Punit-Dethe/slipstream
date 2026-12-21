@@ -1,5 +1,7 @@
 //! In-process Shelf actions and Quick Send transfer routing.
 
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     collections::HashSet,
     io::{Cursor, Read},
@@ -11,9 +13,10 @@ use std::{
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use cloudwind_shelf_core::{
-    detect_kind, secrets::SecretKind, CategoryId, DownloadState, FileDownload, Device, DeviceId, DeviceType, EventWake, Item,
-    ItemAction, ItemId, ItemStore, Kind, Lane, Payload, ProtectedType, Result, SecretSessions,
-    SendHandle, SendProgress, SendState, ShelfApi, ShelfError, ShelfSettings, TransformKind,
+    detect_kind, secrets::SecretKind, CategoryId, Device, DeviceId, DeviceType, DownloadState,
+    EventWake, FileDownload, Item, ItemAction, ItemId, ItemStore, Kind, Lane, Payload,
+    ProtectedType, Result, SecretSessions, SendHandle, SendProgress, SendState, ShelfApi,
+    ShelfError, ShelfSettings, TransformKind,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -115,7 +118,10 @@ impl AgentShelfApi {
         self
     }
 
-    fn begin_shared_thumbnail(&self, id: &ItemId) -> Option<impl FnOnce() -> Option<PathBuf> + Send + 'static> {
+    fn begin_shared_thumbnail(
+        &self,
+        id: &ItemId,
+    ) -> Option<impl FnOnce() -> Option<PathBuf> + Send + 'static> {
         let store = Arc::clone(self.bridge.store());
         let files = self.runtime.item_files.read().ok()?.clone()?;
         let id = id.clone();
@@ -132,14 +138,19 @@ impl AgentShelfApi {
                 if let Some(path) = item.thumb.filter(|path| path.is_file()) {
                     return Some(path);
                 }
-                let Payload::PendingFile { sha256, .. } = item.payload else { return None };
+                let Payload::PendingFile { sha256, .. } = item.payload else {
+                    return None;
+                };
                 let uid = store.cloud_item_uid(&id).ok()??;
                 let bytes = files.thumbnail(&uid).ok()??;
                 if bytes.len() > 30 * 1024 {
                     return None;
                 }
                 let path = store.write_owned_file("preview.png", &bytes, true).ok()?;
-                if store.set_pending_thumbnail(&id, &sha256, &path).unwrap_or(false) {
+                if store
+                    .set_pending_thumbnail(&id, &sha256, &path)
+                    .unwrap_or(false)
+                {
                     Some(path)
                 } else {
                     store.discard_blob(&path);
@@ -504,35 +515,52 @@ impl ShelfApi for AgentShelfApi {
     fn download_files(&self, ids: &[ItemId]) -> Option<FileDownload> {
         use crate::cloud::FileState;
         let files = self.runtime.item_files.read().ok()?.clone()?;
-        let uids = ids.iter().map(|id| self.bridge.store().cloud_item_uid(id).ok().flatten())
+        let uids = ids
+            .iter()
+            .map(|id| self.bridge.store().cloud_item_uid(id).ok().flatten())
             .collect::<Option<Vec<_>>>()?;
         let ticket = files.fetch(uids);
         let files = Arc::downgrade(&files);
         let runtime = Arc::downgrade(&self.runtime);
         let count = ids.len();
         Some(Box::new(move || {
-            let current = runtime.upgrade().and_then(|rt| rt.item_files.read().ok()?.clone());
+            let current = runtime
+                .upgrade()
+                .and_then(|rt| rt.item_files.read().ok()?.clone());
             if !current.is_some_and(|current| files.ptr_eq(&Arc::downgrade(&current))) {
                 return vec![DownloadState::Unavailable; count];
             }
-            ticket.progress().into_iter().map(|progress| match progress.state {
-                FileState::Waiting => DownloadState::Waiting,
-                FileState::Transferring => DownloadState::Transferring(
-                    (progress.bytes.saturating_mul(1000) / progress.total.max(1)).min(1000) as u16
-                ),
-                FileState::Here => DownloadState::Here,
-                FileState::Unavailable => DownloadState::Unavailable,
-                FileState::Error => DownloadState::Error,
-            }).collect()
+            ticket
+                .progress()
+                .into_iter()
+                .map(|progress| match progress.state {
+                    FileState::Waiting => DownloadState::Waiting,
+                    FileState::Transferring => DownloadState::Transferring(
+                        (progress.bytes.saturating_mul(1000) / progress.total.max(1)).min(1000)
+                            as u16,
+                    ),
+                    FileState::Here => DownloadState::Here,
+                    FileState::Unavailable => DownloadState::Unavailable,
+                    FileState::Error => DownloadState::Error,
+                })
+                .collect()
         }))
     }
 
     fn prioritize_collection_files(&self, category: &CategoryId) {
-        let Some(files) = self.runtime.item_files.read().ok().and_then(|slot| slot.clone()) else {
+        let Some(files) = self
+            .runtime
+            .item_files
+            .read()
+            .ok()
+            .and_then(|slot| slot.clone())
+        else {
             return;
         };
-        let limit = files.automatic_download_bytes()
-            .min(self.runtime.with_shelf_settings(|s| s.device_sync.max_file_bytes()));
+        let limit = files.automatic_download_bytes().min(
+            self.runtime
+                .with_shelf_settings(|s| s.device_sync.max_file_bytes()),
+        );
         if limit == 0 {
             return;
         }
@@ -548,7 +576,9 @@ impl ShelfApi for AgentShelfApi {
     }
 
     fn request_shared_thumbnail(&self, id: &ItemId) -> bool {
-        let Some(job) = self.begin_shared_thumbnail(id) else { return false };
+        let Some(job) = self.begin_shared_thumbnail(id) else {
+            return false;
+        };
         std::thread::spawn(job);
         true
     }
@@ -838,8 +868,11 @@ impl ShelfApi for AgentShelfApi {
             } else {
                 match item.payload {
                     Payload::PendingFile { .. } => return Err(file_not_here()),
-                    Payload::File { path, name, mime, .. } => {
-                        let path = self.file_path(&item.id, path)
+                    Payload::File {
+                        path, name, mime, ..
+                    } => {
+                        let path = self
+                            .file_path(&item.id, path)
                             .ok_or_else(|| ShelfError::ItemNotFound(item.id.0.clone()))?;
                         let mut bytes = Zeroizing::new(Vec::new());
                         std::fs::File::open(path)?.take(remaining + 1).read_to_end(&mut bytes)?;

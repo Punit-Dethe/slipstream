@@ -112,19 +112,12 @@ mod tests {
         let items = [file("a", "C:\\b.png"), file("b", "C:\\a.mp4")];
         let clip = combine_for_clipboard(&items, 10, keep).unwrap();
         assert_eq!(clip.text, None);
-        assert_eq!(
-            clip.files,
-            [PathBuf::from("C:\\b.png"), PathBuf::from("C:\\a.mp4")]
-        );
+        assert_eq!(clip.files, [PathBuf::from("C:\\b.png"), PathBuf::from("C:\\a.mp4")]);
     }
 
     #[test]
     fn mixed_selection_carries_both_formats() {
-        let items = [
-            text("a", "note"),
-            file("b", "C:\\doc.pdf"),
-            text("c", "more"),
-        ];
+        let items = [text("a", "note"), file("b", "C:\\doc.pdf"), text("c", "more")];
         let clip = combine_for_clipboard(&items, 10, keep).unwrap();
         assert_eq!(clip.text.as_deref(), Some("note\r\nmore"));
         assert_eq!(clip.files, [PathBuf::from("C:\\doc.pdf")]);

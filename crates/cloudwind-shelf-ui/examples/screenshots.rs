@@ -229,8 +229,12 @@ fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
     use cloudwind_shelf_core::{Kind, Payload};
     let store = Arc::new(FakeStore::new());
     let api = FakeShelfApi::with_now(FIXED_NOW);
-    let originals = api.fake_store().list(&cloudwind_shelf_core::Query::All, 100, 0);
-    let thumb = originals.iter().find(|item| item.kind == Kind::Image && item.thumb.is_some())
+    let originals = api
+        .fake_store()
+        .list(&cloudwind_shelf_core::Query::All, 100, 0);
+    let thumb = originals
+        .iter()
+        .find(|item| item.kind == Kind::Image && item.thumb.is_some())
         .and_then(|item| item.thumb.clone());
     for (kind, name, mime, size) in [
         (Kind::Image, "Studio.jpg", "image/jpeg", 740_000),
@@ -239,7 +243,12 @@ fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
     ] {
         let mut item = NewItem::from_text(Lane::Clipboard, "", Origin::pc(None), FIXED_NOW);
         item.kind = kind;
-        item.payload = Payload::PendingFile { name: name.into(), size, mime: mime.into(), sha256: "0".repeat(64) };
+        item.payload = Payload::PendingFile {
+            name: name.into(),
+            size,
+            mime: mime.into(),
+            sha256: "0".repeat(64),
+        };
         if kind == Kind::Image {
             item.thumb = thumb.clone();
         }

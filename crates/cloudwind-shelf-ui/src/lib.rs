@@ -1626,8 +1626,10 @@ impl ControllerState {
                         return;
                     };
                     let old = &self.window_items[rel];
-                    if old.payload.is_pending() && (old.thumb != item.thumb || !item.payload.is_pending())
-                        && !self.preview.is_editing() && self.preview.target_id().as_ref() == Some(id)
+                    if old.payload.is_pending()
+                        && (old.thumb != item.thumb || !item.payload.is_pending())
+                        && !self.preview.is_editing()
+                        && self.preview.target_id().as_ref() == Some(id)
                     {
                         if let Some((full_item, rich)) = self.full_item_for_preview(id) {
                             self.preview.show_with_rich(&full_item, rich);
@@ -2106,9 +2108,16 @@ impl ControllerState {
             ..(rel_end + ARTWORK_MARGIN).min(self.window_items.len());
         self.artwork_range = self.window_offset + art_rel.start..self.window_offset + art_rel.end;
         let slice = &self.window_items[rel_start..rel_end];
-        self.downloads.thumbnails.retain(|id| slice.iter().any(|item| &item.id == id));
-        for item in slice.iter().filter(|item| item.payload.is_pending() && item.thumb.is_none()) {
-            if !self.downloads.thumbnails.contains(&item.id) && self.api.request_shared_thumbnail(&item.id) {
+        self.downloads
+            .thumbnails
+            .retain(|id| slice.iter().any(|item| &item.id == id));
+        for item in slice
+            .iter()
+            .filter(|item| item.payload.is_pending() && item.thumb.is_none())
+        {
+            if !self.downloads.thumbnails.contains(&item.id)
+                && self.api.request_shared_thumbnail(&item.id)
+            {
                 self.downloads.thumbnails.insert(item.id.clone());
             }
         }
@@ -2298,7 +2307,8 @@ impl ControllerState {
             }
             self.visible_model.set_vec(cards);
             self.visible_ids.clear();
-            self.visible_ids.extend(slice.iter().map(|it| it.id.clone()));
+            self.visible_ids
+                .extend(slice.iter().map(|it| it.id.clone()));
         }
         self.paint_downloads();
         let artwork_cards = &self.window_items[art_rel];
@@ -3145,7 +3155,12 @@ impl ControllerState {
             .map(|drag_id| {
                 let card = self.item_by_id(drag_id);
                 match card {
-                    Some(item) if item.payload.is_pending() || matches!(item.payload, Payload::Text(_)) => store.get(&item.id),
+                    Some(item)
+                        if item.payload.is_pending()
+                            || matches!(item.payload, Payload::Text(_)) =>
+                    {
+                        store.get(&item.id)
+                    }
                     other => other,
                 }
             })
@@ -3898,6 +3913,7 @@ impl ShelfController {
     pub fn resume(&self) {
         let mut state = self.state.borrow_mut();
         state.suspended = false;
+        state.restore_ready_copy(&self.window);
         if self.subscribe_live && state.open_events.is_none() {
             let pending = Arc::new(AtomicBool::new(false));
             let controller_id = self.id;
@@ -4016,7 +4032,8 @@ impl ShelfController {
         state.drop_reconcile_timer.stop();
         state.suspended = true;
         state.downloads.pressed = None;
-        state.downloads.thumbnails.clear();
+        state.downloads.thumbnails = HashSet::new();
+        state.detach_download();
         state.timestamp_timer.stop();
         state.open_events = None;
         state.total_items = 0;
@@ -4378,6 +4395,10 @@ impl ShelfController {
         self.state.borrow_mut().on_send_notice = Some(Rc::new(hook));
     }
 
+    pub fn on_closed_download(&self, hook: impl Fn(NotchEvent) + Send + Sync + 'static) {
+        self.state.borrow_mut().downloads.notify_closed = Some(Arc::new(hook));
+    }
+
     pub fn on_send_batch(&self, hook: impl Fn(NotchEvent) + 'static) {
         self.state.borrow_mut().on_send_batch = Some(Rc::new(hook));
     }
@@ -4695,7 +4716,7 @@ impl ShelfController {
                         }
                         if next != s.active_tab {
                             if let ActiveTab::Category(category) = &next {
-                                s.api.prioritize_collection_files(category);
+                                s.api.prioritize_collection_files(&CategoryId(category.clone()));
                             }
                             s.active_tab = next;
                             s.type_filter = None;
@@ -5051,7 +5072,9 @@ impl ShelfController {
                 let Ok(idx) = usize::try_from(index) else { return };
                 let mut s = st.borrow_mut();
                 s.last_card_click = None;
-                let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) else { return };
+                let Some((item, rich_kinds)) = s.full_item_for_preview_at(idx) else {
+                    return;
+                };
                 s.request_files(&w, std::slice::from_ref(&item.id));
                 s.selection.focused_index = idx;
                 s.sync_visible_cards(&w);
@@ -5879,7 +5902,11 @@ impl ShelfController {
                     let mut s = st.borrow_mut();
                     let ids = std::mem::take(&mut s.downloads.retry);
                     if !ids.is_empty() {
-                        let action = if s.downloads.retry_stack { downloads::Action::Stack } else { downloads::Action::Copy };
+                        let action = if s.downloads.retry_stack {
+                            downloads::Action::Stack
+                        } else {
+                            downloads::Action::Copy
+                        };
                         s.defer_files(&w, &ids, action);
                     }
                 }
@@ -5891,8 +5918,38 @@ impl ShelfController {
             let weak = window.as_weak();
             window.on_download_finished(move |message| {
                 if let Some(w) = weak.upgrade() {
-                    st.borrow_mut().announce_download(&w, message.as_str(), None);
+                    st.borrow_mut()
+                        .announce_download(&w, message.as_str(), None);
                 }
+            });
+        }
+
+        {
+            let st = Rc::clone(state);
+            let weak = window.as_weak();
+            window.on_download_copy_ready(move || {
+                let Some(w) = weak.upgrade() else { return };
+                let (api, ids) = {
+                    let mut s = st.borrow_mut();
+                    let ids = std::mem::take(&mut s.downloads.copy_ready);
+                    (Arc::clone(&s.api), ids)
+                };
+                if ids.is_empty() {
+                    return;
+                }
+                w.set_download_can_copy(false);
+                let weak = w.as_weak();
+                std::thread::spawn(move || {
+                    let copied = api.copy_items_to_clipboard(&ids).is_ok();
+                    let _ = weak.upgrade_in_event_loop(move |w| {
+                        let message = match (copied, ids.len()) {
+                            (true, 1) => "File ready. Paste it",
+                            (true, _) => "Files ready. Paste them",
+                            (false, _) => "Files are unavailable",
+                        };
+                        w.invoke_download_finished(message.into());
+                    });
+                });
             });
         }
 
@@ -6168,7 +6225,9 @@ impl ShelfController {
                 let mut s = st.borrow_mut();
                 let preview = Rc::clone(&s.preview);
                 if let Some(id) = preview.target_id() {
-                    if s.item_by_id(&id).is_some_and(|item| item.payload.is_pending()) {
+                    if s.item_by_id(&id)
+                        .is_some_and(|item| item.payload.is_pending())
+                    {
                         if let Some(w) = weak.upgrade() {
                             s.request_files(&w, &[id]);
                         }
@@ -6709,7 +6768,10 @@ impl ShelfController {
                 if let Some(w) = weak.upgrade() {
                     let item_id = ItemId(id.to_string());
                     let ids = st.borrow_mut().menu_ids_for(&item_id);
-                    if st.borrow_mut().defer_files(&w, &ids, downloads::Action::Stack) {
+                    if st
+                        .borrow_mut()
+                        .defer_files(&w, &ids, downloads::Action::Stack)
+                    {
                         return;
                     }
                     if ids.len() > 1 {
@@ -7450,7 +7512,7 @@ impl ShelfController {
             let mut s = self.state.borrow_mut();
             let next = ActiveTab::from_tab_id(tab_id);
             if let ActiveTab::Category(category) = &next {
-                s.api.prioritize_collection_files(category);
+                s.api.prioritize_collection_files(&CategoryId(category.clone()));
             }
             if next != s.active_tab {
                 s.active_tab = next;

@@ -1037,7 +1037,9 @@ impl PreviewView {
                     }
                 }
                 Payload::Url(u) => (true, u.clone(), String::new(), false),
-                Payload::File { .. } | Payload::PendingFile { .. } | Payload::Hex(_) => (false, String::new(), String::new(), false),
+                Payload::File { .. } | Payload::PendingFile { .. } | Payload::Hex(_) => {
+                    (false, String::new(), String::new(), false)
+                }
             }
         };
 
@@ -1086,7 +1088,9 @@ impl PreviewView {
                 } else {
                     QL_WIDTH_MEDIA
                 };
-                if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } = &item.payload {
+                if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } =
+                    &item.payload
+                {
                     data.title = name.as_str().into();
                     data.size_text = format_size(*size).into();
                 } else if let Payload::Text(t) = &item.payload {
@@ -1150,7 +1154,9 @@ impl PreviewView {
             PreviewKind::File => {
                 preferred_w = QL_WIDTH_COMPACT;
                 base_body_h = FILE_BODY_H;
-                if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } = &item.payload {
+                if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } =
+                    &item.payload
+                {
                     let ext = file_extension_badge(name);
                     let fam = file_family(&ext);
                     if fam == "audio" {
@@ -1500,7 +1506,8 @@ impl PreviewView {
         // Warm the player while the panel opens, so Play starts at once (nothing plays yet).
         match (kind, file_path(item)) {
             (PreviewKind::Video, Some(path)) if !item.payload.is_pending() => {
-                self.video.prepare(&item.id, path, video_box(&layout, scale), video_delay);
+                self.video
+                    .prepare(&item.id, path, video_box(&layout, scale), video_delay);
             }
             _ => self.video.stop(),
         }
@@ -2386,7 +2393,9 @@ fn build_request(
     };
     data.pending_file = item.payload.is_pending();
     let file_backed = item.kind.is_file_backed();
-    if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } = &item.payload {
+    if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } =
+        &item.payload
+    {
         data.title = item.custom_title.as_deref().unwrap_or(name.as_str()).into();
         data.size_text = format_size(*size).into();
         data.can_reveal = !item.payload.is_pending();
@@ -2404,7 +2413,11 @@ fn build_request(
         };
         LoadJob {
             generation: 0,
-            kind: if item.payload.is_pending() { PreviewKind::Image } else { kind },
+            kind: if item.payload.is_pending() {
+                PreviewKind::Image
+            } else {
+                kind
+            },
             path: path.clone(),
             svg_text: None,
             favicon: None,
@@ -2663,7 +2676,9 @@ fn build_request(
             }
         }
         PreviewKind::File => {
-            if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } = &item.payload {
+            if let Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. } =
+                &item.payload
+            {
                 let ext = file_extension_badge(name);
                 let fam = file_family(&ext);
                 if fam == "audio" {

@@ -612,7 +612,12 @@ impl StatusNotchScheduler {
         };
 
         if matches!(active.presentation.notice, StatusNotice::FileDownload(_)) {
-            if let NotchEvent::Single { notice: notice @ (StatusNotice::FileDownload(_) | StatusNotice::FileReady), device, item } = &event {
+            if let NotchEvent::Single {
+                notice: notice @ (StatusNotice::FileDownload(_) | StatusNotice::FileReady),
+                device,
+                item,
+            } = &event
+            {
                 active.presentation = NotchPresentation {
                     notice: *notice,
                     device: device.clone(),

@@ -202,9 +202,7 @@ impl SqliteStore {
                 (item, external)
             };
             if item.secret_concealed {
-                return Err(ShelfError::InvalidInput(
-                    "This item is already protected".into(),
-                ));
+                return Err(ShelfError::InvalidInput("This item is already protected".into()));
             }
             if external.as_deref().is_some_and(|e| e.starts_with("drop:"))
                 || (item.lane == Lane::QuickSend && item.expires_at.is_some())
@@ -232,9 +230,7 @@ impl SqliteStore {
                     ProtectedPayload::text(ProtectedType::Url, item.kind, u.clone()),
                     SecretKind::ProtectedLink,
                 ),
-                Payload::File {
-                    path, name, mime, ..
-                } => {
+                Payload::File { path, name, mime, .. } => {
                     if !path.is_file() {
                         return Err(ShelfError::InvalidInput("The file is unavailable".into()));
                     }
@@ -254,9 +250,7 @@ impl SqliteStore {
                             &mut w,
                         )
                         .map_err(crypto_err)?;
-                        let out = w
-                            .into_inner()
-                            .map_err(|e| ShelfError::from(e.into_error()))?;
+                        let out = w.into_inner().map_err(|e| ShelfError::from(e.into_error()))?;
                         out.sync_all()?;
                         drop(out);
                         fs::rename(&part, &dst)?;
@@ -270,8 +264,7 @@ impl SqliteStore {
                         }
                     };
                     blob = Some(dst);
-                    let mut p =
-                        ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
+                    let mut p = ProtectedPayload::text(ProtectedType::File, item.kind, String::new());
                     p.file_name = name.clone();
                     p.mime = mime.clone();
                     p.size = meta.size;
@@ -296,10 +289,7 @@ impl SqliteStore {
                     }
                 }
             }
-            let sealed = match self
-                .current_sealer()
-                .and_then(|s| s.seal(&payload.encode()))
-            {
+            let sealed = match self.current_sealer().and_then(|s| s.seal(&payload.encode())) {
                 Ok(sealed) => sealed,
                 Err(err) => {
                     cleanup_blob(&blob);
@@ -392,15 +382,13 @@ impl SqliteStore {
                 )
                 .map_err(crypto_err)?;
                 let blob = self.sealed_blob_path(id);
-                let (path, meta) =
-                    self.publish_blob(&self.shelf_dir, &payload.file_name, |file| {
-                        let src = BufReader::new(fs::File::open(&blob)?);
-                        let mut w = BufWriter::new(file);
-                        let meta =
-                            cloudwind_core::decrypt(&key, src, &mut w).map_err(crypto_err)?;
-                        w.flush()?;
-                        Ok(meta)
-                    })?;
+                let (path, meta) = self.publish_blob(&self.shelf_dir, &payload.file_name, |file| {
+                    let src = BufReader::new(fs::File::open(&blob)?);
+                    let mut w = BufWriter::new(file);
+                    let meta = cloudwind_core::decrypt(&key, src, &mut w).map_err(crypto_err)?;
+                    w.flush()?;
+                    Ok(meta)
+                })?;
                 new_file = Some(path.clone());
                 restored.kind = payload.kind;
                 restored.payload = Payload::File {
@@ -494,9 +482,7 @@ impl SqliteStore {
         let mut value = value;
         let res = (|| -> Result<Item> {
             if value.trim().is_empty() {
-                return Err(ShelfError::InvalidInput(
-                    "The secret value cannot be empty".into(),
-                ));
+                return Err(ShelfError::InvalidInput("The secret value cannot be empty".into()));
             }
             let mut payload = self
                 .unseal_protected_payload(id)?
@@ -545,14 +531,10 @@ impl SqliteStore {
             .unseal_protected_payload(id)?
             .ok_or_else(|| ShelfError::ItemNotFound(id.0.clone()))?;
         if !payload.is_file() {
-            return Err(ShelfError::InvalidInput(
-                "This item is not a protected file".into(),
-            ));
+            return Err(ShelfError::InvalidInput("This item is not a protected file".into()));
         }
-        let key = cloudwind_core::LibraryKey::from_base64(
-            payload.file_key.as_deref().unwrap_or_default(),
-        )
-        .map_err(crypto_err)?;
+        let key = cloudwind_core::LibraryKey::from_base64(payload.file_key.as_deref().unwrap_or_default())
+            .map_err(crypto_err)?;
         fs::create_dir_all(dst_dir)?;
         let mut builder = tempfile::Builder::new();
         builder.prefix("open-");
@@ -566,10 +548,7 @@ impl SqliteStore {
         drop(payload);
         let run = || -> Result<()> {
             let src = BufReader::new(fs::File::open(self.sealed_blob_path(id))?);
-            let out = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
+            let out = fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
             let mut w = BufWriter::new(out);
             cloudwind_core::decrypt(&key, src, &mut w).map_err(crypto_err)?;
             w.flush()?;

@@ -851,9 +851,16 @@ pub fn item_to_card_data_with_link_previews(
         )
     } else {
         match (&item.kind, &item.payload) {
-            (Kind::Image, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
+            (
+                Kind::Image,
+                Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. },
+            ) => {
                 let ext = file_extension_badge(name);
-                let ext = if ext == "FILE" { "IMAGE".to_owned() } else { ext };
+                let ext = if ext == "FILE" {
+                    "IMAGE".to_owned()
+                } else {
+                    ext
+                };
                 (
                     name.clone(),
                     String::new(),
@@ -862,9 +869,16 @@ pub fn item_to_card_data_with_link_previews(
                     ext,
                 )
             }
-            (Kind::Video, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
+            (
+                Kind::Video,
+                Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. },
+            ) => {
                 let ext = file_extension_badge(name);
-                let ext = if ext == "FILE" { "VIDEO".to_owned() } else { ext };
+                let ext = if ext == "FILE" {
+                    "VIDEO".to_owned()
+                } else {
+                    ext
+                };
                 (
                     name.clone(),
                     String::new(),
@@ -873,7 +887,10 @@ pub fn item_to_card_data_with_link_previews(
                     ext,
                 )
             }
-            (Kind::File, Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. }) => {
+            (
+                Kind::File,
+                Payload::File { name, size, .. } | Payload::PendingFile { name, size, .. },
+            ) => {
                 let ext = file_extension_badge(name);
                 file_family_id = file_family(&ext);
                 (

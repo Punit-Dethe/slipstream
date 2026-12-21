@@ -1,10 +1,6 @@
 //! The [`ItemStore`] contract, queries, counts and change events.
 
-use std::{
-    collections::BTreeMap,
-    path::Path,
-    sync::{mpsc::Receiver, Arc},
-};
+use std::{collections::BTreeMap, path::Path, sync::{mpsc::Receiver, Arc}};
 
 use serde::{Deserialize, Serialize};
 

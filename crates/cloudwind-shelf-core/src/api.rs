@@ -296,7 +296,9 @@ impl CollectionShortcuts {
 
     /// Set or clear (`None` or blank) one shortcut.
     pub fn set(&mut self, kind: ShortcutKind, spec: Option<String>) {
-        let spec = spec.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        let spec = spec
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
         match kind {
             ShortcutKind::Open => self.open = spec,
             ShortcutKind::Capture => self.capture = spec,
@@ -509,14 +511,8 @@ impl ShelfSettings {
         push(&self.paste_stack_hotkey, ShortcutAction::PasteStack);
         push(&self.paste_plain_hotkey, ShortcutAction::PastePlainText);
         push(&self.paste_primary_hotkey, ShortcutAction::PastePrimaryType);
-        push(
-            &self.paste_latest_local_hotkey,
-            ShortcutAction::PasteLatestLocal,
-        );
-        push(
-            &self.paste_latest_remote_hotkey,
-            ShortcutAction::PasteLatestRemote,
-        );
+        push(&self.paste_latest_local_hotkey, ShortcutAction::PasteLatestLocal);
+        push(&self.paste_latest_remote_hotkey, ShortcutAction::PasteLatestRemote);
         for (id, keys) in &self.collection_shortcuts {
             let id = CategoryId(id.clone());
             for kind in ShortcutKind::ALL {
@@ -543,10 +539,7 @@ impl ShelfSettings {
     /// Drop shortcuts and portal slots of collections that no longer exist. Returns whether
     /// anything changed.
     pub fn prune_collection_shortcuts(&mut self, exists: impl Fn(&str) -> bool) -> bool {
-        let before = (
-            self.collection_shortcuts.len(),
-            self.portal_capture_slots.clone(),
-        );
+        let before = (self.collection_shortcuts.len(), self.portal_capture_slots.clone());
         self.collection_shortcuts
             .retain(|id, keys| exists(id) && !keys.is_empty());
         for slot in &mut self.portal_capture_slots {
@@ -554,11 +547,7 @@ impl ShelfSettings {
                 slot.clear();
             }
         }
-        before
-            != (
-                self.collection_shortcuts.len(),
-                self.portal_capture_slots.clone(),
-            )
+        before != (self.collection_shortcuts.len(), self.portal_capture_slots.clone())
     }
 }
 
@@ -725,15 +714,8 @@ pub trait ShelfApi: Send + Sync {
     /// Remove an item through the backend that owns its payload.
     fn delete(&self, id: &ItemId) -> Result<()>;
     fn set_favorite(&self, id: &ItemId, favorite: bool) -> Result<()> {
-        if favorite
-            && self
-                .store()
-                .get(id)
-                .is_some_and(|item| item.lane == crate::Lane::QuickSend)
-        {
-            return Err(crate::ShelfError::InvalidInput(
-                "Only library items can be starred".into(),
-            ));
+        if favorite && self.store().get(id).is_some_and(|item| item.lane == crate::Lane::QuickSend) {
+            return Err(crate::ShelfError::InvalidInput("Only library items can be starred".into()));
         }
         self.store().set_favorite(id, favorite)
     }
@@ -841,21 +823,15 @@ pub trait ShelfApi: Send + Sync {
     /// Authenticate (or use the 60 s session) and open a protected file (short-lived plaintext
     /// copy in app storage) or protected link. Blocks during the OS prompt: call off the UI thread.
     fn open_protected(&self, _id: &ItemId) -> Result<()> {
-        Err(crate::ShelfError::Unsupported(
-            "opening protected items".into(),
-        ))
+        Err(crate::ShelfError::Unsupported("opening protected items".into()))
     }
     /// Verify the user before a protected file drag. Call off the UI thread.
     fn authorize_protected_drag(&self, _ids: &[ItemId]) -> Result<()> {
-        Err(crate::ShelfError::Unsupported(
-            "dragging protected files".into(),
-        ))
+        Err(crate::ShelfError::Unsupported("dragging protected files".into()))
     }
     /// Prepare an already authorized protected file for a native drag gesture without prompting.
     fn protected_drag_path(&self, _id: &ItemId) -> Result<std::path::PathBuf> {
-        Err(crate::ShelfError::Unsupported(
-            "dragging protected files".into(),
-        ))
+        Err(crate::ShelfError::Unsupported("dragging protected files".into()))
     }
     /// "Unprotect": authenticate (or use the item's 60 s session) and restore the plain item.
     fn unprotect_item(&self, _id: &ItemId) -> Result<crate::Item> {
@@ -915,9 +891,7 @@ pub trait ShelfApi: Send + Sync {
     fn copy_items_to_clipboard(&self, ids: &[ItemId]) -> Result<()> {
         match ids {
             [id] => self.copy_to_clipboard(id),
-            _ => Err(crate::ShelfError::Unsupported(
-                "copying several items".into(),
-            )),
+            _ => Err(crate::ShelfError::Unsupported("copying several items".into())),
         }
     }
 }
@@ -949,11 +923,7 @@ mod tests {
         assert_eq!(p.hover_open_delay_ms, DEFAULT_HOVER_OPEN_DELAY_MS);
         assert_eq!(p.hot_zone_edge, ShelfEdge::Top);
         assert_eq!(p.position, ShelfEdge::Top);
-        assert_eq!(
-            p.card_size,
-            CardSize::Default,
-            "old configs load as Default"
-        );
+        assert_eq!(p.card_size, CardSize::Default, "old configs load as Default");
         assert!(p.show_previews, "old configs load with previews on");
         assert!(s.show_previews);
         let off: ShelfSettings = serde_json::from_str(r#"{"show_previews":false}"#).unwrap();
@@ -1013,38 +983,21 @@ mod tests {
         assert_eq!(def.style, ShelfStyle::Docked);
         assert_eq!(def.appearance, ShelfAppearance::Dark);
         assert_eq!(def.shelf_size, ShelfSize::Medium);
-        for (style, name) in [
-            (ShelfStyle::Docked, "docked"),
-            (ShelfStyle::Floating, "floating"),
-        ] {
-            let s = ShelfSettings {
-                style,
-                ..ShelfSettings::default()
-            };
+        for (style, name) in [(ShelfStyle::Docked, "docked"), (ShelfStyle::Floating, "floating")] {
+            let s = ShelfSettings { style, ..ShelfSettings::default() };
             let json = serde_json::to_value(&s).unwrap();
             assert_eq!(json["style"], name);
-            assert_eq!(
-                serde_json::from_value::<ShelfSettings>(json).unwrap().style,
-                style
-            );
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().style, style);
         }
         for (appearance, name) in [
             (ShelfAppearance::Dark, "dark"),
             (ShelfAppearance::Light, "light"),
             (ShelfAppearance::System, "system"),
         ] {
-            let s = ShelfSettings {
-                appearance,
-                ..ShelfSettings::default()
-            };
+            let s = ShelfSettings { appearance, ..ShelfSettings::default() };
             let json = serde_json::to_value(&s).unwrap();
             assert_eq!(json["appearance"], name);
-            assert_eq!(
-                serde_json::from_value::<ShelfSettings>(json)
-                    .unwrap()
-                    .appearance,
-                appearance
-            );
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().appearance, appearance);
         }
         for (tier, name, idx) in [
             (ShelfSize::ExtraSmall, "extra_small", 0),
@@ -1055,18 +1008,10 @@ mod tests {
         ] {
             assert_eq!(tier.tier_index(), idx);
             assert_eq!(ShelfSize::from_tier_index(idx), tier);
-            let s = ShelfSettings {
-                shelf_size: tier,
-                ..ShelfSettings::default()
-            };
+            let s = ShelfSettings { shelf_size: tier, ..ShelfSettings::default() };
             let json = serde_json::to_value(&s).unwrap();
             assert_eq!(json["shelf_size"], name);
-            assert_eq!(
-                serde_json::from_value::<ShelfSettings>(json)
-                    .unwrap()
-                    .shelf_size,
-                tier
-            );
+            assert_eq!(serde_json::from_value::<ShelfSettings>(json).unwrap().shelf_size, tier);
         }
         assert!(serde_json::from_str::<ShelfSettings>(r#"{"position":"middle"}"#).is_err());
     }
@@ -1100,14 +1045,8 @@ mod tests {
         assert_eq!(
             s.shortcut_bindings(),
             vec![
-                (
-                    DEFAULT_CAPTURE_HOTKEY.to_owned(),
-                    ShortcutAction::Capture(None)
-                ),
-                (
-                    DEFAULT_PASTE_STACK_HOTKEY.to_owned(),
-                    ShortcutAction::PasteStack
-                ),
+                (DEFAULT_CAPTURE_HOTKEY.to_owned(), ShortcutAction::Capture(None)),
+                (DEFAULT_PASTE_STACK_HOTKEY.to_owned(), ShortcutAction::PasteStack),
                 (
                     "Alt+Shift+I".to_owned(),
                     ShortcutAction::Capture(Some(CategoryId("insp".into())))
@@ -1124,10 +1063,7 @@ mod tests {
 
         s.portal_capture_slots = vec!["insp".into(), "gone".into()];
         assert!(s.prune_collection_shortcuts(|id| id == "insp"));
-        assert_eq!(
-            s.portal_capture_slots,
-            vec!["insp".to_owned(), String::new()]
-        );
+        assert_eq!(s.portal_capture_slots, vec!["insp".to_owned(), String::new()]);
         assert!(!s.prune_collection_shortcuts(|id| id == "insp"));
         assert!(s.prune_collection_shortcuts(|_| false));
         assert!(s.collection_shortcuts.is_empty());

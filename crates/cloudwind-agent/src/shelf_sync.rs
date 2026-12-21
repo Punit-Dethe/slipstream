@@ -692,12 +692,10 @@ impl ShelfSync {
         let item = s.item;
         match &item.payload {
             Payload::PendingFile { .. } => SyncReply::error(404, "not_found"),
-            Payload::File { path, mime, .. } => {
-                match self.api.file_path(&item.id, path.clone()) {
-                    Some(path) => file_reply(&path, mime.clone(), range),
-                    None => SyncReply::error(404, "not_found"),
-                }
-            }
+            Payload::File { path, mime, .. } => match self.api.file_path(&item.id, path.clone()) {
+                Some(path) => file_reply(&path, mime.clone(), range),
+                None => SyncReply::error(404, "not_found"),
+            },
             other => {
                 let bytes = other.as_text().unwrap_or_default().as_bytes().to_vec();
                 let size = bytes.len() as u64;

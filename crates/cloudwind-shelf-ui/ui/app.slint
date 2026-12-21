@@ -1187,9 +1187,11 @@ export component ShelfWindow inherits Window {
     callback card-released();
     callback download-retry();
     callback download-finished(string);
+    callback download-copy-ready();
     in property <string> download-message;
     in property <float> download-progress: -1;
     in property <bool> download-can-retry;
+    in property <bool> download-can-copy;
     in property <string> preview-download-hint: "On your other devices";
     in property <float> preview-download-progress: -1;
     callback card-drag-started(id: string);
@@ -3886,7 +3888,7 @@ export component ShelfWindow inherits Window {
             drop-shadow-color: Theme.ql-shadow;
             clip: true;
 
-            panel := PreviewPanel {
+            quick-look-panel := PreviewPanel {
                 width: parent.pw;
                 height: parent.ph;
                 x: root.edge == NotchEdge.right ? parent.width - self.width : 0px;
@@ -3920,9 +3922,9 @@ export component ShelfWindow inherits Window {
                 video-scrub(f, phase) => { root.preview-video-scrub(f, phase); }
             }
             if root.preview.pending-file && root.preview.active : Rectangle {
-                x: panel.x + 12px;
-                y: panel.y + panel.height - 38px;
-                width: min(250px, panel.width - 24px);
+                x: quick-look-panel.x + 12px;
+                y: quick-look-panel.y + quick-look-panel.height - 38px;
+                width: min(250px, quick-look-panel.width - 24px);
                 height: 26px;
                 border-radius: 7px;
                 background: Theme.toast-bg;
@@ -3970,6 +3972,17 @@ export component ShelfWindow inherits Window {
                     font-size: 11px;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+                if root.download-can-copy : Rectangle {
+                    width: 34px;
+                    Text {
+                        text: "Copy";
+                        color: Theme.accent;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        height: parent.height;
+                    }
+                    TouchArea { clicked => { root.download-copy-ready(); } }
                 }
                 if root.download-can-retry : Rectangle {
                     width: 34px;

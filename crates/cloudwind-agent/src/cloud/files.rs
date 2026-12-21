@@ -95,7 +95,10 @@ impl FetchTicket {
     #[cfg(test)]
     pub(crate) fn from_test_progress(progress: Vec<FetchProgress>) -> Self {
         Self {
-            items: progress.into_iter().map(|item| Arc::new(Mutex::new(item))).collect(),
+            items: progress
+                .into_iter()
+                .map(|item| Arc::new(Mutex::new(item)))
+                .collect(),
         }
     }
 

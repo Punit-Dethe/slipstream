@@ -910,7 +910,9 @@ impl Library {
                 l.st.borrow_mut().downloading.remove(&id);
                 match result {
                     Ok(bytes) if copy => {
-                        if serde_json::from_slice::<Value>(&bytes).is_ok_and(|v| v["copied"] == true) {
+                        if serde_json::from_slice::<Value>(&bytes)
+                            .is_ok_and(|v| v["copied"] == true)
+                        {
                             l.toast("File ready. Paste it");
                         }
                     }
@@ -1089,7 +1091,10 @@ impl Library {
             let st = self.st.borrow();
             detail_from(&d.summary, Some(&d), &st)
         };
-        if keep_preview.id.as_str() == id && keep_preview.has_preview && keep_preview.pending_file == detail.pending_file {
+        if keep_preview.id.as_str() == id
+            && keep_preview.has_preview
+            && keep_preview.pending_file == detail.pending_file
+        {
             detail.has_preview = true;
             detail.preview = keep_preview.preview;
         }
@@ -1105,7 +1110,11 @@ impl Library {
         };
         state.set_detail(detail);
         self.update_category_options();
-        if let Some(which) = preview_path.filter(|_| !keep_preview.has_preview || keep_preview.id.as_str() != id || keep_preview.pending_file != d.summary.pending_file) {
+        if let Some(which) = preview_path.filter(|_| {
+            !keep_preview.has_preview
+                || keep_preview.id.as_str() != id
+                || keep_preview.pending_file != d.summary.pending_file
+        }) {
             let scale = self.st.borrow().scale;
             let (w, h) = ((380.0 * scale) as u32, (360.0 * scale) as u32);
             let path = format!("/api/shelf/items/{id}/{which}");
@@ -1507,7 +1516,9 @@ impl Library {
             });
         match name {
             "copy" => {
-                if self.download_pending(id, true) { return; }
+                if self.download_pending(id, true) {
+                    return;
+                }
                 if is_concealed {
                     self.copy_secret(id);
                 } else {
@@ -1768,7 +1779,9 @@ impl Library {
     // ---- drag out -----------------------------------------------------------------------
 
     fn drag_out(&self, id: &str) {
-        if self.download_pending(id, true) { return; }
+        if self.download_pending(id, true) {
+            return;
+        }
         let Some(s) = self.summary(id) else { return };
         if s.secret_concealed {
             return;
@@ -1926,7 +1939,9 @@ fn card_for(s: &Summary, idx: usize, st: &State, now: u64, selected: bool) -> Li
     let mut card = item_card(s, now, thumb);
     card.index = idx as i32;
     card.downloading = st.downloading.contains(&s.id);
-    if st.saving.contains(&s.id) { card.save_state = "saving".into(); }
+    if st.saving.contains(&s.id) {
+        card.save_state = "saving".into();
+    }
     card.selected = selected;
     card.has_icon = icon.is_some();
     card.icon = icon.unwrap_or_default();
@@ -1948,7 +1963,11 @@ pub(crate) fn item_card(s: &Summary, now: u64, thumb: Option<Image>) -> LibCard 
     let mut card = LibCard {
         pending_file: s.pending_file,
         id: s.id.clone().into(),
-        kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
+        kind: if s.secret_concealed {
+            "secret".into()
+        } else {
+            s.kind.clone().into()
+        },
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         has_thumb: !s.secret_concealed && thumb.is_some(),
         thumb: if s.secret_concealed { Image::default() } else { thumb.unwrap_or_default() },
@@ -2026,7 +2045,11 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
     let mut out = LibDetail {
         pending_file: s.pending_file,
         id: s.id.clone().into(),
-        kind: if s.secret_concealed { "secret".into() } else { s.kind.clone().into() },
+        kind: if s.secret_concealed {
+            "secret".into()
+        } else {
+            s.kind.clone().into()
+        },
         custom_title: s.custom_title.as_deref().unwrap_or("").into(),
         loading: !s.secret_concealed && d.is_none() && matches!(s.kind.as_str(), "text" | "code"),
         created: format::local_datetime(s.created_at).into(),
@@ -2048,9 +2071,14 @@ fn detail_from(s: &Summary, d: Option<&Detail>, st: &State) -> LibDetail {
             (false, "quick_send", Some(at)) => format!("Expires: {}", format::ttl_left(at, now)).into(),
             _ => SharedString::new(),
         },
-        can_open: !s.pending_file && !s.secret_concealed && (matches!(s.kind.as_str(), "link") || file_like),
+        can_open: !s.pending_file
+            && !s.secret_concealed
+            && (matches!(s.kind.as_str(), "link") || file_like),
         can_reveal: !s.secret_concealed && file_like && d.is_some_and(|d| d.can_reveal),
-        can_save: !s.secret_concealed && s.lane == "quick_send" && s.expires_at.is_some() && s.mime.is_some(),
+        can_save: !s.secret_concealed
+            && s.lane == "quick_send"
+            && s.expires_at.is_some()
+            && s.mime.is_some(),
         secret_concealed: s.secret_concealed,
         secret_label: s
             .secret_label

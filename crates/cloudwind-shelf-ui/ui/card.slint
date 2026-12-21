@@ -1281,6 +1281,7 @@ export component ShelfCard inherits Rectangle {
             y: parent.height - self.height - 6px;
             border-radius: self.width / 2;
             background: Theme.toast-bg;
+            accessible-role: image;
             accessible-label: root.data.download-hint;
             if root.data.download-progress >= 0 : SendRing {
                 width: 14px;
