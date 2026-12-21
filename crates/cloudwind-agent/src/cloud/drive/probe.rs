@@ -658,7 +658,7 @@ fn measure_change(
     thread::scope(|scope| -> anyhow::Result<()> {
         let upload = scope.spawn(publish);
         while active()? == previous {
-            if upload.is_finished() {
+            if upload.is_finished() && active()? == previous {
                 upload.join().map_err(|_| invalid("Publication failed"))??;
                 anyhow::bail!("{label} did not publish a state file");
             }
