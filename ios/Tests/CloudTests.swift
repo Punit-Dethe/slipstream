@@ -229,6 +229,26 @@ final class CloudTests: XCTestCase {
         XCTAssertEqual(try library.shelf().items[item]?.text, text)
     }
 
+    func testDownloadRecognizesDrivePermissionErrors() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let drive = fake.store()
+        let data = Data([1, 2, 3])
+        let key = CloudWire.blob + hex(SHA256.hash(data: data))
+        try fake.seed(key, data)
+        let objects = try await drive.list(key: key)
+        let object = try XCTUnwrap(objects.first)
+        fake.mediaError = "insufficientPermissions"
+        let target = root.appendingPathComponent("partial")
+
+        do {
+            try await drive.download(object, to: target, maximum: 3)
+            XCTFail("Expected Drive to ask for sign-in again")
+        } catch { XCTAssertEqual(error as? CloudError, .signInAgain) }
+        XCTAssertEqual(fake.mediaFailures, 1)
+        XCTAssertEqual(fileSize(target), 0)
+    }
+
     func testResumableUploadAndBoundedRanges() async throws {
         let root = try directory()
         let fake = try FakeDrive(root: root)
@@ -398,6 +418,8 @@ final class FakeDrive {
     var expireCheckpoint = false
     var cutUpload = false
     var cutDownloadAt: Int64?
+    var mediaError: String?
+    var mediaFailures = 0
     var wrongUploadChecksum = false
     var startRequests = 0
     var probes = 0
@@ -603,6 +625,10 @@ final class FakeDrive {
             return (204, [:], Data())
         }
         if query["alt"] != "media" { return try json(entry.metadata) }
+        if let mediaError {
+            mediaFailures += 1
+            return try json(["error": ["errors": [["reason": mediaError]]]], status: 403)
+        }
         if let range = request.value(forHTTPHeaderField: "Range") {
             ranges.append(range)
             let numbers = range.dropFirst(6).split(separator: "-").compactMap { Int64($0) }
