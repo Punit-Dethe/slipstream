@@ -918,6 +918,7 @@ impl Library {
             move |b| b.post(&path, &json!({})),
             move |l, result| {
                 l.st.borrow_mut().downloading.remove(&id);
+                let open = l.st.borrow().detail.as_deref() == Some(id.as_str());
                 match result {
                     Ok(bytes) if copy => {
                         if serde_json::from_slice::<Value>(&bytes)
@@ -926,10 +927,10 @@ impl Library {
                             l.toast("File ready. Paste it");
                         }
                     }
-                    Err(_) if copy => l.error_toast("File unavailable. Check your other devices."),
+                    Err(_) if copy || open => l.error_toast("File unavailable. Check your other devices."),
                     _ => {}
                 }
-                if l.st.borrow().detail.as_deref() == Some(id.as_str()) {
+                if open {
                     l.load_detail();
                 }
                 l.render();
