@@ -11,6 +11,7 @@ import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.GroupIdentity
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanPairReply
+import dev.cloudwind.core.Stamps
 import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.exchangeMembers
 import java.io.IOException
@@ -81,10 +82,11 @@ internal object YourDevices {
         if (record.id != own) throw IOException("Invalid device enrollment")
         synchronized(lock) {
             val before = current(ctx)?.takeIf { it.own == own }
-            val group = DeviceGroup(before?.records.orEmpty(), before?.clock ?: ClockState())
+            val group = before?.group() ?: DeviceGroup()
             val offered = reply.members.filterNot { it.id == own } + record
-            if (!group.join(pin.lowercase(), own, offered, System.currentTimeMillis())) throw IOException("Invalid device list")
-            save(ctx, (before ?: DeviceList(own, emptyList())).with(group))
+            if (!group.join(pin.lowercase(), own, offered, HubClock.now())) throw IOException("Invalid device list")
+            val joined = (before ?: DeviceList(own, emptyList())).with(group)
+            save(ctx, joined.copy(waiting = joined.waiting - pin.lowercase()))
         }
         finishJoining(ctx)
         return true
@@ -97,7 +99,7 @@ internal object YourDevices {
                 SecureStore(ctx).loadPairing()?.let {
                     throw IOException("Update Slipstream on ${it.pcName ?: "your computer"} first. The version there can't share collections between several devices.")
                 }
-                save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, System.currentTimeMillis(), ::sign))
+                save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, HubClock.now(), ::sign))
             }
         }
         finishJoining(ctx)
@@ -127,7 +129,7 @@ internal object YourDevices {
 
     /** Merges what [sender] has. Throws when that shows that this phone was removed. */
     private fun merge(ctx: Context, sender: String, incoming: List<DeviceMember>) {
-        change(ctx) { list -> list.edit { it.merge(sender, incoming, System.currentTimeMillis()) } }
+        change(ctx) { list -> list.edit { it.merge(sender, incoming, HubClock.now()) } }
     }
 
     /** Puts the current name and push registration into the own record. */
@@ -136,8 +138,12 @@ internal object YourDevices {
         val own = state.ownRecord ?: return state
         val push = SlipstreamPush.memberPush(ctx, own.push)
         val name = Settings(ctx).effectiveDeviceName()
-        change(ctx) { list -> list.edit { it.updateOwn(state.own, name, push, System.currentTimeMillis(), ::sign) } }
+        change(ctx) { list -> list.edit { it.updateOwn(state.own, name, push, HubClock.now(), ::sign) } }
         return current(ctx)
+    }
+
+    fun correctClock(ctx: Context, now: Long) {
+        change(ctx) { list -> if (list.clock.millis > now) list.copy(clock = ClockState(now)) else list }
     }
 
     /** Removes a device for all of them, or this phone itself. The others learn it from the signed record. */
@@ -145,8 +151,8 @@ internal object YourDevices {
         var removed: DeviceList? = null
         synchronized(lock) {
             val state = current(ctx) ?: return null
-            val group = DeviceGroup(state.records, state.clock)
-            if (!group.remove(id, state.own, System.currentTimeMillis(), ::sign)) return null
+            val group = state.group()
+            if (!group.remove(id, state.own, HubClock.now(), ::sign)) return null
             removed = state.with(group)
             // Leaving is not stored: until the others are told, only the records of this call know it.
             if (id != state.own) save(ctx, removed!!)
@@ -169,17 +175,17 @@ internal object YourDevices {
     fun forgetTold(id: String) { told.remove(id) }
 
     /** Ends the membership on this phone. Everything the user has here stays. */
-    fun clear(ctx: Context) {
+    fun clear(ctx: Context, removalMillis: Long = 0) {
         synchronized(lock) {
             known = null
             told.clear()
-            SecureStore(ctx).clear()
+            SecureStore(ctx).clearAfterRemoval(removalMillis)
         }
         DataChangeBus.notifyDevicesChanged()
     }
 
     private fun DeviceList.edit(change: (DeviceGroup) -> Boolean): DeviceList {
-        val group = DeviceGroup(records, clock)
+        val group = group()
         return if (change(group)) with(group) else this
     }
 
@@ -195,7 +201,10 @@ internal object YourDevices {
             val state = current(ctx) ?: return
             val next = edit(state)
             if (next === state) return
-            if (next.ownRecord?.live != true) throw LanRevoked(removed = true)
+            if (next.ownRecord?.live != true) {
+                val removal = next.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0
+                throw LanRevoked(removed = true, removalMillis = removal)
+            }
             save(ctx, next)
             state to next
         }

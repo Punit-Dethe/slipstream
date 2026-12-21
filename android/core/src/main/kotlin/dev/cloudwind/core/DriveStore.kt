@@ -39,7 +39,7 @@ class DriveStore(
     private val db: SqlDb,
     private val http: CloudHttp,
     private val access: DriveAccess,
-    private val secrets: CloudSecrets,
+    internal val secrets: CloudSecrets,
     private val sleep: (Long) -> Unit = Thread::sleep,
 ) : Closeable {
     @Volatile private var token: String? = null
@@ -47,6 +47,7 @@ class DriveStore(
     @Volatile private var folder: String? = null
     private val ids = ArrayDeque<String>()
     private val opening = Any()
+    @Volatile internal var published: (String) -> Unit = {}
 
     /** Nothing is asked or answered any more, also by transfers that are under way. */
     override fun close() {
@@ -300,6 +301,7 @@ class DriveStore(
         val parent = folder()
         return try {
             create(key, key.substringAfterLast('/'), "application/octet-stream", parent, content.sha256, content.size, stop, open)
+                .also { published(it.key) }
         } catch (e: CloudException) {
             if (e.reason == Reason.MISSING) {
                 // The folder was deleted. It is looked for again next time.
@@ -438,6 +440,18 @@ class DriveStore(
     }
 
     // ==================== Downloading ====================
+
+    /** Reads a small key object without writing its contents to disk. */
+    internal fun readSmall(file: DriveObject, limit: Int, stop: () -> Boolean): ByteArray {
+        if (file.size !in 1..limit.toLong()) throw cloudError(Reason.INVALID)
+        return request("GET", file(file.id, "alt" to "media"), listOf("Accept-Encoding" to "identity"), stop = stop) { reply ->
+            val bytes = ByteArray(file.size.toInt())
+            val input = java.io.DataInputStream(reply.body)
+            input.readFully(bytes)
+            if (input.read() != -1 || file.sha256?.let { sha256Hex(bytes) != it } == true) throw cloudError(Reason.INVALID)
+            bytes
+        }
+    }
 
     /** Continues [target] where it ends. The caller checks the checksum of the whole. */
     internal fun download(file: DriveObject, target: File, limit: Long, stop: () -> Boolean = NEVER, onBytes: (Long) -> Unit = {}) {

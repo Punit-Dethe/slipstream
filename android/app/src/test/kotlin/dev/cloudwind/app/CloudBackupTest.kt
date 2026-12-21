@@ -16,16 +16,22 @@ import dev.cloudwind.core.CloudSchedule
 import dev.cloudwind.core.CloudStatus
 import dev.cloudwind.core.ConnectionState
 import dev.cloudwind.core.FakeDrive
+import dev.cloudwind.core.HubConnector
+import dev.cloudwind.core.HubSocket
 import dev.cloudwind.core.Pairing
 import dev.cloudwind.core.StagedFile
 import java.security.MessageDigest
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -83,7 +89,7 @@ class CloudBackupTest {
     private fun install() {
         uninstall()
         PretendedKeyStore.install()
-        cloud = CloudBackup(ctx, google, CloudSchedule { System.nanoTime() / 1_000_000 }) { drive.connect() }
+        cloud = CloudBackup(ctx, google, CloudSchedule { System.nanoTime() / 1_000_000 }, connect = drive::connect)
         instance(CloudBackup::class.java, cloud)
     }
 
@@ -106,6 +112,58 @@ class CloudBackupTest {
         val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
         library.addFile(collection, false, "plan.pdf", "application/pdf", file.path, StagedFile(sha256, bytes.size.toLong()), "Phone")
         return sha256
+    }
+
+    @Test fun theHubIsOnlyConnectedWhileSignedInAndOnScreen() = runBlocking {
+        val count = AtomicInteger()
+        val opened = AtomicInteger()
+        val hub = HubConnector { _, _, _ ->
+            val inbox = LinkedBlockingQueue<String>()
+            val connected = AtomicBoolean()
+            object : HubSocket {
+                override fun open() {
+                    if (connected.compareAndSet(false, true)) {
+                        count.incrementAndGet()
+                        opened.incrementAndGet()
+                        inbox.add("""{"t":"hello","v":1,"now":${System.currentTimeMillis()},"online":[]}""")
+                    }
+                }
+                override fun receive(): String = inbox.take().takeIf { it.isNotEmpty() } ?: throw IOException("Closed")
+                override fun send(text: String) = Unit
+                override fun ping(bytes: ByteArray) = Unit
+                override fun gotPong(bytes: ByteArray) = true
+                override fun close() {
+                    if (connected.compareAndSet(true, false)) count.decrementAndGet()
+                    inbox.offer("")
+                }
+            }
+        }
+        cloud = CloudBackup(ctx, google, CloudSchedule { System.nanoTime() / 1_000_000 },
+            connect = drive::connect, hubUrl = "https://hub.example", hubConnector = hub)
+        instance(CloudBackup::class.java, cloud)
+        cloud.signIn()
+        assertNull(finish())
+        assertEquals(0, opened.get())
+        assertTrue(drive.keys.none { it.startsWith("slipstream/v1/hub/") })
+
+        suspend fun until(check: () -> Boolean) = withTimeout(10_000) { while (!check()) delay(10) }
+        val first = launch { cloud.follow() }
+        try {
+            until { count.get() == 1 && state.status == "Up to date" }
+        } finally {
+            first.cancelAndJoin()
+        }
+        assertEquals(0, count.get())
+
+        val second = launch { cloud.follow() }
+        try {
+            until { count.get() == 1 }
+            cloud.signOut()
+            until { count.get() == 0 }
+            assertNull(state.email)
+        } finally {
+            second.cancelAndJoin()
+        }
     }
 
     @Test fun aPhoneWithoutAComputerGetsItsCollectionsByOnlySigningIn() {

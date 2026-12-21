@@ -72,6 +72,9 @@ android {
         buildConfigField("String", "SLIPSTREAM_FIREBASE_PROJECT_ID", buildConfigString(firebaseValues?.projectId.orEmpty()))
         buildConfigField("String", "SLIPSTREAM_FIREBASE_SENDER_ID", buildConfigString(firebaseValues?.senderId.orEmpty()))
         buildConfigField("String", "SLIPSTREAM_WAKE_RELAY_URL", buildConfigString(wakeRelayUrl))
+        buildConfigField("String", "SLIPSTREAM_HUB_URL", buildConfigString(
+            (System.getenv("SLIPSTREAM_HUB_URL") ?: findProperty("slipstream.hubUrl") as? String).orEmpty().trim(),
+        ))
     }
 
     val releaseStorePath = signingProp("storeFile", "SLIPSTREAM_KEYSTORE_PATH", "CLOUDWIND_KEYSTORE_PATH")

@@ -481,6 +481,29 @@ class CloudEngine(
         return record.takeIf(CloudRecord::valid)
     }
 
+    /** Changes made here since the hub last asked. Incoming changes never trigger another send. */
+    internal fun hubRecords(after: Long, through: Long): List<CloudRecord> = db.transaction {
+        db.query(
+            """SELECT kind, uid FROM library_objects WHERE base = 0 AND src IS NULL AND rev > ? AND rev <= ?
+               ORDER BY kind, rev LIMIT ?""", after, through, LibraryPage.MAX_OBJECTS,
+        ) { it.long(0).toInt() to it.string(1) }.mapNotNull { (kind, uid) -> record(kind, uid)?.sorted() }
+    }
+
+    internal fun hubReceive(note: HubWire.Note): Long? {
+        if (note.collections.size + note.items.size > LibraryPage.MAX_OBJECTS || !library.active) return null
+        val collections = note.collections.filter { CloudRecord(collection = it).valid() }
+        val items = note.items.filter { CloudRecord(item = it).valid() }
+        val distinct = db.query("SELECT uid FROM cloud_rows WHERE kind = ?", CATEGORY) { it.string(0) }.toMutableSet()
+        collections.forEach { distinct += it.uid; distinct += it.aliases }
+        val revision = library.revision
+        library.applyCloud(collections, items, distinct)
+        if (library.revision == revision) return null
+        readLibrary(DriveStore.NEVER)
+        return db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }?.let { it - now() }
+    }
+
+    fun hasObject(key: String): Boolean = db.exists("SELECT 1 FROM cloud_objects WHERE key = ?", key)
+
     /** A long text, from this phone or from the local copy of a state file. */
     fun text(sha256: String): String? {
         val file = library.original(sha256)?.let { File(it.path) }?.takeIf(File::isFile) ?: files.here()[sha256]

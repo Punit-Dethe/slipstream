@@ -19,20 +19,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CloudState
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 
-/** What the user can do with the cloud backup and with computers they have not added yet. */
+/** What the user can do with the cloud backup. */
 data class CloudActions(
     val signIn: () -> Unit = {},
     val syncNow: () -> Unit = {},
     val signOut: () -> Unit = {},
-    val decide: (DeviceCard, DeviceDecision) -> Unit = { _, _ -> },
     val scan: () -> Unit = {},
 )
 
@@ -95,61 +91,6 @@ internal fun ActionRow(text: String, color: Color, enabled: Boolean, onClick: ()
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, fontSize = 16.sp, color = if (enabled) color else CwTheme.colors.ink3)
-    }
-}
-
-/** Computers that signed in to the same account: whether they belong to the user's devices. */
-@Composable
-internal fun DeviceQuestion(device: DeviceCard, onDecide: (DeviceCard, DeviceDecision) -> Unit) {
-    val col = CwTheme.colors
-    InsetCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            IosIconTile(col.blue) { PcTileIcon(Color.White) }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = if (device.waiting) "Waiting for you to confirm on ${device.name}" else "Add ${device.name} to your devices?",
-                    fontSize = 15.5.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = col.ink1,
-                )
-                val details = listOfNotNull(
-                    "${device.name} already added this phone.".takeIf { device.alreadyAdded && !device.waiting },
-                    "It brings: ${device.brings.joinToString(", ")}.".takeIf { device.brings.isNotEmpty() },
-                    "Both screens show ${device.check}",
-                )
-                for (line in details) Text(line, fontSize = 13.5.sp, lineHeight = 18.sp, color = col.ink2)
-                if (!device.waiting) Row(
-                    modifier = Modifier.padding(top = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    QuestionButton("Add", col.blue, Color.White) { onDecide(device, DeviceDecision.ADD) }
-                    val quiet = col.ink1.copy(alpha = 0.1f)
-                    QuestionButton("Not now", quiet, col.ink1) { onDecide(device, DeviceDecision.NOT_NOW) }
-                    QuestionButton("Ignore", quiet, col.ink1) { onDecide(device, DeviceDecision.IGNORE) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuestionButton(text: String, bg: Color, fg: Color, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = 36.dp)
-            .clip(CircleShape)
-            .background(bg)
-            .springClickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
     }
 }
 

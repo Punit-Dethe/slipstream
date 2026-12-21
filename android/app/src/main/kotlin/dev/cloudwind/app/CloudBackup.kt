@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -23,11 +24,11 @@ import dev.cloudwind.core.CloudException
 import dev.cloudwind.core.CloudException.Reason
 import dev.cloudwind.core.CloudFiles
 import dev.cloudwind.core.CloudHttp
+import dev.cloudwind.core.CloudHub
+import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.CloudSchedule
 import dev.cloudwind.core.CloudSecrets
 import dev.cloudwind.core.CloudStatus
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.DeviceList
 import dev.cloudwind.core.DriveAccess
 import dev.cloudwind.core.DriveAccount
@@ -43,10 +44,16 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -69,7 +76,6 @@ data class CloudState(
     val waiting: Int = 0,
     /** Every computer has signed in as well, so what is in the cloud has reached them all. */
     val everywhere: Boolean = false,
-    val devices: List<DeviceCard> = emptyList(),
     /** Moves when other files or pictures are in the cloud. */
     val files: Long = 0,
 )
@@ -85,17 +91,27 @@ internal class CloudBackup(
     private val google: GoogleAccess = PlayAccess(ctx),
     private val schedule: CloudSchedule = CloudSchedule(SystemClock::elapsedRealtime),
     private val connect: () -> CloudHttp = ::GoogleHttp,
+    private val hubUrl: String = BuildConfig.SLIPSTREAM_HUB_URL,
+    private val hubConnector: HubConnector? = null,
 ) {
     private val secure = SecureStore(ctx)
     private val dir = File(ctx.filesDir, "cloud")
     private val changing = Mutex()
     private val opening = Any()
     private val nudges = Channel<Unit>(Channel.CONFLATED)
-    @Volatile private var session: Session? = null
+    private val sessions = MutableStateFlow<Session?>(null)
+    private var session: Session?
+        get() = sessions.value
+        set(value) { sessions.value = value }
+    private val rotation = Any()
+    private val _hubOnline = MutableStateFlow<Set<String>?>(null)
+    val hubOnline: StateFlow<Set<String>?> = _hubOnline
     /** The list of devices that the last pass has published. */
     @Volatile private var told: String? = null
     private val _state = MutableStateFlow(CloudState(email = if (secure.hasCloud()) secure.loadCloud()?.second else null))
     val state: StateFlow<CloudState> = _state
+    private val _joined = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val joined = _joined
 
     val signedIn: Boolean get() = session != null || secure.hasCloud()
 
@@ -110,7 +126,22 @@ internal class CloudBackup(
         val drive = drive(access)
         @Volatile var ended = false
         val engine = CloudEngine(db, db.library, drive, this, dir, YourDevices.current(ctx)?.own.orEmpty()).also { it.open(account.id) }
-        val devices = CloudDevices(db, drive, secrets, YourDevices.keeper(ctx), dir)
+        val devices = CloudDevices(db, drive, secrets, YourDevices.keeper(ctx), dir, HubClock::now)
+        val hub = YourDevices.current(ctx)?.own?.let { own ->
+            if (hubConnector == null) CloudHub.create(hubUrl, own, db, drive, engine, db.library)
+            else CloudHub.create(hubUrl, own, db, drive, engine, db.library, connector = hubConnector)
+        }
+
+        fun correctClock(offset: Long) {
+            if (HubClock.offset == offset) return
+            val before = HubClock.offset
+            HubClock.offset = offset
+            if (offset < before) {
+                val now = HubClock.now()
+                db.library.correctClock(now)
+                YourDevices.correctClock(ctx, now)
+            }
+        }
 
         override fun here(): Map<String, File> =
             ShelfCache.contents(ctx) + db.library.originals().associate { it.sha256 to File(it.path) }.filterValues(File::isFile)
@@ -175,9 +206,10 @@ internal class CloudBackup(
         val account = try { probe.account() } finally { probe.close() }
         YourDevices.begin(ctx)
         end()
+        if (secure.loadCloud()?.first != account.id) synchronized(rotation) { secure.hubRotation(null) }
         if (!secure.saveCloud(account.id to account.email)) throw IOException("Couldn't save the account")
         val next = Session(account, Access(account.email, token))
-        next.devices.signedIn()
+        next.devices.signedIn(secure.lastRemoval())
         session = next
         _state.update { CloudState(it.missing, account.email, busy = true) }
         schedule.watch()
@@ -192,10 +224,13 @@ internal class CloudBackup(
             secure.saveCloud(null)
             session = null
             last?.ended = true
+            last?.hub?.disconnect()
+            synchronized(rotation) { secure.hubRotation(null) }
             cancelWork(ctx)
-            // Without a connection the request to be added stays there; it says nothing new.
+            // Without a connection the last introduction stays there.
             try { last?.devices?.withdraw() } catch (e: IOException) { Log.d(TAG, "not withdrawn: ${e.javaClass.simpleName}") }
             last?.drive?.close()
+            last?.hub?.forget()
             last?.access?.forget()
             _state.update { CloudState(it.missing) }
         }
@@ -210,6 +245,7 @@ internal class CloudBackup(
     internal fun dropped() {
         val last = session
         end()
+        last?.hub?.forget()
         last?.access?.forget()
         cancelWork(ctx)
         _state.update { CloudState(it.missing) }
@@ -218,6 +254,7 @@ internal class CloudBackup(
     private fun end() {
         session?.let {
             it.ended = true
+            it.hub?.disconnect()
             it.drive.close()
         }
         session = null
@@ -232,7 +269,46 @@ internal class CloudBackup(
 
     /** Follows the cloud while the app is on screen, and leaves what is unfinished to a job of the system. */
     suspend fun follow() = coroutineScope {
-        launch { DataChangeBus.localEdits.drop(1).collect { schedule.edited(); nudges.trySend(Unit) } }
+        if (hubUrl.isNotBlank()) launch {
+            combine(sessions, _state) { current, state -> current.takeUnless { state.signInAgain } }
+                .distinctUntilChanged().collectLatest { current ->
+                    val hub = current?.hub ?: return@collectLatest
+                    coroutineScope {
+                        launch {
+                            combine(hub.presence, DataChangeBus.devicesVersion) { presence, _ ->
+                                if (!presence.connected) null
+                                else YourDevices.current(ctx)?.devices.orEmpty().mapNotNullTo(HashSet()) { device ->
+                                    device.id.takeIf(presence::online)
+                                }
+                            }.collect {
+                                _hubOnline.value = it
+                                nudges.trySend(Unit)
+                            }
+                        }
+                        try {
+                            hub.follow(networkChanges(), look = { keys ->
+                                if (keys.isEmpty()) ask()
+                                else {
+                                    schedule.hint(keys)
+                                    nudges.trySend(Unit)
+                                }
+                            }, time = current::correctClock, relay = {
+                                schedule.relayIn(it)
+                                nudges.trySend(Unit)
+                            })
+                        } finally {
+                            _hubOnline.value = null
+                        }
+                    }
+                }
+        }
+        launch {
+            DataChangeBus.localEdits.drop(1).collect {
+                schedule.edited()
+                session?.hub?.edited()
+                nudges.trySend(Unit)
+            }
+        }
         launch {
             DataChangeBus.devicesVersion.drop(1).collect {
                 if (YourDevices.current(ctx)?.digest != told) schedule.edited()
@@ -252,10 +328,10 @@ internal class CloudBackup(
         schedule.ask()
         while (true) {
             val current = if (_state.value.signInAgain) null else withContext(Dispatchers.IO) { session() }
-            val wait = current?.let { schedule.due(allConnected()) }
+            val wait = current?.let { schedule.due(allConnected(), it.hub?.presence?.value?.connected == true) }
             when {
                 wait == null || wait > 0 -> pause(wait, current)
-                withContext(Dispatchers.IO) { pass(current) { !isActive } } == null -> {
+                withContext(Dispatchers.IO) { pass(current, foreground = true) { !isActive } } == null -> {
                     // Files take their time; meanwhile changes still go up.
                     again = true
                     if (files?.isActive != true) files = launch {
@@ -268,6 +344,23 @@ internal class CloudBackup(
                 }
             }
         }
+    }
+
+    private fun networkChanges() = callbackFlow {
+        val manager = ctx.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { trySend(network.networkHandle) }
+            override fun onLost(network: Network) { trySend(-1L) }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        trySend(manager.activeNetwork?.networkHandle ?: -1L)
+        awaitClose { manager.unregisterNetworkCallback(callback) }
+    }.distinctUntilChanged()
+
+    fun rotateHub() {
+        if (session()?.hub == null) return
+        synchronized(rotation) { secure.hubRotation(java.util.UUID.randomUUID().toString()) }
+        ask()
     }
 
     /** Waits until something happens or [wait] is over, and lets go of connections that nobody uses. */
@@ -286,20 +379,39 @@ internal class CloudBackup(
     /** Finishes what was begun on screen. */
     internal fun finish(stop: () -> Boolean): IOException? {
         val current = session() ?: return null
-        return (pass(current, stop) ?: send(current, stop)).also { current.drive.rest() }
+        return (pass(current, foreground = false, stop) ?: send(current, stop)).also { current.drive.rest() }
     }
 
     internal val waitsForUnmetered: Boolean get() = session?.engine?.status()?.metered == true
 
     /** Reads and tells everything but files. Returns why it failed. */
-    private fun pass(current: Session, stop: () -> Boolean): IOException? = guarded(current) {
+    private fun pass(current: Session, foreground: Boolean, stop: () -> Boolean): IOException? = guarded(current) {
         if (schedule.started()) _state.update { it.copy(status = SYNCING) }
         val until = { stop() || current.ended }
         YourDevices.refreshOwn(ctx)
         var failure: IOException? = null
         val result = current.engine.sync(until) {
             // The collections do not depend on it.
-            try { current.devices.sync(until) } catch (e: LanRevoked) { throw e } catch (e: IOException) { failure = e }
+            try {
+                current.devices.sync(until) { names ->
+                    if (foreground && !stop() && !current.ended) _joined.tryEmit("${names.joinToString(", ")} joined your devices")
+                }
+                if (foreground) current.hub?.let { hub ->
+                    val requested = synchronized(rotation) { secure.hubRotation() }
+                    try {
+                        hub.keys(requested != null, until)
+                        if (requested != null) synchronized(rotation) {
+                            if (secure.hubRotation() == requested) secure.hubRotation(null)
+                        }
+                    } catch (error: CloudException) {
+                        if (error.reason in ONLY_THE_USER || error.reason == Reason.STOPPED) throw error
+                        // Hub provisioning is retried on the next Drive look.
+                    } catch (_: IOException) {
+                        // Collections can still sync.
+                    }
+                }
+            } catch (e: LanRevoked) { throw e } catch (e: IOException) { failure = e }
+            schedule.looked(current.engine::hasObject)
         }
         told = YourDevices.current(ctx)?.digest
         failure?.let { throw it }
@@ -322,7 +434,7 @@ internal class CloudBackup(
         if (current.ended) return
         _state.update {
             it.copy(status = cloudStatusText(result), signInAgain = false, waiting = result.waiting, everywhere = current.releases,
-                devices = current.devices.cards, files = current.engine.count())
+                files = current.engine.count())
         }
     }
 
@@ -337,22 +449,9 @@ internal class CloudBackup(
         val reason = (e as? CloudException)?.reason
         if (!current.ended && reason != Reason.STOPPED) {
             Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
-            _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER, devices = current.devices.cards) }
+            _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER) }
         }
         e
-    }
-
-    // ==================== Devices ====================
-
-    /** Throws with a message for the user. */
-    suspend fun decide(card: DeviceCard, decision: DeviceDecision) = withContext(Dispatchers.IO) {
-        val current = session() ?: return@withContext
-        current.devices.decide(card, decision)
-        _state.update { it.copy(devices = current.devices.cards) }
-        if (decision == DeviceDecision.ADD) {
-            schedule.watch()
-            ask()
-        }
     }
 
     // ==================== Files ====================
@@ -467,4 +566,10 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
             else -> Result.retry()
         }
     }
+}
+
+
+internal object HubClock {
+    @Volatile var offset = 0L
+    fun now() = System.currentTimeMillis() + offset
 }

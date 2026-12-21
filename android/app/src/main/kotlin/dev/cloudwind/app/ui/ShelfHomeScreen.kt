@@ -48,8 +48,6 @@ import dev.cloudwind.app.QuarantinedShelfOp
 import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ConnectionState
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.clipType
@@ -207,7 +205,6 @@ fun ShelfHomeScreen(
     onQuickSendQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onDeleteQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onSendFiles: () -> Unit = {},
-    onDecide: (DeviceCard, DeviceDecision) -> Unit = { _, _ -> },
 ) {
     val col = CwTheme.colors
     val excludedCatIds = remember(ui.shelfCategories) {
@@ -300,7 +297,6 @@ fun ShelfHomeScreen(
             )
         }
 
-        for (device in ui.cloud.devices) if (!device.waiting) DeviceQuestion(device, onDecide)
 
         // ---- Smart Lists: All Clips / Favorites / From your PC ----
         InsetCard {

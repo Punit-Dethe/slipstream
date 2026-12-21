@@ -1,0 +1,246 @@
+package dev.cloudwind.core
+
+import java.io.File
+import java.io.IOException
+import java.net.URI
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.createTempDirectory
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+class CloudHubTest {
+    private val root = createTempDirectory("hub").toFile()
+    private val drive = FakeDrive(File(root, "drive").apply { mkdirs() })
+    @AfterTest fun clear() { root.deleteRecursively() }
+
+    private val fixture = groupJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "hub.json").readText()).jsonObject
+
+    @Test fun sharedDerivationsSealedMessagesAndKeySelection() {
+        val raw = GroupIdentity.decode(fixture.getValue("key").jsonPrimitive.content)
+        val key = HubKey(raw)
+        assertEquals(fixture.getValue("room_secret").jsonPrimitive.content, key.secret)
+        assertEquals(fixture.getValue("room").jsonPrimitive.content, sha256Hex(key.secret.toByteArray()))
+        for (example in fixture.getValue("devices").jsonArray.map { it.jsonObject }) {
+            assertEquals(example.getValue("address").jsonPrimitive.content, key.address(example.getValue("id").jsonPrimitive.content))
+        }
+        for (example in fixture.getValue("sealed").jsonArray.map { it.jsonObject }) {
+            val from = example.getValue("from").jsonPrimitive.content
+            val to = example.getValue("to").jsonPrimitive.takeUnless { it.content == "null" }?.content
+            val plain = example.getValue("plain").jsonPrimitive.content
+            val sealed = example.getValue("b").jsonPrimitive.content
+            assertEquals(plain, key.open(from, to, sealed))
+            assertEquals(sealed, key.seal(from, to, plain, GroupIdentity.decode(sealed).copyOf(12)))
+            assertNull(key.open("0".repeat(32), to, sealed))
+            assertNull(key.open(from, "0".repeat(32), sealed))
+            assertNull(HubKey(ByteArray(32)).open(from, to, sealed))
+        }
+        val keys = fixture.getValue("keys").jsonObject
+        for (example in keys.getValue("objects").jsonArray.map { it.jsonObject }) {
+            drive.seed(example.getValue("path").jsonPrimitive.content, example.getValue("body").jsonPrimitive.content.toByteArray())
+        }
+        val phone = CloudPhone(1, drive, root)
+        val fake = FakeHub()
+        val hub = phone.hub(fake)
+        phone.engine.sync { hub.keys() }
+        assertEquals(listOf(keys.getValue("chosen").jsonPrimitive.content), drive.keys.filter { HubWire.generation(it) != null })
+        assertEquals(fixture.getValue("seal_key").jsonPrimitive.content, GroupIdentity.encode(HubKey.derive(raw, "seal")))
+        phone.engine.sync { hub.keys(rotate = true) }
+        assertEquals(3L, drive.keys.single { HubWire.generation(it) != null }.let(HubWire::generation))
+    }
+
+    @Test fun twoPhonesUseRecordsAndLookAndRecoverAfterAnOfflineEdit() = runBlocking {
+        val server = FakeHub()
+        val a = CloudPhone(1, drive, root)
+        val b = CloudPhone(2, drive, root)
+        val first = a.hub(server)
+        val second = b.hub(server)
+        a.engine.sync { first.keys() }
+        b.engine.sync { second.keys() }
+        val network = MutableStateFlow(0L)
+        val looks = LinkedBlockingQueue<List<String>>()
+        val fromFirst = launch { first.follow(network, {}, {}) }
+        var fromSecond = launch { second.follow(network, { looks.add(it) }, {}) }
+        try {
+            until { first.presence.value.online(b.device.id) && second.presence.value.online(a.device.id) }
+            assertEquals(emptyList(), looks.poll())
+            val before = drive.requests.size
+            val collection = a.library.createCollection("Notes")
+            a.library.addText(collection, "text", "Across networks", "Phone")
+            first.edited()
+            until { b.library.viewSince(0).items.any { it.text == "Across networks" } }
+            assertEquals(before, drive.requests.size)
+            assertEquals(1, server.messages.size)
+
+            val basePacket = HubWire.packet(server.messages.single())!!
+            val from = server.address(a.device.id)
+            val to = server.address(b.device.id)
+            val secret = server.key()
+            val bad = HubWire.Note("look", keys = listOf(CloudWire.BLOB + "0".repeat(64))).encode()
+            server.deliver(to, from, "0".repeat(32), secret.seal(from, "0".repeat(32), bad))
+            server.deliver(to, from, null, HubKey(ByteArray(32)).seal(from, null, bad))
+            server.deliver(to, from, null, basePacket.b!!)
+            delay(100)
+            assertTrue(looks.isEmpty())
+
+            a.engine.sync()
+            until { looks.isNotEmpty() }
+            assertTrue(looks.poll().any { it.startsWith(StateKey.PREFIX) })
+            b.engine.sync()
+            assertEquals(1, drive.states().sumOf { drive.records(it).size })
+
+            server.dropMessages = true
+            a.library.addText(collection, "text", "Dropped live message", "Phone")
+            first.edited()
+            until { server.messages.size >= 3 }
+            assertFalse(b.library.viewSince(0).items.any { it.text == "Dropped live message" })
+            server.dropMessages = false
+            a.engine.sync()
+            until { looks.isNotEmpty() }
+            assertTrue(looks.poll().any { it.startsWith(StateKey.PREFIX) })
+            b.engine.sync()
+            assertTrue(b.library.viewSince(0).items.any { it.text == "Dropped live message" })
+
+            val beforeReply = drive.requests.size
+            b.library.addText(collection, "text", "And back", "Phone")
+            second.edited()
+            until { a.library.viewSince(0).items.any { it.text == "And back" } }
+            assertEquals(beforeReply, drive.requests.size)
+
+            fromSecond.cancelAndJoin()
+            until { !first.presence.value.online(b.device.id) }
+            a.library.addText(collection, "text", "While away", "Phone")
+            first.edited()
+            a.engine.sync()
+            assertFalse(b.library.viewSince(0).items.any { it.text == "While away" })
+            fromSecond = launch { second.follow(network, { looks.add(it) }, {}) }
+            until { looks.isNotEmpty() }
+            assertEquals(emptyList(), looks.poll())
+            b.engine.sync()
+            assertTrue(b.library.viewSince(0).items.any { it.text == "While away" })
+        } finally {
+            fromSecond.cancelAndJoin()
+            fromFirst.cancelAndJoin()
+        }
+        assertEquals(0, server.size())
+    }
+
+    @Test fun reconnectBumpsBackoffAndAReplacementWaitsForTheNetwork() = runBlocking {
+        val phone = CloudPhone(1, drive, root)
+        val server = FakeHub()
+        server.failures = 2
+        val waits = LinkedBlockingQueue<Long>()
+        val offsets = LinkedBlockingQueue<Long>()
+        val network = MutableStateFlow(0L)
+        var skew = 7_200_000L
+        val hub = phone.hub(server, jitter = { waits.add(it); 1 }, wall = { server.time + skew })
+        phone.engine.sync { hub.keys() }
+        val follow = launch { hub.follow(network, {}, { offsets.add(it) }) }
+        try {
+            until { hub.presence.value.connected }
+            assertEquals(listOf(1000L, 2000L), waits.toList())
+            assertEquals(-7_200_000L, offsets.poll())
+            server.drop(4001)
+            until { !hub.presence.value.connected }
+            delay(100)
+            assertEquals(0, server.size())
+            skew = 2_000
+            network.value++
+            until { hub.presence.value.connected }
+            assertEquals(-2_000L, offsets.poll())
+            skew = 1_999
+            server.drop(1009)
+            until { waits.size == 3 && hub.presence.value.connected }
+            assertEquals(1000L, waits.last())
+            assertEquals(0L, offsets.poll())
+        } finally {
+            follow.cancelAndJoin()
+        }
+        assertEquals(0, server.size())
+        assertFalse(hub.presence.value.connected)
+    }
+
+    @Test fun aBlankOrUnsafeAddressDoesNotStartAHub() {
+        val phone = CloudPhone(1, drive, root)
+        for (url in listOf("", "http://example.org", "https://user@example.org", "https://example.org?token=other")) {
+            assertNull(CloudHub.create(url, phone.device.id, phone.device.db, phone.drive, phone.engine, phone.library))
+        }
+        phone.engine.sync()
+        assertTrue(drive.keys.none { it.startsWith(HubWire.PREFIX) })
+    }
+
+    private fun CloudPhone.hub(server: FakeHub, jitter: (Long) -> Long = { it }, wall: () -> Long = { server.time }): CloudHub =
+        CloudHub.create("https://hub.example", device.id, device.db, drive, engine, library, server, wall, { 0 }, jitter)!!
+
+    private suspend fun until(check: () -> Boolean) = withTimeout(8_000) { while (!check()) delay(10) }
+
+    private inner class FakeHub : HubConnector {
+        val time = 1_900_000_000_000L
+        var failures = 0
+        @Volatile var dropMessages = false
+        private val connected = LinkedHashMap<String, FakeSocket>()
+        val messages = java.util.Collections.synchronizedList(ArrayList<String>())
+
+        fun key() = HubKey(HubWire.key(drive.objects.values.single { HubWire.generation(it.key) != null }.file.readBytes())!!)
+        fun address(id: String) = key().address(id)
+        @Synchronized fun size() = connected.size
+        @Synchronized fun deliver(receiver: String, from: String, to: String?, body: String) {
+            connected[receiver]?.tell(HubWire.Packet("msg", from = from, to = to, b = body))
+        }
+
+        @Synchronized fun drop(code: Int) { connected.values.toList().forEach { it.end(HubClosed(code)) } }
+
+        override fun socket(url: URI, secret: String, address: String): HubSocket {
+            assertEquals("/v1/connect", url.path)
+            assertEquals(key().secret, secret)
+            return FakeSocket(address)
+        }
+
+        private inner class FakeSocket(private val address: String) : HubSocket {
+            private val inbox = LinkedBlockingQueue<Any>()
+            override fun open() = synchronized(this@FakeHub) {
+                if (failures > 0) {
+                    failures--
+                    throw IOException("Offline")
+                }
+                tell(HubWire.Packet("hello", v = 1, now = time, online = connected.keys.toList()))
+                connected.values.forEach { it.tell(HubWire.Packet("on", id = address)) }
+                connected[address] = this
+            }
+            fun tell(message: HubWire.Packet) { inbox.add(libraryJson.encodeToString(HubWire.Packet.serializer(), message)) }
+            override fun receive(): String = when (val next = inbox.poll(10, TimeUnit.SECONDS)) {
+                is IOException -> throw next
+                is String -> next
+                else -> throw IOException("Test read timed out")
+            }
+            override fun send(text: String) = synchronized(this@FakeHub) {
+                messages.add(text)
+                val packet = assertNotNull(HubWire.packet(text))
+                connected.keys.filter { !dropMessages && it != address && (packet.to == null || packet.to == it) }.forEach {
+                    deliver(it, address, packet.to, packet.b!!)
+                }
+            }
+            override fun ping(bytes: ByteArray) = Unit
+            override fun gotPong(bytes: ByteArray) = true
+            override fun close() = end(IOException("Closed"))
+            fun end(error: IOException): Unit = synchronized(this@FakeHub) {
+                if (connected.remove(address, this)) connected.values.forEach { it.tell(HubWire.Packet("off", id = address)) }
+                inbox.add(error)
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@ package dev.cloudwind.app
 
 import android.content.Context
 import dev.cloudwind.core.LanRevoked
+import dev.cloudwind.core.Stamps
 import dev.cloudwind.core.exchangeMembers
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
@@ -32,6 +33,7 @@ object RevocationHandler {
         val app = context.applicationContext
         // The earlier token ends when this phone joins the devices. Late answers to it mean nothing.
         val removed = cause?.removed == true
+        val removalMillis = cause?.removalMillis ?: 0
         if (leaving) return
         if (removed != SecureStore(app).hasGroup()) return
         val settings = Settings(app)
@@ -45,7 +47,7 @@ object RevocationHandler {
         settings.clearDiscoveryRateLimit()
 
         settings.instantReceiveEnabled = false
-        endConnection(app)
+        endConnection(app, removalMillis)
         _events.value = counter.incrementAndGet()
     }
 
@@ -58,6 +60,7 @@ object RevocationHandler {
     private fun leaveDevices(app: Context) {
         val state = YourDevices.current(app) ?: return
         val farewell = YourDevices.remove(app, state.own)
+        val removalMillis = farewell?.ownRecord?.removed?.let { Stamps.clock(it.t)?.millis } ?: 0
         if (farewell != null) {
             CloudBackup.signedIn(app)?.leave(farewell)
             try {
@@ -80,14 +83,14 @@ object RevocationHandler {
             pcOnNetwork = false
             pcName = null
         }
-        endConnection(app)
+        endConnection(app, removalMillis)
         _events.value = counter.incrementAndGet()
     }
 
-    private fun endConnection(app: Context) {
+    private fun endConnection(app: Context, removalMillis: Long) {
         val shared = SecureStore(app).hasGroup()
         val cloud = CloudBackup.signedIn(app)
-        YourDevices.clear(app)
+        YourDevices.clear(app, removalMillis)
         cloud?.dropped()
         if (shared) ShelfDb(app).library.leaveDevices()
         InstantReceiveService.stop(app)

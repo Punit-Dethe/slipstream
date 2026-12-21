@@ -310,8 +310,6 @@ class ScreenshotTest {
         }
     }
 
-    private val laptop = dev.cloudwind.core.DeviceCard("b", "Work laptop", "windows", listOf("iPhone", "Studio PC"), "482 913", alreadyAdded = true, waiting = false)
-
     private fun cloudSettings(ui: UiState) = paparazzi.snapshot {
         CloudwindTheme(dark = true, dynamic = false) {
             Surface(Modifier.fillMaxSize()) {
@@ -327,7 +325,7 @@ class ScreenshotTest {
 
     @Test
     fun cloud_settings_signed_in_dark() = cloudSettings(
-        sampleShelfState().copy(devices = devices, cloud = CloudState(email = "someone@example.com", status = "Up to date", devices = listOf(laptop.copy(waiting = true)))),
+        sampleShelfState().copy(devices = devices, cloud = CloudState(email = "someone@example.com", status = "Up to date")),
     )
 
     @Test
@@ -344,18 +342,6 @@ class ScreenshotTest {
     fun cloud_settings_no_play_services_dark() = cloudSettings(
         sampleShelfState().copy(devices = devices, cloud = CloudState(missing = "Cloud backup needs Google Play services, which this phone doesn't have.")),
     )
-
-    @Test
-    fun cloud_home_question_dark() = paparazzi.snapshot {
-        CloudwindTheme(dark = true, dynamic = false) {
-            Surface(Modifier.fillMaxSize()) {
-                dev.cloudwind.app.ui.ShelfHomeScreen(
-                    ui = sampleShelfState().copy(devices = devices.take(1), cloud = CloudState(email = "someone@example.com", status = "Up to date", devices = listOf(laptop))),
-                    onOpenClips = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {},
-                )
-            }
-        }
-    }
 
     @Test
     fun cloud_marks_dark() = paparazzi.snapshot {

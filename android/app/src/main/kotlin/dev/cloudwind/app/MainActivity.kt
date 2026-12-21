@@ -109,8 +109,6 @@ import dev.cloudwind.app.ui.SettingsScreen
 import dev.cloudwind.app.ui.SheetFullButton
 import dev.cloudwind.app.ui.ShelfHomeScreen
 import dev.cloudwind.app.ui.springClickable
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfSync
 import kotlinx.coroutines.Dispatchers
@@ -665,7 +663,6 @@ fun ClipboardFirstHost(
         vm.syncShelfNow { msg -> showToast(msg) }
     }
 
-    fun decide(device: DeviceCard, decision: DeviceDecision) = vm.decide(device, decision, ::showToast)
 
     fun showDownloading(sha256: String?) = showToast(
         "Downloading from ${if (sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "PC" }}…",
@@ -733,7 +730,6 @@ fun ClipboardFirstHost(
                     showToast("Removed unsynced item")
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
-                onDecide = ::decide,
             )
 
             is MainRoute.Clips -> ClipsGridScreen(
@@ -757,7 +753,7 @@ fun ClipboardFirstHost(
                 onSyncNow = ::syncNow,
                 onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
                 onOpenDevice = { openDevice = it },
-                cloud = CloudActions(onSignIn, vm::syncCloudNow, vm::signOut, ::decide, scan = { scan(ctx, vm) }),
+                cloud = CloudActions(onSignIn, vm::syncCloudNow, vm::signOut, scan = { scan(ctx, vm) }),
                 onOpenNotifications = homeActions.notificationSettings,
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)

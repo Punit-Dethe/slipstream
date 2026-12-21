@@ -7,8 +7,6 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cloudwind.core.ConnectionState
-import dev.cloudwind.core.DeviceCard
-import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanInvalidPairToken
 import dev.cloudwind.core.LanRevoked
@@ -105,12 +103,17 @@ data class UiState(
 }
 
 /** One line of "Your devices". */
-data class DeviceRow(val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean) {
-    /** Phones only ever connect to computers, so nothing is known about another phone's state. */
+data class DeviceRow(
+    val id: String, val name: String, val thisPhone: Boolean, val connected: Boolean, val computer: Boolean,
+    val hubOnline: Boolean? = null,
+) {
+    val online: Boolean get() = connected || hubOnline == true
+
     val stateText: String get() = when {
         thisPhone -> "This phone"
-        !computer -> "Phone"
+        hubOnline != null && online -> "Online"
         connected -> "Connected"
+        !computer && hubOnline == null -> "Phone"
         else -> "Offline"
     }
 }
@@ -167,11 +170,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         settings.addChangeListener(statusListener)
+        viewModelScope.launch { cloud.joined.collect { message(it) } }
         viewModelScope.launch(Dispatchers.IO) {
-            combine(DataChangeBus.devicesVersion, DeviceLinks.online) { _, online -> online }.collect { online ->
+            combine(DataChangeBus.devicesVersion, DeviceLinks.online, cloud.hubOnline) { _, lan, hub -> lan to hub }.collect { (lan, hub) ->
                 val list = YourDevices.current(app)
                 val rows = list?.devices.orEmpty()
-                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in online, it.isComputer) }
+                    .map { DeviceRow(it.id, it.name.v, it.id == list?.own, it.id in lan, it.isComputer, hub?.contains(it.id)) }
                     .sortedWith(compareByDescending<DeviceRow> { it.thisPhone }.thenByDescending { it.computer }.thenBy { it.name.lowercase() })
                 _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
             }
@@ -205,16 +209,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun syncCloudNow() = cloud.ask()
-
-    fun decide(device: DeviceCard, decision: DeviceDecision, onError: (String) -> Unit) {
-        viewModelScope.launch {
-            try {
-                cloud.decide(device, decision)
-            } catch (e: IOException) {
-                onError(e.message ?: "Couldn't save that. Try again.")
-            }
-        }
-    }
 
     override fun onCleared() {
         settings.removeChangeListener(statusListener)
@@ -1120,7 +1114,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun removeDevice(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
-            YourDevices.remove(app, id)
+            if (YourDevices.remove(app, id) != null) cloud.rotateHub()
         }
     }
 
