@@ -45,6 +45,7 @@ import {
     HistoryIcon,
     PhoneIcon,
     LaptopIcon,
+    CloudIcon,
 } from "icons.slint";
 import { ShelfCard } from "card.slint";
 import { DragDropRow, CardSendZone } from "drag_view.slint";
@@ -1996,7 +1997,7 @@ export component ShelfWindow inherits Window {
 
                         if !root.vertical : Text {
                             horizontal-stretch: 0;
-                            text: "Paste Stack";
+                            text: "Paste stack";
                             color: Theme.ink;
                             font-family: Theme.font-sans;
                             font-size: 11.5px;
@@ -3922,78 +3923,143 @@ export component ShelfWindow inherits Window {
                 video-scrub(f, phase) => { root.preview-video-scrub(f, phase); }
             }
             if root.preview.pending-file && root.preview.active : Rectangle {
-                x: quick-look-panel.x + 12px;
-                y: quick-look-panel.y + quick-look-panel.height - 38px;
-                width: min(250px, quick-look-panel.width - 24px);
+                x: quick-look-panel.x + 14px;
+                y: quick-look-panel.y + quick-look-panel.height - 40px;
+                width: min(pdl-row.preferred-width, quick-look-panel.width - 28px);
                 height: 26px;
-                border-radius: 7px;
-                background: Theme.toast-bg;
-                HorizontalLayout {
-                    padding: 5px;
+                border-radius: 13px;
+                background: pdl-ta.pressed ? Theme.ql-pill-pressed : pdl-ta.has-hover ? Theme.ql-pill-hover : Theme.toast-bg;
+                border-width: 1px;
+                border-color: Theme.toast-border;
+                drop-shadow-blur: 10px;
+                drop-shadow-color: Theme.toast-shadow;
+                animate background { duration: 90ms; easing: ease-out; }
+                accessible-role: button;
+                accessible-label: root.preview-download-hint;
+                pdl-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.preview-video-toggle(); }
+                }
+                pdl-row := HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 11px;
                     spacing: 6px;
+                    alignment: start;
                     if root.preview-download-progress >= 0 : SendRing {
-                        width: 15px;
-                        height: 15px;
+                        y: (26px - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
                         progress: root.preview-download-progress;
                     }
+                    if root.preview-download-progress < 0 : CloudIcon {
+                        y: (26px - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        icon-color: Theme.toast-icon;
+                    }
                     Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                         text: root.preview-download-hint;
-                        color: Theme.ink-2;
+                        color: Theme.toast-ink;
+                        font-family: Theme.font-sans;
                         font-size: 11px;
+                        font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                 }
-                TouchArea { clicked => { root.preview-video-toggle(); } }
             }
         }
 
         // Paint above the notch and preview in the same layered window.
         if root.download-message != "" : Rectangle {
-            width: min(315px, parent.width - 20px);
-            height: 30px;
+            private property <bool> has-dl-action: root.download-can-copy || root.download-can-retry;
+            width: min(dl-row.preferred-width, max(0px, parent.width - 24px));
+            height: 24px;
             x: (parent.width - self.width) / 2;
-            y: 5px;
-            border-radius: 8px;
+            y: root.near-offset + root.effective-top-inset + CardMetrics.search-y + (CardMetrics.search-row-height - self.height) / 2;
+            border-radius: 12px;
             background: Theme.toast-bg;
             border-width: 1px;
-            border-color: Theme.ink-2.with-alpha(0.24);
-            HorizontalLayout {
-                padding: 7px;
+            border-color: Theme.toast-border;
+            drop-shadow-blur: 10px;
+            drop-shadow-color: Theme.toast-shadow;
+            dl-row := HorizontalLayout {
+                padding-left: root.download-progress >= 0 ? 7px : 11px;
+                padding-right: parent.has-dl-action ? 3px : 11px;
                 spacing: 6px;
+                alignment: center;
                 if root.download-progress >= 0 : SendRing {
-                    width: 15px;
-                    height: 15px;
+                    y: (24px - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
                     progress: root.download-progress;
                 }
                 Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
                     text: root.download-message;
-                    color: Theme.ink-2;
+                    color: Theme.toast-ink;
+                    font-family: Theme.font-sans;
                     font-size: 11px;
+                    font-weight: 500;
                     vertical-alignment: center;
                     overflow: elide;
                 }
+                if parent.has-dl-action : Rectangle {
+                    width: 1px;
+                    height: 11px;
+                    y: 6.5px;
+                    background: Theme.toast-divider;
+                }
                 if root.download-can-copy : Rectangle {
-                    width: 34px;
-                    Text {
-                        text: "Copy";
-                        color: Theme.accent;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        height: parent.height;
+                    y: 3px;
+                    width: dl-copy-lbl.preferred-width + 14px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: dl-copy-ta.pressed ? Theme.toast-action-pressed : dl-copy-ta.has-hover ? Theme.toast-action-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Copy";
+                    dl-copy-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.download-copy-ready(); }
                     }
-                    TouchArea { clicked => { root.download-copy-ready(); } }
+                    dl-copy-lbl := Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Copy";
+                        color: Theme.toast-action;
+                        font-family: Theme.font-sans;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
                 if root.download-can-retry : Rectangle {
-                    width: 34px;
-                    Text {
-                        text: "Retry";
-                        color: Theme.accent;
-                        font-size: 11px;
-                        vertical-alignment: center;
-                        height: parent.height;
+                    y: 3px;
+                    width: dl-retry-lbl.preferred-width + 14px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: dl-retry-ta.pressed ? Theme.toast-action-pressed : dl-retry-ta.has-hover ? Theme.toast-action-hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Retry";
+                    dl-retry-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.download-retry(); }
                     }
-                    TouchArea { clicked => { root.download-retry(); } }
+                    dl-retry-lbl := Text {
+                        width: 100%;
+                        height: 100%;
+                        text: "Retry";
+                        color: Theme.toast-action;
+                        font-family: Theme.font-sans;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
             }
         }
