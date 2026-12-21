@@ -14,7 +14,7 @@ use super::{
     http::{invalid, Http, TRACE},
     Change, Drive, ObjectStore, SignIn, SignInState, SqliteStore, Upload, FOLDER_KEY, README_KEY,
 };
-use crate::cloud::{Engine, Limits, Tick};
+use crate::cloud::{wire::item_bucket, Engine, Limits, Tick};
 
 const SMALL: [(&str, &[u8]); 3] = [
     ("probe/a", b"alpha"),
@@ -224,10 +224,17 @@ fn check_listing_and_downloads(drive: &Drive, keys: &BTreeSet<&str>) -> io::Resu
 
 fn large_file(drive: &Drive) -> io::Result<()> {
     begin(drive)?;
+    drive.put_new(
+        "probe/warm",
+        Upload {
+            bytes: 1,
+            reader: &mut Cursor::new([0x23]),
+        },
+    )?;
     let mut source = tempfile::tempfile()?;
     io::copy(&mut io::repeat(0x72).take(LARGE_BYTES), &mut source)?;
     let started = Instant::now();
-    drive.put(
+    drive.put_new(
         LARGE_KEY,
         Upload {
             bytes: LARGE_BYTES,
@@ -332,7 +339,7 @@ impl Write for RepeatCheck {
 fn cleanup(drive: &Drive, part: &str) -> io::Result<()> {
     let keys = match part {
         "contract" => SMALL.into_iter().map(|(key, _)| key.to_owned()).collect(),
-        "large" => vec![LARGE_KEY.to_owned()],
+        "large" => vec![LARGE_KEY.to_owned(), "probe/warm".to_owned()],
         "files" => ["probe/warm".to_owned(), "probe/warm-3m".to_owned()]
             .into_iter()
             .chain((0..20).map(|i| format!("probe/files/{i}")))
@@ -570,17 +577,27 @@ fn share(
         "3 MiB requested to installed: {:.2} s",
         download.elapsed().as_secs_f64()
     );
-    let edit = |shelf: &SqliteStore, text| -> anyhow::Result<()> {
+    let bucket_of =
+        |shelf: &SqliteStore, item: &cloudwind_shelf_core::Item| -> anyhow::Result<u8> {
+            let uid = shelf
+                .cloud_item_uid(&item.id)?
+                .ok_or_else(|| anyhow::anyhow!("The note has no sync identity"))?;
+            Ok(item_bucket(&uid))
+        };
+    let edit = |shelf: &SqliteStore, text| -> anyhow::Result<u8> {
         let item = items(shelf)?
             .into_iter()
             .find(|item| matches!(item.payload, Payload::Text(_)))
             .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+        let bucket = bucket_of(shelf, &item)?;
         shelf.update_item(&item.id, Some(String::from(text)), None)?;
-        Ok(())
+        Ok(bucket)
     };
-    edit(b, "edited on two")?;
-    measure_edit(
-        "B to A",
+    let bucket = edit(b, "edited on two")?;
+    measure_change(
+        "B to A edit",
+        b,
+        bucket,
         || second.tick(flush),
         || {
             first.wake();
@@ -588,9 +605,11 @@ fn share(
         },
         || has_text(a, "edited on two"),
     )?;
-    edit(a, "edited on one")?;
-    measure_edit(
-        "A to B",
+    let bucket = edit(a, "edited on one")?;
+    measure_change(
+        "A to B edit",
+        a,
+        bucket,
         || first.tick(flush),
         || {
             second.wake();
@@ -602,36 +621,64 @@ fn share(
         .into_iter()
         .find(|item| matches!(item.payload, Payload::Text(_)))
         .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+    let bucket = bucket_of(a, &item)?;
     a.delete(&item.id)?;
-    until(
-        "A deletion on the first computer reached the second",
+    measure_change(
+        "A to B deletion",
+        a,
+        bucket,
+        || first.tick(flush),
         || {
-            first.tick(flush)?;
-            second.tick(flush)?;
-            Ok(!has_text(b, "edited on one")?)
+            second.wake();
+            second.tick(Tick::default())
         },
-    )
+        || Ok(!has_text(b, "edited on one")?),
+    )?;
+    second.tick(flush)?;
+    Ok(())
 }
 
-fn measure_edit(
+fn measure_change(
     label: &str,
-    publish: impl FnOnce() -> anyhow::Result<crate::cloud::Status>,
+    source: &SqliteStore,
+    bucket: u8,
+    publish: impl FnOnce() -> anyhow::Result<crate::cloud::Status> + Send,
     mut receive: impl FnMut() -> anyhow::Result<crate::cloud::Status>,
     visible: impl Fn() -> anyhow::Result<bool> + Sync,
 ) -> anyhow::Result<()> {
+    let active = || -> anyhow::Result<Option<String>> {
+        Ok(source
+            .cloud_writes()?
+            .into_iter()
+            .find(|write| write.phase == 1 && write.bucket == bucket)
+            .map(|write| write.key))
+    };
+    let previous = active()?;
     let started = Instant::now();
-    publish()?;
-    let published = Instant::now();
-    println!(
-        "{label} edit published: {:.2} s",
-        published.duration_since(started).as_secs_f64()
-    );
-    let seen = thread::scope(|scope| -> anyhow::Result<Instant> {
-        let monitor = scope.spawn(|| -> anyhow::Result<Instant> {
+    thread::scope(|scope| -> anyhow::Result<()> {
+        let upload = scope.spawn(publish);
+        while active()? == previous {
+            if upload.is_finished() {
+                upload.join().map_err(|_| invalid("Publication failed"))??;
+                anyhow::bail!("{label} did not publish a state file");
+            }
+            anyhow::ensure!(
+                started.elapsed() < VISIBILITY_WAIT,
+                "{label} publication timed out"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let published = Instant::now();
+        println!(
+            "{label} published: {:.2} s",
+            published.duration_since(started).as_secs_f64()
+        );
+        let visible = &visible;
+        let monitor = scope.spawn(move || -> anyhow::Result<Instant> {
             while !visible()? {
                 anyhow::ensure!(
                     published.elapsed() < VISIBILITY_WAIT,
-                    "The edit did not arrive"
+                    "{label} did not arrive"
                 );
                 thread::sleep(Duration::from_millis(10));
             }
@@ -641,17 +688,20 @@ fn measure_edit(
             receive()?;
             visible()
         })?;
-        monitor.join().map_err(|_| invalid("Edit monitor failed"))?
-    })?;
-    println!(
-        "{label} edit seen after publication: {:.2} s",
-        seen.duration_since(published).as_secs_f64()
-    );
-    println!(
-        "{label} edit total until seen: {:.2} s",
-        seen.duration_since(started).as_secs_f64()
-    );
-    Ok(())
+        let seen = monitor
+            .join()
+            .map_err(|_| invalid("Visibility monitor failed"))??;
+        println!(
+            "{label} seen after publication: {:.2} s",
+            seen.duration_since(published).as_secs_f64()
+        );
+        println!(
+            "{label} total until seen: {:.2} s",
+            seen.duration_since(started).as_secs_f64()
+        );
+        upload.join().map_err(|_| invalid("Publication failed"))??;
+        Ok(())
+    })
 }
 
 fn until(what: &str, mut done: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {
