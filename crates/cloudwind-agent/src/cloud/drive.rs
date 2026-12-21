@@ -120,7 +120,8 @@ impl Drive {
         let mut ids = tempfile::tempfile()?;
         self.walk_files(&self.query(None, true), |files| {
             for file in files {
-                if file.belongs(&self.namespace)
+                if file.owned_by_me
+                    && file.belongs(&self.namespace)
                     && file.mime_type.as_deref() != Some(FOLDER)
                     && file.key().is_some_and(|key| {
                         key == README_KEY || key.starts_with(super::service::BACKUP_PREFIX)

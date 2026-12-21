@@ -145,7 +145,8 @@ struct Work {
     background: bool,
     pending: BTreeSet<u8>,
     retry_at: i64,
-    pass_error: Option<io::ErrorKind>,
+    pass_error: bool,
+    network_error: Option<io::ErrorKind>,
     status: [Status; COLLECTIONS as usize],
 }
 
@@ -157,7 +158,8 @@ impl Default for Work {
             background: false,
             pending: BTreeSet::new(),
             retry_at: i64::MIN,
-            pass_error: None,
+            pass_error: false,
+            network_error: None,
             status: [Status::default(); COLLECTIONS as usize],
         }
     }
@@ -275,7 +277,7 @@ impl<S: ObjectStore> FileHandle<S> {
     }
 
     pub(super) fn take_error(&self) -> Option<io::ErrorKind> {
-        self.inner.work.lock().unwrap().pass_error.take()
+        self.inner.work.lock().unwrap().network_error.take()
     }
 
     pub(super) fn stop(&self) {
@@ -293,7 +295,7 @@ impl<S: ObjectStore> FileHandle<S> {
     pub(super) fn status(&self) -> Status {
         let work = self.inner.work.lock().unwrap();
         let mut total = Status {
-            error: work.pass_error.is_some(),
+            error: work.pass_error,
             ..Status::default()
         };
         for status in work.status {
@@ -386,7 +388,7 @@ impl<S: ObjectStore> FileHandle<S> {
                     return Err(io::Error::from(io::ErrorKind::Interrupted).into());
                 }
                 if network_down(err) {
-                    self.inner.work.lock().unwrap().pass_error = io_kind(err);
+                    self.inner.work.lock().unwrap().network_error = io_kind(err);
                 }
                 self.inner.shelf.cloud_file_error(
                     &item.sha256,
@@ -429,16 +431,16 @@ impl<S: ObjectStore> FileHandle<S> {
             let result = handle.sync_files(limits, generation, &buckets);
             let mut work = handle.inner.work.lock().unwrap();
             if let Ok(status) = result {
+                work.pass_error = false;
                 for bucket in buckets {
                     work.status[bucket as usize] = status[bucket as usize];
                 }
             } else {
                 if !result.as_ref().err().is_some_and(paused) {
-                    work.pass_error = result
-                        .as_ref()
-                        .err()
-                        .and_then(io_kind)
-                        .or(Some(io::ErrorKind::Other));
+                    work.pass_error = true;
+                    if let Some(error) = result.as_ref().err().filter(|err| network_down(err)) {
+                        work.network_error = io_kind(error);
+                    }
                     work.retry_at = now.saturating_add(5);
                 }
                 work.pending.extend(buckets);

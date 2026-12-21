@@ -896,7 +896,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                         api.notify_devices();
                     }
                     if let Some(service) = rt.cloud_backup.get() {
-                        service.wake(false);
+                        service.reconcile();
                     }
                 }
             });

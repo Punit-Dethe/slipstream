@@ -877,6 +877,13 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|hook| hook());
+        if let Some(service) = self.cloud_backup.get() {
+            if self.is_shutdown() {
+                service.shutdown();
+            } else {
+                service.reconcile();
+            }
+        }
     }
 
     #[cfg(feature = "shelf")]

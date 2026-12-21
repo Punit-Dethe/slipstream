@@ -5,7 +5,7 @@ use std::{
         atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex, Weak,
     },
-    thread::{self, JoinHandle},
+    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -55,6 +55,7 @@ pub(crate) struct Snapshot {
     account: Account,
     email: Option<String>,
     enabled: bool,
+    collections_enabled: bool,
     activity: Activity,
     last_sync: Option<i64>,
     backed_up: u64,
@@ -103,10 +104,12 @@ impl Default for Prefs {
     }
 }
 
+type SignInDone = Box<dyn FnOnce(&io::Result<()>) + Send>;
+
 pub(crate) trait Login: Send + Sync + 'static {
     type Store: ObjectStore;
     fn state(&self) -> SignInState;
-    fn start(&self) -> io::Result<JoinHandle<io::Result<()>>>;
+    fn start(&self, done: SignInDone) -> io::Result<()>;
     fn cancel(&self);
     fn sign_out(&self) -> io::Result<()>;
     fn sign_in_again(&self);
@@ -120,8 +123,8 @@ impl Login for Arc<SignIn> {
     fn state(&self) -> SignInState {
         SignIn::state(self)
     }
-    fn start(&self) -> io::Result<JoinHandle<io::Result<()>>> {
-        self.start_sign_in()
+    fn start(&self, done: SignInDone) -> io::Result<()> {
+        self.start_notifying(done).map(drop)
     }
     fn cancel(&self) {
         self.cancel_sign_in();
@@ -189,6 +192,7 @@ struct State {
     snapshot: Snapshot,
     job: Option<Arc<Job>>,
     blocked: bool,
+    flush_on_start: bool,
     closed: bool,
 }
 
@@ -259,18 +263,6 @@ impl Service {
             None
         };
         let service = Self::new(runtime, shelf, device, auth, lan, unix_time)?;
-        let weak = Arc::downgrade(&service);
-        runtime.watch_settings(move || {
-            let Some(service) = weak.upgrade() else {
-                return false;
-            };
-            if service.runtime.upgrade().is_none_or(|rt| rt.is_shutdown()) {
-                service.shutdown();
-                return false;
-            }
-            service.reconcile();
-            true
-        });
         let _ = runtime.cloud_backup.set(service.clone());
         service.reconcile();
         Ok(())
@@ -318,13 +310,21 @@ impl<A: Login> Service<A> {
         }
     }
 
+    fn collections_enabled(&self) -> bool {
+        self.runtime
+            .upgrade()
+            .is_some_and(|rt| rt.with_shelf_settings(|s| s.device_sync.collections))
+    }
+
     pub(crate) fn snapshot(&self) -> Snapshot {
+        let collections_enabled = self.collections_enabled();
         let state = self.state.lock().unwrap();
         let (account, email) = self.sign_in_state();
         Snapshot {
             account,
             email,
             enabled: state.prefs.enabled,
+            collections_enabled,
             limits: state.prefs.limits,
             deletion_pending: state.prefs.deleting.is_some(),
             message: if account == Account::SignedIn
@@ -355,6 +355,7 @@ impl<A: Login> Service<A> {
             .auth
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Cloud backup is unavailable"))?;
+        let collections = self.collections_enabled();
         {
             let mut state = self.state.lock().unwrap();
             anyhow::ensure!(!state.closed, "Slipstream is quitting");
@@ -362,36 +363,21 @@ impl<A: Login> Service<A> {
             match action {
                 Action::SignIn => {
                     let service = Arc::downgrade(self);
-                    let worker = auth.start()?;
                     if prefs.deleting.is_none() && !prefs.enabled {
                         prefs.enabled = true;
-                        if let Err(err) = self.save(&mut state, prefs) {
-                            auth.cancel();
-                            return Err(err);
-                        }
+                        self.save(&mut state, prefs)?;
                     }
-                    if let Err(err) = thread::Builder::new()
-                        .name("cloud-sign-in-result".into())
-                        .stack_size(128 * 1024)
-                        .spawn(move || {
-                            let result = worker.join();
-                            if let Some(service) = service.upgrade() {
-                                let mut state = service.state.lock().unwrap();
-                                state.snapshot.message = match result {
-                                    Ok(Ok(())) => None,
-                                    Ok(Err(err)) if err.kind() == io::ErrorKind::Interrupted => {
-                                        None
-                                    }
-                                    _ => Some("Could not sign in to Google. Try again."),
-                                };
-                                drop(state);
-                                service.reconcile();
+                    auth.start(Box::new(move |result| {
+                        if let Some(service) = service.upgrade() {
+                            if let Err(err) = result {
+                                if err.kind() != io::ErrorKind::Interrupted {
+                                    service.state.lock().unwrap().snapshot.message =
+                                        Some("Could not sign in to Google. Try again.");
+                                }
                             }
-                        })
-                    {
-                        auth.cancel();
-                        return Err(err.into());
-                    }
+                            service.reconcile();
+                        }
+                    }))?;
                     state.snapshot.message = None;
                 }
                 Action::Cancel => {
@@ -400,18 +386,26 @@ impl<A: Login> Service<A> {
                 }
                 Action::SyncNow => {
                     anyhow::ensure!(
-                        prefs.enabled
+                        collections
+                            && prefs.enabled
                             && prefs.deleting.is_none()
                             && matches!(auth.state(), SignInState::SignedIn { .. }),
                         "Cloud backup is paused"
                     );
-                    if let Some(job) = &state.job {
+                    if let Some(job) = state
+                        .job
+                        .as_ref()
+                        .filter(|job| !job.cancelled.load(Ordering::Relaxed))
+                    {
                         job.signal(RESET | FLUSH);
+                    } else {
+                        state.flush_on_start = true;
                     }
+                    state.snapshot.activity = Activity::Syncing;
                 }
                 Action::SignOut => {
                     anyhow::ensure!(
-                        !state.job.as_ref().is_some_and(|job| job.deleting),
+                        state.snapshot.activity != Activity::Deleting,
                         "Backup deletion is still running"
                     );
                     let matching = auth
@@ -483,10 +477,15 @@ impl<A: Login> Service<A> {
             job.stop();
         }
         self.install_files(self.lan_only.clone());
-        state.snapshot.activity = Activity::Paused;
+        state.snapshot.activity = if !state.closed && state.prefs.deleting.is_some() {
+            Activity::Deleting
+        } else {
+            Activity::Paused
+        };
+        state.flush_on_start = false;
     }
 
-    fn shutdown(&self) {
+    pub(crate) fn shutdown(&self) {
         let mut state = self.state.lock().unwrap();
         state.closed = true;
         if let Some(auth) = &self.auth {
@@ -501,7 +500,7 @@ impl<A: Login> Service<A> {
         }
     }
 
-    fn reconcile(self: &Arc<Self>) {
+    pub(crate) fn reconcile(self: &Arc<Self>) {
         let Some(auth) = &self.auth else { return };
         let Some(rt) = self.runtime.upgrade() else {
             return;
@@ -509,6 +508,19 @@ impl<A: Login> Service<A> {
         let collections = rt.with_shelf_settings(|s| s.device_sync.collections);
         let mut state = self.state.lock().unwrap();
         if state.closed || rt.is_shutdown() {
+            return;
+        }
+        if rt
+            .peers
+            .get()
+            .is_some_and(|peers| peers.take_cloud_departure())
+        {
+            if auth.sign_out().is_err() {
+                auth.sign_in_again();
+                rt.record_error("Could not clear the saved Google sign-in".into());
+            }
+            self.stop_job(&mut state);
+            state.snapshot = Snapshot::default();
             return;
         }
         let scope = auth.scope().ok();
@@ -549,7 +561,11 @@ impl<A: Login> Service<A> {
         let job = Arc::new(Job {
             stop,
             wake: Wake::new(),
-            flags: AtomicU8::new(0),
+            flags: AtomicU8::new(if state.flush_on_start && !deleting {
+                RESET | FLUSH
+            } else {
+                0
+            }),
             cancelled: AtomicBool::new(false),
             deleting,
         });
@@ -591,6 +607,7 @@ impl<A: Login> Service<A> {
             Activity::Syncing
         };
         state.snapshot.message = None;
+        state.flush_on_start = false;
         state.job = Some(job);
         Ok(())
     }
@@ -661,12 +678,6 @@ impl<A: Login> Service<A> {
                     .get()
                     .map(|p| p.cloud_devices())
                     .unwrap_or_default();
-                if removed.contains(&self.device) {
-                    if let Some(auth) = &self.auth {
-                        auth.sign_out()?;
-                    }
-                    return Ok(());
-                }
                 let flags = job.flags.swap(0, Ordering::Relaxed);
                 let new_limits = self.state.lock().unwrap().prefs.limits;
                 if limits != new_limits {
@@ -840,3 +851,7 @@ fn handle_service<A: Login>(
     };
     write_response(stream, status, "application/json", &body);
 }
+
+#[cfg(test)]
+#[path = "service_tests.rs"]
+mod tests;

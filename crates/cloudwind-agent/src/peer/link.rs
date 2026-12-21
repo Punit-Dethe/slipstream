@@ -53,6 +53,7 @@ pub(crate) struct PeerManager {
     browse_until: Mutex<Option<Instant>>,
     discovery_task: Mutex<Option<flume::Sender<()>>>,
     stopping: AtomicBool,
+    cloud_departed: AtomicBool,
     addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
 }
 
@@ -261,7 +262,8 @@ impl PeerManager {
             _ => "linux",
         };
         let members = Members::open(dir, key, name.clone(), os_wire.into(), addrs.clone(), port)?;
-        if !members.own().live() {
+        let departed = !members.own().live();
+        if departed {
             members.clear_departed()?;
         }
         store.reconcile(&id, &members.list())?;
@@ -293,6 +295,7 @@ impl PeerManager {
             browse_until: Mutex::default(),
             discovery_task: Mutex::default(),
             stopping: AtomicBool::new(false),
+            cloud_departed: AtomicBool::new(departed),
             addresses,
         });
         manager.refresh_network(false);
@@ -375,6 +378,10 @@ impl PeerManager {
                     .map(|conn| conn as Arc<dyn PeerConn>)
             })
             .collect()
+    }
+
+    pub(crate) fn take_cloud_departure(&self) -> bool {
+        self.cloud_departed.swap(false, Ordering::Relaxed)
     }
 
     pub(crate) fn cloud_devices(&self) -> (bool, std::collections::BTreeSet<String>) {
@@ -575,6 +582,7 @@ impl PeerManager {
         let old = self.store.list();
         let dropped = !self.members.own().live();
         if dropped {
+            self.cloud_departed.store(true, Ordering::Relaxed);
             self.members.clear_departed()?;
         }
         self.store
