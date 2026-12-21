@@ -48,6 +48,8 @@ import dev.cloudwind.app.QuarantinedShelfOp
 import dev.cloudwind.app.ShelfMirrorEngine
 import dev.cloudwind.app.UiState
 import dev.cloudwind.core.ConnectionState
+import dev.cloudwind.core.DeviceCard
+import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.app.CLIP_VIDEO
 import dev.cloudwind.app.clipType
@@ -138,6 +140,23 @@ fun connectionPopoverModel(
     val cleanPcName = ui.pcName.trim()
     val hasPcName = cleanPcName.isNotEmpty()
     val computers = ui.devices.filter { it.computer }
+    val cloud = ui.cloud.takeIf { it.email != null && !isConnected && !ui.shelfUnsupported && (computers.isEmpty() || !isConnecting) }
+    if (cloud != null || ui.devices.isNotEmpty() && computers.isEmpty()) return ConnectionPopoverModel(
+        title = if (computers.isEmpty()) (if (cloud != null) "Google Drive" else "No computer yet") else if (computers.size > 1) "Your computers" else cleanPcName,
+        statusText = when {
+            cloud == null -> "Connect one in Settings"
+            computers.isEmpty() -> cloud.status
+            else -> "Google Drive · ${cloud.status}"
+        },
+        tone = when {
+            cloud == null -> ConnectionTone.DISCONNECTED
+            cloud.signInAgain -> ConnectionTone.WARNING
+            cloud.status == "Up to date" -> ConnectionTone.CONNECTED
+            else -> ConnectionTone.SYNCING
+        },
+        lastSyncText = formatLastSyncDateTime(ui.shelfLastSyncedAtMs, nowMs, zoneId, locale),
+        actionLabel = "Sync now",
+    )
     val title = when {
         computers.size > 1 -> "Your computers"
         hasPcName -> cleanPcName
@@ -188,6 +207,7 @@ fun ShelfHomeScreen(
     onQuickSendQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onDeleteQuarantined: (QuarantinedShelfOp) -> Unit = {},
     onSendFiles: () -> Unit = {},
+    onDecide: (DeviceCard, DeviceDecision) -> Unit = { _, _ -> },
 ) {
     val col = CwTheme.colors
     val excludedCatIds = remember(ui.shelfCategories) {
@@ -279,6 +299,8 @@ fun ShelfHomeScreen(
                 onDelete = onDeleteQuarantined,
             )
         }
+
+        for (device in ui.cloud.devices) if (!device.waiting) DeviceQuestion(device, onDecide)
 
         // ---- Smart Lists: All Clips / Favorites / From your PC ----
         InsetCard {
@@ -450,8 +472,9 @@ internal fun ConnectionStatusButton(
     var expanded by remember { mutableStateOf(false) }
     val state = ui.connectionState
     val isConnected = state == ConnectionState.CONNECTED
-    val isConnecting = state == ConnectionState.CONNECTING
-    val buttonDescription = connectionButtonContentDescription(
+    val cloudOnly = ui.cloud.email != null && ui.devices.none { it.computer }
+    val isConnecting = state == ConnectionState.CONNECTING && !cloudOnly
+    val buttonDescription = if (cloudOnly) "Google Drive" else connectionButtonContentDescription(
         state = state,
         pcName = ui.pcName,
     )
@@ -475,7 +498,8 @@ internal fun ConnectionStatusButton(
                     .border(0.5.dp, col.cardBorder, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                PcTileIcon(
+                if (cloudOnly) CloudIcon(if (ui.cloud.signInAgain) col.slateTile else col.ink1, Modifier.size(18.dp))
+                else PcTileIcon(
                     tint = if (isConnected || isConnecting) col.ink1 else col.slateTile,
                     modifier = Modifier.size(17.dp),
                 )

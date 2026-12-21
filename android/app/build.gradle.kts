@@ -134,6 +134,8 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
+    // Asks for access to the user's own Google Drive (docs/CLOUD.md). Play services keeps the tokens.
+    implementation("com.google.android.gms:play-services-auth:21.4.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     // Slipstream push wake: FCM data messages only (no analytics). Initialised only when the build
     // has Firebase values (docs/PUSH_WAKE_SETUP.md).
@@ -141,6 +143,8 @@ dependencies {
     implementation("com.google.firebase:firebase-messaging")
 
     testImplementation("junit:junit:4.13.2")
+    // The pretended Drive.
+    testImplementation(testFixtures(project(":core")))
     // Runs the phone database on Android's own SQLite classes.
     testImplementation("org.robolectric:robolectric:4.14.1")
 }

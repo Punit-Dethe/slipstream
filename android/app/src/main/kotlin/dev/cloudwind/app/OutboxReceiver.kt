@@ -396,7 +396,7 @@ class OutboxReceiver(context: Context) {
         onTransferProgress: ((TransferProgress) -> Boolean)?,
     ): Outcome {
         if (!Device.onLocalNetwork(ctx)) return Outcome.OffNetwork
-        val wait = if (YourDevices.current(ctx)?.computers?.size == 1) waitSecs else 0
+        val wait = if (YourDevices.current(ctx)?.reachable?.size == 1) waitSecs else 0
         val outcomes = ArrayList<Outcome>()
         try {
             DeviceLinks.eachReachable(ctx, shouldStop) { lan ->
@@ -801,6 +801,8 @@ object OutboxScheduler {
 
     /** Check as soon as Wi-Fi/Ethernet is available (e.g. deprioritized FCM wake, approved large file, or shelf edit). */
     fun checkSoon(context: Context) {
+        // Without a computer there is nobody to ask.
+        if (YourDevices.current(context)?.reachable?.isEmpty() == true) return
         WorkManager.getInstance(context).enqueueUniqueWork(
             NOW, ExistingWorkPolicy.APPEND_OR_REPLACE,
             OneTimeWorkRequestBuilder<OutboxWorker>()

@@ -80,6 +80,7 @@ fun SettingsScreen(
     onOpenNotifications: () -> Unit,
     onSetInstantReceive: (Boolean) -> Unit = {},
     onOpenDevice: (DeviceRow) -> Unit = {},
+    cloud: CloudActions = CloudActions(),
 ) {
     val col = CwTheme.colors
     var editingName by remember { mutableStateOf(false) }
@@ -156,9 +157,12 @@ fun SettingsScreen(
         // ---- Your devices, or the paired PC ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             SectionLabel(if (ui.devices.isEmpty()) ui.pcName.ifBlank { "Home PC" } else "Your Devices")
+            for (device in ui.cloud.devices) DeviceQuestion(device, cloud.decide)
+            val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
             InsetCard {
                 if (ui.devices.isEmpty()) PairedPcRow(ui, onOpenHomePc) else DeviceRows(ui.devices, onOpenDevice)
                 Hairline(indent = 58.dp)
+                if (alone) ActionRow("Scan a Computer's Code", col.blue, !ui.busy, cloud.scan) else
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -186,6 +190,8 @@ fun SettingsScreen(
                 }
             }
         }
+
+        CloudBackupSection(ui.cloud, cloud)
 
         // ---- Notifications & Theme ----
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {

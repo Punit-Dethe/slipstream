@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import dev.cloudwind.core.ClockState
 import dev.cloudwind.core.DeviceGroup
+import dev.cloudwind.core.DeviceKeeper
 import dev.cloudwind.core.DeviceList
 import dev.cloudwind.core.DeviceMember
 import dev.cloudwind.core.GroupIdentity
@@ -83,10 +84,23 @@ internal object YourDevices {
             val group = DeviceGroup(before?.records.orEmpty(), before?.clock ?: ClockState())
             val offered = reply.members.filterNot { it.id == own } + record
             if (!group.join(pin.lowercase(), own, offered, System.currentTimeMillis())) throw IOException("Invalid device list")
-            save(ctx, DeviceList(own, group.snapshot(), group.clock))
+            save(ctx, (before ?: DeviceList(own, emptyList())).with(group))
         }
         finishJoining(ctx)
         return true
+    }
+
+    /** A phone that signs in to the cloud without having a computer begins its own list. */
+    fun begin(ctx: Context) {
+        synchronized(lock) {
+            if (current(ctx) == null) {
+                SecureStore(ctx).loadPairing()?.let {
+                    throw IOException("Update Slipstream on ${it.pcName ?: "your computer"} first. The version there can't share collections between several devices.")
+                }
+                save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, System.currentTimeMillis(), ::sign))
+            }
+        }
+        finishJoining(ctx)
     }
 
     /**
@@ -113,7 +127,7 @@ internal object YourDevices {
 
     /** Merges what [sender] has. Throws when that shows that this phone was removed. */
     private fun merge(ctx: Context, sender: String, incoming: List<DeviceMember>) {
-        change(ctx) { it.merge(sender, incoming, System.currentTimeMillis()) }
+        change(ctx) { list -> list.edit { it.merge(sender, incoming, System.currentTimeMillis()) } }
     }
 
     /** Puts the current name and push registration into the own record. */
@@ -122,7 +136,7 @@ internal object YourDevices {
         val own = state.ownRecord ?: return state
         val push = SlipstreamPush.memberPush(ctx, own.push)
         val name = Settings(ctx).effectiveDeviceName()
-        change(ctx) { it.updateOwn(state.own, name, push, System.currentTimeMillis(), ::sign) }
+        change(ctx) { list -> list.edit { it.updateOwn(state.own, name, push, System.currentTimeMillis(), ::sign) } }
         return current(ctx)
     }
 
@@ -133,7 +147,7 @@ internal object YourDevices {
             val state = current(ctx) ?: return null
             val group = DeviceGroup(state.records, state.clock)
             if (!group.remove(id, state.own, System.currentTimeMillis(), ::sign)) return null
-            removed = DeviceList(state.own, group.snapshot(), group.clock)
+            removed = state.with(group)
             // Leaving is not stored: until the others are told, only the records of this call know it.
             if (id != state.own) save(ctx, removed!!)
         }
@@ -164,13 +178,24 @@ internal object YourDevices {
         DataChangeBus.notifyDevicesChanged()
     }
 
-    private fun change(ctx: Context, edit: (DeviceGroup) -> Boolean) {
+    private fun DeviceList.edit(change: (DeviceGroup) -> Boolean): DeviceList {
+        val group = DeviceGroup(records, clock)
+        return if (change(group)) with(group) else this
+    }
+
+    /** The list for the cloud, which exchanges it with devices that signed in to the same account. */
+    fun keeper(ctx: Context) = object : DeviceKeeper {
+        override val list get() = current(ctx)
+        override fun change(edit: (DeviceList) -> DeviceList) = this@YourDevices.change(ctx, edit)
+        override fun sign(text: String) = this@YourDevices.sign(text)
+    }
+
+    private fun change(ctx: Context, edit: (DeviceList) -> DeviceList) {
         val (before, after) = synchronized(lock) {
             val state = current(ctx) ?: return
-            val group = DeviceGroup(state.records, state.clock)
-            if (!edit(group)) return
-            if (group[state.own]?.live != true) throw LanRevoked(removed = true)
-            val next = DeviceList(state.own, group.snapshot(), group.clock)
+            val next = edit(state)
+            if (next === state) return
+            if (next.ownRecord?.live != true) throw LanRevoked(removed = true)
             save(ctx, next)
             state to next
         }

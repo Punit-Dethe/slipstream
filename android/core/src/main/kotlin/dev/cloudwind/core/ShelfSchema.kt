@@ -3,10 +3,11 @@ package dev.cloudwind.core
 /**
  * The phone's `shelf.db`. The tables up to version 5 show collections and clips and queue edits for
  * a computer with the older protocol. Version 6 adds the mergeable library, of which the same
- * display tables are a projection once this phone belongs to the user's devices.
+ * display tables are a projection once this phone belongs to the user's devices. Version 7 adds what
+ * the phone knows about the user's cloud, so that none of it has to stay in memory.
  */
 object ShelfSchema {
-    const val VERSION = 6
+    const val VERSION = 7
 
     private val DISPLAY = listOf(
         "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -77,9 +78,46 @@ object ShelfSchema {
             value TEXT NOT NULL, seen TEXT NOT NULL, PRIMARY KEY (kind, uid, field)) WITHOUT ROWID""",
     )
 
+    private val CLOUD = listOf(
+        """CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK (id = 1), account TEXT NOT NULL DEFAULT '', writer TEXT NOT NULL DEFAULT '',
+            token TEXT, joined TEXT NOT NULL DEFAULT '', pass INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 1)""",
+        "INSERT INTO cloud_state(id) VALUES (1)",
+        // What is in the cloud. bucket is set for state files; read: 0 = not yet, 1 = kept in a local copy, 2 = unreadable.
+        """CREATE TABLE cloud_objects (id TEXT PRIMARY KEY, key TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT, modified TEXT,
+            mime TEXT, bucket INTEGER, read INTEGER NOT NULL DEFAULT 0, pass INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""",
+        "CREATE INDEX cloud_objects_key ON cloud_objects(key)",
+        "CREATE INDEX cloud_objects_state ON cloud_objects(bucket) WHERE bucket IS NOT NULL",
+        // Other ids that a state file gives for a record.
+        """CREATE TABLE cloud_links (file TEXT NOT NULL, kind INTEGER NOT NULL, alias TEXT NOT NULL, uid TEXT NOT NULL,
+            PRIMARY KEY (file, alias, uid)) WITHOUT ROWID""",
+        // The merged state of all files, as one checksum per record, and the same for what is on this phone.
+        """CREATE TABLE cloud_rows (kind INTEGER NOT NULL, uid TEXT NOT NULL, bucket INTEGER NOT NULL, digest TEXT NOT NULL,
+            pass INTEGER NOT NULL, PRIMARY KEY (kind, uid)) WITHOUT ROWID""",
+        "CREATE INDEX cloud_rows_bucket ON cloud_rows(bucket)",
+        // due: when a change of another device is passed on if the cloud still lacks it.
+        """CREATE TABLE cloud_local (kind INTEGER NOT NULL, uid TEXT NOT NULL, rev INTEGER NOT NULL, bucket INTEGER NOT NULL, digest TEXT,
+            own INTEGER NOT NULL, sha256 TEXT, size INTEGER NOT NULL DEFAULT 0, mime TEXT, due INTEGER, PRIMARY KEY (kind, uid)) WITHOUT ROWID""",
+        "CREATE INDEX cloud_local_bucket ON cloud_local(bucket, uid)",
+        "CREATE TABLE cloud_dirty (bucket INTEGER PRIMARY KEY)",
+        // This phone's own state files. phase: 0 = about to be uploaded, 1 = current, 2 = replaced and to be deleted, 3 = deleted.
+        """CREATE TABLE cloud_writes (key TEXT PRIMARY KEY, bucket INTEGER NOT NULL, digest TEXT NOT NULL, sha256 TEXT NOT NULL,
+            size INTEGER NOT NULL, phase INTEGER NOT NULL, file TEXT, at INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID""",
+        "CREATE TABLE cloud_owned (kind INTEGER NOT NULL, uid TEXT NOT NULL, bucket INTEGER NOT NULL, PRIMARY KEY (kind, uid, bucket)) WITHOUT ROWID",
+        // Where a long text can be found in the state files.
+        "CREATE TABLE cloud_texts (sha256 TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY (sha256, file)) WITHOUT ROWID",
+        "CREATE TABLE cloud_uploads (key TEXT PRIMARY KEY, id TEXT NOT NULL, sha256 TEXT NOT NULL, started INTEGER NOT NULL DEFAULT 0, session TEXT) WITHOUT ROWID",
+        // What this phone tells about itself; phase as in cloud_writes. body is only kept until it is uploaded.
+        """CREATE TABLE cloud_introductions (key TEXT PRIMARY KEY, since INTEGER NOT NULL, at INTEGER NOT NULL, digest TEXT NOT NULL,
+            phase INTEGER NOT NULL, file TEXT, body TEXT) WITHOUT ROWID""",
+        // The newest that every other device tells about itself.
+        """CREATE TABLE cloud_devices (writer TEXT PRIMARY KEY, key TEXT NOT NULL, since INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL)
+            WITHOUT ROWID""",
+    )
+
     fun create(db: SqlDb) {
         DISPLAY.forEach { db.run(it) }
         LIBRARY.forEach { db.run(it) }
+        CLOUD.forEach { db.run(it) }
     }
 
     fun upgrade(db: SqlDb, from: Int) {
@@ -117,13 +155,26 @@ object ShelfSchema {
                 """INSERT INTO items_fts(docid, item_id, content) SELECT rowid, id, $SEARCH_TEXT FROM items""",
             )
         }
+        if (from < 7) CLOUD.forEach { db.run(it) }
     }
 
     /** Empties everything, as after a first start. The next library is a new participant. */
     fun clear(db: SqlDb) {
         for (table in CONTENTS) db.run("DELETE FROM $table")
         db.run("UPDATE library_state SET active = 0, view_rev = view_rev + 1, millis = 0, counter = 0, device = '', replica = '', mirror_of = NULL")
+        clearCloud(db)
     }
+
+    /** Forgets everything about the cloud, for another account or when signing out. */
+    fun clearCloud(db: SqlDb) {
+        for (table in CLOUD_CONTENTS) db.run("DELETE FROM $table")
+        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', since = 1")
+    }
+
+    private val CLOUD_CONTENTS = listOf(
+        "cloud_objects", "cloud_links", "cloud_rows", "cloud_local", "cloud_dirty", "cloud_writes", "cloud_owned", "cloud_texts",
+        "cloud_uploads", "cloud_introductions", "cloud_devices",
+    )
 
     private val CONTENTS = listOf(
         "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",

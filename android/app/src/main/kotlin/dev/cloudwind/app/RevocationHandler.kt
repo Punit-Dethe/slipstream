@@ -59,6 +59,7 @@ object RevocationHandler {
         val state = YourDevices.current(app) ?: return
         val farewell = YourDevices.remove(app, state.own)
         if (farewell != null) {
+            CloudBackup.signedIn(app)?.leave(farewell)
             try {
                 DeviceLinks.eachReachable(app) { lan ->
                     try {
@@ -85,7 +86,9 @@ object RevocationHandler {
 
     private fun endConnection(app: Context) {
         val shared = SecureStore(app).hasGroup()
+        val cloud = CloudBackup.signedIn(app)
         YourDevices.clear(app)
+        cloud?.dropped()
         if (shared) ShelfDb(app).library.leaveDevices()
         InstantReceiveService.stop(app)
         SlipstreamWakeService.stop(app)

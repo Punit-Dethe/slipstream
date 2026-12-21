@@ -1,0 +1,307 @@
+package dev.cloudwind.app
+
+import android.app.Application
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import androidx.work.Configuration
+import androidx.work.NetworkType
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import dev.cloudwind.app.ui.connectionPopoverModel
+import dev.cloudwind.core.CloudException
+import dev.cloudwind.core.CloudException.Reason
+import dev.cloudwind.core.CloudSchedule
+import dev.cloudwind.core.CloudStatus
+import dev.cloudwind.core.ConnectionState
+import dev.cloudwind.core.FakeDrive
+import dev.cloudwind.core.Pairing
+import dev.cloudwind.core.StagedFile
+import java.security.MessageDigest
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
+import org.robolectric.shadows.ShadowStatFs
+
+/** Signing in and out, and the files of the app, with a pretended Google and a pretended Drive. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [30], application = Application::class, manifest = Config.NONE)
+@SQLiteMode(SQLiteMode.Mode.NATIVE)
+class CloudBackupTest {
+    private val ctx: Context get() = RuntimeEnvironment.getApplication()
+    private lateinit var drive: FakeDrive
+    private val google = object : GoogleAccess {
+        override var missing: String? = null
+        var ask: PendingIntent? = null
+        var next: () -> Grant = { Grant("good") }
+        val asked = ArrayList<String?>()
+        val forgotten = ArrayList<String>()
+        override fun authorize(email: String?): Grant = ask?.let { Grant(ask = it) } ?: next().also { asked += email }
+        override fun answer(data: Intent?): Grant = next()
+        override fun forget(token: String) { forgotten += token }
+    }
+    private lateinit var cloud: CloudBackup
+
+    @Before fun fresh() {
+        PretendedKeyStore.install()
+        drive = FakeDrive(File(ctx.cacheDir, "drive").apply { mkdirs() })
+        ShadowStatFs.registerStats(ShelfCache.fileDir(ctx), 1_000_000, 900_000, 900_000)
+        runCatching { WorkManager.initialize(ctx, Configuration.Builder().build()) }
+        install()
+    }
+
+    @After fun clear() = uninstall()
+
+    private fun instance(owner: Class<*>, value: Any?) = owner.getDeclaredField("instance").apply { isAccessible = true }.let {
+        (if (value == null) it.get(null) else null).also { _ -> it.set(null, value) }
+    }
+
+    /** The app as installed on a new phone. */
+    private fun install() {
+        uninstall()
+        PretendedKeyStore.install()
+        cloud = CloudBackup(ctx, google, CloudSchedule { System.nanoTime() / 1_000_000 }) { drive.connect() }
+        instance(CloudBackup::class.java, cloud)
+    }
+
+    private fun uninstall() {
+        instance(CloudBackup::class.java, null)
+        YourDevices.clear(ctx)
+        (instance(ShelfDb::class.java, null) as ShelfDb?)?.close()
+        ctx.deleteDatabase("shelf.db")
+        ShelfCache.clearAll(ctx)
+        File(ctx.filesDir, "cloud").deleteRecursively()
+    }
+
+    private val library get() = ShelfDb(ctx).library
+    private val state get() = cloud.state.value
+    private fun signIn() = runBlocking { cloud.signIn() }
+    private fun finish() = cloud.finish { false }
+
+    private fun add(bytes: ByteArray, collection: String = library.createCollection("Files")): String {
+        val file = File(ShelfCache.stageDir(ctx), "original").apply { writeBytes(bytes) }
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        library.addFile(collection, false, "plan.pdf", "application/pdf", file.path, StagedFile(sha256, bytes.size.toLong()), "Phone")
+        return sha256
+    }
+
+    @Test fun aPhoneWithoutAComputerGetsItsCollectionsByOnlySigningIn() {
+        assertNull(CloudBackup.signedIn(ctx))
+        assertNull(signIn())
+        assertEquals("someone@example.invalid", state.email)
+        assertTrue(library.active)
+        assertEquals(1, YourDevices.current(ctx)!!.devices.size)
+        library.addText(library.createCollection("Ideas"), "text", "remember this", "Phone")
+        val sha256 = add(ByteArray(40_000) { it.toByte() })
+        assertNull(finish())
+        assertEquals("Up to date", state.status)
+        assertTrue(state.everywhere)
+        assertNotNull(drive.blob(sha256))
+        val stored = ctx.getSharedPreferences("cloudwind_secure", Context.MODE_PRIVATE).all.toString()
+        assertFalse("example.invalid" in stored || "good" in stored)
+
+        install()
+        signIn()
+        assertNull(finish())
+        val view = library.viewSince(0)
+        assertEquals(setOf("Ideas", "Files"), view.collections.map { it.name }.toSet())
+        assertTrue(view.items.any { it.text == "remember this" })
+        // The file is loaded when it is wanted.
+        assertEquals(setOf(sha256), cloud.onlyThere(listOf(sha256, "0".repeat(64))))
+        val item = view.items.first { it.sha256 == sha256 }
+        val got = ShelfCache.fetchFullFileResult(ctx, item.id, item.name, item.size, sha256).let { it as? ShelfFileResult.Ready ?: error(it) }
+        assertEquals(40_000, got.file.length())
+        assertTrue(got.file.name.endsWith("-plan.pdf"))
+        assertTrue(cloud.onlyThere(listOf(sha256)).isEmpty())
+    }
+
+    @Test fun theOnlyCopyBecomesAnOrdinaryFileOnceDriveHasIt() {
+        signIn()
+        val sha256 = add(ByteArray(2_000) { 7 })
+        drive.fault = { method, path, _, _ -> if (method == "POST" && path == "/upload/drive/v3/files") throw IOException("lost") else null }
+        assertNotNull(finish())
+        assertNotNull(library.original(sha256))
+        drive.fault = { _, _, _, _ -> null }
+        assertNull(finish())
+        assertNull(library.original(sha256))
+        assertTrue(sha256 in ShelfCache.contents(ctx))
+    }
+
+    @Test fun googleMayWantToShowSomethingFirst() {
+        google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        assertNotNull(signIn())
+        assertTrue(state.busy)
+        // Closed again.
+        google.next = { Grant() }
+        runBlocking { cloud.answer(null) }
+        assertEquals(CloudState(), state)
+        assertFalse(cloud.signedIn)
+        assertNull(YourDevices.current(ctx))
+        google.next = { Grant("good") }
+        runBlocking { cloud.answer(Intent()) }
+        assertEquals("someone@example.invalid", state.email)
+    }
+
+    @Test fun whatWentWrongIsSaidPlainly() {
+        fun says(text: String, error: () -> Grant) {
+            google.next = error
+            signIn()
+            assertEquals(text, state.status)
+            assertFalse(state.busy || cloud.signedIn || library.active)
+        }
+        says("Allow Slipstream to access its files in Google Drive to turn on cloud backup.") { throw CloudException(Reason.PERMISSION) }
+        says("This version of Slipstream isn't set up for Google sign-in yet.") { throw CloudException(Reason.NOT_REGISTERED) }
+        says("Connect to the internet and try again.") { throw IOException("no route") }
+        google.missing = "Cloud backup needs Google Play services, which this phone doesn't have."
+        runBlocking { cloud.check() }
+        assertEquals(google.missing, state.missing)
+        assertEquals(Reason.NOT_REGISTERED, signInFailure(10, null))
+        assertEquals(Reason.NOT_REGISTERED, signInFailure(8, "[28444] Developer console is not set up correctly."))
+        assertEquals(Reason.SIGN_IN, signInFailure(4, null))
+        assertEquals(Reason.UNAVAILABLE, signInFailure(null, null))
+        assertNull(signInFailure(16, null))
+    }
+
+    @Test fun anOlderComputerHasToBeUpdatedFirst() {
+        SecureStore(ctx).savePairing(Pairing(lanFingerprint = "a".repeat(64), lanPort = 1234, deviceId = "d", lanToken = "t", pcName = "Desk"))
+        signIn()
+        assertTrue(state.status, state.status.startsWith("Update Slipstream on Desk first"))
+        assertFalse(cloud.signedIn)
+        assertNotNull(SecureStore(ctx).loadPairing())
+    }
+
+    @Test fun anExpiredTokenIsReplacedAndARevokedOneAsksToSignInAgain() {
+        signIn()
+        assertNull(finish())
+        google.next = { Grant("newer") }
+        drive.revoked = true
+        assertNotNull(finish())
+        assertTrue(state.signInAgain)
+        assertEquals("Sign in again", state.status)
+        assertTrue("good" in google.forgotten)
+        assertTrue(cloud.signedIn)
+        library.createCollection("While signed out")
+        drive.revoked = false
+        google.next = { Grant("good") }
+        signIn()
+        assertEquals("someone@example.invalid", google.asked.last())
+        assertFalse(state.signInAgain)
+        assertNull(finish())
+        assertEquals("Up to date", state.status)
+    }
+
+    @Test fun signingOutStopsAnUploadAndKeepsTheBackup() {
+        signIn()
+        library.createCollection("Kept")
+        assertNull(finish())
+        val states = drive.states().size
+        assertTrue(states > 0)
+        assertTrue(drive.keys.any { "/device/" in it })
+        val sha256 = add(ByteArray(6 * 1024 * 1024))
+        val uploading = CountDownLatch(1)
+        val signedOut = CountDownLatch(1)
+        drive.fault = { method, _, _, _ ->
+            if (method == "PUT") {
+                uploading.countDown()
+                signedOut.await(20, TimeUnit.SECONDS)
+            }
+            null
+        }
+        var failure: IOException? = null
+        val upload = thread { failure = finish() }
+        assertTrue(uploading.await(20, TimeUnit.SECONDS))
+        runBlocking { cloud.signOut() }
+        assertEquals(CloudState(), state)
+        signedOut.countDown()
+        upload.join(20_000)
+        assertNotNull(failure)
+        assertEquals(CloudState(), state)
+        assertNull(drive.blob(sha256))
+        assertNotNull(library.original(sha256))
+        assertTrue(drive.states().size >= states)
+        assertFalse(drive.keys.any { "/device/" in it })
+        assertTrue("good" in google.forgotten)
+        assertNull(CloudBackup.signedIn(ctx))
+        assertTrue(library.active)
+    }
+
+    @Test fun leavingYourDevicesTellsTheCloudAndSignsOut() {
+        signIn()
+        assertNull(finish())
+        val before = drive.keys.filter { "/device/" in it }
+        RevocationHandler.leave(ctx)
+        assertFalse(cloud.signedIn)
+        assertEquals(CloudState(), state)
+        val after = drive.keys.filter { "/device/" in it }
+        assertEquals(1, after.size)
+        assertTrue(after != before)
+        assertTrue(library.viewSince(0).full)
+    }
+
+    @Test fun whileOnScreenChangesGoUpAndTheRestIsLeftToOneJob() = runBlocking {
+        signIn()
+        val screen = launch(Dispatchers.Default) { cloud.follow() }
+        withTimeout(20_000) { cloud.state.first { it.status == "Up to date" } }
+        library.createCollection("Late")
+        DataChangeBus.notifyLocalEdit()
+        // It waits for quiet, but the app is left before.
+        Thread.sleep(200)
+        screen.cancelAndJoin()
+        val work = WorkManager.getInstance(ctx).getWorkInfosForUniqueWork("slipstream-cloud").get().single()
+        assertTrue(work.state == WorkInfo.State.ENQUEUED || work.state == WorkInfo.State.RUNNING)
+        assertEquals(NetworkType.CONNECTED, work.constraints.requiredNetworkType)
+        assertNull(work.periodicityInfo)
+        assertNull(finish())
+        assertEquals("Up to date", state.status)
+    }
+
+    @Test fun largeFilesWaitForWifi() {
+        shadowOf(ctx.getSystemService(ConnectivityManager::class.java)).setDefaultNetworkActive(true)
+        signIn()
+        val sha256 = add(ByteArray(11 * 1024 * 1024))
+        assertTrue(ctx.getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered)
+        assertNull(finish())
+        assertNull(drive.blob(sha256))
+        assertEquals("1 waiting for Wi-Fi", state.status)
+        assertTrue(cloud.waitsForUnmetered)
+        assertNotNull(library.original(sha256))
+    }
+
+    @Test fun thePopoverNamesDriveWhenNoComputerIsThere() {
+        val phone = DeviceRow("p", "Phone", thisPhone = true, connected = false, computer = false)
+        val desk = DeviceRow("d", "Desk", thisPhone = false, connected = false, computer = true)
+        val cloud = CloudState(email = "a@example.invalid", status = "Up to date")
+        val alone = connectionPopoverModel(UiState(devices = listOf(phone), cloud = cloud), 0)
+        assertEquals("Google Drive" to "Up to date", alone.title to alone.statusText)
+        val away = connectionPopoverModel(UiState(devices = listOf(phone, desk), pcName = "Desk", cloud = cloud).withConnectionState(ConnectionState.OFFLINE), 0)
+        assertEquals("Desk" to "Google Drive · Up to date", away.title to away.statusText)
+        val home = connectionPopoverModel(UiState(devices = listOf(phone, desk.copy(connected = true)), pcName = "Desk", cloud = cloud).withConnectionState(ConnectionState.CONNECTED), 0)
+        assertEquals("Connected on home Wi-Fi", home.statusText)
+        assertEquals("No computer yet", connectionPopoverModel(UiState(devices = listOf(phone)), 0).title)
+        assertEquals("2 over the backup limit", cloudStatusText(CloudStatus(waiting = 3, overLimit = 2)))
+        assertEquals("3 waiting for backup", cloudStatusText(CloudStatus(waiting = 3)))
+    }
+}

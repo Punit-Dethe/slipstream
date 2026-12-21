@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,8 +58,8 @@ fun HomePcSheet(
 
 /** One of the user's devices: its state, and leaving or removing it. */
 @Composable
-fun DeviceSheet(device: DeviceRow, onDismiss: () -> Unit, onRemove: () -> Unit) = BottomSheet(onDismiss) {
-    DeviceSheetContent(device, onDismiss) {
+fun DeviceSheet(device: DeviceRow, cloud: Boolean, onDismiss: () -> Unit, onRemove: () -> Unit) = BottomSheet(onDismiss) {
+    DeviceSheetContent(device, cloud, onDismiss) {
         onDismiss()
         onRemove()
     }
@@ -241,7 +242,7 @@ private fun HomePcSheetContent(
 }
 
 @Composable
-private fun DeviceSheetContent(device: DeviceRow, onDismiss: () -> Unit, onRemove: () -> Unit) {
+private fun DeviceSheetContent(device: DeviceRow, cloud: Boolean, onDismiss: () -> Unit, onRemove: () -> Unit) {
     val col = CwTheme.colors
     var confirm by remember { mutableStateOf(false) }
     CenteredSheetHeader(
@@ -267,6 +268,24 @@ private fun DeviceSheetContent(device: DeviceRow, onDismiss: () -> Unit, onRemov
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
+            if (cloud && !device.thisPhone) {
+                // Nothing here can end what Google has granted to a device that never comes online again.
+                Text(
+                    text = "If it's lost, it may still be signed in to your Google Drive. You can end that in your Google account, which signs out all your devices.",
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.5.sp,
+                    color = col.ink2,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+                val links = LocalUriHandler.current
+                SheetFullButton(
+                    text = "Open Google Account",
+                    onClick = { runCatching { links.openUri("https://myaccount.google.com/connections") } },
+                    bg = col.sheetSurface,
+                    fg = col.blue,
+                )
+            }
             SheetFullButton(text = if (device.thisPhone) "Leave" else "Remove", onClick = onRemove, bg = col.redTint, fg = col.red)
             SheetFullButton(text = "Cancel", onClick = { confirm = false }, bg = col.fillSecondary, fg = col.ink1)
         }

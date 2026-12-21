@@ -310,6 +310,73 @@ class ScreenshotTest {
         }
     }
 
+    private val laptop = dev.cloudwind.core.DeviceCard("b", "Work laptop", "windows", listOf("iPhone", "Studio PC"), "482 913", alreadyAdded = true, waiting = false)
+
+    private fun cloudSettings(ui: UiState) = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                dev.cloudwind.app.ui.SettingsScreen(ui, onBack = {}, onSetDeviceName = {}, onSyncNow = {}, onOpenHomePc = {}, onOpenNotifications = {})
+            }
+        }
+    }
+
+    private val devices = listOf(
+        DeviceRow("p", "Pixel 9", thisPhone = true, connected = false, computer = false),
+        DeviceRow("a", "Studio PC", thisPhone = false, connected = true, computer = true),
+    )
+
+    @Test
+    fun cloud_settings_signed_in_dark() = cloudSettings(
+        sampleShelfState().copy(devices = devices, cloud = CloudState(email = "someone@example.com", status = "Up to date", devices = listOf(laptop.copy(waiting = true)))),
+    )
+
+    @Test
+    fun cloud_settings_only_phone_dark() = cloudSettings(
+        sampleShelfState().copy(devices = devices.take(1), cloud = CloudState(email = "someone@example.com", status = "Sign in again", signInAgain = true)),
+    )
+
+    @Test
+    fun cloud_settings_not_allowed_dark() = cloudSettings(
+        sampleShelfState().copy(devices = devices, cloud = CloudState(status = "Allow Slipstream to access its files in Google Drive to turn on cloud backup.")),
+    )
+
+    @Test
+    fun cloud_settings_no_play_services_dark() = cloudSettings(
+        sampleShelfState().copy(devices = devices, cloud = CloudState(missing = "Cloud backup needs Google Play services, which this phone doesn't have.")),
+    )
+
+    @Test
+    fun cloud_home_question_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                dev.cloudwind.app.ui.ShelfHomeScreen(
+                    ui = sampleShelfState().copy(devices = devices.take(1), cloud = CloudState(email = "someone@example.com", status = "Up to date", devices = listOf(laptop))),
+                    onOpenClips = {}, onNewCollection = {}, onEditCollection = {}, onOpenSettings = {}, onSyncNow = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun cloud_marks_dark() = paparazzi.snapshot {
+        CloudwindTheme(dark = true, dynamic = false) {
+            Surface(Modifier.fillMaxSize()) {
+                val state = sampleShelfState()
+                dev.cloudwind.app.ui.ClipsGridScreen(
+                    ui = state.copy(
+                        shelfItems = state.shelfItems.map { it.copy(sha256 = if (it.has_file) it.id else null) },
+                        onlyInCloud = setOf("i3", "i6"),
+                    ),
+                    filter = dev.cloudwind.app.ui.ClipsFilter.All,
+                    homeActions = HomeActions(),
+                    onBack = {},
+                    onSelectClip = {},
+                    onRequestThumb = {},
+                )
+            }
+        }
+    }
+
     @Test
     fun brand_adaptive_icons() = paparazzi.snapshot {
         val squircle = GenericShape { size, _ ->

@@ -47,7 +47,7 @@ class SharedLibrary(
     /** False while the phone still follows one computer with the older protocol, or none. */
     val active: Boolean get() = db.exists("SELECT 1 FROM library_state WHERE active = 1")
 
-    private fun <T> write(local: Boolean = true, block: LibraryChange.() -> T): T {
+    private fun <T> write(local: Boolean = true, cloud: Set<String>? = null, block: LibraryChange.() -> T): T {
         var shown = false
         var changed = false
         val result = db.transaction {
@@ -55,7 +55,7 @@ class SharedLibrary(
                 LibraryState(it.long(0), it.long(1), ClockState(it.long(2), it.long(3).toInt()), it.string(4), it.string(5), it.text(6))
             }!!
             val before = state.rev
-            val change = LibraryChange(db, files, now, state)
+            val change = LibraryChange(db, files, now, state, cloud)
             val result = change.block()
             change.finish()
             db.run(
@@ -123,6 +123,22 @@ class SharedLibrary(
             )
         }
     }
+
+    /**
+     * Merges what the cloud holds. [identities] are all collections it tells apart, by every id they
+     * have. Long texts are inline there; here they are kept like a file, as those from a computer.
+     */
+    internal fun applyCloud(collections: List<LibraryCollection>, items: List<LibraryItem>, identities: Set<String>) =
+        write(local = false, cloud = identities) {
+            collections.forEach { mergeCollection(CLOUD, it) }
+            for (item in items) mergeItem(CLOUD, item.content?.let { field ->
+                val text = field.v.text ?: return@let null
+                val kept = textContent(field.v.kind, text)
+                if (kept.text != null) return@let null
+                db.savePreview(kept.sha256!!, text)
+                item.copy(content = Field(kept.copy(formats = field.v.formats), field.t))
+            } ?: item)
+        }
 
     /** Everything [peer] has was read once. Until then the earlier mirror is not told to anyone. */
     fun pulled(peer: String) {
@@ -341,6 +357,8 @@ class SharedLibrary(
 
     companion object {
         const val MAX_TEXT_BYTES = 1024 * 1024
+        /** Stands for the cloud where a change remembers which device told it. */
+        internal const val CLOUD = "cloud"
         private const val MAX_ENTRIES = 400
         private const val RETENTION_MS = 365L * 24 * 60 * 60 * 1000
 

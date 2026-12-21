@@ -126,22 +126,25 @@ internal fun SqlDb.savePreview(sha256: String, text: String) {
 
 internal fun SqlDb.readCollection(uid: String): LibraryCollection {
     val fields = fields(CATEGORY, uid)
-    val name = fields["name"]?.let { Field(unquote(it.v).orEmpty(), it.t) }
     // Without a key the others know that this name does not identify one collection here.
-    val key = name?.takeUnless { deletedCollection(fields) }?.v?.let(::normalizedName)?.takeIf {
+    val key = fields["name"]?.takeUnless { deletedCollection(fields) }?.let { normalizedName(unquote(it.v).orEmpty()) }?.takeIf {
         query("SELECT id FROM categories WHERE match_name = ? LIMIT 2", it) { row -> row.string(0) } == listOf(uid)
     }
-    return LibraryCollection(
-        uid = uid, name = name,
+    return collectionRecord(uid, fields, aliases(CATEGORY, uid), listOfNotNull(key), owners(uid))
+}
+
+internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>, keys: List<String>, sources: Map<String, String>) =
+    LibraryCollection(
+        uid = uid, name = fields["name"]?.let { Field(unquote(it.v).orEmpty(), it.t) },
         color = fields["color"]?.let { Field(unquote(it.v), it.t) },
         order = fields["order"]?.let { Field(it.v.toLong(), it.t) },
         deleted = fields["deleted"]?.let { Field(it.v == "true", it.t) },
-        aliases = aliases(CATEGORY, uid), keys = listOfNotNull(key), sources = owners(uid),
+        aliases = aliases, keys = keys, sources = sources,
     )
-}
 
-internal fun SqlDb.readItem(uid: String): LibraryItem? {
-    val fields = fields(ITEM, uid)
+internal fun SqlDb.readItem(uid: String): LibraryItem? = itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid)) { itemKeys(uid) }
+
+internal fun itemRecord(uid: String, fields: Fields, aliases: List<String>, keys: () -> List<String>): LibraryItem? {
     val memberships = fields.filterKeys(::isMember).mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
     val redacted = withdrawn(fields) || deleted(fields)
     if (memberships.isEmpty() && !redacted) return null
@@ -159,9 +162,36 @@ internal fun SqlDb.readItem(uid: String): LibraryItem? {
         app = if (hidden) null else fields["app"]?.let { unquote(it.v) },
         created = if (hidden) null else fields["created"]?.v?.toLongOrNull(),
         metaStamp = if (hidden) null else fields["origin"]?.t,
-        aliases = aliases(ITEM, uid),
-        keys = if (redacted) emptyList() else itemKeys(uid).filter { it.substring(0, 32) in memberships },
+        aliases = aliases,
+        keys = if (redacted) emptyList() else keys().filter { it.substring(0, 32) in memberships },
     )
+}
+
+/** The fields of a record as they are kept, for merging. */
+internal fun fieldsOf(entry: LibraryCollection): MutableMap<String, Field<String>> = HashMap<String, Field<String>>().apply {
+    entry.name?.let { put("name", Field(quote(it.v), it.t)) }
+    entry.color?.let { put("color", Field(quote(it.v), it.t)) }
+    entry.order?.let { put("order", Field(it.v.toString(), it.t)) }
+    entry.deleted?.let { put("deleted", Field(it.v.toString(), it.t)) }
+}
+
+/** [collection] gives the id under which a collection is known now. */
+internal fun fieldsOf(entry: LibraryItem, collection: (String) -> String): MutableMap<String, Field<String>> = HashMap<String, Field<String>>().apply {
+    for ((id, member) in entry.memberships) {
+        val target = collection(id)
+        val field = Field(member.v.toString(), member.t)
+        if (newer(field, get(target))) put(target, field)
+    }
+    entry.content?.let { put("content", Field(encode(it.v.copy(preview = null)), it.t)) }
+    entry.title?.let { put("title", Field(quote(it.v), it.t)) }
+    entry.favorite?.let { put("favorite", Field(it.v.toString(), it.t)) }
+    entry.deleted?.let { put("deleted", Field(it.v.toString(), it.t)) }
+    entry.withdrawn?.let { put("withdrawn", Field(it.v.toString(), it.t)) }
+    (entry.metaStamp ?: entry.content?.t)?.let { t ->
+        entry.origin?.let { put("origin", Field(quote(it), t)) }
+        entry.app?.let { put("app", Field(quote(it), t)) }
+        entry.created?.let { put("created", Field(it.toString(), t)) }
+    }
 }
 
 // ==================== Rows of the lists ====================

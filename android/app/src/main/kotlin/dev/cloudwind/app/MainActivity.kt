@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.core.content.FileProvider
@@ -97,14 +98,19 @@ import dev.cloudwind.app.ui.ClipsGridScreen
 import dev.cloudwind.app.ui.CloudwindDesignTheme
 import dev.cloudwind.app.ui.DeviceSheet
 import dev.cloudwind.app.ui.HomePcSheet
+import dev.cloudwind.app.ui.CloudActions
 import dev.cloudwind.app.ui.CwTheme
 import dev.cloudwind.app.ui.InsetCard
+import dev.cloudwind.app.ui.NOT_ENCRYPTED
 import dev.cloudwind.app.ui.PillPrimaryButton
 import dev.cloudwind.app.ui.PillSecondaryButton
 import dev.cloudwind.app.ui.SendTargetSheet
 import dev.cloudwind.app.ui.SettingsScreen
+import dev.cloudwind.app.ui.SheetFullButton
 import dev.cloudwind.app.ui.ShelfHomeScreen
 import dev.cloudwind.app.ui.springClickable
+import dev.cloudwind.core.DeviceCard
+import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.ShelfCategory
 import dev.cloudwind.core.ShelfSync
 import kotlinx.coroutines.Dispatchers
@@ -224,26 +230,42 @@ fun Root(vm: MainViewModel, onRequestNotificationsIfNeeded: () -> Unit = {}) {
     LaunchedEffect(lifecycle, ui.paired) {
         if (ui.paired) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.syncWhileVisible() }
     }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followCloud() }
+    }
+    val google = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { vm.signInAnswered(it.data) }
+    val signIn = {
+        vm.signIn { screen ->
+            try {
+                google.launch(IntentSenderRequest.Builder(screen).build())
+            } catch (_: ActivityNotFoundException) {
+                vm.signInAnswered(null)
+            }
+        }
+    }
     when {
         !ui.loaded -> Box(Modifier.fillMaxSize().background(CwTheme.colors.bgApp))
-        ui.paired || browsing && ui.shelfCategories.isNotEmpty() -> ClipboardFirstHost(vm, ui, onPair = { browsing = false })
-        else -> Pairing(vm, ui, onBrowse = { browsing = true })
+        ui.paired || browsing && ui.shelfCategories.isNotEmpty() -> ClipboardFirstHost(vm, ui, onPair = { browsing = false }, onSignIn = signIn)
+        else -> Pairing(vm, ui, onBrowse = { browsing = true }, onSignIn = signIn)
     }
 }
 
+private fun scan(ctx: Context, vm: MainViewModel) {
+    val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
+    GmsBarcodeScanning.getClient(ctx, opts).startScan()
+        .addOnSuccessListener { code -> code.rawValue?.let(vm::pair) }
+        .addOnFailureListener { vm.message("Couldn't open the scanner. You can paste the code instead.") }
+}
+
 @Composable
-fun Pairing(vm: MainViewModel, ui: UiState, onBrowse: () -> Unit) {
+fun Pairing(vm: MainViewModel, ui: UiState, onBrowse: () -> Unit, onSignIn: () -> Unit) {
     val ctx = LocalContext.current
     PairingScreen(
         ui = ui,
-        onScan = {
-            val opts = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
-            GmsBarcodeScanning.getClient(ctx, opts).startScan()
-                .addOnSuccessListener { code -> code.rawValue?.let(vm::pair) }
-                .addOnFailureListener { vm.message("Couldn't open the scanner. You can paste the code instead.") }
-        },
+        onScan = { scan(ctx, vm) },
         onPair = vm::pair,
         onBrowse = onBrowse,
+        onSignIn = onSignIn,
     )
 }
 
@@ -253,6 +275,7 @@ fun PairingScreen(
     onScan: () -> Unit,
     onPair: (String) -> Unit,
     onBrowse: () -> Unit = {},
+    onSignIn: () -> Unit = {},
 ) {
     val col = CwTheme.colors
     var pasted by remember { mutableStateOf("") }
@@ -349,7 +372,7 @@ fun PairingScreen(
         Spacer(Modifier.weight(1.15f, fill = true))
         Spacer(Modifier.height(24.dp))
 
-        ui.message?.let {
+        (ui.message ?: ui.cloud.status.ifEmpty { null })?.let {
             Text(
                 text = it,
                 fontSize = 13.sp,
@@ -384,6 +407,24 @@ fun PairingScreen(
         }
 
         Spacer(Modifier.height(10.dp))
+
+        if (ui.cloud.missing == null) {
+            SheetFullButton(
+                text = if (ui.cloud.busy) "Signing in…" else "Sign in with Google",
+                onClick = onSignIn,
+                bg = col.fillSecondary,
+                fg = col.ink1,
+                enabled = !ui.cloud.busy && !ui.busy,
+            )
+            Text(
+                text = "Gets the collections you back up. $NOT_ENCRYPTED",
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = col.ink2,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
 
         if (ui.sharedCollections && ui.shelfCategories.isNotEmpty()) {
             Box(
@@ -584,6 +625,7 @@ fun ClipboardFirstHost(
     vm: MainViewModel,
     ui: UiState,
     onPair: () -> Unit = {},
+    onSignIn: () -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -609,8 +651,29 @@ fun ClipboardFirstHost(
         }
     }
 
+    LaunchedEffect(ui.message) {
+        ui.message?.let {
+            showToast(it)
+            vm.message(null)
+        }
+    }
+
+    val alone = ui.devices.isNotEmpty() && ui.devices.none { it.computer }
+
+    fun syncNow() {
+        showToast(if (alone || ui.cloud.email != null) "Syncing…" else "Syncing with ${ui.pcName.ifBlank { "PC" }}…")
+        vm.syncShelfNow { msg -> showToast(msg) }
+    }
+
+    fun decide(device: DeviceCard, decision: DeviceDecision) = vm.decide(device, decision, ::showToast)
+
+    fun showDownloading(sha256: String?) = showToast(
+        "Downloading from ${if (sha256 in ui.onlyInCloud && !ui.pcOnNetwork) "Google Drive" else ui.pcName.ifBlank { "PC" }}…",
+    )
+
     fun quickSend(uris: List<Uri>) {
         if (!ui.paired) return onPair()
+        if (alone) return showToast("Connect a computer in Settings to send files to it")
         val choices = vm.sendChoices()
         if (choices.isEmpty()) vm.quickSendPickedFiles(uris) { msg -> showToast(msg) } else sendingTo = choices to uris
     }
@@ -660,10 +723,7 @@ fun ClipboardFirstHost(
                 onNewCollection = { showNewCategory = true },
                 onEditCollection = { cat -> editingCategory = cat },
                 onOpenSettings = { route = MainRoute.Settings },
-                onSyncNow = {
-                    showToast("Syncing with ${ui.pcName.ifBlank { "PC" }}…")
-                    vm.syncShelfNow { msg -> showToast(msg) }
-                },
+                onSyncNow = ::syncNow,
                 onMoveQuarantined = { q -> movingQuarantined = q },
                 onQuickSendQuarantined = { q ->
                     vm.quickSendQuarantined(q) { msg -> showToast(msg) }
@@ -673,6 +733,7 @@ fun ClipboardFirstHost(
                     showToast("Removed unsynced item")
                 },
                 onSendFiles = { launchFilePicker(categoryId = null) },
+                onDecide = ::decide,
             )
 
             is MainRoute.Clips -> ClipsGridScreen(
@@ -693,12 +754,10 @@ fun ClipboardFirstHost(
                     vm.setDeviceName(name)
                     showToast("Device name updated")
                 },
-                onSyncNow = {
-                    showToast("Syncing with ${ui.pcName.ifBlank { "PC" }}…")
-                    vm.syncShelfNow { msg -> showToast(msg) }
-                },
+                onSyncNow = ::syncNow,
                 onOpenHomePc = { if (ui.paired) homePcSheetOpen = true else onPair() },
                 onOpenDevice = { openDevice = it },
+                cloud = CloudActions(onSignIn, vm::syncCloudNow, vm::signOut, ::decide, scan = { scan(ctx, vm) }),
                 onOpenNotifications = homeActions.notificationSettings,
                 onSetInstantReceive = { enabled ->
                     vm.setInstantReceive(enabled)
@@ -742,8 +801,7 @@ fun ClipboardFirstHost(
                     scope.launch {
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
-                                val pcLabel = ui.pcName.ifBlank { "PC" }
-                                showToast("Downloading from $pcLabel…")
+                                showDownloading(selectedClip.sha256)
                                 when (val res = vm.downloadClipFileResult(selectedClip)) {
                                     is ShelfFileResult.Failed -> showToast(res.message)
                                     is ShelfFileResult.Ready -> {
@@ -778,8 +836,7 @@ fun ClipboardFirstHost(
                                 }
                             }
                         } else {
-                            val pcLabel = ui.pcName.ifBlank { "PC" }
-                            showToast("Downloading from $pcLabel…")
+                            showDownloading(selectedClip.sha256)
                             when (val res = vm.downloadClipFileResult(selectedClip)) {
                                 is ShelfFileResult.Failed -> showToast(res.message)
                                 is ShelfFileResult.Ready -> {
@@ -802,8 +859,7 @@ fun ClipboardFirstHost(
                     scope.launch {
                         when (selectedClip.kind) {
                             ShelfSync.KIND_FILE, ShelfSync.KIND_IMAGE -> {
-                                val pcLabel = ui.pcName.ifBlank { "PC" }
-                                showToast("Downloading from $pcLabel…")
+                                showDownloading(selectedClip.sha256)
                                 when (val res = vm.downloadClipFileResult(selectedClip)) {
                                     is ShelfFileResult.Failed -> showToast(res.message)
                                     is ShelfFileResult.Ready -> {
@@ -898,6 +954,7 @@ fun ClipboardFirstHost(
         if (device != null) {
             DeviceSheet(
                 device = device,
+                cloud = ui.cloud.email != null,
                 onDismiss = { openDevice = null },
                 onRemove = {
                     if (device.thisPhone) {

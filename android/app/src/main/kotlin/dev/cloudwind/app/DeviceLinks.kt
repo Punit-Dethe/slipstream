@@ -102,7 +102,7 @@ internal object DeviceLinks {
     fun connected(ctx: Context): List<LanClient> {
         val network = Device.localNetwork(ctx) ?: return emptyList()
         val state = YourDevices.current(ctx) ?: return emptyList()
-        return state.computers.mapNotNull { current(it.id, network, state.own)?.client }
+        return state.reachable.mapNotNull { current(it.id, network, state.own)?.client }
     }
 
     private fun current(id: String, network: Network, own: String) =
@@ -123,7 +123,7 @@ internal object DeviceLinks {
         val state = YourDevices.current(ctx) ?: return
         val missing = LinkedHashMap<String, DeviceMember>()
         var any = false
-        for (device in state.computers) {
+        for (device in state.reachable) {
             if (wanted != null && device.id !in wanted) continue
             val ready = current(device.id, network, state.own)?.takeIf { alive(ctx, it) }
             if (shouldStop()) return
@@ -310,7 +310,7 @@ internal object DeviceLinks {
         try {
             while (true) {
                 ensureActive()
-                val ids = YourDevices.current(ctx)?.computers?.mapTo(HashSet()) { it.id } ?: break
+                val ids = YourDevices.current(ctx)?.reachable?.mapTo(HashSet()) { it.id } ?: break
                 mine.filterKeys { it !in ids }.values.forEach { it.job?.cancel() }
                 val network = Device.localNetwork(ctx)
                 if (network != null && !mine.keys.containsAll(ids)) {

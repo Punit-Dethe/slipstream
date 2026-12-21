@@ -120,15 +120,16 @@ internal object LibraryRules {
         entry.name?.let { name(it.v) } != false && entry.color?.let { color(it.v) } != false &&
         listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t).all(Stamps::valid)
 
-    fun valid(entry: LibraryItem): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&
+    /** In the [cloud] long texts are inline, limited only by the length of a line. */
+    fun valid(entry: LibraryItem, cloud: Boolean = false): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&
         entry.memberships.all { collectionId(it.key) && Stamps.valid(it.value.t) } &&
         entry.keys.all { it.length <= 128 && it.getOrNull(32) == '/' && collectionId(it.substring(0, 32)) } &&
-        entry.title?.v?.let { bytes(it) <= 4096 } != false && entry.content?.let { valid(it.v) } != false &&
+        entry.title?.v?.let { bytes(it) <= 4096 } != false && entry.content?.let { valid(it.v, cloud) } != false &&
         listOfNotNull(entry.content?.t, entry.title?.t, entry.favorite?.t, entry.deleted?.t, entry.withdrawn?.t, entry.metaStamp)
             .all(Stamps::valid)
 
-    fun valid(content: LibraryContent): Boolean = content.kind in kinds &&
-        (content.text == null || content.kind != "image" && content.kind != "file" && bytes(content.text) <= LibraryPage.INLINE_BYTES) &&
+    fun valid(content: LibraryContent, cloud: Boolean): Boolean = content.kind in kinds &&
+        (content.text == null || content.kind != "image" && content.kind != "file" && (cloud || bytes(content.text) <= LibraryPage.INLINE_BYTES)) &&
         (content.sha256 == null || isHex(content.sha256, 64)) && (content.name == null || bytes(content.name) <= 4096) &&
         (content.mime == null || bytes(content.mime) <= 255) && (content.size ?: 0) >= 0 &&
         content.formats.keys.all { it == "html" || it == "rtf" } && content.formats.values.sumOf(String::length) <= 1_398_112

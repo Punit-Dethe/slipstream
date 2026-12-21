@@ -72,8 +72,11 @@ class TestDb(url: String = "jdbc:sqlite::memory:") : SqlDb, Closeable {
 
 /** Originals in memory; a path is just a name. */
 class TestFiles : LibraryFiles {
+    /** Where the paths have to be real. */
+    var root: java.io.File? = null
     val contents = HashMap<String, ByteArray>()
-    override fun save(sha256: String, bytes: ByteArray): String = "text/$sha256".also { contents[it] = bytes }
+    override fun save(sha256: String, bytes: ByteArray): String =
+        (root?.resolve("text-$sha256")?.apply { writeBytes(bytes) }?.path ?: "text/$sha256").also { contents[it] = bytes }
     override fun inspect(path: String): StagedFile? = contents[path]?.let { StagedFile(sha256Hex(it), it.size.toLong()) }
     override fun delete(path: String) { contents.remove(path) }
 }
