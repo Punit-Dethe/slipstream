@@ -21,6 +21,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("notifications_prompted", false)
         set(v) = sp.edit().putBoolean("notifications_prompted", v).apply()
 
+    /** What the hub found this phone's clock to be off by, in milliseconds. */
+    var clockOffset: Long
+        get() = sp.getLong("clock_offset", 0)
+        set(v) = sp.edit().putLong("clock_offset", v).apply()
+
     /** Whether direct home Wi-Fi transfers to the PC are enabled (default on). */
     /** Where the PC was last found on a home network, to try first next time. */
     var lastLanHost: String?

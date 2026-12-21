@@ -322,12 +322,12 @@ class SharedLibrary(
 
     val clock: ClockState get() = db.first("SELECT millis, counter FROM library_state") { ClockState(it.long(0), it.long(1).toInt()) }!!
 
-    /** Moves whenever there may be something another device does not know. */
     /** A hub time sample may correct an ahead clock before the next local action. */
     fun correctClock(now: Long) {
         db.run("UPDATE library_state SET millis = ?, counter = 0 WHERE millis > ?", now, now)
     }
 
+    /** Moves whenever there may be something another device does not know. */
     val revision: Long get() = db.first("SELECT rev FROM library_state") { it.long(0) } ?: 0
 
     /** Items and collections changed here, or files added here, that no other device has yet. */

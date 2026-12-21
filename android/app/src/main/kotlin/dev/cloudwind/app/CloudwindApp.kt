@@ -6,6 +6,7 @@ import kotlin.concurrent.thread
 class CloudwindApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        HubClock.load(this)
         RetiredBackup.cleanUp(this)
         Device.initNetworkMonitor(this)
         Notifications.ensureChannel(this)

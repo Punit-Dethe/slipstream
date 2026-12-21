@@ -200,6 +200,8 @@ final class CloudBackup {
             account = nil
             root = nil
             hub = nil
+            // Nothing would correct it any more, also when the user sets the clock.
+            SharedConfig.clockOffset = 0
             state = ViewState(signingIn: true)
         }
     }

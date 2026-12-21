@@ -142,7 +142,8 @@ actor CloudEngine {
             journal = Journal()
             try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic)
         }
-        devices = try identity.map { try CloudDevices(drive: drive, directory: directory, disk: store.disk, identity: $0) }
+        let folder = directory
+        devices = try identity.map { try CloudDevices(drive: drive, directory: folder, disk: store.disk, identity: $0) }
         hubKeys = hubEnabled ? HubKeys(drive: drive, directory: directory, account: account) : nil
     }
 

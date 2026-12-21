@@ -135,7 +135,7 @@ internal class CloudBackup(
         fun correctClock(offset: Long) {
             if (HubClock.offset == offset) return
             val before = HubClock.offset
-            HubClock.offset = offset
+            HubClock.keep(ctx, offset)
             if (offset < before) {
                 val now = HubClock.now()
                 db.library.correctClock(now)
@@ -232,6 +232,7 @@ internal class CloudBackup(
             last?.drive?.close()
             last?.hub?.forget()
             last?.access?.forget()
+            HubClock.keep(ctx, 0)
             _state.update { CloudState(it.missing) }
         }
     }
@@ -247,6 +248,7 @@ internal class CloudBackup(
         end()
         last?.hub?.forget()
         last?.access?.forget()
+        HubClock.keep(ctx, 0)
         cancelWork(ctx)
         _state.update { CloudState(it.missing) }
     }
@@ -568,8 +570,18 @@ class CloudWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
     }
 }
 
-
+/** This phone's clock with the correction from the hub, which stays until the hub says otherwise or the user signs out. */
 internal object HubClock {
     @Volatile var offset = 0L
+        private set
+
+    fun load(ctx: Context) { offset = Settings(ctx).clockOffset }
+
+    fun keep(ctx: Context, millis: Long) {
+        if (offset == millis) return
+        offset = millis
+        Settings(ctx).clockOffset = millis
+    }
+
     fun now() = System.currentTimeMillis() + offset
 }
