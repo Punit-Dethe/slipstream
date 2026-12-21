@@ -109,7 +109,7 @@ class CloudEngine(
             waiting = (db.first("SELECT count(*) FROM cloud_local l WHERE l.digest IS NOT NULL AND ${uncovered("l")}") { it.long(0) } ?: 0).toInt() +
                 (missing.count { it in here } - overLimit).coerceAtLeast(0),
             overLimit = overLimit,
-            unreadable = db.exists("SELECT 1 FROM cloud_objects WHERE read = 2"),
+            unreadable = db.exists("SELECT 1 FROM cloud_objects WHERE read = 2 AND bucket IS NOT NULL"),
             wakeAt = listOfNotNull(db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }, retry.values.minOfOrNull { it.first }).minOrNull(),
         )
     }
@@ -780,21 +780,6 @@ class CloudEngine(
         }
     }
 
-    // ==================== Together ====================
-
-    /** Runs a few requests side by side, as each one mostly waits. The threads end with the work. */
-    private fun <T, R> together(work: List<T>, one: (T) -> R): List<Result<R>> {
-        if (work.size < 2) return work.map { runCatching { one(it) } }
-        val pool = Executors.newFixedThreadPool(minOf(work.size, PARALLEL))
-        try {
-            return pool.invokeAll(work.map { Callable { one(it) } }).map { future ->
-                try { Result.success(future.get()) } catch (e: ExecutionException) { Result.failure(e.cause ?: e) }
-            }
-        } finally {
-            pool.shutdownNow()
-        }
-    }
-
     companion object {
         const val FILE_LIMIT = 2L * 1024 * 1024 * 1024
         const val TOTAL_LIMIT = 10L * 1024 * 1024 * 1024
@@ -804,12 +789,26 @@ class CloudEngine(
         private const val STATE_FILE_LIMIT = CloudWire.STATE_LIMIT + 1024 * 1024
         private const val THUMB_LIMIT = 30 * 1024
         private const val LAG_MS = 7L * 24 * 60 * 60 * 1000
-        private const val PARALLEL = 4
         private const val PENDING = 0
         private const val CURRENT = 1
         private const val REPLACED = 2
         private const val DELETED = 3
         /** After these the next file would fail as well. */
         private val BLOCKING = setOf(Reason.SIGN_IN, Reason.PERMISSION, Reason.NOT_REGISTERED, Reason.STOPPED)
+    }
+}
+
+private const val PARALLEL = 4
+
+/** Runs a few requests side by side, as each one mostly waits. The threads end with the work. */
+internal fun <T, R> together(work: List<T>, one: (T) -> R): List<Result<R>> {
+    if (work.size < 2) return work.map { runCatching { one(it) } }
+    val pool = Executors.newFixedThreadPool(minOf(work.size, PARALLEL))
+    try {
+        return pool.invokeAll(work.map { Callable { one(it) } }).map { future ->
+            try { Result.success(future.get()) } catch (e: ExecutionException) { Result.failure(e.cause ?: e) }
+        }
+    } finally {
+        pool.shutdownNow()
     }
 }

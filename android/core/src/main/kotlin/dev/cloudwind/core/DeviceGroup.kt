@@ -47,16 +47,20 @@ val groupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicit
     val isComputer: Boolean get() = kind == COMPUTER
     val newest: String get() = maxOf(maxOf(added.t, name.t), maxOf(removed?.t.orEmpty(), profile?.t.orEmpty()))
     val admissions: List<MemberProof> get() = listOf(added) + grants.take(DeviceGroup.LIMIT)
+    /** A phone that no computer has admitted yet only vouches for itself. */
+    val admitted: Boolean get() = isComputer || admissions.any { it.by != id }
 
     fun activeAt(stamp: String) = live || removed != null && stamp < removed.t
     override fun toString() = "DeviceMember(kind=$kind, live=$live)"
 
     internal fun keepGrant(grant: MemberProof): DeviceMember {
         if (admissions.any { it.by == grant.by && it.t >= grant.t }) return this
+        // What a phone says about itself only counts until a computer admits it.
+        val settled = !isComputer && grant.by != id && grant.t > removed?.t.orEmpty()
+        val all = admissions.filter { it.by != grant.by && !(settled && it.by == id) } + grant
         // Approvals of one admission share its stamp; every device then shows the same one first.
-        val (latest, other) = if (compareValuesBy(grant, added, MemberProof::t, MemberProof::by) > 0) grant to added else added to grant
-        val rest = grants.filter { it.by != latest.by && it.by != other.by }
-        return copy(added = latest, grants = if (other.by == latest.by) rest else (rest + other).sortedBy(MemberProof::by))
+        val latest = all.maxWith(compareBy(MemberProof::t, MemberProof::by))
+        return copy(added = latest, grants = all.filter { it.by != latest.by }.sortedBy(MemberProof::by))
     }
 
     companion object {
@@ -199,6 +203,39 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
         return records[ownId]?.let { it.live && !it.isComputer } == true && records[anchorId]?.live == true
     }
 
+    /** Like [join] for a computer that has yet to admit this phone. Until then the phone vouches for itself. */
+    fun accept(anchorId: String, ownId: String, incoming: List<DeviceMember>, now: Long, sign: (String) -> String): Boolean {
+        join(anchorId, ownId, incoming, now)
+        records[ownId]?.takeUnless(DeviceMember::live)?.let { own ->
+            val stamp = nextStamp(ownId, (own.grants.map(MemberProof::t) + own.newest).max(), now)
+            records[ownId] = own.keepGrant(MemberProof(ownId, stamp, sign(GroupIdentity.admissionInput(ownId, own.kind, stamp))))
+        }
+        return records[ownId]?.live == true && records[anchorId]?.live == true
+    }
+
+    /** Whether an accepted computer has admitted [writer] again after its removal. */
+    internal fun rejoins(writer: DeviceMember): Boolean {
+        val removal = records[writer.id]?.takeUnless(DeviceMember::live)?.removed ?: return false
+        return writer.admissions.any { it.t > removal.t && admits(writer, it) }
+    }
+
+    internal fun readmit(writer: DeviceMember, incoming: List<DeviceMember>, now: Long) = rejoins(writer) && mergeRecords(incoming, now)
+
+    /** Whether these records, which one device has left in the cloud, show that it is what it says. */
+    internal fun introduces(id: String): Boolean {
+        val writer = records[id]?.takeIf(::valid) ?: return false
+        val removal = writer.removed
+        // A device that leaves may no longer have the computers that signed its details.
+        if (!writer.live && removal?.by == id && ownStamp(removal) &&
+            GroupIdentity.verify(writer, GroupIdentity.removalInput(id, removal.t), removal.sig)) return true
+        val vouched = writer.admissions.any { grant ->
+            val signer = records[grant.by]?.takeIf { it.isComputer && valid(it) || it === writer && grant == writer.added && ownStamp(grant) }
+            signer != null && approvalStamp(grant) &&
+                GroupIdentity.verify(signer, GroupIdentity.admissionInput(id, writer.kind, grant.t), grant.sig)
+        }
+        return vouched && writer.profile?.let { describes(writer, it) } == true
+    }
+
     /** True when the list changed. Nothing is taken from a sender that is no longer accepted. */
     fun merge(sender: String, incoming: List<DeviceMember>, now: Long): Boolean =
         records[sender]?.live == true && mergeRecords(incoming, now)
@@ -322,18 +359,44 @@ class DeviceGroup(records: Collection<DeviceMember> = emptyList(), clock: ClockS
     }
 }
 
-/** The devices as one of them keeps them: its own id, every record and its clock. */
-@Serializable data class DeviceList(val own: String, val records: List<DeviceMember>, val clock: ClockState = ClockState()) {
+/** That the user did not want to add a device which signed in at [since]; valid until [until]. */
+@Serializable data class DeviceChoice(val since: Long, val until: Long)
+
+/**
+ * The devices as one of them keeps them: its own id, every record and its clock. [waiting] are the
+ * computers added here that have not admitted this phone yet.
+ */
+@Serializable data class DeviceList(
+    val own: String,
+    val records: List<DeviceMember>,
+    val clock: ClockState = ClockState(),
+    val waiting: Set<String> = emptySet(),
+    val choices: Map<String, DeviceChoice> = emptyMap(),
+) {
     val ownRecord: DeviceMember? get() = records.firstOrNull { it.id == own }
     val devices: List<DeviceMember> get() = records.filter(DeviceMember::live)
     val computers: List<DeviceMember> get() = devices.filter(DeviceMember::isComputer)
+    /** Computers that know this phone, so that it can connect to them. */
+    val reachable: List<DeviceMember> get() = if (ownRecord?.admitted == true) computers.filter { it.id !in waiting } else emptyList()
     val digest: String by lazy { DeviceGroup(records).digest() }
 
     fun computer(id: String?): DeviceMember? = computers.firstOrNull { it.id == id }
     fun encode(): ByteArray = groupJson.encodeToString(serializer(), this).toByteArray()
     override fun toString() = "DeviceList(devices=${records.size})"
 
+    fun with(group: DeviceGroup) = copy(records = group.snapshot(), clock = group.clock)
+
     companion object {
+        /** A phone without a computer, which it can then add or be added by. */
+        fun start(key: String, name: String, push: MemberPush?, now: Long, sign: (String) -> String): DeviceList {
+            val id = GroupIdentity.id(GroupIdentity.decode(key))
+            val stamp = Stamps.format(ClockState(now), id)
+            val proof = MemberProof(id, stamp, sign(GroupIdentity.admissionInput(id, DeviceMember.PHONE, stamp)))
+            val group = DeviceGroup(listOf(DeviceMember(id, DeviceMember.PHONE, "android", key, Field("", stamp), added = proof)), ClockState(now))
+            group.updateOwn(id, GroupIdentity.cleanName(name) ?: "Phone", push, now, sign)
+            return DeviceList(id, emptyList()).with(group)
+        }
+
         fun decode(bytes: ByteArray): DeviceList? =
             runCatching { groupJson.decodeFromString(serializer(), bytes.toString(Charsets.UTF_8)) }.getOrNull()
     }

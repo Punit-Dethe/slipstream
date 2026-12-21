@@ -80,7 +80,7 @@ object ShelfSchema {
 
     private val CLOUD = listOf(
         """CREATE TABLE cloud_state (id INTEGER PRIMARY KEY CHECK (id = 1), account TEXT NOT NULL DEFAULT '', writer TEXT NOT NULL DEFAULT '',
-            token TEXT, joined TEXT NOT NULL DEFAULT '', pass INTEGER NOT NULL DEFAULT 0)""",
+            token TEXT, joined TEXT NOT NULL DEFAULT '', pass INTEGER NOT NULL DEFAULT 0, since INTEGER NOT NULL DEFAULT 1)""",
         "INSERT INTO cloud_state(id) VALUES (1)",
         // What is in the cloud. bucket is set for state files; read: 0 = not yet, 1 = kept in a local copy, 2 = unreadable.
         """CREATE TABLE cloud_objects (id TEXT PRIMARY KEY, key TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT, modified TEXT,
@@ -106,7 +106,10 @@ object ShelfSchema {
         // Where a long text can be found in the state files.
         "CREATE TABLE cloud_texts (sha256 TEXT NOT NULL, file TEXT NOT NULL, PRIMARY KEY (sha256, file)) WITHOUT ROWID",
         "CREATE TABLE cloud_uploads (key TEXT PRIMARY KEY, id TEXT NOT NULL, sha256 TEXT NOT NULL, started INTEGER NOT NULL DEFAULT 0, session TEXT) WITHOUT ROWID",
-        // Devices that have signed in to the same account.
+        // What this phone tells about itself; phase as in cloud_writes. body is only kept until it is uploaded.
+        """CREATE TABLE cloud_introductions (key TEXT PRIMARY KEY, since INTEGER NOT NULL, at INTEGER NOT NULL, digest TEXT NOT NULL,
+            phase INTEGER NOT NULL, file TEXT, body TEXT) WITHOUT ROWID""",
+        // The newest that every other device tells about itself.
         """CREATE TABLE cloud_devices (writer TEXT PRIMARY KEY, key TEXT NOT NULL, since INTEGER NOT NULL, at INTEGER NOT NULL, body TEXT NOT NULL)
             WITHOUT ROWID""",
     )
@@ -165,12 +168,12 @@ object ShelfSchema {
     /** Forgets everything about the cloud, for another account or when signing out. */
     fun clearCloud(db: SqlDb) {
         for (table in CLOUD_CONTENTS) db.run("DELETE FROM $table")
-        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = ''")
+        db.run("UPDATE cloud_state SET account = '', writer = '', token = NULL, joined = '', since = 1")
     }
 
     private val CLOUD_CONTENTS = listOf(
         "cloud_objects", "cloud_links", "cloud_rows", "cloud_local", "cloud_dirty", "cloud_writes", "cloud_owned", "cloud_texts",
-        "cloud_uploads", "cloud_devices",
+        "cloud_uploads", "cloud_introductions", "cloud_devices",
     )
 
     private val CONTENTS = listOf(
