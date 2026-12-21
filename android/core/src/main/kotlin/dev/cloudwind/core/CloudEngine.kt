@@ -748,6 +748,9 @@ class CloudEngine(
         "SELECT sha256 FROM cloud_objects WHERE key > ? AND key < ? AND sha256 IS NOT NULL", CloudWire.BLOB, CloudWire.BLOB.dropLast(1) + "0",
     ) { it.string(0) }.toHashSet()
 
+    /** Changes when files or pictures have come to the cloud. */
+    fun count(): Long = db.first("SELECT count(*) FROM cloud_objects WHERE bucket IS NULL") { it.long(0) } ?: 0
+
     /** Loads a file into [target], continuing what is there, and checks it. */
     fun fetch(sha256: String, size: Long, target: File, stop: () -> Boolean = DriveStore.NEVER, onBytes: (Long) -> Unit = {}) {
         download(CloudWire.BLOB + sha256, { it.sha256 == sha256 && (size <= 0 || it.size == size) }) { file ->

@@ -47,8 +47,11 @@ class CloudSchedule(private val clock: () -> Long) {
         endedAt = clock()
         pause = 0
         unsaved = firstEdit != null
-        wakeAt = wakeIn?.let { clock() + it.coerceAtLeast(1_000) }
+        wake(wakeIn)
     }
+
+    /** Files that could not be sent are tried again after [wakeIn]. */
+    @Synchronized fun wake(wakeIn: Long?) { wakeAt = wakeIn?.let { clock() + it.coerceAtLeast(1_000) } }
 
     @Synchronized fun failed() {
         endedAt = clock()

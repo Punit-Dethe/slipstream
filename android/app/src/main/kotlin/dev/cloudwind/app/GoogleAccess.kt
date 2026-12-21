@@ -17,6 +17,7 @@ import com.google.android.gms.tasks.Tasks
 import dev.cloudwind.core.CloudException
 import dev.cloudwind.core.CloudException.Reason
 import dev.cloudwind.core.DriveStore
+import java.io.IOException
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -57,7 +58,7 @@ internal class PlayAccess(private val ctx: Context) : GoogleAccess {
         grant(Tasks.await(client.authorize(request.build()), WAIT_SECS, TimeUnit.SECONDS))
     }
 
-    override fun answer(data: Intent?): Grant = readable { grant(client.getAuthorizationResultFromIntent(data)) }
+    override fun answer(data: Intent?): Grant = if (data == null) Grant() else readable { grant(client.getAuthorizationResultFromIntent(data)) }
 
     override fun forget(token: String) {
         runCatching { Tasks.await(client.clearToken(ClearTokenRequest.builder().setToken(token).build()), WAIT_SECS, TimeUnit.SECONDS) }
@@ -80,6 +81,7 @@ internal class PlayAccess(private val ctx: Context) : GoogleAccess {
     }
 
     private fun failed(cause: Throwable?): Grant {
+        if ((cause as? ApiException)?.statusCode == CommonStatusCodes.NETWORK_ERROR) throw IOException(cause)
         val reason = signInFailure((cause as? ApiException)?.statusCode, cause?.message) ?: return Grant()
         throw CloudException(reason, cause = cause)
     }

@@ -2,8 +2,14 @@ package dev.cloudwind.app
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.ImageDecoder
+import android.graphics.pdf.PdfRenderer
+import android.media.ThumbnailUtils
+import android.os.ParcelFileDescriptor
 import android.os.StatFs
+import android.util.Log
+import android.util.Size
 import dev.cloudwind.core.Crypto
 import dev.cloudwind.core.LanClient
 import dev.cloudwind.core.LanRevoked
@@ -117,29 +123,70 @@ object ShelfCache {
                 }
                 if (found != null) return saveThumb(ctx, itemId, found.bytes)
             }
+            val cloud = CloudBackup.signedIn(ctx)
+            cloud?.thumbnail(hash)?.let { return saveThumb(ctx, itemId, it) }
             if (item.size > THUMB_SOURCE_MAX_BYTES) return null
+            if (cloud?.has(hash) == true && DeviceLinks.online.value.isEmpty()) return null
         }
         val source = here ?: (fetchFullFileResult(ctx, item.id, item.name, item.size, hash) as? ShelfFileResult.Ready)?.file ?: return null
-        return scaled(source)?.let { saveThumb(ctx, itemId, it) }
+        return try {
+            saveThumb(ctx, itemId, jpeg(image(source, THUMB_PIXELS), 82))
+        } catch (_: IOException) {
+            null // Not an image this phone can read.
+        }
     }
 
-    private fun scaled(source: File): ByteArray? = try {
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val largest = maxOf(info.size.width, info.size.height)
-            if (largest > THUMB_PIXELS) {
-                val scale = THUMB_PIXELS.toFloat() / largest
-                decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+    private fun image(source: File, pixels: Int): Bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(source)) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val largest = maxOf(info.size.width, info.size.height)
+        if (largest > pixels) {
+            val scale = pixels.toFloat() / largest
+            decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1), (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+    }
+
+    private fun jpeg(bitmap: Bitmap, quality: Int): ByteArray = ByteArrayOutputStream().use { out ->
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        bitmap.recycle()
+        out.toByteArray()
+    }
+
+    /** A picture of an image, a video or the first page of a PDF in at most [limit] bytes, for devices without the file. */
+    fun small(file: File, mime: String?, limit: Int): ByteArray? {
+        for (pixels in intArrayOf(256, 160, 96)) {
+            val bytes = try {
+                jpeg(
+                    when {
+                        mime == "application/pdf" -> page(file, pixels)
+                        mime?.startsWith("video/") == true -> ThumbnailUtils.createVideoThumbnail(file, Size(pixels, pixels), null)
+                        else -> image(file, pixels)
+                    },
+                    75,
+                )
+            } catch (_: IOException) {
+                return null
+            } catch (_: SecurityException) {
+                return null // A PDF with a password.
+            }
+            if (bytes.size <= limit) return bytes
+        }
+        return null
+    }
+
+    private fun page(file: File, pixels: Int): Bitmap = PdfRenderer(ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)).use { pdf ->
+        if (pdf.pageCount == 0) throw IOException("No pages")
+        pdf.openPage(0).use { page ->
+            val scale = pixels.toFloat() / maxOf(page.width, page.height, 1)
+            Bitmap.createBitmap((page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+                it.eraseColor(Color.WHITE)
+                page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
         }
-        ByteArrayOutputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
-            bitmap.recycle()
-            out.toByteArray()
-        }
-    } catch (_: IOException) {
-        null // Not an image this phone can read.
     }
+
+    /** The shared files that are here, by their checksum. */
+    fun contents(ctx: Context): Map<String, File> = fileDir(ctx).listFiles().orEmpty()
+        .filter { it.name.length > 65 && it.name[64] == '-' && it.length() > 0 }.associateBy { it.name.take(64) }
 
     /** Shared files are kept by content, so it does not matter which computer or item they came with. */
     private fun cachedContent(ctx: Context, sha256: String): File? =
@@ -248,14 +295,24 @@ object ShelfCache {
         }
 
         var res: ShelfFileFetch? = null
+        val cloud = if (shared) CloudBackup.signedIn(ctx)?.takeIf { it.has(hash!!) } else null
+        /** False when no other computer has to be asked. */
+        fun ask(lan: LanClient): Boolean {
+            val got = try { from(lan) } catch (e: LanRevoked) { throw e } catch (_: UploadInterrupted) { return false } catch (_: IOException) { null }
+            // One that lacks the file says so; another may have it.
+            if (got != null && (res == null || got is ShelfFileFetch.Done)) res = got
+            return got !is ShelfFileFetch.Done
+        }
         try {
             if (shared) {
-                DeviceLinks.eachReachable(ctx, shouldStop) { lan ->
-                    val got = try { from(lan) } catch (e: LanRevoked) { throw e } catch (_: UploadInterrupted) { return@eachReachable false } catch (_: IOException) { null }
-                    // One that lacks the file says so; another may have it.
-                    if (got != null && (res == null || got is ShelfFileFetch.Done)) res = got
-                    got !is ShelfFileFetch.Done
+                // Looking for computers that are not connected takes longer than the cloud.
+                if (cloud != null && DeviceLinks.connected(ctx).all(::ask) && !shouldStop()) try {
+                    cloud.fetch(hash!!, expectedSize, part, shouldStop)
+                    res = ShelfFileFetch.Done(part.length(), hash)
+                } catch (e: IOException) {
+                    Log.d("SlipstreamCloud", "not loaded: ${e.javaClass.simpleName}")
                 }
+                if (res !is ShelfFileFetch.Done && !shouldStop()) DeviceLinks.eachReachable(ctx, shouldStop, use = ::ask)
             } else {
                 res = LanSession.obtain(ctx)?.let(::from)
             }
@@ -268,6 +325,8 @@ object ShelfCache {
         return when (val got = res) {
             null -> ShelfFileResult.Failed(
                 if (!shared) "Couldn't reach PC to download file"
+                else if (cloud != null) "Couldn't download this file. Check your internet connection."
+                else if (YourDevices.current(ctx)?.computers.isNullOrEmpty()) "This file isn't in your Google Drive yet"
                 else "None of your computers could send this file right now",
             )
             is ShelfFileFetch.Done -> {
@@ -340,6 +399,7 @@ object ShelfCache {
 
     /** Fetches the full UTF-8 text of a truncated (>64 KiB) text/code item on demand. */
     fun fetchFullText(ctx: Context, itemId: String, expectedSize: Long, expectedSha256: String? = null): String? {
+        Outbox.normalizeSha256(expectedSha256)?.let { CloudBackup.signedIn(ctx)?.text(it) }?.let { return it }
         val f = fetchFullFile(ctx, itemId, TEXT_NAME, expectedSize, expectedSha256) ?: return null
         return try {
             f.readText(Charsets.UTF_8)

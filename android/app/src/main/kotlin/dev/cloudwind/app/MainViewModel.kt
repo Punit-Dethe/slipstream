@@ -1,10 +1,14 @@
 package dev.cloudwind.app
 
 import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.cloudwind.core.ConnectionState
+import dev.cloudwind.core.DeviceCard
+import dev.cloudwind.core.DeviceDecision
 import dev.cloudwind.core.LanEndpoint
 import dev.cloudwind.core.LanInvalidPairToken
 import dev.cloudwind.core.LanRevoked
@@ -82,6 +86,9 @@ data class UiState(
     val devices: List<DeviceRow> = emptyList(),
     /** The collections are the user's own here, not the mirror of one paired PC. */
     val sharedCollections: Boolean = false,
+    val cloud: CloudState = CloudState(),
+    /** Checksums of files that would come from the cloud. */
+    val onlyInCloud: Set<String> = emptySet(),
 ) {
     /** High-level PC connection state: connecting, connected, offline, or needs pairing. */
     val connectionState: ConnectionState
@@ -125,6 +132,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** How far the lists on screen follow the shared library; 0 reads everything. */
     private var shownRevision = 0L
     private val shelfRefresh = Any()
+    private val cloud by lazy { CloudBackup.of(app) }
 
     /**
      * PC status lives in [Settings] and changes from workers / LAN sessions; react to those writes
@@ -168,7 +176,44 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _state.update { it.copy(devices = rows, paired = it.paired || rows.isNotEmpty()) }
             }
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            cloud.check()
+            cloud.state.collect { now ->
+                val before = _state.value.cloud
+                _state.update { it.copy(cloud = now) }
+                if (now.waiting != before.waiting || now.everywhere != before.everywhere || now.files != before.files || now.email != before.email) refreshShelf(force = true)
+            }
+        }
         refresh()
+    }
+
+    // ---- Cloud backup ----
+
+    suspend fun followCloud() = cloud.follow()
+
+    /** [show] gets the screen of Google when the user has to choose or agree. */
+    fun signIn(show: (PendingIntent) -> Unit) {
+        viewModelScope.launch { cloud.signIn()?.let(show) }
+    }
+
+    fun signInAnswered(data: Intent?) {
+        viewModelScope.launch { cloud.answer(data) }
+    }
+
+    fun signOut() {
+        viewModelScope.launch { cloud.signOut() }
+    }
+
+    fun syncCloudNow() = cloud.ask()
+
+    fun decide(device: DeviceCard, decision: DeviceDecision, onError: (String) -> Unit) {
+        viewModelScope.launch {
+            try {
+                cloud.decide(device, decision)
+            } catch (e: IOException) {
+                onError(e.message ?: "Couldn't save that. Try again.")
+            }
+        }
     }
 
     override fun onCleared() {
@@ -281,7 +326,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             items = mirror.items.values.sortedWith(ShelfLists.itemOrder)
             news = items
         }
-        val pending = shelfDb.unsentCount
+        val inCloud = prev.cloud
+        val pending = if (inCloud.email != null && inCloud.everywhere) inCloud.waiting else shelfDb.unsentCount
+        val onlyInCloud = if (inCloud.email == null) emptySet() else cloud.onlyThere(items.mapNotNull { item -> item.sha256.takeIf { item.has_file } })
         val quarantined = shelfDb.listQuarantinedOps()
         val syncedAt = shelfDb.lastSyncedAtMs
         val unsupported = shelfDb.pcUnsupported
@@ -299,6 +346,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 shelfItems = items,
                 sharedCollections = shelfDb.library.active,
                 shelfPendingCount = pending,
+                onlyInCloud = onlyInCloud,
                 quarantinedOps = quarantined,
                 shelfLastSyncedAtMs = syncedAt,
                 shelfUnsupported = unsupported,
@@ -661,9 +709,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         reconnectNudge.trySend(Unit)
+        val throughCloud = _state.value.cloud.run { email != null && !signInAgain }
+        if (throughCloud) cloud.ask()
         viewModelScope.launch {
             try {
                 val app = getApplication<Application>()
+                if (_state.value.devices.run { isNotEmpty() && none { it.computer } }) return@launch
                 if (_state.value.connectionState == ConnectionState.OFFLINE) {
                     setConnectionState(ConnectionState.CONNECTING)
                 }
@@ -690,7 +741,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     -> setConnectionState(ConnectionState.OFFLINE)
                     else -> Unit
                 }
-                onResult(SyncNowStatus.messageFor(r, settings.pcName.orEmpty()))
+                val away = r == ShelfSyncManager.Outcome.OffNetwork || r == ShelfSyncManager.Outcome.PcNotFound
+                if (!(away && throughCloud)) onResult(SyncNowStatus.messageFor(r, settings.pcName.orEmpty()))
             } finally {
                 manualSyncRunning.set(false)
             }
@@ -920,7 +972,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Downloads the full file for a clip on demand, preserving a user-facing error reason on failure. */
     suspend fun downloadClipFileResult(item: ShelfItem): ShelfFileResult = withContext(Dispatchers.IO) {
         if (PendingShelfOp.isPendingId(item.id)) return@withContext ShelfFileResult.Failed("Item hasn't synced yet")
-        ShelfCache.fetchFullFileResult(getApplication(), item.id, item.name, item.size, item.sha256)
+        ShelfCache.fetchFullFileResult(getApplication(), item.id, item.name, item.size, item.sha256).also { result ->
+            val sha256 = item.sha256
+            if (result is ShelfFileResult.Ready && sha256 != null) _state.update { it.copy(onlyInCloud = it.onlyInCloud - sha256) }
+        }
     }
 
     /** Fast FTS4 search across synced items plus in-memory matching for pending optimistic items. */

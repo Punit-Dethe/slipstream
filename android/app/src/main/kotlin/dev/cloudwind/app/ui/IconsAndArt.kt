@@ -247,6 +247,21 @@ fun PcTileIcon(tint: Color, modifier: Modifier = Modifier.size(17.dp)) {
 }
 
 @Composable
+fun CloudIcon(tint: Color, modifier: Modifier = Modifier.size(18.dp)) {
+    Canvas(modifier) {
+        val s = size.minDimension / 24f
+        val p = Path().apply {
+            moveTo(7f * s, 19f * s)
+            cubicTo(0.6f * s, 19f * s, 0.6f * s, 10.4f * s, 6.6f * s, 10f * s)
+            cubicTo(7.4f * s, 3.4f * s, 16.4f * s, 3.2f * s, 17.4f * s, 10f * s)
+            cubicTo(23f * s, 10.2f * s, 23f * s, 19f * s, 17.2f * s, 19f * s)
+            close()
+        }
+        drawPath(p, tint, style = Stroke(2.0f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+@Composable
 fun PhoneTileIcon(tint: Color, modifier: Modifier = Modifier.size(17.dp)) {
     Canvas(modifier) {
         val s = size.minDimension / 24f

@@ -322,12 +322,13 @@ fun ClipsGridScreen(
             ) {
                 items(filtered, key = { it.id }) { item ->
                     if (item.has_thumb && item.id !in ui.shelfThumbPaths) {
-                        LaunchedEffect(item.id) { onRequestThumb(item.id) }
+                        LaunchedEffect(item.id, ui.cloud.files) { onRequestThumb(item.id) }
                     }
                     ClipGridCard(
                         item = item,
                         thumbPath = ui.shelfThumbPaths[item.id],
                         onClick = { onSelectClip(item) },
+                        inCloud = item.sha256 in ui.onlyInCloud,
                     )
                 }
             }
@@ -385,6 +386,7 @@ fun ClipGridCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     mediaUri: String? = null,
+    inCloud: Boolean = false,
 ) {
     val col = CwTheme.colors
     val shape = RoundedCornerShape(16.dp)
@@ -793,6 +795,8 @@ fun ClipGridCard(
                     .semantics { contentDescription = "Queued" },
             )
         }
+
+        if (inCloud) InCloudMark(Modifier.align(Alignment.TopStart).padding(9.dp))
 
         // Top-right favorite star badge
         if (item.favorite) {
