@@ -1,0 +1,231 @@
+use std::{
+    io::{self, Read, Write},
+    net::ToSocketAddrs,
+    sync::{atomic::AtomicU64, Arc},
+    time::{Duration, Instant},
+};
+
+use mio::{net::TcpStream, Events, Interest, Poll, Token};
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use rustls_platform_verifier::BuilderVerifierExt;
+use tungstenite::{
+    client::{client_with_config, IntoClientRequest},
+    handshake::HandshakeError,
+    protocol::WebSocketConfig,
+    Error, WebSocket,
+};
+use url::Url;
+
+use super::{keys::Room, MAX_FRAME};
+
+const SOCKET: Token = Token(1);
+const TIMEOUT: Duration = Duration::from_secs(12);
+
+pub(super) struct Poller {
+    pub poll: Poll,
+    events: Events,
+    #[cfg(unix)]
+    network: Option<super::network::Notifications>,
+}
+
+impl Poller {
+    pub fn new(network: Arc<AtomicU64>, watch: bool) -> io::Result<Self> {
+        let poll = Poll::new()?;
+        #[cfg(unix)]
+        let network = watch
+            .then(|| super::network::Notifications::watch(poll.registry(), network).ok())
+            .flatten();
+        #[cfg(not(unix))]
+        let _ = (network, watch);
+        Ok(Self {
+            poll,
+            events: Events::with_capacity(8),
+            #[cfg(unix)]
+            network,
+        })
+    }
+
+    pub fn wait(&mut self, until: Option<Instant>) {
+        let timeout = until.map(|until| until.saturating_duration_since(Instant::now()));
+        let _ = self.poll.poll(&mut self.events, timeout);
+        #[cfg(unix)]
+        if let Some(network) = &mut self.network {
+            if self
+                .events
+                .iter()
+                .any(|event| event.token() == super::network::TOKEN)
+            {
+                network.changed();
+            }
+        }
+    }
+
+    pub fn connect(
+        &mut self,
+        url: &Url,
+        room: &Room,
+        tls: &mut Option<Arc<ClientConfig>>,
+        cancelled: impl Fn() -> bool,
+    ) -> Option<(WebSocket<Stream>, Instant)> {
+        let deadline = Instant::now() + TIMEOUT;
+        let host = url.host_str()?.trim_matches(['[', ']']);
+        let port = url
+            .port()
+            .unwrap_or(if url.scheme() == "wss" { 443 } else { 80 });
+        let mut stream = None;
+        for address in (host, port).to_socket_addrs().ok()? {
+            if cancelled() || Instant::now() >= deadline {
+                return None;
+            }
+            let Ok(mut tcp) = TcpStream::connect(address) else {
+                continue;
+            };
+            self.poll
+                .registry()
+                .register(&mut tcp, SOCKET, Interest::READABLE | Interest::WRITABLE)
+                .ok()?;
+            loop {
+                if cancelled() || Instant::now() >= deadline || tcp.take_error().ok()?.is_some() {
+                    break;
+                }
+                if tcp.peer_addr().is_ok() {
+                    stream = Some(tcp);
+                    break;
+                }
+                self.wait(Some(deadline));
+            }
+            if stream.is_some() {
+                break;
+            }
+        }
+        let tcp = stream?;
+        let mut stream = if url.scheme() == "wss" {
+            let config = if let Some(config) = tls {
+                config.clone()
+            } else {
+                let config = Arc::new(
+                    ClientConfig::builder_with_provider(Arc::new(
+                        rustls::crypto::ring::default_provider(),
+                    ))
+                    .with_safe_default_protocol_versions()
+                    .ok()?
+                    .with_platform_verifier()
+                    .ok()?
+                    .with_no_client_auth(),
+                );
+                *tls = Some(config.clone());
+                config
+            };
+            let mut tls = StreamOwned::new(
+                ClientConnection::new(config, host.to_owned().try_into().ok()?).ok()?,
+                tcp,
+            );
+            while tls.conn.is_handshaking() || tls.conn.wants_write() {
+                if cancelled() || Instant::now() >= deadline {
+                    return None;
+                }
+                match tls.conn.complete_io(&mut tls.sock) {
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        let writable = tls.conn.wants_write();
+                        self.interest(&mut tls.sock, writable).ok()?;
+                        self.wait(Some(deadline));
+                    }
+                    Err(_) => return None,
+                }
+            }
+            Stream::Tls(Box::new(tls))
+        } else {
+            Stream::Plain(tcp)
+        };
+
+        // The socket is already registered. Retain write readiness for the request.
+        self.interest(stream.socket(), true).ok()?;
+        let mut request = url.as_str().into_client_request().ok()?;
+        let mut bearer = format!("Bearer {}", room.secret.as_str());
+        let mut header = bearer.parse::<tungstenite::http::HeaderValue>().ok()?;
+        zeroize::Zeroize::zeroize(&mut bearer);
+        header.set_sensitive(true);
+        request.headers_mut().insert("Authorization", header);
+        request
+            .headers_mut()
+            .insert("X-Slipstream-Address", room.address.parse().ok()?);
+        let config = WebSocketConfig::default()
+            .read_buffer_size(4096)
+            .write_buffer_size(0)
+            .max_write_buffer_size(2 * MAX_FRAME)
+            .max_message_size(Some(MAX_FRAME))
+            .max_frame_size(Some(MAX_FRAME));
+        let requested = Instant::now();
+        let mut result = client_with_config(request, stream, Some(config));
+        loop {
+            match result {
+                Ok((socket, _)) => return Some((socket, requested)),
+                Err(HandshakeError::Interrupted(pending)) => {
+                    if cancelled() || Instant::now() >= deadline {
+                        return None;
+                    }
+                    self.wait(Some(deadline));
+                    result = pending.handshake();
+                }
+                Err(HandshakeError::Failure(_)) => return None,
+            }
+        }
+    }
+
+    pub fn interest(&self, tcp: &mut TcpStream, writable: bool) -> io::Result<()> {
+        let interest = if writable {
+            Interest::READABLE | Interest::WRITABLE
+        } else {
+            Interest::READABLE
+        };
+        self.poll.registry().reregister(tcp, SOCKET, interest)
+    }
+}
+
+pub(super) fn blocked(error: &Error) -> bool {
+    matches!(error, Error::Io(error) if error.kind() == io::ErrorKind::WouldBlock)
+}
+
+pub(super) enum Stream {
+    Plain(TcpStream),
+    Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
+}
+
+impl Stream {
+    pub fn socket(&mut self) -> &mut TcpStream {
+        match self {
+            Self::Plain(tcp) => tcp,
+            Self::Tls(tls) => &mut tls.sock,
+        }
+    }
+
+    pub fn wants_write(&self) -> bool {
+        matches!(self, Self::Tls(tls) if tls.conn.wants_write())
+    }
+}
+
+impl Read for Stream {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.read(bytes),
+            Self::Tls(tls) => tls.read(bytes),
+        }
+    }
+}
+
+impl Write for Stream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(tcp) => tcp.write(bytes),
+            Self::Tls(tls) => tls.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Plain(tcp) => tcp.flush(),
+            Self::Tls(tls) => tls.flush(),
+        }
+    }
+}

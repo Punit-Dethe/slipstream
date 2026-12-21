@@ -20,6 +20,8 @@ pub const LIBRARY_PAGE_LIMIT: usize = 500;
 pub const LIBRARY_INLINE_LIMIT: usize = 64 * 1024;
 const RETENTION: i64 = 365 * 24 * 60 * 60 * 1000;
 const CLOCK_SKEW: i64 = 24 * 60 * 60 * 1000;
+const CLOCK_OFFSET: &str =
+    "SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'library_clock_offset'), 0)";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamped<T> {
@@ -1869,6 +1871,88 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Track only local field writes. The queue is transactional and exists only while there
+    /// are other devices on the hub. Upload selection and acknowledgement are independent.
+    pub fn hub_capture(&self, enable: bool) -> Result<()> {
+        let conn = self.lock();
+        if !enable {
+            return conn
+                .execute_batch(
+                    "DROP TRIGGER IF EXISTS temp.hub_insert;
+                 DROP TRIGGER IF EXISTS temp.hub_update;
+                 DROP TABLE IF EXISTS temp.hub_changes;",
+                )
+                .db();
+        }
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS hub_changes (
+                kind INTEGER NOT NULL, uid TEXT NOT NULL, stamp TEXT NOT NULL, PRIMARY KEY (kind, uid)
+             ) WITHOUT ROWID;",
+        ).db()?;
+        for (trigger, operation) in [("hub_insert", "INSERT"), ("hub_update", "UPDATE")] {
+            conn.execute_batch(&format!(
+                "CREATE TEMP TRIGGER IF NOT EXISTS {trigger} AFTER {operation} ON main.library_fields
+                 WHEN (SELECT applying = 0 AND stamp = new.stamp FROM main.library_state)
+                 BEGIN
+                    INSERT INTO hub_changes SELECT new.kind, new.uid, new.stamp
+                    WHERE (SELECT count(*) FROM hub_changes) < 1024
+                    ON CONFLICT(kind, uid) DO UPDATE SET stamp = excluded.stamp;
+                 END;"
+            )).db()?;
+        }
+        Ok(())
+    }
+
+    pub fn hub_has_changes(&self) -> Result<bool> {
+        self.lock()
+            .query_row("SELECT EXISTS(SELECT 1 FROM temp.hub_changes)", [], |row| {
+                row.get(0)
+            })
+            .db()
+    }
+
+    pub fn hub_take_records(&self, mut send: impl FnMut(CloudRecord) -> bool) -> Result<()> {
+        let conn = self.lock();
+        let mut query = conn.prepare(
+            "SELECT kind, uid FROM temp.hub_changes h WHERE EXISTS (
+                SELECT 1 FROM library_fields f WHERE f.kind = h.kind AND f.uid = h.uid AND f.stamp = h.stamp
+             ) ORDER BY kind, uid",
+        ).db()?;
+        let mut rows = query.query([]).db()?;
+        while let Some(row) = rows.next().db()? {
+            if let Some(record) = cloud_wire_record(&conn, row.get(0).db()?, row.get(1).db()?)? {
+                if !send(record) {
+                    break;
+                }
+            }
+        }
+        drop(rows);
+        conn.execute("DELETE FROM temp.hub_changes", []).db()?;
+        Ok(())
+    }
+
+    pub fn set_library_clock_offset(&self, offset_ms: i64) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let previous = tx
+            .query_row(CLOCK_OFFSET, [], |row| row.get::<_, i64>(0))
+            .db()?;
+        if previous != offset_ms {
+            tx.execute(
+                "INSERT OR REPLACE INTO meta(key, value) VALUES ('library_clock_offset', ?1)",
+                [offset_ms.to_string()],
+            )
+            .db()?;
+            let corrected = now_ms_db().saturating_add(offset_ms);
+            tx.execute(
+                "UPDATE library_state SET millis = ?1, counter = 0 WHERE millis > ?1 + 2000",
+                [corrected],
+            )
+            .db()?;
+        }
+        tx.commit().db()
+    }
+
     pub fn cloud_validate(&self, record: &CloudRecord) -> Result<()> {
         match record {
             CloudRecord::Collection(record) => {
@@ -2070,7 +2154,10 @@ impl SqliteStore {
         .db()?;
         let mut events = Vec::new();
         let mut removed = Vec::new();
-        let now = now_ms_db();
+        let now = now_ms_db().saturating_add(
+            tx.query_row(CLOCK_OFFSET, [], |row| row.get::<_, i64>(0))
+                .db()?,
+        );
         let prior_rev = state(&tx)?.1;
         for c in &page.collections {
             let incoming = category_fields(c)?;

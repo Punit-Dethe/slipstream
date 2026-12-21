@@ -87,31 +87,6 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
              kind INTEGER NOT NULL, uid TEXT NOT NULL, version TEXT NOT NULL,
              PRIMARY KEY(kind, uid)
          ) WITHOUT ROWID;
-         CREATE TRIGGER cloud_capture_object_insert AFTER INSERT ON library_objects
-         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
-             INSERT OR REPLACE INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)));
-         END;
-         CREATE TRIGGER cloud_capture_object_update AFTER UPDATE OF rev ON library_objects
-         WHEN new.rev != old.rev AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
-             INSERT OR REPLACE INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)));
-         END;
-         CREATE TRIGGER cloud_capture_object_delete AFTER DELETE ON library_objects
-         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
-             INSERT OR REPLACE INTO cloud_dirty VALUES(old.kind, old.uid, hex(randomblob(8)));
-         END;
-         CREATE TRIGGER cloud_capture_visibility AFTER UPDATE OF shared ON categories
-         WHEN new.shared != old.shared AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
-             INSERT OR REPLACE INTO cloud_dirty VALUES(0, new.sync_uid, hex(randomblob(8)));
-             INSERT OR REPLACE INTO cloud_dirty
-                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
-                 WHERE kind = 1 AND field = new.sync_uid;
-         END;
-         CREATE TRIGGER cloud_capture_collection_delete BEFORE DELETE ON categories
-         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
-             INSERT OR REPLACE INTO cloud_dirty
-                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
-                 WHERE kind = 1 AND field = old.sync_uid;
-         END;
          CREATE TABLE cloud_rows (
              kind INTEGER NOT NULL, uid TEXT NOT NULL, digest TEXT NOT NULL, bucket INTEGER NOT NULL,
              first INTEGER NOT NULL, last INTEGER NOT NULL, local INTEGER NOT NULL, present INTEGER NOT NULL,
@@ -140,7 +115,52 @@ pub(super) fn migrate_v23(tx: &rusqlite::Transaction<'_>) -> Result<()> {
          ) WITHOUT ROWID;
          INSERT INTO cloud_dirty SELECT kind, uid, hex(randomblob(8)) FROM library_objects
              WHERE EXISTS (SELECT 1 FROM cloud_state);",
-    ).db()
+    ).db()?;
+    migrate_dirty_triggers(tx)
+}
+
+pub(super) fn migrate_dirty_triggers(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    // An outer library UPSERT can override INSERT OR REPLACE in a nested trigger.
+    // An explicit UPSERT preserves the dirty row's version even when edits overlap merges.
+    tx.execute_batch(
+        "DROP TRIGGER IF EXISTS cloud_capture_object_insert;
+         DROP TRIGGER IF EXISTS cloud_capture_object_update;
+         DROP TRIGGER IF EXISTS cloud_capture_object_delete;
+         DROP TRIGGER IF EXISTS cloud_capture_visibility;
+         DROP TRIGGER IF EXISTS cloud_capture_collection_delete;
+         CREATE TRIGGER cloud_capture_object_insert AFTER INSERT ON library_objects
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)))
+             ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+         END;
+         CREATE TRIGGER cloud_capture_object_update AFTER UPDATE OF rev ON library_objects
+         WHEN new.rev != old.rev AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT INTO cloud_dirty VALUES(new.kind, new.uid, hex(randomblob(8)))
+             ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+         END;
+         CREATE TRIGGER cloud_capture_object_delete AFTER DELETE ON library_objects
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT INTO cloud_dirty VALUES(old.kind, old.uid, hex(randomblob(8)))
+             ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+         END;
+         CREATE TRIGGER cloud_capture_visibility AFTER UPDATE OF shared ON categories
+         WHEN new.shared != old.shared AND EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT INTO cloud_dirty VALUES(0, new.sync_uid, hex(randomblob(8)))
+                 ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+             INSERT INTO cloud_dirty
+                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                 WHERE kind = 1 AND field = new.sync_uid
+                 ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+         END;
+         CREATE TRIGGER cloud_capture_collection_delete BEFORE DELETE ON categories
+         WHEN EXISTS(SELECT 1 FROM cloud_state) BEGIN
+             INSERT INTO cloud_dirty
+                 SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                 WHERE kind = 1 AND field = old.sync_uid
+                 ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+         END;",
+    )
+    .db()
 }
 
 pub(super) fn migrate_v25(tx: &rusqlite::Transaction<'_>) -> Result<()> {

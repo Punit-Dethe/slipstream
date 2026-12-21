@@ -725,6 +725,14 @@ impl SqliteStore {
             })
     }
 
+    pub fn seal_local_metadata(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
+        self.current_sealer()?.seal(plaintext)
+    }
+
+    pub fn unseal_local_metadata(&self, sealed: &[u8]) -> Result<Vec<u8>> {
+        self.current_sealer()?.unseal(sealed)
+    }
+
     /// Decrypt and return the plaintext of a concealed secret on demand (never cached in memory).
     /// Returns `Ok(None)` if the item does not exist or has no sealed secret entry.
     /// Protected files have no text value and return an error.

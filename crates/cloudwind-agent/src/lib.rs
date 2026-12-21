@@ -140,6 +140,8 @@ struct Config {
     /// docs/PUSH_WAKE_SETUP.md.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slipstream_wake_relay_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slipstream_hub_url: Option<String>,
     #[cfg(feature = "shelf")]
     #[serde(default)]
     shelf: cloudwind_shelf_core::ShelfSettings,
@@ -158,6 +160,7 @@ impl Config {
             quick_send_ttl_secs: None,
             device_name: None,
             slipstream_wake_relay_url: None,
+            slipstream_hub_url: None,
             shelf: Default::default(),
         }
     }
@@ -920,6 +923,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
     if let Some((shelf, library)) = shelf.as_ref().zip(library) {
         if let Err(err) = cloud::service::Service::install(
             &rt, &state_dir, shelf.sync().store().clone(), library, identity.fingerprint.clone(),
+            cloud::hub::resolve_url(cfg.slipstream_hub_url.as_deref()),
         ) {
             rt.record_error(format!("Could not open cloud backup: {err:#}"));
         }

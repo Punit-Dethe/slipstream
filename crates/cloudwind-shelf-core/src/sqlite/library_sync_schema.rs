@@ -91,10 +91,14 @@ CREATE INDEX library_pending_uid ON library_pending(uid);
 /// device whose clock ran far ahead cannot make the object uneditable or undeletable. The clock
 /// itself is not moved forward by that.
 fn tick(kind: i64, uid: &str) -> String {
+    let now = format!(
+        "({NOW} + COALESCE((SELECT CAST(value AS INTEGER) FROM meta
+                           WHERE key = 'library_clock_offset'), 0))"
+    );
     format!(
         "UPDATE library_state SET rev = rev + 1,
-          millis = MAX({NOW}, millis + (counter = 65535)),
-          counter = CASE WHEN {NOW} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;
+          millis = MAX({now}, millis + (counter = 65535)),
+          counter = CASE WHEN {now} > millis OR counter = 65535 THEN 0 ELSE counter + 1 END;
          UPDATE library_state SET stamp = max(printf('%012x-%04x-%s', millis, counter, device), coalesce((
             SELECT printf('%012x-%04x-%s', next >> 16, next & 65535, device) FROM (
               SELECT ((('0x' || substr(last, 1, 12)) ->> '$') << 16)
@@ -399,6 +403,25 @@ pub(super) fn migrate(tx: &Transaction<'_>) -> Result<()> {
         tick(CATEGORY, "NULL")
     )).db()?;
     sync::multi_category_triggers(tx).db()
+}
+
+pub(super) fn migrate_clock(tx: &Transaction<'_>) -> Result<()> {
+    let mut query = tx.prepare(
+        "SELECT name FROM sqlite_schema WHERE type = 'trigger' AND
+         (name GLOB 'library_cat_*' OR name IN ('library_item_bd', 'library_item_au', 'library_item_withdraw')
+          OR name GLOB 'library_member_*' OR name GLOB 'library_format_*')",
+    ).db()?;
+    let names = query
+        .query_map([], |row| row.get::<_, String>(0))
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()?;
+    drop(query);
+    for name in names {
+        tx.execute_batch(&format!("DROP TRIGGER \"{}\";", name.replace('"', "\"\"")))
+            .db()?;
+    }
+    tx.execute_batch(&triggers()).db()
 }
 
 pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {

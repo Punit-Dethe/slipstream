@@ -400,6 +400,12 @@ struct Data {
     clock_ms: u64,
     #[serde(default)]
     clock_counter: u16,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    clock_offset: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
 }
 
 impl Data {
@@ -618,7 +624,8 @@ impl Members {
     ) -> Result<T> {
         let mut current = self.data.lock().unwrap();
         let mut next = current.clone();
-        let (value, changed) = change(&mut next, &self.key, now_ms())?;
+        let now = now_ms().saturating_add_signed(current.clock_offset);
+        let (value, changed) = change(&mut next, &self.key, now)?;
         if changed {
             persist(&self.path, &next)?;
             *current = next;
@@ -627,6 +634,29 @@ impl Members {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(value)
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn now_ms(&self) -> u64 {
+        now_ms().saturating_add_signed(self.data.lock().unwrap().clock_offset)
+    }
+
+    #[cfg(feature = "shelf")]
+    pub(crate) fn set_clock_offset(&self, offset: i64) -> Result<()> {
+        let mut current = self.data.lock().unwrap();
+        if current.clock_offset == offset {
+            return Ok(());
+        }
+        let mut next = current.clone();
+        next.clock_offset = offset;
+        let now = now_ms().saturating_add_signed(offset);
+        if next.clock_ms > now.saturating_add(2_000) {
+            next.clock_ms = now;
+            next.clock_counter = 0;
+        }
+        persist(&self.path, &next)?;
+        *current = next;
+        Ok(())
     }
 
     pub fn get(&self, id: &str) -> Option<Member> {

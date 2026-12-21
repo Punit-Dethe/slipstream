@@ -2,6 +2,7 @@
 pub(crate) mod devices;
 pub mod drive;
 mod files;
+pub(crate) mod hub;
 pub(crate) mod service;
 mod store;
 mod wire;
@@ -108,6 +109,10 @@ pub struct Engine<S, C> {
     takeover: BTreeSet<String>,
     status: Status,
     files: FileHandle<S>,
+    hub: Option<Arc<hub::Socket>>,
+    hub_key_changed: bool,
+    hub_looked: bool,
+    hub_wanted: BTreeSet<String>,
 }
 
 impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
@@ -144,7 +149,47 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             takeover: BTreeSet::new(),
             status: Status::default(),
             files,
+            hub: None,
+            hub_key_changed: false,
+            hub_looked: false,
+            hub_wanted: BTreeSet::new(),
         })
+    }
+
+    fn attach_hub(&mut self, hub: Arc<hub::Socket>) {
+        self.files.attach_hub(Arc::downgrade(&hub));
+        self.hub = Some(hub);
+    }
+
+    fn observe_hub(&mut self, change: &Change) {
+        if self.hub.is_none() {
+            return;
+        }
+        let key = match change {
+            Change::Put(object) => {
+                self.hub_wanted.remove(&object.key);
+                &object.key
+            }
+            Change::Delete(key) => key,
+        };
+        self.hub_key_changed |= key.starts_with(hub::KEY_PREFIX);
+    }
+
+    fn want_hub_keys(&mut self, keys: BTreeSet<String>) -> anyhow::Result<()> {
+        for key in keys {
+            if self.hub_wanted.len() >= 256 {
+                break;
+            }
+            if self.shelf.cloud_object_size(&key)?.is_none()
+                && !self
+                    .devices
+                    .as_ref()
+                    .is_some_and(|devices| devices.observed(&key))
+            {
+                self.hub_wanted.insert(key);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn store(&self) -> &S {
@@ -242,28 +287,37 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         if !self.woken && now < self.next_poll {
             return Ok(());
         }
-        let Some(devices) = &self.devices else {
+        if self.devices.is_none() && self.hub.is_none() {
             return Ok(());
-        };
+        }
         // Collection sync is paused. Keep its durable checkpoint for the next library pass.
         let checkpoint = self.device_checkpoint.as_deref();
+        let store = self.store.clone();
         let Changes {
             token,
             full,
             entries,
         } = if self.woken {
-            self.store.changed_now(checkpoint)?
+            store.changed_now(checkpoint)?
         } else {
-            self.store.changed(checkpoint)?
+            store.changed(checkpoint)?
         };
         if full {
-            devices.reset()?;
+            if let Some(devices) = &self.devices {
+                devices.reset()?;
+            }
         }
-        let now_ms = devices::now_ms();
         for change in entries {
-            devices.observe(&*self.store, &change?, now_ms)?;
+            let change = change?;
+            self.observe_hub(&change);
+            if let Some(devices) = &self.devices {
+                devices.observe(&*self.store, &change, devices.peers.members.now_ms())?;
+            }
         }
-        devices.checkpoint()?;
+        if let Some(devices) = &self.devices {
+            devices.checkpoint()?;
+        }
+        self.hub_looked = true;
         self.device_checkpoint = Some(token);
         self.woken = false;
         self.next_poll = now.saturating_add(self.poll_seconds.unwrap_or(300));
@@ -280,11 +334,12 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
             self.dirty = true;
         }
-        self.scan(now)?;
+        let local = self.scan(now)?;
         let expect_changes = self.woken
             || self.dirty
             || options.flush
-            || !self.work.is_empty()
+            || local
+            || self.hub.is_none() && !self.work.is_empty()
             || self.shelf.cloud_relay_due(now)?;
         let checked = expect_changes
             || now >= self.next_poll
@@ -343,7 +398,8 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         cleanup
     }
 
-    fn scan(&mut self, now: i64) -> anyhow::Result<()> {
+    fn scan(&mut self, now: i64) -> anyhow::Result<bool> {
+        let mut local = false;
         while let Some((kind, uid, version)) = self.shelf.cloud_take_dirty()? {
             let row = self.shelf.cloud_dirty_record(kind, &uid)?;
             let shard = if kind == 0 {
@@ -353,6 +409,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             };
             self.work.insert(shard);
             if let Some(record) = row.record {
+                local |= row.local;
                 let digest = fingerprint(&record)?;
                 self.shelf.cloud_track(
                     kind,
@@ -370,7 +427,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             }
             self.shelf.cloud_ack_dirty(kind, &uid, &version)?;
         }
-        Ok(())
+        Ok(local)
     }
 
     fn refresh(
@@ -397,6 +454,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         expect_changes: bool,
     ) -> anyhow::Result<String> {
         let (_, token) = self.shelf.cloud_identity()?;
+        let store = self.store.clone();
         let Changes {
             token: next,
             full,
@@ -404,9 +462,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         } = {
             let token = if self.full { None } else { token.as_deref() };
             if expect_changes {
-                self.store.changed_now(token)
+                store.changed_now(token)
             } else {
-                self.store.changed(token)
+                store.changed(token)
             }?
         };
         self.dirty = true;
@@ -419,11 +477,11 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 self.shelf.cloud_mark_rebuild(bucket)?;
             }
         }
-        let now_ms = devices::now_ms();
         for change in entries {
             let change = change?;
+            self.observe_hub(&change);
             if let Some(devices) = &self.devices {
-                if devices.observe(&*self.store, &change, now_ms)? {
+                if devices.observe(&*self.store, &change, devices.peers.members.now_ms())? {
                     continue;
                 }
             }
@@ -487,6 +545,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             devices.checkpoint()?;
         }
         self.shelf.cloud_checkpoint(&next)?;
+        self.hub_looked = true;
         self.full = false;
         self.dirty = false;
         Ok(next_writer)
@@ -808,6 +867,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 0 => match self.verify_write(&write) {
                     Ok(()) => {
                         self.shelf.cloud_commit_write(&write.key)?;
+                        if let Some(hub) = &self.hub {
+                            hub.published(&write.key);
+                        }
                         self.dirty = true;
                     }
                     Err(err) if missing(&err) => {}
@@ -1026,6 +1088,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.shelf.cloud_commit_write(&write.key)?;
         if self.shelf.cloud_commit_coverage(bucket)? {
             self.shelf.cloud_mark_rebuild(bucket)?;
+        }
+        if let Some(hub) = &self.hub {
+            hub.published(&write.key);
         }
         Ok(true)
     }

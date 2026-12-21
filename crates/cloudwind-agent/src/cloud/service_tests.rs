@@ -98,7 +98,11 @@ fn setup(auth: Option<FakeLogin>) -> (tempfile::TempDir, Arc<Runtime>, Arc<Servi
         None,
         String::new(),
     ));
-    let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let shelf = Arc::new(
+        SqliteStore::open_in_state_dir(dir.path())
+            .unwrap()
+            .with_sealer(Arc::new(cloudwind_shelf_core::TestSealer::default())),
+    );
     let clock = auth
         .as_ref()
         .map(|auth| auth.store.clone())
@@ -445,4 +449,131 @@ fn signed_in_service_publishes_changes_and_clears_the_introduction_on_sign_out()
     assert!(!auth.store.keys().iter().any(|key| key.contains("/device/")));
     wait_for(|| service.state.lock().unwrap().job.is_none());
     peers.shutdown();
+}
+
+#[test]
+fn signing_out_and_pausing_close_the_hub_and_release_the_worker() {
+    let server = hub::tests::FakeHub::start();
+    let auth = FakeLogin::new(Account::SignedIn);
+    let (_dir, _rt, service) = setup(Some(auth.clone()));
+    service.hub_url.set(server.url.clone()).unwrap();
+    service.reconcile();
+    wait_for(|| server.count() == 1);
+    let first = Arc::downgrade(
+        service
+            .state
+            .lock()
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .hub
+            .get()
+            .unwrap(),
+    );
+    service
+        .action(Action::SetEnabled { enabled: false })
+        .unwrap();
+    wait_for(|| server.count() == 0 && first.upgrade().is_none());
+
+    service
+        .action(Action::SetEnabled { enabled: true })
+        .unwrap();
+    wait_for(|| server.count() == 1);
+    let second = Arc::downgrade(
+        service
+            .state
+            .lock()
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .hub
+            .get()
+            .unwrap(),
+    );
+    service.action(Action::SignOut).unwrap();
+    wait_for(|| server.count() == 0 && second.upgrade().is_none());
+    assert_eq!(service.snapshot().account, Account::SignedOut);
+}
+
+#[test]
+fn removing_a_device_rotates_the_hub_and_disconnects_the_removed_device() {
+    let server = hub::tests::FakeHub::start();
+    let a_auth = FakeLogin::new(Account::SignedOut);
+    let mut b_auth = FakeLogin::new(Account::SignedOut);
+    b_auth.store = a_auth.store.clone();
+    let (a_dir, a_rt, a) = setup(Some(a_auth.clone()));
+    let (b_dir, b_rt, mut b) = setup(Some(b_auth));
+    let a_identity = crate::lan::load_or_create_identity(a_dir.path()).unwrap();
+    let b_identity = crate::lan::load_or_create_identity(b_dir.path()).unwrap();
+    // The other service tests use a single synthetic ID.
+    let mut a = a;
+    Arc::get_mut(&mut a).unwrap().device = a_identity.fingerprint.clone();
+    Arc::get_mut(&mut b).unwrap().device = b_identity.fingerprint.clone();
+    let install = |rt: &Runtime, dir: &Path, identity: &_, service: &Arc<Service<FakeLogin>>| {
+        service.hub_url.set(server.url.clone()).unwrap();
+        let peers = crate::peer::PeerManager::new(
+            dir,
+            identity,
+            "Computer".into(),
+            49731,
+            cloudwind_shelf_core::DeviceSyncSettings {
+                enabled: false,
+                ..Default::default()
+            },
+            Arc::new(crate::peer::NoopFeed),
+            false,
+            Box::new(Vec::new),
+        )
+        .unwrap();
+        let changed = Arc::downgrade(service);
+        peers.set_changed_hook(move || {
+            if let Some(service) = changed.upgrade() {
+                service.reconcile();
+            }
+        });
+        let removal = Arc::downgrade(service);
+        peers.set_cloud_hooks(
+            move || {
+                if let Some(service) = removal.upgrade() {
+                    service.rotate_hub();
+                }
+            },
+            || {},
+        );
+        assert!(rt.peers.set(peers.clone()).is_ok());
+        peers
+    };
+    let a_peers = install(&a_rt, a_dir.path(), &a_identity, &a);
+    let b_peers = install(&b_rt, b_dir.path(), &b_identity, &b);
+    a.action(Action::SignIn).unwrap();
+    wait_for(|| {
+        a_auth
+            .store
+            .keys()
+            .iter()
+            .any(|key| key.contains("/device/"))
+    });
+    b.action(Action::SignIn).unwrap();
+    wait_for(|| {
+        a.hub_online(&b.device)
+            && b.hub_online(&a.device)
+            && a_peers
+                .members
+                .get(&b.device)
+                .is_some_and(|member| member.live())
+    });
+    a_peers.remove_member(&b.device).unwrap();
+    hub::tests::wait_for(|| b.snapshot().account == Account::SignedOut && server.count() == 1);
+    assert!(a_auth
+        .store
+        .keys()
+        .iter()
+        .any(|key| key.contains("/hub/00000002-")));
+    assert!(!a.hub_online(&b.device));
+    a.shutdown();
+    b.shutdown();
+    a_peers.shutdown();
+    b_peers.shutdown();
 }
