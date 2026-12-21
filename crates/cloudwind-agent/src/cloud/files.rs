@@ -29,6 +29,8 @@ pub trait LanFiles: Send + Sync {
 pub trait ItemFiles: Send + Sync {
     /// Starts downloading at once and returns immediately.
     fn fetch(&self, uids: Vec<String>) -> FetchTicket;
+    /// Downloads ahead of need. It never holds up what the user asks for.
+    fn prefetch(&self, _uids: Vec<String>) {}
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>>;
     fn automatic_download_bytes(&self) -> u64 {
         0
@@ -69,6 +71,10 @@ impl ObjectStore for LanOnly {
 impl<S: ObjectStore> ItemFiles for FileHandle<S> {
     fn fetch(&self, uids: Vec<String>) -> FetchTicket {
         self.fetch_now(uids)
+    }
+
+    fn prefetch(&self, uids: Vec<String>) {
+        self.fetch_later(uids);
     }
 
     fn automatic_download_bytes(&self) -> u64 {
@@ -160,8 +166,18 @@ impl FetchTicket {
 
 type Request = Arc<Mutex<FetchProgress>>;
 
+fn new_request(uid: String) -> Request {
+    Arc::new(Mutex::new(FetchProgress {
+        uid,
+        bytes: 0,
+        total: 0,
+        state: FileState::Waiting,
+    }))
+}
+
 struct Work {
     queue: VecDeque<Request>,
+    later: VecDeque<String>,
     active: Vec<Request>,
     background: bool,
     pending: BTreeSet<u8>,
@@ -175,6 +191,7 @@ impl Default for Work {
     fn default() -> Self {
         Self {
             queue: VecDeque::new(),
+            later: VecDeque::new(),
             active: Vec::new(),
             background: false,
             pending: BTreeSet::new(),
@@ -305,6 +322,7 @@ impl<S: ObjectStore> FileHandle<S> {
         self.inner.stopped.store(true, Ordering::Relaxed);
         self.interrupt();
         let mut work = self.inner.work.lock().unwrap();
+        work.later.clear();
         for request in work.queue.drain(..) {
             request.lock().unwrap().state = FileState::Unavailable;
         }
@@ -343,21 +361,12 @@ impl<S: ObjectStore> FileHandle<S> {
                 ticket.push(request.clone());
                 continue;
             }
-            let request = Arc::new(Mutex::new(FetchProgress {
-                uid,
-                bytes: 0,
-                total: 0,
-                state: if self.inner.stopped.load(Ordering::Relaxed) {
-                    FileState::Unavailable
-                } else {
-                    FileState::Waiting
-                },
-            }));
+            let request = new_request(uid);
             ticket.push(request.clone());
-            if !self.inner.stopped.load(Ordering::Relaxed) {
-                work.queue.push_back(request);
-            } else {
+            if self.inner.stopped.load(Ordering::Relaxed) {
                 request.lock().unwrap().state = FileState::Unavailable;
+            } else {
+                work.queue.push_back(request);
             }
         }
         self.interrupt();
@@ -365,9 +374,28 @@ impl<S: ObjectStore> FileHandle<S> {
         FetchTicket { items: ticket }
     }
 
+    fn fetch_later(&self, uids: Vec<String>) {
+        let mut work = self.inner.work.lock().unwrap();
+        if !self.inner.stopped.load(Ordering::Relaxed) {
+            work.later = uids.into();
+            self.start_queued(&mut work);
+        }
+    }
+
     fn start_queued(&self, work: &mut Work) {
         while work.active.len() < 4 {
-            let Some(request) = work.queue.pop_front() else {
+            let request = work.queue.pop_front().or_else(|| {
+                if work.active.len() >= 2 {
+                    return None;
+                }
+                while let Some(uid) = work.later.pop_front() {
+                    if !work.active.iter().any(|r| r.lock().unwrap().uid == uid) {
+                        return Some(new_request(uid));
+                    }
+                }
+                None
+            });
+            let Some(request) = request else {
                 break;
             };
             work.active.push(request.clone());

@@ -1693,3 +1693,69 @@ fn four_foreground_downloads_start_while_a_background_download_is_blocked() {
     lan.gate.notify_all();
     handle.wait_idle();
 }
+
+#[test]
+fn a_selected_file_does_not_wait_for_downloads_ahead_of_need() {
+    use cloudwind_shelf_core::sqlite::LibraryPending;
+    use std::sync::Mutex;
+
+    struct Lan {
+        wanted: Mutex<String>,
+        open: std::sync::atomic::AtomicBool,
+        started: std::sync::atomic::AtomicUsize,
+    }
+    impl LanFiles for Lan {
+        fn fetch(&self, item: &LibraryPending, _: &dyn Fn() -> bool) -> io::Result<bool> {
+            use std::sync::atomic::Ordering::Relaxed;
+            if *self.wanted.lock().unwrap() != item.uid {
+                self.started.fetch_add(1, Relaxed);
+                while !self.open.load(Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            Ok(false)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let files = cat(&a, "Files");
+    for n in 0..6 {
+        pdf(&a, &files, format!("file {n}").as_bytes());
+    }
+    flush(&mut computer(a, &cloud, 1));
+    let mut cb = computer(b.clone(), &cloud, 2);
+    cb.set_limits(Limits {
+        automatic_download_bytes: 0,
+        ..Limits::default()
+    });
+    flush(&mut cb);
+    let mut uids = Vec::new();
+    while let Some(row) = b
+        .cloud_next_record(1, uids.last().map_or("", String::as_str))
+        .unwrap()
+    {
+        uids.push(row.uid);
+    }
+    let wanted = uids.last().unwrap().clone();
+    let lan = Arc::new(Lan {
+        wanted: Mutex::new(wanted.clone()),
+        open: Default::default(),
+        started: Default::default(),
+    });
+    cb.set_lan_files(Some(lan.clone()));
+    let handle = cb.file_handle();
+    ItemFiles::prefetch(&handle, uids);
+    let ticket = handle.fetch_now([wanted]);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ticket.finished() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let started = lan.started.load(std::sync::atomic::Ordering::Relaxed);
+    lan.open.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(ticket.all_here());
+    assert!(started <= 2);
+    handle.wait_idle();
+}

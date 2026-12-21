@@ -573,7 +573,7 @@ impl ShelfApi for AgentShelfApi {
         std::thread::spawn(move || {
             if let Ok(uids) = store.pending_collection_uids(&category, limit) {
                 if !uids.is_empty() {
-                    files.fetch(uids);
+                    files.prefetch(uids);
                 }
             }
         });

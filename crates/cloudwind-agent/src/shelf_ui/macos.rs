@@ -498,8 +498,6 @@ impl Host {
         controller.on_closed_download(|event| {
             let _ = slint::invoke_from_event_loop(move || super::notch_presenter::download_notice(event));
         });
-            }
-        });
         let ui = controller.window();
         ui.on_request_close(|| SlintShelfUi.hide());
         let runtime = self.runtime.clone();
