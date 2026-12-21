@@ -108,6 +108,25 @@ export global SettingsState {
     in-out property <string> receive-dir: "";
     in-out property <int> quick-send-ttl-secs: 86400;
 
+    in property <string> cloud-account: "not_available";
+    in property <string> cloud-email;
+    in property <string> cloud-activity;
+    in property <string> cloud-usage;
+    in property <string> cloud-counts;
+    in property <string> cloud-message;
+    in property <bool> cloud-enabled;
+    in property <bool> cloud-can-sync;
+    in-out property <bool> cloud-toggle;
+    in property <bool> cloud-deleting;
+    in property <bool> cloud-delete-pending;
+    in property <bool> cloud-busy;
+    in property <string> cloud-file-mib;
+    in property <string> cloud-total-mib;
+    in property <string> cloud-reserve-mib;
+    callback cloud-refresh();
+    callback cloud-action(string);
+    callback cloud-save-limits(string, string, string);
+
     // Startup & System
     in-out property <bool> start-on-login: false;
     in-out property <bool> installed: false;
@@ -775,6 +794,153 @@ component PathInfoRow inherits HorizontalLayout {
             horizontal-alignment: right;
             vertical-alignment: center;
             overflow: elide;
+        }
+    }
+}
+
+component CloudNote inherits Text {
+    font-family: Theme.font-sans;
+    font-size: 12px;
+    color: DesktopTheme.ink-2;
+    wrap: word-wrap;
+}
+
+component CloudLimit inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> value <=> field.text;
+    spacing: 10px;
+    CloudNote {
+        text: root.label;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+    }
+    field := DarkInput { width: 94px; }
+}
+
+component CloudBackupSection inherits VerticalLayout {
+    spacing: 8px;
+    property <bool> confirming;
+    property <bool> turning-off;
+    property <bool> editing;
+    property <bool> signed-in: SettingsState.cloud-account == "signed_in";
+    property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
+    property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting;
+    property <string> file-mib;
+    property <string> total-mib;
+    property <string> reserve-mib;
+    SectionHeader { title: "Cloud backup"; }
+    SurfaceCard {
+        VerticalLayout {
+            padding: 16px;
+            spacing: 9px;
+            if !root.signed-in: CloudNote {
+                text: "Keeps your collections safe and in sync when your devices aren't on the same network.";
+            }
+            if !root.signed-in: CloudNote {
+                text: "Slipstream stores your files in your Google Drive without adding its own encryption.";
+            }
+            if !root.signed-in: HorizontalLayout {
+                alignment: start;
+                PillButton {
+                    label: root.waiting ? "Cancel" : "Sign in with Google";
+                    variant: root.waiting ? "default" : "primary";
+                    enabled: !root.busy;
+                    clicked => { SettingsState.cloud-action(root.waiting ? "cancel" : "sign_in"); }
+                }
+            }
+            if root.signed-in: HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: SettingsState.cloud-email;
+                    font-family: Theme.font-sans;
+                    font-size: 13px;
+                    font-weight: 500;
+                    color: DesktopTheme.ink;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                ToggleSwitch {
+                    checked <=> SettingsState.cloud-toggle;
+                    enabled: !root.busy && !SettingsState.cloud-delete-pending;
+                    toggled(value) => {
+                        SettingsState.cloud-toggle = SettingsState.cloud-enabled;
+                        if value { SettingsState.cloud-action("enable"); }
+                        else { root.turning-off = true; root.confirming = true; }
+                    }
+                }
+            }
+            if SettingsState.cloud-activity != "": CloudNote { text: SettingsState.cloud-activity; }
+            if root.signed-in && !SettingsState.cloud-delete-pending: CloudNote { text: SettingsState.cloud-usage; }
+            if root.signed-in && !SettingsState.cloud-delete-pending: CloudNote { text: SettingsState.cloud-counts; }
+            if SettingsState.cloud-message != "": CloudNote { text: SettingsState.cloud-message; }
+            if root.signed-in && !root.confirming && !root.editing: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if !SettingsState.cloud-delete-pending: PillButton {
+                    label: "Sync now";
+                    enabled: !root.busy && SettingsState.cloud-can-sync;
+                    clicked => { SettingsState.cloud-action("sync_now"); }
+                }
+                if !SettingsState.cloud-delete-pending: PillButton {
+                    label: "Limits";
+                    enabled: !root.busy;
+                    clicked => {
+                        root.file-mib = SettingsState.cloud-file-mib;
+                        root.total-mib = SettingsState.cloud-total-mib;
+                        root.reserve-mib = SettingsState.cloud-reserve-mib;
+                        root.editing = true;
+                    }
+                }
+                if SettingsState.cloud-delete-pending: PillButton {
+                    label: "Retry deletion";
+                    enabled: !root.busy;
+                    clicked => { SettingsState.cloud-action("delete_backup"); }
+                }
+                PillButton {
+                    label: "Sign out";
+                    enabled: !root.busy;
+                    clicked => { root.turning-off = false; root.confirming = true; }
+                }
+            }
+            if root.signed-in && root.confirming: VerticalLayout {
+                spacing: 8px;
+                CloudNote {
+                    text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer.";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillButton {
+                        label: "Keep backup";
+                        clicked => { root.confirming = false; SettingsState.cloud-action(root.turning-off ? "disable" : "sign_out"); }
+                    }
+                    PillButton {
+                        label: "Delete backup";
+                        variant: "danger";
+                        clicked => { root.confirming = false; SettingsState.cloud-action("delete_backup"); }
+                    }
+                    PillButton { label: "Cancel"; clicked => { root.confirming = false; } }
+                }
+            }
+            if root.signed-in && root.editing: VerticalLayout {
+                spacing: 8px;
+                CloudLimit { label: "Maximum per file (MiB)"; value <=> root.file-mib; }
+                CloudLimit { label: "Maximum backup size (MiB)"; value <=> root.total-mib; }
+                CloudLimit { label: "Free space to keep in Drive (MiB)"; value <=> root.reserve-mib; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    PillButton {
+                        label: "Save limits";
+                        clicked => {
+                            SettingsState.cloud-save-limits(root.file-mib, root.total-mib, root.reserve-mib);
+                            root.editing = false;
+                        }
+                    }
+                    PillButton { label: "Cancel"; clicked => { root.editing = false; } }
+                }
+            }
         }
     }
 }
@@ -1846,6 +2012,8 @@ export component SettingsPage inherits Rectangle {
                     SectionHeader { title: "This device"; }
                     ThisDeviceCard { }
                 }
+
+                if SettingsState.cloud-account != "not_available": CloudBackupSection { }
 
                 VerticalLayout {
                     spacing: 8px;

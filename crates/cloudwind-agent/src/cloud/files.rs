@@ -3,8 +3,8 @@ use std::{
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     sync::{
-        atomic::{AtomicI64, AtomicU64, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
+        Arc, Condvar, Mutex, OnceLock,
     },
 };
 
@@ -32,6 +32,35 @@ pub trait ItemFiles: Send + Sync {
     fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>>;
     /// Blocks on the network. Call it from a worker thread.
     fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>>;
+}
+
+pub(super) fn lan_only(shelf: Arc<SqliteStore>, lan: Arc<dyn LanFiles>) -> Arc<dyn ItemFiles> {
+    let files = FileHandle::with_cache(shelf, Arc::new(LanOnly), None);
+    files.set_lan_files(Some(lan));
+    Arc::new(files)
+}
+
+struct LanOnly;
+
+impl ObjectStore for LanOnly {
+    fn put(&self, _: &str, _: Upload<'_>) -> io::Result<super::Object> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn get(&self, _: &str, _: u64) -> io::Result<Box<dyn Read + Send>> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+    fn list(&self, _: &str) -> io::Result<super::Listing<'_, super::Object>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn changed(&self, _: Option<&str>) -> io::Result<super::Changes<'_>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn delete(&self, _: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn usage(&self) -> io::Result<super::Usage> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
 }
 
 impl<S: ObjectStore> ItemFiles for FileHandle<S> {
@@ -117,6 +146,7 @@ struct Work {
     pending: BTreeSet<u8>,
     retry_at: i64,
     pass_error: bool,
+    network_error: Option<io::ErrorKind>,
     status: [Status; COLLECTIONS as usize],
 }
 
@@ -129,6 +159,7 @@ impl Default for Work {
             pending: BTreeSet::new(),
             retry_at: i64::MIN,
             pass_error: false,
+            network_error: None,
             status: [Status::default(); COLLECTIONS as usize],
         }
     }
@@ -137,7 +168,10 @@ impl Default for Work {
 struct Transfers<S> {
     shelf: Arc<SqliteStore>,
     store: Arc<S>,
-    cache: Arc<tempfile::TempDir>,
+    cache: Option<Arc<tempfile::TempDir>>,
+    stopped: AtomicBool,
+    done: Condvar,
+    on_work: OnceLock<Box<dyn Fn() + Send + Sync>>,
     lan: Mutex<Option<Arc<dyn LanFiles>>>,
     work: Mutex<Work>,
     now: AtomicI64,
@@ -185,11 +219,22 @@ impl<S: ObjectStore> FileHandle<S> {
         store: Arc<S>,
         cache: Arc<tempfile::TempDir>,
     ) -> Self {
+        Self::with_cache(shelf, store, Some(cache))
+    }
+
+    fn with_cache(
+        shelf: Arc<SqliteStore>,
+        store: Arc<S>,
+        cache: Option<Arc<tempfile::TempDir>>,
+    ) -> Self {
         Self {
             inner: Arc::new(Transfers {
                 shelf,
                 store,
                 cache,
+                stopped: AtomicBool::new(false),
+                done: Condvar::new(),
+                on_work: OnceLock::new(),
                 lan: Mutex::new(None),
                 work: Mutex::new(Work::default()),
                 now: AtomicI64::new(0),
@@ -208,6 +253,43 @@ impl<S: ObjectStore> FileHandle<S> {
 
     pub(super) fn interrupt(&self) {
         self.inner.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn on_work(&self, wake: impl Fn() + Send + Sync + 'static) {
+        let _ = self.inner.on_work.set(Box::new(wake));
+    }
+
+    fn wake(&self) {
+        if let Some(wake) = self.inner.on_work.get() {
+            wake();
+        }
+    }
+
+    pub(super) fn next_due(&self, now: i64) -> i64 {
+        let work = self.inner.work.lock().unwrap();
+        if work.background || !work.active.is_empty() {
+            now.saturating_add(1)
+        } else if !work.pending.is_empty() {
+            work.retry_at.max(now.saturating_add(1))
+        } else {
+            i64::MAX
+        }
+    }
+
+    pub(super) fn take_error(&self) -> Option<io::ErrorKind> {
+        self.inner.work.lock().unwrap().network_error.take()
+    }
+
+    pub(super) fn stop(&self) {
+        self.inner.stopped.store(true, Ordering::Relaxed);
+        self.interrupt();
+        let mut work = self.inner.work.lock().unwrap();
+        for request in work.queue.drain(..) {
+            request.lock().unwrap().state = FileState::Unavailable;
+        }
+        while work.background || !work.active.is_empty() {
+            work = self.inner.done.wait(work).unwrap();
+        }
     }
 
     pub(super) fn status(&self) -> Status {
@@ -244,10 +326,18 @@ impl<S: ObjectStore> FileHandle<S> {
                 uid,
                 bytes: 0,
                 total: 0,
-                state: FileState::Waiting,
+                state: if self.inner.stopped.load(Ordering::Relaxed) {
+                    FileState::Unavailable
+                } else {
+                    FileState::Waiting
+                },
             }));
             ticket.push(request.clone());
-            work.queue.push_back(request);
+            if !self.inner.stopped.load(Ordering::Relaxed) {
+                work.queue.push_back(request);
+            } else {
+                request.lock().unwrap().state = FileState::Unavailable;
+            }
         }
         self.interrupt();
         self.start_queued(&mut work);
@@ -268,6 +358,8 @@ impl<S: ObjectStore> FileHandle<S> {
                 work.pending
                     .insert(item_bucket(&request.lock().unwrap().uid));
                 handle.start_queued(&mut work);
+                handle.inner.done.notify_all();
+                handle.wake();
             });
         }
     }
@@ -286,12 +378,18 @@ impl<S: ObjectStore> FileHandle<S> {
             let fetched = self.fetch(
                 &item,
                 true,
-                || true,
+                || !self.inner.stopped.load(Ordering::Relaxed),
                 |bytes| {
                     request.lock().unwrap().bytes = bytes;
                 },
             );
             if let Err(err) = &fetched {
+                if self.inner.cache.is_none() || self.inner.stopped.load(Ordering::Relaxed) {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+                }
+                if network_down(err) {
+                    self.inner.work.lock().unwrap().network_error = io_kind(err);
+                }
                 self.inner.shelf.cloud_file_error(
                     &item.sha256,
                     false,
@@ -316,7 +414,8 @@ impl<S: ObjectStore> FileHandle<S> {
         let mut work = self.inner.work.lock().unwrap();
         work.pending.extend(buckets);
         let now = self.inner.now.load(Ordering::Relaxed);
-        if work.pending.is_empty()
+        if self.inner.stopped.load(Ordering::Relaxed)
+            || work.pending.is_empty()
             || work.background
             || !work.active.is_empty()
             || !work.queue.is_empty()
@@ -339,11 +438,16 @@ impl<S: ObjectStore> FileHandle<S> {
             } else {
                 if !result.as_ref().err().is_some_and(paused) {
                     work.pass_error = true;
+                    if let Some(error) = result.as_ref().err().filter(|err| network_down(err)) {
+                        work.network_error = io_kind(error);
+                    }
                     work.retry_at = now.saturating_add(5);
                 }
                 work.pending.extend(buckets);
             }
             work.background = false;
+            handle.inner.done.notify_all();
+            handle.wake();
         });
     }
 
@@ -370,7 +474,8 @@ impl<S: ObjectStore> FileHandle<S> {
         };
         let here = self.inner.shelf.cloud_file_here(&item)?;
         let key = format!("{BLOB}{}", item.sha256);
-        let in_cloud = self.inner.shelf.cloud_object_size(&key)? == Some(item.size)
+        let in_cloud = self.inner.cache.is_some()
+            && self.inner.shelf.cloud_object_size(&key)? == Some(item.size)
             && self.inner.shelf.cloud_object_health(&key)? != Some(-1);
         Ok(Some(FileAvailability {
             item,
@@ -652,6 +757,9 @@ impl<S: ObjectStore> FileHandle<S> {
 
     /// Returns verified thumbnail bytes for a shared item, including one whose file is pending.
     pub fn fetch_thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        if self.inner.cache.is_none() || self.inner.stopped.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
         let Some(item) = self.inner.shelf.cloud_pending_item(uid)? else {
             return Ok(None);
         };
@@ -696,7 +804,10 @@ impl<S: ObjectStore> FileHandle<S> {
         if !allowed() {
             return Err(pause().into());
         }
-        let part = self.inner.cache.path().join(format!(
+        let Some(cache) = &self.inner.cache else {
+            return Ok(false);
+        };
+        let part = cache.path().join(format!(
             "{:x}.part",
             Sha256::digest(format!("{foreground}:{}:{}", item.uid, item.sha256).as_bytes())
         ));

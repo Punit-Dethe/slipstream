@@ -37,6 +37,9 @@ jobs:
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
 
       - name: Bundle Slipstream.app (universal) and DMG
+        env:
+          SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
+          SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)
@@ -333,11 +336,17 @@ jobs:
       - name: Test
         run: cargo test --workspace --features cloudwind-agent/shelf --no-fail-fast
       - name: Release build
+        env:
+          SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
+          SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
         run: |
           cargo build --release -p cloudwind-agent --features shelf --bins
           cargo build --release -p cloudwind-desktop
           cargo build --release -p cloudwind-platform --example grain_fake_dictation
       - name: Package (.tar.gz + .deb)
+        env:
+          SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
+          SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           desktop-file-validate packaging/app.slipstream.agent.desktop
