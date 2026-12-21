@@ -90,11 +90,26 @@ private struct ShareScreen: View {
                     Section("Add to a Category") {
                         ForEach(categories) { category in
                             Button { send(category: category.id) } label: {
-                                Label {
-                                    Text(category.name).lineLimit(1)
-                                } icon: {
-                                    Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
-                                        .foregroundStyle(shareSwatch(category.color) ?? .secondary)
+                                HStack {
+                                    Label {
+                                        Text(category.name).lineLimit(1)
+                                    } icon: {
+                                        Image(systemName: category.isExcludedFromAll ? "mic.fill" : "folder.fill")
+                                            .foregroundStyle(shareSwatch(category.color) ?? .secondary)
+                                    }
+                                    if !category.isShared {
+                                        Spacer()
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .accessibilityLabel("Only on this device")
+                                    } else if !category.isCloudBackedUp {
+                                        Spacer()
+                                        Image(systemName: "icloud.slash")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .accessibilityLabel("Not backed up to Google Drive")
+                                    }
                                 }
                             }
                         }
@@ -212,11 +227,12 @@ private struct ShareScreen: View {
                 if useGroup, category != nil || newName != nil {
                     let library = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
                     let items = input
-                    _ = try await Task.detached(priority: .userInitiated) {
+                    let isPrivate = try await Task.detached(priority: .userInitiated) {
                         try library.migrate()
-                        return try library.add(items, category: category, newName: newName, now: now)
+                        _ = try library.add(items, category: category, newName: newName, now: now)
+                        return try newName == nil && category.map { try library.isPrivateCategory($0) } == true
                     }.value
-                    if let paired, paired.storageID == local.storageID, paired.group == true {
+                    if !isPrivate, let paired, paired.storageID == local.storageID, paired.group == true {
                         do {
                             let lan: LAN
                             if let existing = connections.values.first { lan = existing }

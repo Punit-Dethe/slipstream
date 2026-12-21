@@ -96,6 +96,7 @@ enum GroupSync {
         while !rest.isEmpty {
             let first = told == 0
             let (collections, items) = try store.nextPage(&rest)
+            if collections.isEmpty, items.isEmpty { continue }
             told += collections.count + items.count
             let page = LibraryPage(cursor: "\(store.replica).\(revision).\(told)", full: sent == 0 && first,
                 more: !rest.isEmpty, collections: collections, items: items)

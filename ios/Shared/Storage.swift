@@ -10,6 +10,11 @@ struct Category: Codable, Identifiable, Hashable {
     var updated: Int64
     var exclude_from_all: Bool?
     var syncUID: String? = nil
+    var shared: Bool? = nil
+    var cloud: Bool? = nil
+
+    var isShared: Bool { shared != false }
+    var isCloudBackedUp: Bool { cloud != false }
 
     var isExcludedFromAll: Bool {
         exclude_from_all == true

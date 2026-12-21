@@ -41,6 +41,7 @@ actor CloudEngine {
 
     private struct Selection {
         let uid, digest: String
+        var retained: CloudRecord? = nil
     }
 
     private struct Publication {
@@ -602,6 +603,27 @@ actor CloudEngine {
                 files.append(FileRow(uid: row.uid, hash: hash, size: size, mime: content.mime))
             }
         })
+        for (bucket, active) in journal.active {
+            guard let key = CloudStateKey(active.key),
+                  let object = active.id.flatMap({ journal.objects[$0] })
+                    ?? journal.objects.values.first(where: { $0.key == active.key && $0.sha256Checksum == active.sha })
+            else { continue }
+            let snapshot = directory.appendingPathComponent(snapshotName(object))
+            guard FileManager.default.fileExists(atPath: snapshot.path) else { continue }
+            var activeRecords: [CloudRecord] = []
+            try? CloudWire.read(snapshot, key: key) { activeRecords.append($0) }
+            guard !activeRecords.isEmpty else { continue }
+            let withheld = try store.withheldCloudUIDs(collections: bucket == CloudStateKey.collections,
+                                                       candidates: activeRecords.map(\.uid))
+            guard !withheld.isEmpty else { continue }
+            let live = Set((selected[bucket] ?? []).map(\.uid))
+            var added = false
+            for record in activeRecords where !live.contains(record.uid) && withheld.contains(record.uid) {
+                selected[bucket, default: []].append(Selection(uid: record.uid, digest: try record.fingerprint(), retained: record))
+                added = true
+            }
+            if added { selected[bucket]?.sort { $0.uid < $1.uid } }
+        }
         journal.relay = relay
         return (selected, files, waiting)
     }
@@ -734,21 +756,24 @@ actor CloudEngine {
         let key = CloudStateKey(writer: journal.writer, bucket: bucket)
         let target = directory.appendingPathComponent("write-" + CloudWire.hash(key.path))
         let ids = rows.map(\.uid)
-        var offset = 0
+        let liveIDs = rows.filter { $0.retained == nil }.map(\.uid)
+        var liveRecords: [String: CloudRecord] = [:]
+        if !liveIDs.isEmpty {
+            try store.visitCloudRows(collections: bucket == CloudStateKey.collections, ids: liveIDs,
+                                     collection: { liveRecords[$0.uid] = .collection($0) }, item: {
+                guard let row = try itemForCloud($0) else { throw CloudError.unavailable }
+                liveRecords[row.uid] = .item(row)
+            })
+        }
         do {
             try CloudWire.write(target, key: key, device: store.writer) { append in
-                func checked(_ record: CloudRecord) throws {
-                    guard offset < rows.count, rows[offset].uid == record.uid, try rows[offset].digest == record.fingerprint()
+                for selection in rows {
+                    guard let record = selection.retained ?? liveRecords[selection.uid],
+                          record.uid == selection.uid,
+                          try record.fingerprint() == selection.digest
                     else { throw CloudError.unavailable }
                     try append(record)
-                    offset += 1
                 }
-                try store.visitCloudRows(collections: bucket == CloudStateKey.collections, ids: ids,
-                                         collection: { try checked(.collection($0)) }, item: {
-                    guard let row = try itemForCloud($0) else { throw CloudError.unavailable }
-                    try checked(.item(row))
-                })
-                guard offset == rows.count else { throw CloudError.unavailable }
             }
             let body = try fileDigest(target)
             return (Write(key: key.path, digest: digest, sha: body.sha, size: body.size, uids: ids), target)
