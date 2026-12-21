@@ -386,7 +386,8 @@ final class CloudBackup {
             defer {
                 if generation == epoch {
                     work = nil
-                    if pending, !Task.isCancelled { pending = false; run() }
+                    // Also after a cancelled pass, or "Syncing…" stays until the next poll.
+                    if pending { pending = false; run() }
                     else if !active, files == nil { endBackground() }
                 }
             }
