@@ -1091,6 +1091,10 @@ impl ObjectStore for Drive {
         }
     }
 
+    fn upload_parallelism(&self) -> usize {
+        4
+    }
+
     fn close_idle(&self) {
         self.auth.http.close_idle();
     }
@@ -1352,7 +1356,16 @@ impl<R: Read> Read for CheckedRead<'_, R> {
                         "Google Drive I/O stopped",
                     ));
                 }
-                let kind = error.kind();
+                let kind = if matches!(
+                    error
+                        .get_ref()
+                        .and_then(|err| err.downcast_ref::<ureq3::Error>()),
+                    Some(ureq3::Error::Timeout(_))
+                ) {
+                    io::ErrorKind::TimedOut
+                } else {
+                    error.kind()
+                };
                 if kind != io::ErrorKind::Interrupted {
                     if let Some(slot) = &mut self.source_err {
                         slot.get_or_insert(kind);

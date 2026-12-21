@@ -20,8 +20,9 @@ use ureq3::{
     AsSendBody, Body,
 };
 
-pub(super) type DriveResponse = ureq3::http::Response<Body>;
 use url::Url;
+
+pub(super) type DriveResponse = ureq3::http::Response<Body>;
 
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
 

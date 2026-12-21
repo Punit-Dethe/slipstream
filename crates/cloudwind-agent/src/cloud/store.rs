@@ -62,6 +62,9 @@ pub trait ObjectStore: Send + Sync + 'static {
         Ok(None)
     }
     fn delete(&self, key: &str) -> io::Result<()>;
+    fn upload_parallelism(&self) -> usize {
+        1
+    }
     fn close_idle(&self) {}
     fn usage(&self) -> io::Result<Usage>;
 }

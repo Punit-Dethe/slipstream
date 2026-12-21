@@ -161,7 +161,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             self.files.interrupt();
         }
         let result = self.sync(options);
-        self.store.close_idle();
+        self.files.close_idle();
         self.status.error = result.is_err();
         result.map(|()| self.status())
     }
@@ -234,7 +234,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             self.next_cleanup = now.saturating_add(60 * 60);
         }
         publication?;
-        self.cleanup_writes()
+        let cleanup = self.cleanup_writes();
+        self.status.unreadable_state = self.shelf.cloud_unreadable()?;
+        cleanup
     }
 
     fn scan(&mut self, now: i64) -> anyhow::Result<()> {

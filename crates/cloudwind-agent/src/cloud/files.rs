@@ -271,12 +271,12 @@ impl<S: ObjectStore> FileHandle<S> {
             let handle = self.clone();
             std::thread::spawn(move || {
                 handle.run_request(&request);
-                handle.inner.store.close_idle();
                 let mut work = handle.inner.work.lock().unwrap();
                 work.active.retain(|active| !Arc::ptr_eq(active, &request));
                 work.pending
                     .insert(item_bucket(&request.lock().unwrap().uid));
                 handle.start_queued(&mut work);
+                handle.close_if_idle(&work);
             });
         }
     }
@@ -339,7 +339,6 @@ impl<S: ObjectStore> FileHandle<S> {
         work.background = true;
         std::thread::spawn(move || {
             let result = handle.sync_files(limits, generation, &buckets);
-            handle.inner.store.close_idle();
             let mut work = handle.inner.work.lock().unwrap();
             if let Ok(status) = result {
                 work.pass_error = false;
@@ -354,7 +353,18 @@ impl<S: ObjectStore> FileHandle<S> {
                 work.pending.extend(buckets);
             }
             work.background = false;
+            handle.close_if_idle(&work);
         });
+    }
+
+    pub(super) fn close_idle(&self) {
+        self.close_if_idle(&self.inner.work.lock().unwrap());
+    }
+
+    fn close_if_idle(&self, work: &Work) {
+        if !work.background && work.active.is_empty() && work.queue.is_empty() {
+            self.inner.store.close_idle();
+        }
     }
 
     #[cfg(test)]
@@ -436,6 +446,7 @@ impl<S: ObjectStore> FileHandle<S> {
         let shelf = &self.inner.shelf;
         let mut status = [Status::default(); COLLECTIONS as usize];
         let budget = Mutex::new(UploadBudget::default());
+        let workers = self.inner.store.upload_parallelism().clamp(1, FILE_WORKERS);
         // One candidate per changed shard keeps small transfers first without a
         // library-sized sort or scan of file rows in other shards.
         let mut next = BTreeMap::new();
@@ -451,21 +462,29 @@ impl<S: ObjectStore> FileHandle<S> {
             let mut batch = Vec::new();
             let mut hashes = BTreeSet::new();
             while let Some(((size, _), (_, row))) = next.first_key_value() {
-                if !batch.is_empty() && (*size > SMALL_FILE || hashes.contains(&row.hash)) {
+                let local = row.record_backed_up
+                    && shelf
+                        .cloud_pending_item(&row.uid)?
+                        .is_some_and(|item| shelf.cloud_file_here(&item).unwrap_or(false));
+                if !batch.is_empty() && (!local || *size > SMALL_FILE || hashes.contains(&row.hash))
+                {
                     break;
                 }
                 let ((size, uid), (bucket, row)) = next.pop_first().unwrap();
                 hashes.insert(row.hash.clone());
-                batch.push((bucket, row));
+                batch.push((bucket, row, local));
                 if let Some(row) = shelf.cloud_next_file(bucket, size, &uid)? {
                     next.insert((row.bytes, row.uid.clone()), (bucket, row));
                 }
-                if batch.len() == FILE_WORKERS || size > SMALL_FILE {
+                if !local || batch.len() == workers || size > SMALL_FILE {
                     break;
                 }
             }
-            for (bucket, result) in parallel(batch, |(bucket, row)| {
-                (bucket, self.sync_file(limits, now, row, &allowed, &budget))
+            for (bucket, result) in parallel(batch, |(bucket, row, local)| {
+                (
+                    bucket,
+                    self.sync_file(limits, now, row, local, &allowed, &budget),
+                )
             }) {
                 let result = result?;
                 let total = &mut status[bucket as usize];
@@ -483,6 +502,7 @@ impl<S: ObjectStore> FileHandle<S> {
         limits: Limits,
         now: i64,
         row: CloudFileRow,
+        local: bool,
         allowed: &(impl Fn() -> bool + Sync),
         budget: &Mutex<UploadBudget>,
     ) -> anyhow::Result<Status> {
@@ -496,9 +516,6 @@ impl<S: ObjectStore> FileHandle<S> {
         let retry = shelf.cloud_file_error_state(&row.hash, true)?;
         if row.record_backed_up && retry.is_none_or(|(retry, _)| now >= retry) {
             let upload = (|| -> anyhow::Result<()> {
-                let local = shelf
-                    .cloud_pending_item(&row.uid)?
-                    .is_some_and(|item| shelf.cloud_file_here(&item).unwrap_or(false));
                 if backed && health == Some(0) && local {
                     backed = self.verify_blob(&key, &row, allowed)?;
                     shelf.cloud_mark_blob(&key, if backed { 1 } else { -1 })?;
@@ -705,6 +722,12 @@ impl<S: ObjectStore> FileHandle<S> {
 
     /// Returns verified thumbnail bytes for a shared item, including one whose file is pending.
     pub fn fetch_thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        let result = self.read_thumbnail(uid);
+        self.close_idle();
+        result
+    }
+
+    fn read_thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let Some(item) = self.inner.shelf.cloud_pending_item(uid)? else {
             return Ok(None);
         };
