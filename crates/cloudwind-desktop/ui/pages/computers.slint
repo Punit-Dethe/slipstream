@@ -216,7 +216,8 @@ component AlsoJoiningBanner inherits HorizontalLayout {
 
     Rectangle {
         horizontal-stretch: 0;
-        border-radius: 9px;
+        max-width: parent.width;
+        border-radius: 11px;
         background: DesktopTheme.tile-blue-bg;
         border-width: 1px;
         border-color: DesktopTheme.card-border;
@@ -228,6 +229,8 @@ component AlsoJoiningBanner inherits HorizontalLayout {
             padding-bottom: 6px;
             alignment: center;
             Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
                 text: root.text;
                 color: DesktopTheme.tile-blue-fg;
                 font-family: Theme.font-sans;
