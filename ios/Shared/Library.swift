@@ -443,14 +443,14 @@ struct LibraryState {
                 guard let slash = key.firstIndex(of: "/") else { return key }
                 return collectionIndex.resolve(String(key[..<slash])) + key[slash...]
             }).sorted()
-        } else if known?.keys == nil, let identity = incoming.content?.v.identity {
+        } else if let identity = incoming.content?.v.identity {
             let keys = (incoming.membership ?? [:]).filter { $0.value.v }.keys.map { "\($0)/\(identity)" }.sorted()
             if !keys.isEmpty { incoming.keys = keys }
         }
         // Keys also remember earlier content. Only what both items hold now counts, or saving a text again
         // would replace the item that was made from it and edited.
         var matches = itemIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
-        if matchContent, !incoming.suppressed, known == nil || remapping,
+        if matchContent, !incoming.suppressed, newest(known?.withdrawn, incoming.withdrawn)?.v != true,
            let identity = newest(known?.content, incoming.content)?.v.identity {
             for key in incoming.keys ?? [] where key.hasSuffix("/\(identity)") {
                 matches.formUnion(itemIndex.holders(key).filter { items[$0]?.content?.v.identity == identity })

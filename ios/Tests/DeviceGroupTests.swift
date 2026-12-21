@@ -909,6 +909,46 @@ final class DeviceGroupTests: XCTestCase {
         }
     }
 
+    func testLANJoinsIdenticalItemsAlreadySeenSeparatelyInDrive() throws {
+        let one = String(repeating: "1", count: 32), two = String(repeating: "2", count: 32)
+        let folder = String(repeating: "3", count: 32), writer = String(repeating: "a", count: 32)
+        let time = LibraryClock.at(1, 0, writer)
+        let items = [one, two].map { uid in
+            Slipstream.LibraryItem(uid: uid, content: Field(v: LibraryContent(kind: "text", text: "same note"), t: time),
+                                   membership: [folder: Field(v: true, t: time)])
+        }
+        var state = LibraryState(replica: writer)
+        let cloud = LibraryPage(cursor: "", full: true, more: false,
+            collections: [LibraryCollection(uid: folder, name: Field(v: "Ideas", t: time))], items: items)
+        state.applyTracking(cloud, now: 10, cloudCollections: [folder])
+        XCTAssertEqual(Set(state.items.keys), [one, two])
+
+        let lan = LibraryPage(cursor: "1", full: true, more: false, collections: [], items: [items[1]])
+        state.apply(lan, now: 10)
+
+        XCTAssertEqual(Set(state.items.keys), [one])
+        XCTAssertEqual(state.items[one]?.aliases, [two])
+        XCTAssertTrue(state.applyTracking(lan, now: 10).isEmpty)
+
+        // Also when the computer knows the collection by another id, as on Android and the computers.
+        let other = String(repeating: "4", count: 32)
+        var renamed = LibraryState(replica: writer)
+        renamed.applyTracking(cloud, now: 10, cloudCollections: [folder])
+        var moved = items[1]
+        moved.membership = [other: Field(v: true, t: time)]
+        renamed.apply(LibraryPage(cursor: "1", full: true, more: false,
+            collections: [LibraryCollection(uid: folder, name: Field(v: "Ideas", t: time), aliases: [other])], items: [moved]), now: 10)
+        XCTAssertEqual(Set(renamed.items.keys), [one])
+
+        // A withdrawn item stays apart.
+        var apart = LibraryState(replica: writer)
+        apart.applyTracking(cloud, now: 10, cloudCollections: [folder])
+        var gone = items[1]
+        gone.withdrawn = Field(v: true, t: LibraryClock.at(2, 0, writer))
+        apart.apply(LibraryPage(cursor: "1", full: true, more: false, collections: [], items: [gone]), now: 10)
+        XCTAssertEqual(Set(apart.items.keys), [one, two])
+    }
+
     func testOutgoingPagesAreBoundedAndComplete() throws {
         let disk = try makeDisk()
         defer { try? FileManager.default.removeItem(at: disk.root) }
