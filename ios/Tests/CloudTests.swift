@@ -479,7 +479,7 @@ final class CloudTests: XCTestCase {
             if case .item(let row) = $0 { return row.uid == offOnlyID || row.uid == offFileID }
             return false
         })
-        let mixedInDrive = driveRecords.compactMap { record -> LibraryItem? in
+        let mixedInDrive = driveRecords.compactMap { record -> Slipstream.LibraryItem? in
             if case .item(let row) = record, row.uid == mixedID { return row }
             return nil
         }.first
