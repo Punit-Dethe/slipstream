@@ -10,7 +10,7 @@
 //!   every row carries the revision of its **latest** visible change and revisions are unique.
 //! - Deletes of visible rows leave a tombstone (`sync_tombstones`, keyed by its own revision).
 //! - "Visible" = a shared category, or an item whose category is shared. A change that moves an
-//!   item out of view (into a private category, back to History, category made private) also
+//!   item out of view (into a private category or back to History) also
 //!   bumps the row; `sync_changes` then reports it under `deleted`.
 //! - Cursor = `"<epoch>.<rev>"`. The epoch is random per database, so a recreated database (or a
 //!   cursor from another PC) is detected and answered with a full snapshot. Tombstones older than
@@ -48,19 +48,30 @@ const SHARED: &str = "(SELECT id FROM categories WHERE shared = 1)";
 /// Tombstones trigger DDL shared between fresh v3 migrations and in-place upgrades of
 /// existing v3 databases created before hidden-then-deleted rows emitted tombstones.
 fn delete_triggers_sql() -> String {
+    delete_triggers("", "")
+}
+
+fn private_delete_triggers_sql() -> String {
+    delete_triggers(
+        &format!(" AND NOT ({})", has_frozen_membership("old")),
+        " AND old.shared = 1",
+    )
+}
+
+fn delete_triggers(item_guard: &str, category_guard: &str) -> String {
     let bump = "UPDATE sync_state SET rev = rev + 1 WHERE k = 1;";
     let cur = "(SELECT rev FROM sync_state WHERE k = 1)";
     format!(
         "
 CREATE TRIGGER sync_items_ad AFTER DELETE ON items
-WHEN old.rev > 0
+WHEN old.rev > 0{item_guard}
 BEGIN
     {bump}
     INSERT INTO sync_tombstones (rev, kind, id, deleted_ms) VALUES ({cur}, 'item', old.id, {NOW_MS});
 END;
 
 CREATE TRIGGER sync_categories_ad AFTER DELETE ON categories
-WHEN old.rev > 0
+WHEN old.rev > 0{category_guard}
 BEGIN
     {bump}
     INSERT INTO sync_tombstones (rev, kind, id, deleted_ms)
@@ -291,9 +302,47 @@ pub(super) fn ensure_triggers(conn: &mut Connection) -> rusqlite::Result<()> {
         "DROP TRIGGER IF EXISTS sync_items_ad;
          DROP TRIGGER IF EXISTS sync_categories_ad;
          {}",
-        delete_triggers_sql()
+        if super::schema::get_meta(&tx, "collection_switches_v1")?.is_some() {
+            private_delete_triggers_sql()
+        } else {
+            delete_triggers_sql()
+        }
     ))?;
     tx.commit()
+}
+
+// A visibility change is local. It must not produce legacy phone removals.
+pub(super) fn migrate_private_visibility(tx: &Transaction<'_>) -> Result<()> {
+    let category_update: String = tx
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = 'sync_categories_au'",
+            [],
+            |row| row.get(0),
+        )
+        .db()?;
+    let category_update = category_update.replace(
+        "WHERE old.shared IS NOT new.shared AND secret_concealed = 0",
+        "WHERE old.shared = 0 AND new.shared = 1 AND secret_concealed = 0",
+    );
+    let delete_triggers = private_delete_triggers_sql();
+    tx.execute_batch(&format!(
+        "DROP TRIGGER sync_categories_au;
+         DROP TRIGGER sync_items_ad;
+         DROP TRIGGER sync_categories_ad;
+         {category_update};
+         {delete_triggers}"
+    ))
+    .db()
+}
+
+fn has_frozen_membership(row: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM library_fields f
+                 LEFT JOIN categories c ON c.sync_uid = f.field
+                 LEFT JOIN library_fields p ON p.kind = 0 AND p.uid = f.field AND p.field = 'local:private'
+                 WHERE f.kind = 1 AND f.uid = {row}.sync_uid AND f.value = 'true'
+                   AND (c.shared = 0 OR p.uid IS NOT NULL))"
+    )
 }
 
 /// Schema step 3: add the sync columns and triggers, then give every existing category and every
@@ -330,6 +379,7 @@ pub struct SyncCategory {
     pub position: u32,
     /// `false` = private (stays on this PC).
     pub shared: bool,
+    pub cloud: bool,
     /// Last visible change, Unix milliseconds.
     pub updated_ms: u64,
 }
@@ -431,7 +481,9 @@ fn parse_cursor(cursor: &str, st: &SyncState) -> Option<ParsedCursor> {
     (rev >= st.floor && rev <= st.rev).then_some(ParsedCursor::Delta(rev))
 }
 
-const CAT_COLS: &str = "id, name, color, position, shared, updated_ms";
+const CAT_COLS: &str = "id, name, color, position, shared, updated_ms,
+    NOT EXISTS (SELECT 1 FROM library_fields
+        WHERE kind = 0 AND uid = categories.sync_uid AND field = 'cloud' AND value = 'false')";
 
 fn row_to_category(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncCategory> {
     Ok(SyncCategory {
@@ -441,6 +493,7 @@ fn row_to_category(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncCategory> {
         position: r.get::<_, i64>(3)?.clamp(0, u32::MAX as i64) as u32,
         shared: r.get(4)?,
         updated_ms: r.get::<_, i64>(5)?.max(0) as u64,
+        cloud: r.get(6)?,
     })
 }
 
@@ -578,9 +631,7 @@ impl SqliteStore {
         self.sync_category(id).map(|c| c.shared)
     }
 
-    /// Mark a category shared (synced to the phone, the default) or private (PC only). Making it
-    /// private reports the category and its items as deleted to the phone; making it shared again
-    /// re-sends them. Emits `CountsChanged`.
+    /// Mark a category shared (the default) or private on this device. Emits `CountsChanged`.
     pub fn set_category_shared(&self, id: &CategoryId, shared: bool) -> Result<()> {
         let conn = self.lock();
         let n = conn
@@ -592,6 +643,33 @@ impl SqliteStore {
         if n == 0 {
             return Err(ShelfError::CategoryNotFound(id.0.clone()));
         }
+        self.emit([ShelfEvent::CountsChanged]);
+        Ok(())
+    }
+
+    pub fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
+        self.sync_category(id).map(|c| c.cloud)
+    }
+
+    pub fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let category = category_row(&tx, &id.0)
+            .db()?
+            .ok_or_else(|| ShelfError::CategoryNotFound(id.0.clone()))?;
+        if !category.shared || category.cloud == cloud {
+            return Ok(());
+        }
+        let uid: String = tx
+            .query_row(
+                "SELECT sync_uid FROM categories WHERE id = ?1",
+                [&id.0],
+                |r| r.get(0),
+            )
+            .db()?;
+        super::library_sync_schema::set_category_cloud(&tx, &uid, cloud)?;
+        tx.commit().db()?;
+        drop(conn);
         self.emit([ShelfEvent::CountsChanged]);
         Ok(())
     }
@@ -991,12 +1069,22 @@ fn delta_page(
             let c = c?;
             if c.shared {
                 out.categories.push(c);
-            } else {
-                out.deleted_categories.push(c.id);
             }
         }
     }
     for (item, visible, _) in items_in_range(conn, since, end, false, usize::MAX)? {
+        // The old wire replaces the whole membership list for each item. Sending a
+        // partial list would remove the private membership from the phone's copy.
+        if conn.query_row(
+            &format!(
+                "SELECT {} FROM items AS i WHERE i.id = ?1",
+                has_frozen_membership("i")
+            ),
+            [&item.item.id.0],
+            |row| row.get::<_, bool>(0),
+        )? {
+            continue;
+        }
         if visible {
             out.items.push(item);
         } else {

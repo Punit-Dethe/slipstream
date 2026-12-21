@@ -218,7 +218,7 @@ fn deltas_report_adds_changes_moves_and_deletes() {
 }
 
 #[test]
-fn private_transitions_remove_and_restore_category_and_items() {
+fn private_transitions_keep_remote_copies_and_resend_when_shared() {
     let d = tempfile::tempdir().unwrap();
     let s = mem(d.path());
     s.upsert_category(cat("a", "A", 0)).unwrap();
@@ -232,10 +232,9 @@ fn private_transitions_remove_and_restore_category_and_items() {
     s.set_category_shared(&"a".into(), false).unwrap();
     assert_eq!(s.category_shared(&"a".into()), Some(false));
     let q = s.sync_changes(m.cursor.as_deref(), 500).unwrap();
-    assert_eq!(q.deleted_categories, vec![CategoryId::from("a")]);
-    assert_eq!(q.deleted_items.len(), 3);
+    assert!(q.is_empty(), "{q:?}");
     m.apply(&q);
-    assert!(m.cats.is_empty() && m.items.is_empty());
+    assert_eq!((m.cats.len(), m.items.len()), (1, 3));
 
     // Renaming a private category is not announced.
     s.update_category(&"a".into(), Some("Renamed"), None).unwrap();
@@ -362,7 +361,6 @@ fn paging_never_misses_or_duplicates() {
     for id in ids.iter().take(10) {
         s.delete(id).unwrap();
     }
-    s.set_category_shared(&"b".into(), false).unwrap();
     m.pull(&s, 3);
     assert!(m.same(&Mirror::truth(&s)));
 }
@@ -391,10 +389,6 @@ fn concurrent_writers_and_a_pulling_reader_converge() {
                         3 => s.delete(&mine.remove(0)).unwrap(),
                         4 => s.set_category(&it.id, None).unwrap(),
                         _ => {}
-                    }
-                    if w == 0 && i % 20 == 10 {
-                        let shared = i % 40 != 10;
-                        s.set_category_shared(&"c".into(), shared).unwrap();
                     }
                 }
             })
@@ -607,8 +601,7 @@ fn hidden_then_deleted_items_still_emit_tombstones() {
     s.delete(&in_deleted_cat.id).unwrap();
 
     m.pull(&s, 500);
-    assert!(m.same(&Mirror::truth(&s)), "mirror diverged:\n{m:?}\nvs\n{:?}", Mirror::truth(&s));
-    assert!(m.items.is_empty(), "all hidden-then-deleted items must be removed: {:?}", m.items);
+    assert_eq!(m.items.keys().collect::<Vec<_>>(), vec![&in_c.id.0]);
 
     // Pure History and pure private items that were never shared must still stay silent on delete.
     let pure_hist = s.insert(text_in("never shared hist", None)).unwrap();
@@ -620,7 +613,7 @@ fn hidden_then_deleted_items_still_emit_tombstones() {
 }
 
 #[test]
-fn privatized_then_deleted_category_still_emits_tombstone() {
+fn deleting_a_private_category_keeps_the_remote_copy() {
     let d = tempfile::tempdir().unwrap();
     let s = mem(d.path());
     s.upsert_category(cat("a", "A", 0)).unwrap();
@@ -634,8 +627,7 @@ fn privatized_then_deleted_category_still_emits_tombstone() {
     s.delete_category(&"c".into()).unwrap();
 
     m.pull(&s, 500);
-    assert!(m.same(&Mirror::truth(&s)), "mirror diverged:\n{m:?}\nvs\n{:?}", Mirror::truth(&s));
-    assert!(!m.cats.contains_key("c"));
+    assert!(m.cats.contains_key("c"));
 }
 
 #[test]
@@ -661,7 +653,7 @@ fn category_edited_after_its_items_still_arrives_before_them() {
     // Same when transitioning private -> shared -> renamed before reader pulls.
     s.set_category_shared(&"n".into(), false).unwrap();
     m.pull(&s, 500);
-    assert!(!m.cats.contains_key("n"));
+    assert_eq!(m.cats["n"], "Renamed");
 
     s.set_category_shared(&"n".into(), true).unwrap();
     s.update_category(&"n".into(), Some("Renamed 2"), None).unwrap();
@@ -729,14 +721,6 @@ fn concurrent_writers_and_a_pulling_reader_stress() {
                         5 => s.set_category(&it.id, Some("d".into())).unwrap(),
                         _ => {}
                     }
-                    if w == 0 && i % 5 == 0 {
-                        let shared = (i / 5) % 2 == 1;
-                        s.set_category_shared(&"c".into(), shared).unwrap();
-                    }
-                    if w == 1 && i % 7 == 0 {
-                        let shared = (i / 7) % 2 == 1;
-                        s.set_category_shared(&"d".into(), shared).unwrap();
-                    }
                     if w == 2 && i % 9 == 0 {
                         s.update_category(&"b".into(), Some(&format!("b-{i}")), None)
                             .unwrap();
@@ -784,8 +768,23 @@ fn multi_page_full_snapshot_absorbs_concurrent_writes_mid_snapshot() {
     s.set_category_shared(&"c".into(), false).unwrap();
     s.insert(text_in("brand new", Some("a"))).unwrap();
 
-    // Finish pulling: must converge to exact current truth.
+    // Keep exactly the part of the private collection the receiver already saw.
     m.pull(&s, 3);
+    assert_eq!(m.cats.remove("c").as_deref(), Some("C"));
+    let frozen: BTreeSet<_> = m
+        .items
+        .iter()
+        .filter(|(_, (category, _))| category == "c")
+        .map(|(id, _)| id.clone())
+        .collect();
+    let already_sent = p1
+        .items
+        .iter()
+        .filter(|item| item.categories.contains(&CategoryId::from("c")))
+        .map(|item| item.item.id.0.clone())
+        .collect();
+    assert_eq!(frozen, already_sent);
+    m.items.retain(|_, (category, _)| category != "c");
     let truth = Mirror::truth(&s);
     assert!(m.same(&truth), "mirror diverged:\n{m:?}\nvs\n{truth:?}");
 }
@@ -835,6 +834,5 @@ fn existing_v3_database_with_old_triggers_is_upgraded_on_open() {
     s.delete_category(&"c".into()).unwrap();
 
     m.pull(&s, 500);
-    assert!(m.same(&Mirror::truth(&s)));
-    assert!(m.cats.is_empty() && m.items.is_empty());
+    assert!(m.cats.contains_key("c") && m.items.contains_key(&it.id.0));
 }

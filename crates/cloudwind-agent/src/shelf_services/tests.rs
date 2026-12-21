@@ -85,7 +85,7 @@ fn text_input(text: &str) -> CaptureInput {
 }
 
 #[test]
-fn grain_snapshot_captures_syncs_and_skips_restore() {
+fn grain_snapshot_captures_privately_and_skips_restore() {
     let dir = tempfile::tempdir().unwrap();
     let rt = runtime(dir.path());
     let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
@@ -105,7 +105,9 @@ fn grain_snapshot_captures_syncs_and_skips_restore() {
     assert_eq!(items[0].item.origin.grain_dictation_id.as_deref(), Some(id));
     let categories = store.sync_categories();
     assert_eq!(categories.len(), 1);
-    assert!(categories[0].shared);
+    assert!(!categories[0].shared);
+    let page = store.library_changes(None, 500).unwrap();
+    assert!(page.collections.is_empty() && page.items.is_empty());
     assert_eq!(categories[0].name, "Grain");
     assert_eq!(items[0].item.category.as_ref(), Some(&categories[0].id));
     assert_eq!(

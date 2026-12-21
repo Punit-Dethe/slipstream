@@ -1,6 +1,6 @@
 use super::{now_ms_db, sync, DbResult};
 use crate::Result;
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 
 pub(super) const NOW: &str = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 /// Set by `tick` at the start of every local change.
@@ -424,6 +424,57 @@ pub(super) fn migrate_clock(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(&triggers()).db()
 }
 
+// The replicated field uses the existing field table. Keep this migration additive
+// so a v26 build can still open the same database.
+pub(super) fn migrate_category_switches(conn: &mut Connection) -> Result<()> {
+    const MIGRATION: &str = "collection_switches_v1";
+    if super::schema::get_meta(conn, MIGRATION).db()?.is_some() {
+        return Ok(());
+    }
+    let tx = conn.transaction().db()?;
+    super::sync::migrate_private_visibility(&tx)?;
+    for (trigger, operation, fields) in [
+        ("cloud_category_insert", "INSERT", "'cloud', 'name'"),
+        ("cloud_category_update", "UPDATE", "'cloud'"),
+    ] {
+        tx.execute_batch(&format!(
+            "CREATE TRIGGER IF NOT EXISTS {trigger} AFTER {operation} ON library_fields
+             WHEN new.kind = 0 AND new.field IN ({fields})
+                  AND EXISTS (SELECT 1 FROM cloud_state)
+             BEGIN
+                 INSERT INTO cloud_dirty
+                     SELECT kind, uid, hex(randomblob(8)) FROM library_fields
+                     WHERE kind = 1 AND field = new.uid
+                     ON CONFLICT(kind, uid) DO UPDATE SET version = excluded.version;
+             END;"
+        ))
+        .db()?;
+    }
+    tx.execute(
+        "UPDATE categories SET shared = 0 WHERE id = (SELECT value FROM meta WHERE key = 'grain_category')",
+        [],
+    ).db()?;
+    super::schema::set_meta(&tx, MIGRATION, "1").db()?;
+    tx.commit().db()
+}
+
+pub(super) fn set_category_cloud(tx: &Transaction<'_>, uid: &str, cloud: bool) -> Result<()> {
+    let target: String = tx.query_row("SELECT quote(?1)", [uid], |r| r.get(0)).db()?;
+    tx.execute_batch(&format!(
+        "{} {} {}",
+        tick(CATEGORY, &target),
+        touch(CATEGORY, &target),
+        field(
+            CATEGORY,
+            &target,
+            "'cloud'",
+            if cloud { "'true'" } else { "'false'" },
+            "1"
+        )
+    ))
+    .db()
+}
+
 pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()> {
     let shared = tx
         .query_row("SELECT shared FROM categories WHERE id = ?1", [id], |r| {
@@ -450,6 +501,15 @@ pub(super) fn mark_category_deleted(tx: &Transaction<'_>, id: &str) -> Result<()
         tx.execute("UPDATE library_objects SET rev = (SELECT rev FROM library_state), removed_at = ?2
                 WHERE kind = 0 AND uid = (SELECT sync_uid FROM categories WHERE id = ?1 AND shared = 1)",
                rusqlite::params![id, now_ms_db()]).db()?;
+    } else {
+        // A private UID stays private even after its local row is gone.
+        tx.execute(
+            "INSERT INTO library_fields(kind, uid, field, value, stamp)
+             SELECT 0, sync_uid, 'local:private', 'true', '' FROM categories WHERE id = ?1
+             ON CONFLICT DO NOTHING",
+            [id],
+        )
+        .db()?;
     }
     tx.execute_batch("UPDATE library_state SET applying = 1;")
         .db()

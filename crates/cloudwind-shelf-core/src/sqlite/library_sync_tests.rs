@@ -332,7 +332,8 @@ fn local_write_paths_stamp_library_fields_and_leave_history_local() {
     s.update_category(&CategoryId(grain.clone()), Some("Dictations"), None)
         .unwrap();
     assert_eq!(s.grain_category_id().as_deref(), Some(grain.as_str()));
-    assert!(snap(&s).items.iter().any(|i| i.uid == dictation.id.0));
+    assert_eq!(s.category_shared(&CategoryId(grain)), Some(false));
+    assert!(!snap(&s).items.iter().any(|i| i.uid == dictation.id.0));
 
     s.set_category(&original.id, None).unwrap();
     s.set_favorite(&original.id, false).unwrap();
@@ -1267,4 +1268,84 @@ fn text_saved_again_after_an_edit_stays_an_item_of_its_own() {
     for device in [&a, &b, &c] {
         assert_eq!(texts(device), ["draft", "final", "note", "note 2"]);
     }
+}
+
+#[test]
+fn grain_upgrade_makes_existing_collection_private_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("library.db");
+    let files = dir.path().join("files");
+    let mut conn = Connection::open(&db).unwrap();
+    crate::sqlite::schema::migrate_to(&mut conn, 26).unwrap();
+    conn.execute(
+        "INSERT INTO categories(id, name, position) VALUES ('dictation', 'Renamed Grain', 0)",
+        [],
+    )
+    .unwrap();
+    crate::sqlite::schema::set_meta(&conn, "grain_category", "dictation").unwrap();
+    drop(conn);
+
+    let id = CategoryId("dictation".into());
+    {
+        let store = SqliteStore::open(&db, &files).unwrap();
+        assert_eq!(store.category_shared(&id), Some(false));
+        assert!(snap(&store)
+            .collections
+            .iter()
+            .all(|c| c.name.as_ref().unwrap().v != "Renamed Grain"));
+        store.set_category_shared(&id, true).unwrap();
+    }
+    let store = SqliteStore::open(&db, &files).unwrap();
+    assert_eq!(store.category_shared(&id), Some(true));
+    assert_eq!(
+        snap(&store).collections[0].name.as_ref().unwrap().v,
+        "Renamed Grain"
+    );
+}
+
+#[test]
+fn cloud_switch_stamps_only_its_own_field_and_cannot_revive_a_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (make(dir.path(), 1), make(dir.path(), 2));
+    let id = cat(&a, "Ideas");
+    assert_eq!(a.category_cloud(&id), Some(true));
+    let original = snap(&a).collections.remove(0);
+    assert!(original.cloud.is_none());
+    transfer(&a, &b, "a", 1);
+    let remote = b.sync_categories().remove(0).id;
+    a.set_category_cloud(&id, false).unwrap();
+    let mut toggled = snap(&a).collections.remove(0);
+    let cloud = toggled.cloud.take().unwrap();
+    assert!(!cloud.v);
+    assert_eq!(toggled, original);
+    let tip = a.library_tip().unwrap();
+    a.set_category_cloud(&id, false).unwrap();
+    assert_eq!(a.library_tip().unwrap(), tip);
+    transfer(&a, &b, "a", 1);
+    assert_eq!(b.category_cloud(&remote), Some(false));
+    b.set_category_shared(&remote, false).unwrap();
+    b.set_category_cloud(&remote, true).unwrap();
+    assert_eq!(b.category_cloud(&remote), Some(false));
+    b.set_category_shared(&remote, true).unwrap();
+    transfer(&b, &a, "b", 1);
+    a.delete_category(&id).unwrap();
+    transfer(&a, &b, "a", 1);
+    b.apply_library_push(
+        "late",
+        &LibraryPage {
+            v: 1,
+            cursor: "0000000000000000.0".into(),
+            collections: vec![LibraryCollection {
+                uid: original.uid,
+                cloud: Some(Stamped {
+                    v: true,
+                    t: "ffffffffff00-0000-0000000000000002".into(),
+                }),
+                ..LibraryCollection::default()
+            }],
+            ..LibraryPage::default()
+        },
+    )
+    .unwrap();
+    assert!(b.sync_categories().is_empty());
 }

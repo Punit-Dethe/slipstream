@@ -77,9 +77,10 @@ Item:
   **full snapshot**, `full: true`. The phone must drop its mirror and rebuild it from this page and the pages that follow.
 - Otherwise only what changed after `since`. Each object is sent in its **current** state; an id appears at most once
   per page; apply `deleted` and the upserts in any order.
-- `categories` / `items`: only shared categories and items in them. An item that left the phone's view (moved to a
-  private category, back to History, or its category made private or deleted) is listed under `deleted.items`; a
-  category made private is listed under `deleted.categories` together with its items.
+- `categories` / `items`: only shared categories and items in them. Moving a shared item to History or into a
+  private category can remove its previous shared membership. Making a collection private stops sending updates about it.
+  A delta omits items with a previously shared membership in that collection because legacy phones replace the whole
+  membership list from each item. A legacy full snapshot still rebuilds the mirror using the shared collections it receives.
 - Paging: at most 500 entries (categories + items + deletes; a full snapshot's first page carries every shared category
   on top). `more: true`: call again **immediately** with the returned `cursor` (with `wait=0`). Within a sync, a
   category always arrives no later than its items.
@@ -167,9 +168,9 @@ had no way to delete a category.
   being hidden (moved to History/private or its category made private) — leaves a tombstone. Tombstones are kept for
   **30 days**; a phone whose cursor is older than the newest pruned tombstone gets `full: true`. A category recreated
   with the same id is sent as a live category, not as deleted.
-- **Private categories**: `shared = false` keeps a category and its items on the PC. Making a category private reports
-  it and its items as deleted; making it shared again sends them again. History changes are never reported, not even as
-  deletes.
+- **Private categories**: `shared = false` keeps a category and its memberships on the PC. Making a category
+  shared again sends its current records. Full-member phones merge snapshots and retain their copies of private collections.
+  See [Collection sync](COLLECTION_SYNC.md).
 
 ## PC side: private toggle and settings
 
