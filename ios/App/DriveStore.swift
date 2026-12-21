@@ -61,7 +61,9 @@ actor DriveStore {
     }
 
     static let credential = "account"
-    static let chunk: Int64 = 1024 * 1024
+    static let smallUpload: Int64 = 5 * 1024 * 1024
+    static let uploadChunk: Int64 = 4 * 1024 * 1024
+    static let downloadRange: Int64 = 16 * 1024 * 1024
     static let fields = "id,appProperties,trashed,mimeType,size,modifiedTime,sha256Checksum"
     private static let api = "https://www.googleapis.com/drive/v3/"
     private static let uploadAPI = "https://www.googleapis.com/upload/drive/v3/files"
@@ -73,8 +75,11 @@ actor DriveStore {
     private let uploadSessions: SessionStorage
     private var account: Account?
     private var access: (value: String, expiry: Date)?
-    private var refresh: Task<Tokens, Error>?
+    private var refresh: (id: UUID, task: Task<String, Error>)?
     private var cachedFolder: String?
+    private var openingFolder: Task<String, Error>?
+    private var ids: [String] = []
+    private var reservingIDs: (id: UUID, task: Task<[String], Error>)?
     private var generation = 0
 
     init(client: String, account: Account?, configuration: URLSessionConfiguration = .ephemeral,
@@ -122,8 +127,13 @@ actor DriveStore {
 
     func invalidate() {
         generation += 1
-        refresh?.cancel()
+        refresh?.task.cancel()
         refresh = nil
+        openingFolder?.cancel()
+        openingFolder = nil
+        reservingIDs?.task.cancel()
+        reservingIDs = nil
+        ids.removeAll()
         account = nil
         access = nil
         cachedFolder = nil
@@ -149,28 +159,27 @@ actor DriveStore {
         guard let account else { throw CloudError.signInAgain }
         if let access, access.value != rejected, access.expiry.timeIntervalSinceNow > 60 { return access.value }
         let epoch = generation
-        let task: Task<Tokens, Error>
-        if let refresh { task = refresh }
+        let request: (id: UUID, task: Task<String, Error>)
+        if let refresh { request = refresh }
         else {
-            task = Task { try await exchange(["grant_type": "refresh_token", "refresh_token": account.refresh]) }
-            refresh = task
+            request = (UUID(), Task {
+                let tokens = try await exchange(["grant_type": "refresh_token", "refresh_token": account.refresh])
+                guard generation == epoch else { throw CancellationError() }
+                if let scope = tokens.scope, !GoogleAuthorization.hasScope(scope) { throw CloudError.signInAgain }
+                if let replacement = tokens.refresh_token, replacement != account.refresh {
+                    let updated = Account(id: account.id, email: account.email, refresh: replacement)
+                    try saveCredentials(updated)
+                    self.account = updated
+                }
+                access = (tokens.access_token, Date().addingTimeInterval(tokens.expires_in))
+                return tokens.access_token
+            })
+            refresh = request
         }
-        do {
-            let tokens = try await task.value
-            guard generation == epoch else { throw CancellationError() }
-            if let scope = tokens.scope, !GoogleAuthorization.hasScope(scope) { throw CloudError.signInAgain }
-            if let replacement = tokens.refresh_token, replacement != self.account?.refresh {
-                let updated = Account(id: account.id, email: account.email, refresh: replacement)
-                try saveCredentials(updated)
-                self.account = updated
-            }
-            access = (tokens.access_token, Date().addingTimeInterval(tokens.expires_in))
-            refresh = nil
-            return tokens.access_token
-        } catch {
-            if generation == epoch { refresh = nil }
-            throw error
-        }
+        defer { if refresh?.id == request.id { refresh = nil } }
+        let value = try await request.task.value
+        guard generation == epoch else { throw CancellationError() }
+        return value
     }
 
     private static func url(_ path: String, _ query: [String: String] = [:]) -> URL {
@@ -210,11 +219,12 @@ actor DriveStore {
 
     private func response(_ original: URLRequest, extra: [Int] = [], retry: Bool = true) async throws -> (Data, HTTPURLResponse) {
         var request = original
-        var bearer = try await token()
         let epoch = generation
+        var bearer = try await token()
         var refreshed = false
         for attempt in 0...3 {
             try Task.checkCancellation()
+            guard generation == epoch else { throw CancellationError() }
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
             let (data, raw) = try await session.data(for: request)
             guard generation == epoch, let http = raw as? HTTPURLResponse else { throw CancellationError() }
@@ -339,6 +349,18 @@ actor DriveStore {
 
     private func folder(in directory: URL) async throws -> String {
         if let cachedFolder { return cachedFolder }
+        if let openingFolder { return try await openingFolder.value }
+        let epoch = generation
+        let task = Task { try await self.openFolder(in: directory) }
+        openingFolder = task
+        defer { if generation == epoch { openingFolder = nil } }
+        let id = try await task.value
+        guard generation == epoch else { throw CancellationError() }
+        cachedFolder = id
+        return id
+    }
+
+    private func openFolder(in directory: URL) async throws -> String {
         let folderID: String
         if let existing = try await list(key: "@folder").filter({ $0.mimeType == Self.folderType }).min(by: { $0.id < $1.id }) {
             folderID = existing.id
@@ -377,25 +399,55 @@ actor DriveStore {
                                           file: readme, size: digest.size, sha: digest.sha, directory: directory, wifiOnly: false)
             finish("@readme", id: result.id, directory: directory)
         }
-        cachedFolder = folderID
         return folderID
     }
 
     private func newID() async throws -> String {
         struct IDs: Decodable { let ids: [String] }
-        let ids: IDs = try await get("files/generateIds", ["count": "1", "space": "drive"])
-        guard let id = ids.ids.first else { throw CloudError.invalid }
-        return id
+        let epoch = generation
+        while ids.isEmpty {
+            try Task.checkCancellation()
+            guard generation == epoch else { throw CancellationError() }
+            let request: (id: UUID, task: Task<[String], Error>)
+            if let reservingIDs { request = reservingIDs }
+            else {
+                request = (UUID(), Task {
+                    let batch: IDs = try await get("files/generateIds", ["count": "20", "space": "drive"])
+                    guard !batch.ids.isEmpty, Set(batch.ids).count == batch.ids.count else { throw CloudError.invalid }
+                    return batch.ids
+                })
+                reservingIDs = request
+            }
+            do {
+                let batch = try await request.task.value
+                guard generation == epoch else { throw CancellationError() }
+                if reservingIDs?.id == request.id {
+                    ids = batch
+                    reservingIDs = nil
+                }
+            } catch {
+                if reservingIDs?.id == request.id { reservingIDs = nil }
+                throw error
+            }
+        }
+        try Task.checkCancellation()
+        return ids.removeLast()
     }
 
     func put(_ key: String, file: URL, size: Int64, sha: String, directory: URL, wifiOnly: Bool = false) async throws -> DriveObject {
-        guard key.utf8.count < 124, let name = key.split(separator: "/").last else { throw CloudError.invalid }
+        let epoch = generation
+        guard size >= 0, key.utf8.count < 124, let name = key.split(separator: "/").last else { throw CloudError.invalid }
         let parent = try await folder(in: directory)
+        try Task.checkCancellation()
+        guard generation == epoch else { throw CancellationError() }
         do {
-            return try await create(key, name: String(name), mime: "application/octet-stream", parent: parent,
-                                    file: file, size: size, sha: sha, directory: directory, wifiOnly: wifiOnly)
+            let object = try await create(key, name: String(name), mime: "application/octet-stream", parent: parent,
+                                          file: file, size: size, sha: sha, directory: directory, wifiOnly: wifiOnly)
+            try Task.checkCancellation()
+            guard generation == epoch else { throw CancellationError() }
+            return object
         } catch CloudError.missing {
-            cachedFolder = nil
+            if cachedFolder == parent { cachedFolder = nil }
             throw CloudError.missing
         }
     }
@@ -431,17 +483,16 @@ actor DriveStore {
             try JSONEncoder().encode(upload).write(to: journal, options: .atomic)
         }
         let result: DriveObject
-        if size <= 5 * Self.chunk {
+        if size <= Self.smallUpload {
             let boundary = "slipstream-\(UUID().uuidString)"
-            var body = Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8)
+            var body = Data(capacity: Int(size) + metadata.count + 512)
+            body.append(Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
             body.append(metadata)
             body.append(Data("\r\n--\(boundary)\r\nContent-Type: \(mime)\r\n\r\n".utf8))
             let input = try FileHandle(forReadingFrom: file)
             defer { try? input.close() }
-            let contents = try input.read(upToCount: Int(size) + 1) ?? Data()
-            guard contents.count == Int(size)
-            else { throw CloudError.invalid }
-            body.append(contents)
+            try Self.copy(input, count: size, append: { body.append($0) })
+            guard try input.read(upToCount: 1)?.isEmpty != false else { throw CloudError.invalid }
             body.append(Data("\r\n--\(boundary)--\r\n".utf8))
             var request = uploadRequest("multipart")
             request.setValue("multipart/related; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -457,7 +508,9 @@ actor DriveStore {
     }
 
     func finish(_ key: String, id: String, directory: URL) {
-        finishUpload(id, journal: directory.appendingPathComponent("upload-" + CloudWire.hash(key)))
+        let journal = directory.appendingPathComponent("upload-" + CloudWire.hash(key))
+        let saved = (try? Data(contentsOf: journal)).flatMap { try? JSONDecoder().decode(Upload.self, from: $0) }
+        finishUpload(saved?.id ?? id, journal: journal)
     }
 
     func abandon(_ key: String, directory: URL) {
@@ -486,6 +539,7 @@ actor DriveStore {
 
     private func resumable(_ id: String, metadata: Data, mime: String, file: URL,
                            size: Int64, wifiOnly: Bool) async throws -> DriveObject {
+        let epoch = generation
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         for _ in 0..<2 {
@@ -501,6 +555,8 @@ actor DriveStore {
                 start.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 start.httpBody = metadata
                 let (_, http) = try await response(start, extra: [409], retry: false)
+                try Task.checkCancellation()
+                guard generation == epoch else { throw CancellationError() }
                 if http.statusCode == 409 { return try await self.metadata(id) }
                 guard let url = http.value(forHTTPHeaderField: "Location") else { throw CloudError.invalid }
                 location = try uploadLocation(url)
@@ -512,7 +568,7 @@ actor DriveStore {
                 var request = URLRequest(url: location)
                 request.httpMethod = "PUT"
                 request.allowsCellularAccess = !wifiOnly
-                let count = min(Self.chunk, size - offset)
+                let count = min(Self.uploadChunk, size - offset)
                 if probe {
                     request.setValue("bytes */\(size)", forHTTPHeaderField: "Content-Range")
                     request.httpBody = Data()
@@ -530,6 +586,8 @@ actor DriveStore {
                     try await Task.sleep(for: .seconds(1))
                     continue
                 }
+                try Task.checkCancellation()
+                guard generation == epoch else { throw CancellationError() }
                 if http.statusCode == 404 || http.statusCode == 410 {
                     try uploadSessions.remove(id)
                     break
@@ -561,6 +619,17 @@ actor DriveStore {
         return url
     }
 
+    private static func copy(_ input: FileHandle, count: Int64, append: (Data) throws -> Void) throws {
+        var remaining = count
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let data = try input.read(upToCount: Int(min(remaining, 64 * 1024))), !data.isEmpty
+            else { throw CloudError.invalid }
+            try append(data)
+            remaining -= Int64(data.count)
+        }
+    }
+
     func download(_ object: DriveObject, to target: URL, maximum: Int64) async throws {
         guard let size = object.bytes, size >= 0, size <= maximum else { throw CloudError.invalid }
         let files = FileManager.default
@@ -569,9 +638,13 @@ actor DriveStore {
         let output = try FileHandle(forWritingTo: target)
         defer { try? output.close() }
         var offset = Int64(try output.seekToEnd())
-        if offset > size { try output.truncate(atOffset: 0); offset = 0 }
+        if offset > size {
+            try output.truncate(atOffset: 0)
+            try output.seek(toOffset: 0)
+            offset = 0
+        }
         while offset < size {
-            let end = min(size, offset + Self.chunk) - 1
+            let end = offset + min(size - offset, Self.downloadRange) - 1
             let ranged = offset != 0 || end + 1 != size
             var request = URLRequest(url: try fileURL(object.id, ["alt": "media"]))
             request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
@@ -581,6 +654,7 @@ actor DriveStore {
             var accepted = false
             for attempt in 0...3 {
                 try Task.checkCancellation()
+                guard generation == epoch else { throw CancellationError() }
                 request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
                 let (temporary, response) = try await session.download(for: request)
                 defer { try? files.removeItem(at: temporary) }
@@ -597,7 +671,9 @@ actor DriveStore {
                 guard fileSize(temporary) == end - offset + 1,
                       ranged ? http.statusCode == 206 && http.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(end)/\(size)"
                              : http.statusCode == 200 else { throw CloudError.invalid }
-                try output.write(contentsOf: Data(contentsOf: temporary))
+                let input = try FileHandle(forReadingFrom: temporary)
+                defer { try? input.close() }
+                try Self.copy(input, count: end - offset + 1) { try output.write(contentsOf: $0) }
                 offset = end + 1
                 accepted = true
                 break

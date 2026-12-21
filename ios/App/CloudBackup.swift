@@ -2,6 +2,37 @@ import Foundation
 import UIKit
 
 @MainActor
+final class CloudPoll {
+    private let interval: Duration
+    private var task: Task<Void, Never>?
+
+    init(interval: Duration = .seconds(60)) { self.interval = interval }
+
+    func update(active: Bool, signedIn: Bool, allComputersConnected: Bool, tick: @escaping @MainActor () -> Void) {
+        if !active || !signedIn || allComputersConnected {
+            stop()
+        } else if task == nil {
+            let interval = self.interval
+            task = Task {
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: interval) }
+                    catch { return }
+                    guard !Task.isCancelled else { return }
+                    tick()
+                }
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+    }
+
+    deinit { task?.cancel() }
+}
+
+@MainActor
 final class CloudBackup {
     struct ViewState: Equatable {
         var email: String?
@@ -22,6 +53,8 @@ final class CloudBackup {
     private var engine: CloudEngine?
     private var root: URL?
     private var active = false
+    private var allComputersConnected = false
+    private let poll = CloudPoll()
     private var work: Task<Void, Never>?
     private var files: Task<Void, Never>?
     private var wake: Task<Void, Never>?
@@ -70,6 +103,7 @@ final class CloudBackup {
             account = signedIn
             state = ViewState(email: signedIn.email, signingIn: true)
             try attach(library())
+            updatePolling()
             run(force: true)
         } catch CloudError.cancelled {}
         catch { state.status = error.localizedDescription }
@@ -98,6 +132,7 @@ final class CloudBackup {
         work?.cancel()
         files?.cancel()
         wake?.cancel()
+        poll.stop()
         work = nil
         files = nil
         wake = nil
@@ -110,6 +145,7 @@ final class CloudBackup {
 
     func onForeground(allComputersConnected: Bool) {
         active = true
+        setComputersConnected(allComputersConnected)
         retryDelay = 0
         let recentlyChecked = lastCheck.map { Date().timeIntervalSince($0) < 900 } ?? false
         run(force: false, deferFetch: allComputersConnected && recentlyChecked)
@@ -117,6 +153,7 @@ final class CloudBackup {
 
     func onBackground() {
         active = false
+        updatePolling()
         wake?.cancel()
         wake = nil
         guard engine != nil, !state.needsSignIn else { return }
@@ -133,6 +170,19 @@ final class CloudBackup {
             }
             guard background != .invalid else { return }
             if firstEdit != nil { run(force: true) }
+        }
+    }
+
+    func setComputersConnected(_ connected: Bool) {
+        allComputersConnected = connected
+        updatePolling()
+    }
+
+    private func updatePolling() {
+        poll.update(active: active, signedIn: engine != nil && !state.needsSignIn,
+                    allComputersConnected: allComputersConnected) { [weak self] in
+            guard let self, work == nil, firstEdit == nil, retryDelay == 0 else { return }
+            run(force: false)
         }
     }
 
@@ -247,6 +297,7 @@ final class CloudBackup {
         if (error as? CloudError) == .signInAgain || (error as? CloudError) == .permission {
             state.needsSignIn = true
             state.status = "Sign in again"
+            updatePolling()
             wake?.cancel()
             wake = nil
         } else {
