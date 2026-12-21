@@ -4,6 +4,7 @@ import android.accounts.Account
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.ClearTokenRequest
@@ -82,11 +83,17 @@ internal class PlayAccess(private val ctx: Context) : GoogleAccess {
 
     private fun failed(cause: Throwable?): Grant {
         if ((cause as? ApiException)?.statusCode == CommonStatusCodes.NETWORK_ERROR) throw IOException(cause)
-        val reason = signInFailure((cause as? ApiException)?.statusCode, cause?.message) ?: return Grant()
-        throw CloudException(reason, cause = cause)
+        val status = (cause as? ApiException)?.statusCode
+        val reason = signInFailure(status, cause?.message) ?: return Grant()
+        // Only the status and the kind of failure: never a token or the account.
+        Log.w(TAG, "Google sign-in failed: status $status, ${cause?.javaClass?.simpleName}")
+        throw CloudException(reason, status ?: 0, cause = cause)
     }
 
-    private companion object { const val WAIT_SECS = 30L }
+    private companion object {
+        const val WAIT_SECS = 30L
+        const val TAG = "GoogleAccess"
+    }
 }
 
 /** What a status of Play services means for the user; null when they changed their mind. */
@@ -95,5 +102,6 @@ internal fun signInFailure(status: Int?, message: String?): Reason? = when {
     // Google reports a package or certificate it does not know in either way.
     status == CommonStatusCodes.DEVELOPER_ERROR || message?.contains("developer console", ignoreCase = true) == true -> Reason.NOT_REGISTERED
     status == CommonStatusCodes.SIGN_IN_REQUIRED || status == CommonStatusCodes.INVALID_ACCOUNT || status == CommonStatusCodes.RESOLUTION_REQUIRED -> Reason.SIGN_IN
+    status != null -> Reason.SIGN_IN_FAILED
     else -> Reason.UNAVAILABLE
 }
