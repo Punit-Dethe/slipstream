@@ -344,6 +344,9 @@ jobs:
           cargo build --release -p cloudwind-desktop
           cargo build --release -p cloudwind-platform --example grain_fake_dictation
       - name: Package (.tar.gz + .deb)
+        env:
+          SLIPSTREAM_GOOGLE_CLIENT_ID: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_ID }}
+          SLIPSTREAM_GOOGLE_CLIENT_SECRET: ${{ secrets.SLIPSTREAM_GOOGLE_CLIENT_SECRET }}
         run: |
           set -euo pipefail
           desktop-file-validate packaging/app.slipstream.agent.desktop

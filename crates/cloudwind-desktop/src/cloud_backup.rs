@@ -21,6 +21,7 @@ struct Snapshot {
     account: String,
     email: Option<String>,
     enabled: bool,
+    collections_enabled: bool,
     activity: String,
     last_sync: Option<u64>,
     backed_up: u64,
@@ -160,7 +161,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     let settings = window.global::<SettingsState>();
     let activity = match (snapshot.account.as_str(), snapshot.activity.as_str()) {
         ("waiting_for_browser", _) => "Finish signing in in your browser.".into(),
-        ("sign_in_again", _) if snapshot.deletion_pending => {
+        ("signed_out" | "sign_in_again", _) if snapshot.deletion_pending => {
             "Sign in again to finish deleting the backup.".into()
         }
         ("sign_in_again", _) => "Sign in again to resume cloud backup.".into(),
@@ -176,7 +177,7 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
             "Google Drive is limiting requests. Slipstream will try again.".into()
         }
         (_, "over_limit") => "Backup is waiting for space or a higher limit.".into(),
-        (_, "error") => "Some changes could not sync. Slipstream will try again.".into(),
+        (_, "error") => "Some changes could not sync.".into(),
         (_, "up_to_date") => match snapshot.last_sync {
             Some(when) => format!("Up to date ? checked {}", ago(when)),
             None => "Up to date".into(),
@@ -194,6 +195,8 @@ fn apply(window: &MainWindow, snapshot: Snapshot) {
     settings.set_cloud_account(snapshot.account.into());
     settings.set_cloud_email(snapshot.email.unwrap_or_default().into());
     settings.set_cloud_enabled(snapshot.enabled);
+    settings.set_cloud_can_sync(snapshot.enabled && snapshot.collections_enabled);
+    settings.set_cloud_toggle(snapshot.enabled);
     settings.set_cloud_deleting(snapshot.activity == "deleting");
     settings.set_cloud_delete_pending(snapshot.deletion_pending);
     settings.set_cloud_activity(activity.into());

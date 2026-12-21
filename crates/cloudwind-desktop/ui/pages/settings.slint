@@ -115,6 +115,8 @@ export global SettingsState {
     in property <string> cloud-counts;
     in property <string> cloud-message;
     in property <bool> cloud-enabled;
+    in property <bool> cloud-can-sync;
+    in-out property <bool> cloud-toggle;
     in property <bool> cloud-deleting;
     in property <bool> cloud-delete-pending;
     in property <bool> cloud-busy;
@@ -859,10 +861,10 @@ component CloudBackupSection inherits VerticalLayout {
                     horizontal-stretch: 1;
                 }
                 ToggleSwitch {
-                    checked: SettingsState.cloud-enabled;
+                    checked <=> SettingsState.cloud-toggle;
                     enabled: !root.busy && !SettingsState.cloud-delete-pending;
                     toggled(value) => {
-                        self.checked = SettingsState.cloud-enabled;
+                        SettingsState.cloud-toggle = SettingsState.cloud-enabled;
                         if value { SettingsState.cloud-action("enable"); }
                         else { root.turning-off = true; root.confirming = true; }
                     }
@@ -877,7 +879,7 @@ component CloudBackupSection inherits VerticalLayout {
                 alignment: start;
                 if !SettingsState.cloud-delete-pending: PillButton {
                     label: "Sync now";
-                    enabled: !root.busy && SettingsState.cloud-enabled;
+                    enabled: !root.busy && SettingsState.cloud-can-sync;
                     clicked => { SettingsState.cloud-action("sync_now"); }
                 }
                 if !SettingsState.cloud-delete-pending: PillButton {
