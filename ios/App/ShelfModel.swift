@@ -173,10 +173,7 @@ final class ShelfModel: ObservableObject {
             catch { message = error.localizedDescription }
             refreshLocalLibrary()
         }
-        let computers = devices.computers
-        cloud.onForeground(allComputersConnected: !computers.isEmpty && computers.allSatisfy {
-            deviceStates[$0.id] == .connected
-        })
+        cloud.onForeground(allComputersConnected: allComputersConnected)
         guard pairing != nil else { return }
         if usesGroup {
             refreshLocalLibrary()
@@ -626,6 +623,7 @@ final class ShelfModel: ObservableObject {
                 self.lan = lan
                 if try await upgradeLegacyConnection(lan, disk: disk) { return }
                 connectionState = .connected
+                cloud.setComputersConnected(allComputersConnected)
                 multiCategory = lan.multiCategory
                 if updated != current {
                     try PairingStore.save(updated)
@@ -775,6 +773,7 @@ final class ShelfModel: ObservableObject {
             } catch {
                 if Task.isCancelled { break }
                 connectionState = .offline
+                cloud.setComputersConnected(allComputersConnected)
                 lan?.session.invalidateAndCancel()
                 lan = nil
                 progress = nil
@@ -883,6 +882,13 @@ final class ShelfModel: ObservableObject {
         if !groupLAN.isEmpty { connectionState = .connected }
         else if deviceStates.values.contains(.connecting) { connectionState = .connecting }
         else { connectionState = pairing == nil ? .needsPairing : .offline }
+        cloud.setComputersConnected(allComputersConnected)
+    }
+
+    private var allComputersConnected: Bool {
+        guard usesGroup else { return pairing != nil && connected }
+        let computers = devices.computers
+        return !computers.isEmpty && computers.allSatisfy { deviceStates[$0.id] == .connected }
     }
 
     private func runComputer(_ id: String, pairing: Pairing, disk: Disk, store: LibraryStore) async {
@@ -1080,6 +1086,7 @@ final class ShelfModel: ObservableObject {
             self.pairing = nil
             devices = DeviceList()
             connectionState = .needsPairing
+            cloud.setComputersConnected(false)
             try GroupStore(disk: disk).clear()
             try library?.resetLinks()
             if reason != nil { cloud.signOut() }
