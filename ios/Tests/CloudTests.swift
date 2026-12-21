@@ -960,7 +960,7 @@ final class CloudTests: XCTestCase {
         let tReshare = t0.addingTimeInterval(30)
 
         let s1 = try store.edit(Mutation(path: "shelf/categories",
-                                         body: Data(#"{"name":"Work","color":"#111111"}"#.utf8)), now: t0)
+                                         body: Data(##"{"name":"Work","color":"#111111"}"##.utf8)), now: t0)
         let colID = try XCTUnwrap(s1.ordered.first?.id)
         let s2 = try store.add([.text("Keep me"), .text("Remove me"), .text("Delete me")], category: colID, now: t0)
         let keepID = try XCTUnwrap(s2.items.values.first { $0.text == "Keep me" }?.id)
@@ -978,7 +978,7 @@ final class CloudTests: XCTestCase {
         // Turn collection private, then edit it locally while private (rename, recolor, remove, delete, add).
         _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":false}"#.utf8)), now: t0)
         _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update",
-                                    body: Data(#"{"name":"Work Local","color":"#222222"}"#.utf8)), now: t1)
+                                    body: Data(##"{"name":"Work Local","color":"#222222"}"##.utf8)), now: t1)
         _ = try store.edit(Mutation(path: "shelf/items/\(removeID)/update",
                                     body: try JSONSerialization.data(withJSONObject: ["remove_category": colID])), now: t1)
         _ = try store.edit(Mutation(path: "shelf/items/\(deleteID)/delete", body: nil), now: t1)
@@ -1027,7 +1027,7 @@ final class CloudTests: XCTestCase {
         let (lanCols, lanItems) = try lanOutgoing(store, after: beforeReshare)
         let lanCol = try XCTUnwrap(lanCols.first { $0.uid == colID })
         XCTAssertEqual(lanCol.name?.v, "Work Local")
-        XCTAssertEqual(lanCol.color.flatMap(\.v), "#222222")
+        XCTAssertEqual((lanCol.color?.v ?? nil), "#222222")
         XCTAssertGreaterThanOrEqual(stampMillis(lanCol.name?.t), reshareMillis)
         XCTAssertGreaterThanOrEqual(stampMillis(lanCol.color?.t), reshareMillis)
         XCTAssertGreaterThanOrEqual(stampMillis(lanCol.order?.t), reshareMillis)
