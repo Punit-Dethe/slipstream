@@ -2692,7 +2692,15 @@ fn build_request(
                 data.file_ext = ext.into();
                 data.file_family = fam.into();
             }
-            (data, BodySpec::File, false, None)
+            let thumbnail = item.thumb.as_ref().map(|path| {
+                let size = panel_size(layout, BodySpec::File, false);
+                LoadJob {
+                    kind: PreviewKind::Image,
+                    path: Some(path.clone()),
+                    ..job(None, size, false)
+                }
+            });
+            (data, BodySpec::File, false, thumbnail)
         }
     }
 }

@@ -27,7 +27,7 @@ import {
     GlassStarIcon,
 } from "icons.slint";
 
-import { SendRing } from "send_status.slint";
+import { SendRing, StatusTooltip } from "send_status.slint";
 
 component GlassButton inherits Rectangle {
     in property <string> label;
@@ -726,7 +726,7 @@ export component ShelfCard inherits Rectangle {
         width: 100%;
         height: 100%;
 
-        FileCardGlyph {
+        if data.thumbnail.width <= 0 : FileCardGlyph {
             private property <length> d: CardMetrics.center-icon;
             x: (parent.width - self.width) / 2;
             y: root.center-icon-y;
@@ -734,6 +734,15 @@ export component ShelfCard inherits Rectangle {
             height: self.d;
             family: data.file-family;
             stroke-w: CardMetrics.size == 0 ? 1.85px : CardMetrics.size == 2 ? 2.15px : 2.0px;
+        }
+
+        if data.thumbnail.width > 0 : Image {
+            x: root.pad;
+            y: 5px;
+            width: root.content-w;
+            height: max(0px, root.content-bottom - root.line * 2 - 5px);
+            source: data.thumbnail;
+            image-fit: contain;
         }
 
         VerticalLayout {
@@ -1297,6 +1306,15 @@ export component ShelfCard inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 icon-color: Theme.ink-2;
             }
+        }
+
+        if root.data.pending-file && root.show-actions
+            && (root.data.download-hint == "On your other devices. Select to retry."
+                || root.data.download-hint == "Download failed. Select to retry.") : StatusTooltip {
+            x: 6px;
+            y: parent.height - self.height - CardMetrics.button - 8px;
+            limit-width: parent.width - 12px;
+            text: root.data.download-hint;
         }
 
         // Localized top shade on photography, with circular buttons on every surface.

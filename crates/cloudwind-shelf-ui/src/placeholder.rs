@@ -152,6 +152,7 @@ impl DecodeKey {
         }
         match item.kind {
             Kind::Image | Kind::Video => Some(Self::thumb(item)),
+            Kind::File if item.thumb.is_some() => Some(Self::thumb(item)),
             Kind::Link => {
                 let meta = item.link_meta.as_ref()?;
                 match meta.image_kind {
@@ -759,7 +760,7 @@ fn preview_path(item: &Item) -> Option<&Path> {
             .as_ref()
             .and_then(|meta| meta.image.as_deref())
             .or(item.thumb.as_deref()),
-        Kind::Image | Kind::Video => item.thumb.as_deref(),
+        Kind::Image | Kind::Video | Kind::File => item.thumb.as_deref(),
         _ => None,
     }
 }
