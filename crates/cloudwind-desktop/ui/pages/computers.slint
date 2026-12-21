@@ -47,21 +47,7 @@ export struct NearbyComputerView {
     os: string,
 }
 
-export struct CloudDeviceView {
-    id: string,
-    revision: string,
-    name: string,
-    os: string,
-    brings: string,
-    check: string,
-    already-added: bool,
-    waiting: bool,
-}
-
 export global ComputersState {
-    in-out property <[CloudDeviceView]> cloud-devices: [];
-    callback decide-cloud-device(string, string, string);
-
     // False until the agent answers, and with an agent that has no computer sync.
     in-out property <bool> available: false;
     in-out property <string> this-name: "This device";
@@ -702,84 +688,6 @@ component SyncSettingsCard inherits SurfaceCard {
     }
 }
 
-component CloudDeviceCard inherits SurfaceCard {
-    in property <CloudDeviceView> device;
-
-    VerticalLayout {
-        padding: 13px;
-        spacing: 9px;
-        HorizontalLayout {
-            spacing: 11px;
-            SettingIconBadge {
-                bg: DesktopTheme.tile-blue-bg;
-                if root.device.os == "windows" || root.device.os == "macos" || root.device.os == "linux": ComputerGlyph {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    commands: root.device.os == "windows"
-                        ? "M 3 4 L 21 2 V 22 L 3 20 Z M 11 3 V 21 M 3 12 H 21"
-                        : root.device.os == "linux"
-                        ? "M 5 18 C 4 14 8 12 8 8 C 8 2 16 2 16 8 C 16 12 20 14 19 18 L 21 21 H 3 Z M 9 9 H 10 M 14 9 H 15 M 10 12 H 14"
-                        : "M 12 7 C 9 4 4 6 4 11 C 4 15 7 21 10 21 C 11 21 11 20 12 20 C 13 20 14 21 15 21 C 17 21 20 17 20 14 C 17 14 16 10 19 8 C 17 5 14 5 12 7 Z M 12 5 Q 12 2 16 2";
-                }
-                if root.device.os == "ios" || root.device.os == "android": PhoneDeviceGlyph {
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    commands: root.device.os == "android"
-                        ? "M 4 13 C 4 3 20 3 20 13 V 19 H 4 Z M 7 7 L 5 4 M 17 7 L 19 4 M 8 12 H 9 M 15 12 H 16"
-                        : "M 7 3 H 17 A 2 2 0 0 1 19 5 V 19 A 2 2 0 0 1 17 21 H 7 A 2 2 0 0 1 5 19 V 5 A 2 2 0 0 1 7 3 Z M 10.5 17.5 H 13.5";
-                }
-            }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 3px;
-                RowTitle {
-                    text: root.device.waiting
-                        ? "Waiting for you to confirm on " + root.device.name
-                        : "Add " + root.device.name + " to your devices?";
-                    wrap: word-wrap;
-                }
-                if root.device.already-added: RowDetail {
-                    text: root.device.name + " already added this device.";
-                    wrap: word-wrap;
-                }
-                if root.device.waiting: RowDetail {
-                    text: "Both screens show \{root.device.check}";
-                    wrap: word-wrap;
-                }
-                if root.device.brings != "": RowDetail {
-                    text: "It brings: " + root.device.brings + ".";
-                    wrap: word-wrap;
-                }
-            }
-        }
-        if !root.device.waiting: HorizontalLayout {
-            spacing: 6px;
-            RowDetail {
-                text: "Both screens show \{root.device.check}";
-                vertical-alignment: center;
-                horizontal-stretch: 1;
-            }
-            PillButton {
-                label: "Add";
-                variant: "primary";
-                btn-height: 27px;
-                clicked => { ComputersState.decide-cloud-device(root.device.id, root.device.revision, "add"); }
-            }
-            PillButton {
-                label: "Not now";
-                btn-height: 27px;
-                clicked => { ComputersState.decide-cloud-device(root.device.id, root.device.revision, "not_now"); }
-            }
-            PillButton {
-                label: "Ignore";
-                btn-height: 27px;
-                clicked => { ComputersState.decide-cloud-device(root.device.id, root.device.revision, "ignore"); }
-            }
-        }
-    }
-}
-
 export component YourDevicesSection inherits VerticalLayout {
     spacing: 8px;
 
@@ -789,8 +697,6 @@ export component YourDevicesSection inherits VerticalLayout {
             ? (ComputersState.devices.length + 1) + " devices"
             : "";
     }
-
-    for device in ComputersState.cloud-devices: CloudDeviceCard { device: device; }
 
     SurfaceCard {
         VerticalLayout {

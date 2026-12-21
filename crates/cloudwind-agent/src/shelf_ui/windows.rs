@@ -155,17 +155,17 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     queue(move |host| host.capture_feedback(feedback));
 }
 
-pub(super) fn dispatch_device_request(name: String) {
+pub(super) fn dispatch_device_joined(name: String) {
     queue(move |host| {
         if host.is_shown() {
             let (message, _) =
-                cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceRequest, &name);
+                cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceJoined, &name);
             with_window(|window| window.controller.show_toast(message));
         } else if !arrival_suppressed() {
             let reduced = !client_area_animations();
             let action = host.notch_scheduler.borrow_mut().push(
                 NotchEvent::Single {
-                    notice: StatusNotice::DeviceRequest,
+                    notice: StatusNotice::DeviceJoined,
                     device: name,
                     item: None,
                 },
@@ -873,7 +873,7 @@ impl Host {
             scheduler.pair_pending(Instant::now())
                 || scheduler
                     .active_presentation()
-                    .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
+                    .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
         }
     }
 
@@ -998,7 +998,7 @@ impl Host {
             .notch_scheduler
             .borrow()
             .active_presentation()
-            .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
+            .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
         {
             self.dismiss_notch();
             crate::desktop_launch::open_desktop(&self.runtime.ui_url, Some("send"));

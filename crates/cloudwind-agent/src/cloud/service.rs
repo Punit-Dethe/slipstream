@@ -13,7 +13,7 @@ use cloudwind_shelf_core::sqlite::{LibraryPending, SqliteStore};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    devices::{self, Card, Decision, Devices, Publication},
+    devices::{self, Devices, Publication},
     drive::{self, Drive, Shutdown, SignIn, SignInState},
     files, Engine, ItemFiles, LanFiles, Limits, ObjectStore, Status, Tick,
 };
@@ -553,18 +553,19 @@ impl<A: Login> Service<A> {
         match result {
             Ok(()) if state.prefs.deleting.is_none() => {
                 if let Some(scope) = self.auth.as_ref().and_then(|auth| auth.scope().ok()) {
-                    let mut prefs = state.prefs.clone();
-                    prefs.introduction = Some((scope, devices::now_ms()));
-                    let saved = self.save(&mut state, prefs).is_ok();
-                    if let Some(rt) = self.runtime.upgrade() {
-                        if !saved
-                            || rt
-                                .peers
-                                .get()
-                                .is_some_and(|peers| peers.members.cloud_sign_in().is_err())
-                        {
-                            rt.record_error("Could not save device sign-in".into());
-                        }
+                    let now = devices::now_ms();
+                    let rt = self.runtime.upgrade();
+                    let since = rt
+                        .as_ref()
+                        .and_then(|rt| rt.peers.get())
+                        .map_or(Ok(now), |peers| peers.members.cloud_sign_in(now));
+                    let saved = since.and_then(|since| {
+                        let mut prefs = state.prefs.clone();
+                        prefs.introduction = Some((scope, since));
+                        Ok(self.save(&mut state, prefs)?)
+                    });
+                    if let (Err(_), Some(rt)) = (saved, rt) {
+                        rt.record_error("Could not save device sign-in".into());
                     }
                 }
                 state.fast_on_start = true;
@@ -576,44 +577,6 @@ impl<A: Login> Service<A> {
         }
         drop(state);
         self.reconcile();
-    }
-
-    pub(crate) fn device_cards(&self) -> Vec<Card> {
-        self.active_devices()
-            .map_or_else(Vec::new, |devices| devices.cards())
-    }
-
-    fn active_devices(&self) -> Option<Arc<Devices>> {
-        let state = self.state.lock().unwrap();
-        if state.signing_out {
-            return None;
-        }
-        state
-            .job
-            .as_ref()
-            .filter(|job| !job.cancelled.load(Ordering::Relaxed))?
-            .devices
-            .clone()
-    }
-
-    pub(crate) fn device_decision(
-        &self,
-        id: &str,
-        revision: &str,
-        decision: Decision,
-    ) -> anyhow::Result<()> {
-        let devices = self
-            .active_devices()
-            .ok_or_else(|| anyhow::anyhow!("Sign in to Google first."))?;
-        devices.decide(id, revision, decision, devices::now_ms())?;
-        if let Some(job) = &self.state.lock().unwrap().job {
-            job.signal(if matches!(decision, Decision::Add) {
-                FAST
-            } else {
-                0
-            });
-        }
-        Ok(())
     }
 
     pub(crate) fn opened(&self) {
@@ -990,26 +953,22 @@ impl<A: Login> Service<A> {
                             .and_then(|status| {
                                 if let Some(devices) = &job.devices {
                                     let now = devices::now_ms();
-                                    let notices = devices.resolve(now).map_err(|error| {
-                                        devices.dirty();
-                                        error
-                                    })?;
+                                    let mut publication = Publication::load(&self.shelf, scope)?;
+                                    publication.since = publication.since.max(since.unwrap_or(1));
+                                    let joined = devices
+                                        .resolve(now, publication.since)
+                                        .inspect_err(|_| devices.dirty())?;
                                     resolved_revision = revision;
                                     if self.state.lock().unwrap().signing_out {
                                         return Ok(status);
                                     }
                                     if let Some(ui) = rt.shelf_ui.get() {
-                                        for card in notices {
-                                            ui.cloud_device_request(card.name);
+                                        for name in joined {
+                                            ui.device_joined(name);
                                         }
                                     }
                                     let target = (devices.peers.members.revision(), since);
                                     if published != Some(target) {
-                                        let mut publication =
-                                            Publication::load(&self.shelf, scope)?;
-                                        if let Some(since) = since {
-                                            publication.since = publication.since.max(since);
-                                        }
                                         publication.publish(
                                             engine.store(),
                                             &self.shelf,

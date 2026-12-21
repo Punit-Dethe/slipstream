@@ -1016,12 +1016,6 @@ impl PeerManager {
                 break;
             };
             self.publish_state(id, control, AttemptState::Connecting);
-            #[cfg(feature = "shelf")]
-            if self.members.awaiting_confirmation(id) {
-                self.publish_state(id, control, AttemptState::Offline);
-                control.wait(Duration::from_secs(60));
-                continue;
-            }
             let result = match dial(&self.endpoints(&record), id, &stop) {
                 Ok(client) => {
                     last_dialed = Some(client.address);

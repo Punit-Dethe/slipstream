@@ -119,14 +119,14 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
-/// Announce a cloud device request in the existing notch.
-pub(super) fn device_request(name: String, toast: impl FnOnce(String)) {
+/// Tell in the existing notch that a device joined.
+pub(super) fn device_joined(name: String, toast: impl FnOnce(String)) {
     with_presenter(|presenter| {
         if (presenter.hooks.shelf_open)() {
-            toast(cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceRequest, &name).0);
+            toast(cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceJoined, &name).0);
         } else {
             presenter.push(NotchEvent::Single {
-                notice: StatusNotice::DeviceRequest,
+                notice: StatusNotice::DeviceJoined,
                 device: name,
                 item: None,
             });
@@ -225,7 +225,7 @@ impl Presenter {
             || scheduler.pair_pending(Instant::now())
             || scheduler
                 .active_presentation()
-                .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
+                .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined)
     }
 
     fn push(&self, event: NotchEvent) {
@@ -233,7 +233,7 @@ impl Presenter {
         let request = matches!(
             &event,
             NotchEvent::Single {
-                notice: StatusNotice::DeviceRequest,
+                notice: StatusNotice::DeviceJoined,
                 ..
             }
         );
@@ -398,7 +398,7 @@ fn clicked() {
         let shown = presenter.scheduler.borrow().active_presentation().cloned();
         let devices = shown
             .as_ref()
-            .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest);
+            .is_some_and(|shown| shown.notice == StatusNotice::DeviceJoined);
         let target = shown.and_then(|shown| match shown.notice {
             StatusNotice::Captured { .. } => presenter.targets.borrow().get(&shown.device),
             _ => None,

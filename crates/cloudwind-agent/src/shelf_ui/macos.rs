@@ -136,9 +136,9 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     });
 }
 
-pub(super) fn dispatch_device_request(name: String) {
+pub(super) fn dispatch_device_joined(name: String) {
     let _ = slint::invoke_from_event_loop(move || {
-        super::notch_presenter::device_request(name, |message| {
+        super::notch_presenter::device_joined(name, |message| {
             with_host(|host| {
                 if let Some(controller) = host.controller.borrow().as_ref() {
                     controller.show_toast(message);

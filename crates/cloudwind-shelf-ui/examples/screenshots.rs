@@ -1992,7 +1992,7 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
 
     {
         let notch = StatusNotch::new()?;
-        configure_status_notch(&notch, StatusNotice::DeviceRequest, "Studio Mac", true);
+        configure_status_notch(&notch, StatusNotice::DeviceJoined, "Studio Mac", true);
         notch.window().set_size(LogicalSize::new(
             notch.get_canvas_width(),
             notch.get_canvas_height(),
@@ -2000,7 +2000,7 @@ fn pair_notch_shots(out_dir: &Path) -> anyhow::Result<()> {
         notch.show()?;
         notch.set_shown(true);
         render_edge_to_png(
-            &out_dir.join("88_notch_device_request.png"),
+            &out_dir.join("88_notch_device_joined.png"),
             false,
             ShelfEdge::Top,
         )?;

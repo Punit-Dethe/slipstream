@@ -29,8 +29,6 @@ use super::{pairing::valid_hex, store::hash};
 mod cloud;
 #[cfg(test)]
 mod tests;
-#[cfg(feature = "shelf")]
-use cloud::begin_cloud_join;
 #[cfg(all(test, feature = "shelf"))]
 pub(crate) use cloud::fixture_case;
 #[cfg(feature = "shelf")]
@@ -395,12 +393,6 @@ fn blank_profile(member: &mut Member) {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {
-    #[cfg(feature = "shelf")]
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    cloud_decisions: BTreeMap<String, (u64, u64)>,
-    #[cfg(feature = "shelf")]
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    cloud_waiting: BTreeSet<String>,
     records: BTreeMap<String, Member>,
     #[serde(default)]
     upgrades: BTreeMap<String, String>,
@@ -764,17 +756,6 @@ impl Members {
         address: Ipv4Addr,
         port: u16,
     ) -> Result<()> {
-        self.join_computer_at(remote, records, vec![address], port, None)
-    }
-
-    fn join_computer_at(
-        &self,
-        remote: &Member,
-        records: &[Member],
-        addresses: Vec<Ipv4Addr>,
-        port: u16,
-        _cloud_since: Option<u64>,
-    ) -> Result<()> {
         ensure!(
             remote.kind == Kind::Computer && remote.valid(),
             "invalid computer identity"
@@ -782,10 +763,6 @@ impl Members {
         self.transaction(|data, key, now| {
             // The pairing transcript authenticates both identities. An existing record for
             // the local member may have been removed before this new, explicitly approved join.
-            #[cfg(feature = "shelf")]
-            if let Some(since) = _cloud_since {
-                begin_cloud_join(data, remote, since)?;
-            }
             restore_self(data, key, now)?;
             import_joined(data, key, now, records, &remote.id)?;
             let removal = remote.pairing_removal(&data.records);
@@ -797,7 +774,7 @@ impl Members {
                 remote.os.clone(),
                 remote.key.clone(),
                 remote.name.v.clone(),
-                addresses,
+                vec![address],
                 port,
                 None,
                 removal,
@@ -815,19 +792,6 @@ impl Members {
         push: Option<PushRegistration>,
         records: &[Member],
         legacy_id: Option<&str>,
-    ) -> Result<Member> {
-        self.join_phone_at(key, os, name, push, records, legacy_id, None)
-    }
-
-    fn join_phone_at(
-        &self,
-        key: String,
-        os: String,
-        name: String,
-        push: Option<PushRegistration>,
-        records: &[Member],
-        legacy_id: Option<&str>,
-        _cloud_writer: Option<(&Member, u64)>,
     ) -> Result<Member> {
         let id =
             key_id(Kind::Phone, &key).ok_or_else(|| anyhow::anyhow!("invalid phone public key"))?;
@@ -849,10 +813,6 @@ impl Members {
                     data.upgrades.insert(legacy_id.into(), id);
                     return Ok((existing.clone(), true));
                 }
-            }
-            #[cfg(feature = "shelf")]
-            if let Some((writer, since)) = _cloud_writer {
-                begin_cloud_join(data, writer, since)?;
             }
             restore_self(data, signer, now)?;
             import_joined(data, signer, now, records, &id)?;
@@ -916,8 +876,6 @@ impl Members {
                 sig,
             });
             data.records.insert(id.into(), removed);
-            #[cfg(feature = "shelf")]
-            data.cloud_waiting.remove(id);
             resign_orphans(data, key, now)?;
             Ok((true, true))
         })
@@ -927,8 +885,6 @@ impl Members {
         self.transaction(|data, key, _| {
             data.records.retain(|id, _| id == &key.id);
             data.upgrades.clear();
-            #[cfg(feature = "shelf")]
-            data.cloud_waiting.clear();
             Ok(((), true))
         })
     }

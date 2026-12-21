@@ -1,0 +1,56 @@
+{
+  "v": 1,
+  "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+  "room_secret": "Vb8s3XSKXu7vxi13OUU_1KbQmRDczVfYp44IeHh8UYs",
+  "room": "3547347fe2466ad074772a288ab4128bb27cf65b4ea273593ee6295dd1bab3c3",
+  "seal_key": "+Ad6UHKIi5UzKsqUwWYY+2n6yRJ7v7Lvg/GKEMTw058=",
+  "devices": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1",
+      "address": "3e1c6314dec304cde0e1b669a490e98c"
+    },
+    {
+      "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2",
+      "address": "7bdd051a7bb7463ae9875a30def9d5b7"
+    }
+  ],
+  "sealed": [
+    {
+      "from": "3e1c6314dec304cde0e1b669a490e98c",
+      "to": null,
+      "plain": "{\"k\":\"look\",\"keys\":[\"slipstream/v1/thumb/cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"]}",
+      "b": "AQEBAQEBAQEBAQEB7+mHHxb9OwyBvCtZ/dR4KSeJD6vEn/Ejxs9vlJSYdDV0TkBDYcZu0XmS1E0u/5x6vOLnEoGm7Y0SSTRoeCZ2T1trPwPfzeL2D12Jy4NXM3gNJpZ2HnMaQ6XSwEpwHNkGiH9BJn2zjLIjZzsd4C/sN8duMrInAAlMqDq+Cg=="
+    },
+    {
+      "from": "3e1c6314dec304cde0e1b669a490e98c",
+      "to": "7bdd051a7bb7463ae9875a30def9d5b7",
+      "plain": "{\"k\":\"later\",\"text\":\"Grüße 👋\"}",
+      "b": "AgICAgICAgICAgICpGRUyiPETDvIlQ9d+7OxKbZ5FqIc0WsLG2PvMA74fDVewuI8JnQu+BKpWMeUToAaaull"
+    }
+  ],
+  "keys": {
+    "objects": [
+      {
+        "path": "slipstream/v1/hub/00000001-ffffffffffffffffffffffffffffffff.json",
+        "body": "{\"v\":1,\"key\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\"}"
+      },
+      {
+        "path": "slipstream/v1/hub/00000002-00000000000000000000000000000000.json",
+        "body": "{\"v\":1,\"key\":\"AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=\"}"
+      },
+      {
+        "path": "slipstream/v1/hub/00000002-11111111111111111111111111111111.json",
+        "body": "{\"v\":1,\"key\":\"AAAA\"}"
+      },
+      {
+        "path": "slipstream/v1/hub/00000003-00000000000000000000000000000000.json",
+        "body": "{\"v\":2,\"key\":\"x\"}"
+      },
+      {
+        "path": "slipstream/v1/hub/00000009-xyz.json",
+        "body": "{\"v\":1,\"key\":\"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk=\"}"
+      }
+    ],
+    "chosen": "slipstream/v1/hub/00000002-00000000000000000000000000000000.json"
+  }
+}

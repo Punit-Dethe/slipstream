@@ -121,7 +121,8 @@ pub(crate) trait ShelfUiHandle: Send + Sync {
     fn capture_feedback(&self, _feedback: CaptureFeedback) {}
     /// Show the code of an incoming pairing until the session ends (`None`, or it expires).
     fn incoming_pair(&self, _notice: Option<IncomingPairNotice>) {}
-    fn cloud_device_request(&self, _name: String) {}
+    /// A device signed in to the same account and is now one of your devices.
+    fn device_joined(&self, _name: String) {}
     /// The Paste Stack shortcut: stack the shelf selection when the shelf is open, otherwise
     /// start or stop collect mode.
     fn toggle_paste_stack(&self) {}

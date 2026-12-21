@@ -1,7 +1,7 @@
 {
   "cases": [
     {
-      "expected": "offer",
+      "expected": "join",
       "object": 0,
       "reader_members": [
         {
@@ -165,7 +165,7 @@
       ]
     },
     {
-      "expected": "offer",
+      "expected": "join",
       "object": 1,
       "reader_members": [
         {
@@ -303,13 +303,6 @@
       ]
     }
   ],
-  "check_number": {
-    "digits": "454 736",
-    "ids": [
-      "8e73bb9f43c78e1b7342bb01aee547236cd8756e74348ff3fc4b5bd4c3900b4e",
-      "ddb26bb85d77ccb7c87fc4f1bd08567df22381ca144fb09deef373e90f595a63"
-    ]
-  },
   "now": 1797857292092,
   "objects": [
     {

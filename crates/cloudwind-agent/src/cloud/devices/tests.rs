@@ -13,7 +13,7 @@ use rustls::{
     SignatureScheme,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{path::Path, thread, time::Duration};
 
 type TestEngine = Engine<Fake, Box<dyn Fn() -> i64>>;
 
@@ -81,22 +81,30 @@ impl Computer {
         )
     }
 
-    fn check(&mut self) {
+    /// Returns the devices that this check announces.
+    fn check(&mut self) -> Vec<String> {
         self.engine.wake();
         self.engine.tick(Tick::default()).unwrap();
-        self.devices.resolve(now_ms()).unwrap();
+        let since = Publication::load(&self.shelf, "test").unwrap().since.max(1);
+        self.devices.resolve(now_ms(), since).unwrap()
     }
 
-    fn decides(&self, id: &str, decision: Decision) {
-        let card = self
-            .devices
-            .cards()
-            .into_iter()
-            .find(|card| card.id == id && !card.waiting)
-            .unwrap();
-        self.devices
-            .decide(id, &card.revision, decision, now_ms())
-            .unwrap();
+    /// Checks and tells the others, as the service does after each sign-in.
+    fn sync(&mut self) -> Vec<String> {
+        let joined = self.check();
+        self.publish(None).unwrap();
+        joined
+    }
+
+    fn sign_in(&self) {
+        let since = self.devices.peers.members.cloud_sign_in(now_ms()).unwrap();
+        self.publish(Some(since)).unwrap();
+    }
+
+    fn removes(&self, id: &str) {
+        thread::sleep(Duration::from_millis(2));
+        self.devices.peers.remove_member(id).unwrap();
+        thread::sleep(Duration::from_millis(2));
     }
 
     fn id(&self) -> &str {
@@ -118,67 +126,46 @@ impl Drop for Computer {
     }
 }
 
-fn add_both(a: &mut Computer, b: &mut Computer) {
-    a.check();
-    b.check();
-    a.decides(b.id(), Decision::Add);
-    b.decides(a.id(), Decision::Add);
-    a.publish(None).unwrap();
-    b.publish(None).unwrap();
-    a.check();
-    b.check();
-}
-
 #[test]
-fn two_single_computers_add_in_either_order_and_at_once() {
+fn signing_in_is_enough_in_either_order_and_at_once() {
     for order in [Some(false), Some(true), None] {
         let cloud = Fake::default();
         let mut a = Computer::new(&cloud, "Studio");
         let mut b = Computer::new(&cloud, "Laptop");
-        a.publish(None).unwrap();
-        a.check();
-        assert!(a.devices.cards().is_empty());
-        b.publish(None).unwrap();
+        a.sign_in();
+        assert!(a.check().is_empty());
+        thread::sleep(Duration::from_millis(2));
+        b.sign_in();
         cloud.disorder(0, true, true);
 
-        if let Some(reverse) = order {
-            let (first, second) = if reverse {
-                (&mut b, &mut a)
-            } else {
-                (&mut a, &mut b)
-            };
-            first.check();
-            first.decides(second.id(), Decision::Add);
-            first.publish(None).unwrap();
-            first.check();
-            assert!(first.devices.cards()[0].waiting);
-            second.check();
-            assert!(!second.known(first.id()));
-            assert!(second.devices.cards()[0].already_added);
-            assert_eq!(
-                first.devices.cards()[0].check,
-                second.devices.cards()[0].check
-            );
-            second.decides(first.id(), Decision::Add);
-            second.publish(None).unwrap();
-            first.check();
-            second.check();
-        } else {
-            add_both(&mut a, &mut b);
+        // Only the device that was there already announces the new one.
+        match order {
+            Some(false) => {
+                assert_eq!(a.sync(), ["Laptop"]);
+                assert!(b.sync().is_empty());
+            }
+            Some(true) => {
+                assert!(b.sync().is_empty());
+                assert_eq!(a.sync(), ["Laptop"]);
+            }
+            None => {
+                assert_eq!(a.check(), ["Laptop"]);
+                assert!(b.check().is_empty());
+            }
         }
         assert!(a.known(b.id()) && b.known(a.id()));
-        assert!(a.devices.cards().is_empty() && b.devices.cards().is_empty());
-        assert!(!a.devices.peers.members.awaiting_confirmation(b.id()));
-        assert!(!b.devices.peers.members.awaiting_confirmation(a.id()));
+        for _ in 0..3 {
+            assert!(a.sync().is_empty() && b.sync().is_empty());
+        }
+        assert_eq!(
+            a.devices.peers.members.digest(),
+            b.devices.peers.members.digest()
+        );
         assert!(!a.shelf.cloud_unreadable().unwrap());
         assert!(a.shelf.cloud_inventory_marks().unwrap().is_empty());
-        a.publish(None).unwrap();
-        b.publish(None).unwrap();
-        a.check();
-        b.check();
         let uploads = cloud.uploads();
-        a.publish(None).unwrap();
-        b.publish(None).unwrap();
+        a.sync();
+        b.sync();
         assert_eq!(cloud.uploads(), uploads);
     }
 }
@@ -208,102 +195,112 @@ fn paired(a: &Computer, b: &Computer) {
 }
 
 #[test]
-fn group_of_three_learns_addition_and_removal_only_from_cloud() {
+fn a_group_grows_and_shrinks_only_through_the_cloud() {
     let cloud = Fake::default();
     let mut a = Computer::new(&cloud, "A");
     let mut b = Computer::new(&cloud, "B");
-    let mut c = Computer::new(&cloud, "C");
+    let c = Computer::new(&cloud, "C");
     let mut d = Computer::new(&cloud, "D");
-    paired(&a, &b);
+    // C is on the local network of B only and never signs in.
     paired(&b, &c);
-    a.devices
-        .peers
-        .members
-        .merge(b.id(), &b.devices.peers.members.list())
-        .unwrap();
-    c.devices
-        .peers
-        .members
-        .merge(b.id(), &b.devices.peers.members.list())
-        .unwrap();
-    for pc in [&a, &b, &c, &d] {
-        pc.publish(Some(now_ms() - 5_000)).unwrap();
-    }
-    d.check();
-    let offered = d
-        .devices
-        .cards()
-        .into_iter()
-        .find(|card| card.id == a.id())
-        .unwrap();
-    assert_eq!(
-        offered
-            .brings
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["B", "C"])
-    );
-    add_both(&mut a, &mut d);
-    b.check();
-    c.check();
-    assert!(b.known(d.id()) && c.known(d.id()));
-    assert!(d.known(b.id()) && d.known(c.id()));
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    thread::sleep(Duration::from_millis(2));
+    d.sign_in();
+    assert!(d.sync().is_empty());
+    assert!(d.known(a.id()) && d.known(b.id()) && d.known(c.id()));
+    assert_eq!(a.sync(), ["D"]);
+    assert_eq!(b.sync(), ["D"]);
 
-    a.devices.peers.remove_member(d.id()).unwrap();
-    // Offline networks: the tombstone is delivered by A's introduction.
+    a.removes(d.id());
     a.publish(None).unwrap();
-    b.check();
-    c.check();
-    assert!(!b.known(d.id()) && !c.known(d.id()));
-    // A member change alone is insufficient to ask again.
+    assert!(b.check().is_empty());
+    assert!(!b.known(d.id()));
+    // A change of its name is not a new sign-in.
     d.devices
         .peers
         .members
         .update_local("New name".into(), Vec::new(), 49731)
         .unwrap();
     d.publish(None).unwrap();
-    a.check();
-    assert!(a.devices.cards().iter().all(|card| card.id != d.id()));
+    assert!(a.sync().is_empty() && b.sync().is_empty());
+    assert!(!a.known(d.id()) && !b.known(d.id()));
     d.check();
     assert!(d.devices.peers.take_cloud_departure());
     assert!(!d.devices.peers.members.own().live());
-    d.devices.peers.members.cloud_sign_in().unwrap();
-    d.publish(Some(now_ms() + 100)).unwrap();
-    a.check();
-    assert!(a.devices.cards().iter().any(|card| card.id == d.id()));
-    a.decides(d.id(), Decision::Add);
-    assert!(a.known(d.id()));
+
+    d.sign_in();
+    assert_eq!(a.sync(), ["New name"]);
+    assert_eq!(b.sync(), ["New name"]);
+    d.sync();
+    assert!(d.known(a.id()) && d.known(b.id()));
 }
 
 #[test]
-fn decisions_survive_restart_until_their_deadline_or_a_new_sign_in() {
+fn the_later_of_signing_in_and_removing_wins_whatever_is_read_first() {
+    // Newcomers see the abandoned introduction of a removed device next to the list that removed it.
+    for _ in 0..4 {
+        let cloud = Fake::default();
+        let mut a = Computer::new(&cloud, "A");
+        let gone = Computer::new(&cloud, "Gone");
+        a.sign_in();
+        gone.sign_in();
+        a.sync();
+        a.removes(gone.id());
+        a.publish(None).unwrap();
+        let mut new = Computer::new(&cloud, "New");
+        new.sign_in();
+        new.sync();
+        assert!(new.known(a.id()) && !new.known(gone.id()));
+        assert_eq!(a.sync(), ["New"]);
+        assert!(!a.known(gone.id()));
+    }
+
+    // Signing in again also undoes a removal that has not reached the device.
     let cloud = Fake::default();
     let mut a = Computer::new(&cloud, "A");
-    let b = Computer::new(&cloud, "B");
-    b.publish(None).unwrap();
-    a.check();
-    a.decides(b.id(), Decision::NotNow);
-    a.check();
-    assert!(a.devices.cards().is_empty());
+    let mut b = Computer::new(&cloud, "B");
+    a.sign_in();
+    b.sign_in();
+    a.sync();
+    b.sync();
+    a.removes(b.id());
+    a.publish(None).unwrap();
+    b.sign_in();
+    b.sync();
+    assert!(b.devices.peers.members.own().live());
+    assert_eq!(a.sync(), ["B"]);
+    assert!(b.sync().is_empty());
+    assert!(a.known(b.id()) && b.known(a.id()));
+}
 
+#[test]
+fn a_sign_in_counts_even_when_the_removal_came_from_a_fast_clock() {
+    let cloud = Fake::default();
+    let a = Computer::new(&cloud, "A");
+    let members = &a.devices.peers.members;
+    members.remove(members.id()).unwrap();
+    let removed = now_ms() - 60_000;
+    let since = members.cloud_sign_in(removed).unwrap();
+    assert!(since > removed && members.own().live());
+}
+
+#[test]
+fn a_restarted_device_does_not_announce_the_others_again() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "A");
+    a.sign_in();
+    thread::sleep(Duration::from_millis(2));
+    let b = Computer::new(&cloud, "B");
+    b.sign_in();
+    assert_eq!(a.sync(), ["B"]);
     let devices = Arc::new(Devices::new(a.devices.peers.clone(), Some("test")).unwrap());
     a.engine = Computer::engine(&cloud, a.shelf.clone(), &devices);
     a.engine.set_devices(devices.clone());
     a.devices = devices;
-    a.check();
-    assert!(a.devices.cards().is_empty());
-    a.devices.resolve(now_ms() + 86_400_001).unwrap();
-    assert_eq!(a.devices.cards().len(), 1);
-    let card = a.devices.cards().remove(0);
-    a.devices
-        .decide(b.id(), &card.revision, Decision::Ignore, now_ms() + 86_400_001)
-        .unwrap();
-    a.check();
-    assert!(a.devices.cards().is_empty());
-    b.publish(Some(now_ms() + 100)).unwrap();
-    a.check();
-    assert_eq!(a.devices.cards().len(), 1);
+    assert!(a.check().is_empty());
 }
 
 fn sign_body(
@@ -368,10 +365,11 @@ fn phone_object_uses_the_existing_phone_join() {
         &format!("{PREFIX}{}/{:032x}.json", phone.id, 1),
         &body,
     );
-    pc.check();
-    assert_eq!(pc.devices.cards()[0].os, "ios");
-    assert_eq!(pc.devices.cards()[0].brings, ["Phone's computer"]);
-    pc.decides(&phone.id, Decision::Add);
+    assert_eq!(
+        pc.check().into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(["Phone".to_owned()])
+    );
+    assert!(pc.known(introducer.id()));
     assert_eq!(
         pc.devices.peers.members.live_kind(&phone.id),
         Some(MemberKind::Phone)
@@ -418,8 +416,8 @@ fn invalid_introductions_cannot_replace_a_valid_request() {
     );
     assert!(Introduction::decode(&key, &too_many, now).is_none());
     a.check();
-    assert_eq!(a.devices.cards().len(), 1);
-    assert_eq!(a.devices.cards()[0].name, "Writer");
+    let name = a.devices.peers.members.get(b.id()).unwrap().name.v;
+    assert_eq!(name, "Writer");
 }
 
 #[test]
@@ -479,7 +477,6 @@ fn fixtures_cloud_devices() {
         let key = cloud.keys().remove(0);
         let body = String::from_utf8(get_bytes(&cloud, &key).unwrap().to_vec()).unwrap();
         let writer_id = writer.id();
-        let reader_id = reader.id();
         let unknown = reader.devices.peers.members.list();
         paired(&reader, &writer);
         let accepted = reader.devices.peers.members.list();
@@ -501,13 +498,12 @@ fn fixtures_cloud_devices() {
                 { "key": new_key, "body": new_body },
                 { "key": rejoin_key, "body": rejoin_body }
             ],
-            "check_number": { "ids": [reader_id, writer_id], "digits": check_number(reader_id, writer_id) },
             "now": clock,
             "cases": [
-                { "object": 0, "reader_members": unknown, "expected": "offer" },
+                { "object": 0, "reader_members": unknown, "expected": "join" },
                 { "object": 0, "reader_members": accepted, "expected": "merge" },
                 { "object": 0, "reader_members": removed, "expected": "ignore" },
-                { "object": 1, "reader_members": removed, "expected": "offer" },
+                { "object": 1, "reader_members": removed, "expected": "join" },
                 { "object": 2, "reader_members": removed, "expected": "merge" }
             ]
         });
@@ -521,13 +517,6 @@ fn fixtures_cloud_devices() {
         .unwrap();
     }
     let fixture: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let check = &fixture["check_number"];
-    let (a, b) = (
-        check["ids"][0].as_str().unwrap(),
-        check["ids"][1].as_str().unwrap(),
-    );
-    assert_eq!(check_number(a, b), check["digits"].as_str().unwrap());
-    assert_eq!(check_number(b, a), check["digits"].as_str().unwrap());
     let now = fixture["now"].as_u64().unwrap();
     for case in fixture["cases"].as_array().unwrap() {
         let object = &fixture["objects"][case["object"].as_u64().unwrap() as usize];
@@ -538,14 +527,13 @@ fn fixtures_cloud_devices() {
         )
         .unwrap();
         let records: Vec<Member> = serde_json::from_value(case["reader_members"].clone()).unwrap();
-        let actual =
-            crate::peer::members::fixture_case(records, intro.writer(), intro.since, intro.at, now);
+        let actual = crate::peer::members::fixture_case(records, intro.writer(), intro.since);
         assert_eq!(actual, case["expected"].as_str().unwrap());
     }
 }
 
 #[test]
-fn self_removal_crosses_the_cloud_and_does_not_offer_a_departed_device() {
+fn self_removal_crosses_the_cloud_and_a_departed_device_does_not_join() {
     let cloud = Fake::default();
     let a = Computer::new(&cloud, "A");
     let mut b = Computer::new(&cloud, "B");
@@ -556,10 +544,9 @@ fn self_removal_crosses_the_cloud_and_does_not_offer_a_departed_device() {
     a.publish(None).unwrap();
     b.check();
     assert!(!b.known(a.id()));
-    assert!(b.devices.cards().is_empty());
     let mut unknown = Computer::new(&cloud, "Unrelated");
     unknown.check();
-    assert!(unknown.devices.cards().iter().all(|card| card.id != a.id()));
+    assert!(unknown.known(b.id()) && !unknown.known(a.id()));
 }
 
 #[test]
@@ -570,6 +557,6 @@ fn paused_collections_still_check_for_your_devices() {
     b.publish(None).unwrap();
     a.engine.pause_library();
     a.check();
-    assert_eq!(a.devices.cards()[0].id, b.id());
+    assert!(a.known(b.id()));
     assert!(a.shelf.cloud_identity().unwrap().1.is_none());
 }

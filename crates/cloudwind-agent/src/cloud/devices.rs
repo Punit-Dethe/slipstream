@@ -16,12 +16,9 @@ use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::{
-    paired_devices::clean_device_name,
-    peer::{
-        members::{read_members, valid_introduction, ReaderCase, LIMIT},
-        Member, PeerManager,
-    },
+use crate::peer::{
+    members::{read_members, valid_introduction, ReaderCase, LIMIT},
+    Member, PeerManager,
 };
 
 use super::{Change, ObjectStore, Upload};
@@ -57,13 +54,6 @@ fn signed_input(id: &str, since: u64, at: u64, digest: &str) -> String {
     format!("slipstream-device/1\n{id}\n{since}\n{at}\n{digest}")
 }
 
-fn check_number(a: &str, b: &str) -> String {
-    let (low, high) = if a < b { (a, b) } else { (b, a) };
-    let digest = Sha256::digest(format!("slipstream-check/1\n{low}\n{high}"));
-    let digits = u32::from_be_bytes(digest[..4].try_into().unwrap()) % 1_000_000;
-    format!("{:03} {:03}", digits / 1000, digits % 1000)
-}
-
 #[derive(Deserialize, Serialize)]
 struct Envelope<'a> {
     v: u32,
@@ -84,10 +74,6 @@ struct Introduction {
 }
 
 impl Introduction {
-    fn revision(&self) -> String {
-        hash(signed_input(&self.id, self.since, self.at, &self.digest).as_bytes())
-    }
-
     fn writer(&self) -> &Member {
         &self.records[&self.id]
     }
@@ -138,35 +124,13 @@ fn get_bytes(store: &impl ObjectStore, key: &str) -> io::Result<Zeroizing<Vec<u8
     Ok(bytes)
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(crate) struct Card {
-    pub id: String,
-    pub revision: String,
-    pub name: String,
-    pub os: String,
-    pub brings: Vec<String>,
-    pub check: String,
-    pub already_added: bool,
-    pub waiting: bool,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Decision {
-    Add,
-    NotNow,
-    Ignore,
-}
-
 #[derive(Default)]
 struct Inbox {
     // Only path and ordering metadata are held in memory.
     objects: BTreeMap<String, u64>,
     dirty: bool,
-    review_at: u64,
     initialized: bool,
     index_changed: bool,
-    cards: Vec<Card>,
 }
 
 pub(super) struct Devices {
@@ -340,7 +304,7 @@ impl Devices {
     fn load(&self, key: &str, now: u64) -> Result<Introduction> {
         let bytes = Zeroizing::new(fs::read(self.path(key))?);
         Introduction::decode(key, &bytes, now)
-            .ok_or_else(|| anyhow::anyhow!("Device request expired."))
+            .ok_or_else(|| anyhow::anyhow!("Device introduction expired."))
     }
 
     fn latest(inbox: &Inbox) -> BTreeMap<String, (u64, String)> {
@@ -358,149 +322,66 @@ impl Devices {
         self.inbox.lock().unwrap().dirty = true;
     }
 
-    pub fn cards(&self) -> Vec<Card> {
-        self.inbox.lock().unwrap().cards.clone()
-    }
-
-    pub fn decide(&self, id: &str, revision: &str, decision: Decision, now: u64) -> Result<()> {
-        let members = &self.peers.members;
-        let intro = {
-            let inbox = self.inbox.lock().unwrap();
-            let (_, key) = Self::latest(&inbox)
-                .remove(id)
-                .ok_or_else(|| anyhow::anyhow!("This device request changed. Try again."))?;
-            self.load(&key, now)?
-        };
-        ensure!(intro.revision() == revision, "This device request changed. Try again.");
-        ensure!(
-            members.reader_case(intro.writer(), intro.since, intro.at, now) == ReaderCase::Offer,
-            "This device can no longer be added."
-        );
-        match decision {
-            Decision::Add => {
-                let records = intro.records.values().cloned().collect::<Vec<_>>();
-                members.join_cloud(intro.writer(), &records, intro.since)?;
-                self.peers.membership_changed(None)?;
-            }
-            Decision::NotNow | Decision::Ignore => {
-                members.dismiss_cloud(
-                    id,
-                    intro.since,
-                    matches!(decision, Decision::Ignore),
-                    now,
-                )?;
-            }
-        }
-        let mut inbox = self.inbox.lock().unwrap();
-        inbox.cards.retain(|card| card.id != id);
-        inbox.dirty = true;
-        Ok(())
-    }
-
-    /// Apply just the newest valid object per writer. A merge can make another writer
-    /// acceptable, so revisit the batch after an admission. Never hold the inbox during hooks.
-    pub fn resolve(&self, now: u64) -> Result<Vec<Card>> {
+    /// Apply the newest valid object of each writer: everyone signed in to the account is one of
+    /// your devices. Any of them can introduce or remove another, so repeat until nothing changes.
+    /// Returns the names of devices that signed in after this one. Never hold the inbox during hooks.
+    pub fn resolve(&self, now: u64, own_since: u64) -> Result<Vec<String>> {
         let newest = {
             let mut inbox = self.inbox.lock().unwrap();
-            if !std::mem::take(&mut inbox.dirty) && now < inbox.review_at {
+            if !std::mem::take(&mut inbox.dirty) {
                 return Ok(Vec::new());
             }
             Self::latest(&inbox)
         };
         let members = &self.peers.members;
-        let mut merged = false;
-        let mut processed = BTreeSet::new();
+        let before = members.live_ids();
+        let mut later = BTreeSet::new();
+        let mut updated = false;
         for _ in 0..=LIMIT {
             let mut changed = false;
             for (id, (_, key)) in &newest {
-                if processed.contains(id) {
-                    continue;
-                }
                 let Ok(intro) = self.load(key, now) else {
                     continue;
                 };
-                if members.reader_case(intro.writer(), intro.since, intro.at, now)
-                    == ReaderCase::Merge
-                {
-                    let records = intro.records.values().cloned().collect::<Vec<_>>();
+                if intro.since > own_since {
+                    later.insert(id.clone());
+                }
+                let case = members.reader_case(intro.writer(), intro.since);
+                if case == ReaderCase::Ignore {
+                    continue;
+                }
+                let records = intro.records.values().cloned().collect::<Vec<_>>();
+                if case == ReaderCase::Merge {
                     changed |= members.merge_cloud(intro.writer(), &records)?;
-                    processed.insert(id.clone());
+                } else {
+                    match members.join_cloud(intro.writer(), &records, intro.since) {
+                        Ok(()) => changed = true,
+                        Err(error) if error.is::<io::Error>() => return Err(error),
+                        // A list that does not fit leaves the other devices as they are.
+                        Err(_) => {}
+                    }
                 }
                 if !members.own().live() {
                     self.peers.membership_changed(Some(id))?;
                     return Ok(Vec::new());
                 }
             }
-            merged |= changed;
+            updated |= changed;
             if !changed {
                 break;
             }
         }
-        if merged {
-            self.peers.membership_changed(None)?;
+        if !updated {
+            return Ok(Vec::new());
         }
-
-        let waiting = members.cloud_waiting();
-        let mut confirmed = Vec::new();
-        let mut cards = Vec::new();
-        let mut review_at = u64::MAX;
-        for (id, (_, key)) in newest {
-            let Ok(intro) = self.load(&key, now) else {
-                continue;
-            };
-            let writer = intro.writer();
-            let deadline = members.cloud_review_at(&id, intro.at, now);
-            review_at = review_at.min(deadline);
-            let accepted_here = members.live_kind(&id).is_some();
-            let accepted_there = intro.records.get(members.id()).is_some_and(Member::live);
-            if accepted_here && accepted_there && writer.live() {
-                if waiting.iter().any(|member| member.id == id) {
-                    confirmed.push(id.clone());
-                }
-            } else if members.reader_case(writer, intro.since, intro.at, now) == ReaderCase::Offer {
-                cards.push(Card {
-                    check: check_number(members.id(), &id),
-                    name: clean_device_name(&writer.name.v).unwrap_or_else(|| "Device".into()),
-                    os: writer.os.clone(),
-                    brings: members.cloud_brings(&id, &intro.records),
-                    id,
-                    revision: intro.revision(),
-                    already_added: accepted_there && writer.live(),
-                    waiting: false,
-                });
-            }
-        }
-        members.cloud_confirmed(&confirmed)?;
-        if !confirmed.is_empty() {
-            self.peers.membership_changed(None)?;
-        }
-        for member in waiting.into_iter().filter(|m| !confirmed.contains(&m.id)) {
-            cards.push(Card {
-                id: member.id.clone(),
-                revision: String::new(),
-                check: check_number(members.id(), &member.id),
-                name: member.name.v,
-                os: member.os,
-                brings: Vec::new(),
-                already_added: false,
-                waiting: true,
-            });
-        }
-        let mut inbox = self.inbox.lock().unwrap();
-        let notices = cards
-            .iter()
-            .filter(|card| {
-                !card.waiting
-                    && !inbox
-                        .cards
-                        .iter()
-                        .any(|old| !old.waiting && old.id == card.id)
-            })
-            .cloned()
-            .collect();
-        inbox.cards = cards;
-        inbox.review_at = review_at;
-        Ok(notices)
+        self.peers.membership_changed(None)?;
+        Ok(members
+            .live_ids()
+            .difference(&before)
+            .filter(|id| later.contains(*id))
+            .filter_map(|id| members.get(id))
+            .map(|member| member.name.v)
+            .collect())
     }
 }
 

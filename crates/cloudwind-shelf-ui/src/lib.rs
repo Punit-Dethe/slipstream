@@ -7760,7 +7760,8 @@ pub enum StatusNotice {
     PasteStackDisarmed,
     /// The computer named by the notice's `device` text wants to pair and needs this code.
     PairCode(PairCode),
-    DeviceRequest,
+    /// The device named by the notice's `device` text signed in to the same account.
+    DeviceJoined,
 }
 
 /// A 6-digit pairing code. `Debug` hides it so it can't end up in a log.
@@ -7843,8 +7844,8 @@ pub fn status_notch_text(notice: StatusNotice, device: &str) -> (String, String)
             };
             return (format!("{name} wants to pair"), String::new());
         }
-        StatusNotice::DeviceRequest => {
-            return (format!("Add {device} to your devices?"), String::new());
+        StatusNotice::DeviceJoined => {
+            return (format!("{device} joined your devices"), String::new());
         }
         StatusNotice::Received => ("Received from".into(), "Received".into()),
         StatusNotice::ReceivedItems(count) => (
@@ -7945,7 +7946,7 @@ pub fn configure_status_notch(
         StatusNotice::PasteStackArmed(_) | StatusNotice::PasteStackRemaining(_) => (1, 0.0),
         StatusNotice::PasteStackDone => (0, 0.0),
         StatusNotice::PasteStackDisarmed => (4, 1.0),
-        StatusNotice::PairCode(_) | StatusNotice::DeviceRequest => (5, 0.0),
+        StatusNotice::PairCode(_) | StatusNotice::DeviceJoined => (5, 0.0),
         _ => (0, 0.0),
     };
     notch.set_notice_icon(icon);

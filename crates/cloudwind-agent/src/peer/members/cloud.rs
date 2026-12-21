@@ -1,29 +1,70 @@
 use super::*;
 use serde::de::{SeqAccess, Visitor};
 
-const MONTH_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
-const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReaderCase {
     Merge,
-    Offer,
+    Join,
     Ignore,
 }
 
-fn fresh_request(known: Option<&Member>, since: u64) -> bool {
-    match known {
-        None => true,
-        Some(known) => !known.live() && known.removed.as_ref().is_some_and(|r| since > r.t.clock()),
-    }
+/// The sign-in is the moment a device joined, so it competes with removals on one timeline.
+fn signed_in_since_removal(known: Option<&Member>, writer: &Member, since: u64) -> bool {
+    [known, Some(writer)]
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.removed.as_ref())
+        .all(|removal| since > removal.t.clock())
 }
 
-pub(super) fn begin_cloud_join(data: &mut Data, writer: &Member, since: u64) -> Result<()> {
+/// Every computer that admits this sign-in uses the same stamp, however late it hears about it.
+fn sign_in_stamp(id: &str, since: u64) -> Stamp {
+    Stamp(format!("{since:012x}-0000-{}", &id[..16]))
+}
+
+fn admit(
+    data: &mut Data,
+    key: &LocalKey,
+    now: u64,
+    writer: &Member,
+    records: &[Member],
+    since: u64,
+) -> Result<()> {
     ensure!(
-        fresh_request(data.records.get(&writer.id), since),
-        "This device can no longer be added."
+        reader_case(data, writer, since) == ReaderCase::Join,
+        "This sign-in is no longer current."
     );
-    data.cloud_waiting.insert(writer.id.clone());
+    import_joined(data, key, now, records, &writer.id)?;
+    ensure!(
+        data.records.len() < LIMIT || data.records.contains_key(&writer.id),
+        "device group is full"
+    );
+    let t = sign_in_stamp(&writer.id, since);
+    ensure!(t.valid_version(), "invalid sign-in time");
+    data.observe(&t, now);
+    let mut member = data.records.get(&writer.id).cloned().unwrap_or_else(|| {
+        let mut member = writer.clone();
+        member.added = Attestation {
+            by: String::new(),
+            t: Stamp(String::new()),
+            sig: String::new(),
+        };
+        member.removed = writer.pairing_removal(&data.records);
+        member.profile = None;
+        member.grants.clear();
+        member
+    });
+    member.keep_grant(sign_admission(key, writer, t)?);
+    let newer = writer.profile.as_ref().map(|profile| &profile.t)
+        > member.profile.as_ref().map(|profile| &profile.t);
+    if newer {
+        set_profile(&mut member, writer);
+        // Its own signature needs no replacement, so computers do not take turns signing it.
+        if !valid_profile(writer, &data.records) {
+            sign_profile(data, key, now, &mut member)?;
+        }
+    }
+    data.records.insert(member.id.clone(), member);
     Ok(())
 }
 
@@ -86,10 +127,6 @@ impl Members {
         self.revision.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    pub(crate) fn awaiting_confirmation(&self, id: &str) -> bool {
-        self.data.lock().unwrap().cloud_waiting.contains(id)
-    }
-
     pub(crate) fn state_dir(&self) -> &Path {
         self.path.parent().expect("membership store parent")
     }
@@ -102,51 +139,56 @@ impl Members {
         self.key.sign(bytes)
     }
 
-    pub(crate) fn cloud_sign_in(&self) -> Result<()> {
-        self.transaction(|data, key, now| {
-            let departed = !data.records[&key.id].live();
+    /// Returns the time of the sign-in, which is later than any removal of this device.
+    pub(crate) fn cloud_sign_in(&self, now: u64) -> Result<u64> {
+        self.transaction(|data, key, clock| {
+            let mut own = data.records[&key.id].clone();
+            let since = own
+                .removed
+                .as_ref()
+                .map_or(now, |removal| now.max(removal.t.clock() + 1));
+            let departed = !own.live();
+            // Also covers a removal that this device has not heard about yet.
+            own.keep_grant(sign_admission(key, &own, sign_in_stamp(&key.id, since))?);
             if departed {
-                restore_self(data, key, now)?;
-                let mut own = data.records[&key.id].clone();
-                sign_profile(data, key, now, &mut own)?;
-                data.records.insert(key.id.clone(), own);
+                sign_profile(data, key, clock, &mut own)?;
             }
-            Ok(((), departed))
+            data.records.insert(key.id.clone(), own);
+            Ok((since, true))
         })
     }
 
-    pub(crate) fn reader_case(&self, writer: &Member, since: u64, at: u64, now: u64) -> ReaderCase {
-        reader_case(&self.data.lock().unwrap(), writer, since, at, now)
+    pub(crate) fn reader_case(&self, writer: &Member, since: u64) -> ReaderCase {
+        let data = self.data.lock().unwrap();
+        match reader_case(&data, writer, since) {
+            ReaderCase::Join if !data.records[&self.key.id].live() => ReaderCase::Ignore,
+            case => case,
+        }
+    }
+
+    pub(crate) fn live_ids(&self) -> BTreeSet<String> {
+        let data = self.data.lock().unwrap();
+        data.records
+            .values()
+            .filter(|member| member.live())
+            .map(|member| member.id.clone())
+            .collect()
     }
 }
 
-fn reader_case(data: &Data, writer: &Member, since: u64, at: u64, now: u64) -> ReaderCase {
+fn reader_case(data: &Data, writer: &Member, since: u64) -> ReaderCase {
     let known = data.records.get(&writer.id);
     if known.is_some_and(Member::live) || can_rejoin(data, writer) {
-        return ReaderCase::Merge;
-    }
-    if !writer.live()
-        || !fresh_request(known, since)
-        || at < now.saturating_sub(MONTH_MS)
-        || data
-            .cloud_decisions
-            .get(&writer.id)
-            .is_some_and(|&(dismissed, until)| dismissed >= since && now < until)
-    {
-        ReaderCase::Ignore
+        ReaderCase::Merge
+    } else if writer.live() && signed_in_since_removal(known, writer, since) {
+        ReaderCase::Join
     } else {
-        ReaderCase::Offer
+        ReaderCase::Ignore
     }
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_case(
-    records: Vec<Member>,
-    writer: &Member,
-    since: u64,
-    at: u64,
-    now: u64,
-) -> &'static str {
+pub(crate) fn fixture_case(records: Vec<Member>, writer: &Member, since: u64) -> &'static str {
     let data = Data {
         records: records
             .into_iter()
@@ -154,28 +196,14 @@ pub(crate) fn fixture_case(
             .collect(),
         ..Data::default()
     };
-    match reader_case(&data, writer, since, at, now) {
+    match reader_case(&data, writer, since) {
         ReaderCase::Merge => "merge",
-        ReaderCase::Offer => "offer",
+        ReaderCase::Join => "join",
         ReaderCase::Ignore => "ignore",
     }
 }
 
 impl Members {
-    pub(crate) fn cloud_review_at(&self, id: &str, at: u64, now: u64) -> u64 {
-        let data = self.data.lock().unwrap();
-        let expiry = at.saturating_add(MONTH_MS + 1);
-        let decision = data
-            .cloud_decisions
-            .get(id)
-            .map_or(u64::MAX, |choice| choice.1);
-        [expiry, decision]
-            .into_iter()
-            .filter(|&time| time > now)
-            .min()
-            .unwrap_or(u64::MAX)
-    }
-
     pub(crate) fn merge_cloud(&self, writer: &Member, records: &[Member]) -> Result<bool> {
         if self.live_kind(&writer.id).is_some() {
             return self.merge(&writer.id, records).map(|ids| !ids.is_empty());
@@ -184,95 +212,11 @@ impl Members {
             .map(|ids| !ids.is_empty())
     }
 
+    /// Signing in to the same account makes the writer one of your devices.
     pub(crate) fn join_cloud(&self, writer: &Member, records: &[Member], since: u64) -> Result<()> {
-        match writer.kind {
-            Kind::Computer => self.join_computer_at(
-                writer,
-                records,
-                writer.addrs.clone(),
-                writer.port,
-                Some(since),
-            ),
-            Kind::Phone => self
-                .join_phone_at(
-                    writer.key.clone(),
-                    writer.os.clone(),
-                    writer.name.v.clone(),
-                    writer.push.clone(),
-                    records,
-                    None,
-                    Some((writer, since)),
-                )
-                .map(drop),
-        }
-    }
-
-    pub(crate) fn dismiss_cloud(&self, id: &str, since: u64, ignore: bool, now: u64) -> Result<()> {
-        self.transaction(|data, _, _| {
-            data.cloud_decisions
-                .retain(|_, &mut (_, until)| until > now);
-            if !data.cloud_decisions.contains_key(id) && data.cloud_decisions.len() >= LIMIT {
-                if let Some(oldest) = data
-                    .cloud_decisions
-                    .iter()
-                    .min_by_key(|(_, (since, _))| *since)
-                    .map(|(id, _)| id.clone())
-                {
-                    data.cloud_decisions.remove(&oldest);
-                }
-            }
-            let until = if ignore {
-                u64::MAX
-            } else {
-                now.saturating_add(DAY_MS)
-            };
-            data.cloud_decisions.insert(id.into(), (since, until));
+        self.transaction(|data, key, now| {
+            admit(data, key, now, writer, records, since)?;
             Ok(((), true))
         })
-    }
-
-    pub(crate) fn cloud_waiting(&self) -> Vec<Member> {
-        let data = self.data.lock().unwrap();
-        data.cloud_waiting
-            .iter()
-            .filter_map(|id| data.records.get(id).filter(|member| member.live()).cloned())
-            .collect()
-    }
-
-    pub(crate) fn cloud_confirmed(&self, ids: &[String]) -> Result<()> {
-        if ids.is_empty() {
-            return Ok(());
-        }
-        self.transaction(|data, _, _| {
-            let old = data.cloud_waiting.len();
-            for id in ids {
-                data.cloud_waiting.remove(id);
-            }
-            Ok(((), old != data.cloud_waiting.len()))
-        })
-    }
-
-    pub(crate) fn cloud_brings(
-        &self,
-        writer: &str,
-        offered: &BTreeMap<String, Member>,
-    ) -> Vec<String> {
-        let data = self.data.lock().unwrap();
-        offered
-            .values()
-            .filter(|member| {
-                member.id != writer
-                    && member.id != self.key.id
-                    && !data.records.contains_key(&member.id)
-                    && importable(member, offered, &data.records)
-            })
-            .map(|member| {
-                if valid_profile(member, offered) || valid_profile(member, &data.records) {
-                    clean_device_name(&member.name.v).unwrap_or_else(|| "Device".into())
-                } else {
-                    "Device".into()
-                }
-            })
-            .collect()
     }
 }

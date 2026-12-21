@@ -41,14 +41,14 @@ This document replaces the per-pair token model in [DEVICE_SYNC.md](DEVICE_SYNC.
 - **Removing** works from any device and applies everywhere. Sign `slipstream-remove/1\n<target id>\n<t>` with the removing device's key.
   A removal sent to another member is carried in the target's signed record. The computer that applies a removal re-signs live records the removed
   device had added, using the original admission stamps. A removed device gets `401 {"error":"removed"}`, forgets the group and
-  its credentials, and keeps its own copy of the items. An explicit code, QR or approved cloud join can supersede the removal.
+  its credentials, and keeps its own copy of the items. A later code, QR or cloud sign-in can supersede the removal.
 - **Leaving** is removing yourself.
 - Stamp a removal (including leaving) or an explicit re-join with the local clock, at least one counter step after the newest stamp
   already on the target record, including grants. Bumping the record stamp for this rule does not advance the local clock.
 
 ## Joining
 
-- A signed-in device can also be approved in Your devices. The same join rules apply. See [CLOUD.md](CLOUD.md#adding-a-device-by-signing-in-contract-v1).
+- Devices signed in to the same Google account belong to one group, without a question or a code. See [CLOUD.md](CLOUD.md#joining-by-signing-in-contract-v2).
 - Computer joins computer: the code flow of DEVICE_SYNC.md. `pair/start` and its reply carry `key` and the certificate must
   match the TLS pin. A successful `pair/confirm` returns the acceptor MAC, an opaque short-lived `ticket` and an `also_joining`
   preview (id, name and OS). It grants no membership by itself. Once the initiator approves, it sends

@@ -492,11 +492,6 @@ impl PeerManager {
             nearby,
             peers,
             incoming_pair: incoming,
-            #[cfg(feature = "shelf")]
-            cloud_devices: runtime
-                .cloud_backup
-                .get()
-                .map_or_else(Vec::new, |service| service.device_cards()),
         }
     }
 }
@@ -509,8 +504,6 @@ struct Snapshot {
     nearby: Vec<Value>,
     peers: Vec<Value>,
     incoming_pair: Option<IncomingPair>,
-    #[cfg(feature = "shelf")]
-    cloud_devices: Vec<crate::cloud::devices::Card>,
 }
 
 fn remote_ip(req: &Request<'_>) -> Option<Ipv4Addr> {
@@ -569,23 +562,6 @@ fn local(
     match (method, route) {
         ("GET", "") => {
             manager.keep_browsing();
-            Ok(encoded(manager.snapshot(runtime)))
-        }
-        #[cfg(feature = "shelf")]
-        ("POST", "/cloud-device") => {
-            #[derive(Deserialize)]
-            struct Choice {
-                id: String,
-                revision: String,
-                decision: crate::cloud::devices::Decision,
-            }
-            let choice: Choice = parse(body)?;
-            runtime
-                .cloud_backup
-                .get()
-                .ok_or_else(not_found)?
-                .device_decision(&choice.id, &choice.revision, choice.decision)
-                .map_err(|_| Failure::new(409, "device_request_changed"))?;
             Ok(encoded(manager.snapshot(runtime)))
         }
         ("POST", "/settings") => {

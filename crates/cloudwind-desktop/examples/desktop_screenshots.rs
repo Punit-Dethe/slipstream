@@ -384,28 +384,6 @@ fn computers_shots(window: &MainWindow, out: &Path) -> anyhow::Result<()> {
     s.set_connected_count(0);
     shot("20_devices_only_this.png", 640.0)?;
 
-    s.set_cloud_devices(ModelRc::new(VecModel::from(vec![
-        CloudDeviceView {
-            id: "studio-mac".into(),
-            name: "Studio Mac".into(),
-            os: "macos".into(),
-            brings: "Pixel 9 Pro".into(),
-            check: "482 913".into(),
-            already_added: true,
-            ..Default::default()
-        },
-        CloudDeviceView {
-            id: "laptop".into(),
-            name: "Work Laptop".into(),
-            os: "windows".into(),
-            check: "105 274".into(),
-            waiting: true,
-            ..Default::default()
-        },
-    ])));
-    shot("29_cloud_device_requests.png", 680.0)?;
-    s.set_cloud_devices(ModelRc::new(VecModel::<CloudDeviceView>::default()));
-
     // 2. Mixed list collapsed (connected first, then others by last seen)
     populate_send_fake(window);
     let mut mac = computer_device(

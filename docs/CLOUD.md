@@ -76,7 +76,7 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 
 - A computer checks about every 60 seconds for 10 minutes after a library change, an arrival, or opening the shelf or desktop app. After that it checks
   about every five minutes, regardless of which devices are on the LAN. Opening after a quiet period or waking the computer asks for a check sooner.
-  Signing in or choosing Add starts a three-minute period with checks every five seconds. Network errors still back off.
+  Signing in starts a three-minute period with checks every five seconds. Network errors still back off.
   A phone checks on opening, on pull to refresh, and when the system grants background time.
 - These checks leave file transfers running. Sync now is an explicit flush and can pause them.
 - A timed idle poll uses `changes.getStartPageToken` (5 quota units) and calls `changes.list` (100 units) if the token advanced. A wake, flush or pass already
@@ -128,7 +128,7 @@ slipstream/v1/
   state/<writer>/items-<00..3f>/<write>.json.gz  its items in 64 files by hash of the item's uid
   blob/<sha256>                          file content, never edited
   thumb/<sha256>                         thumbnail of that file
-  device/<device id>/<write>.json        introduces a device (see "Adding a device by signing in"); not library state
+  device/<device id>/<write>.json        introduces a device (see "Joining by signing in"); not library state
   hist/<writer>/…                        phase 3
 ```
 
@@ -208,8 +208,9 @@ Cargo tracks both variables through option_env! and recompiles the agent when ei
 
 - **Signing in with Google is a way in of its own.** Install Slipstream, choose "Sign in with Google", and the collections appear, with no other device switched on or nearby.
   No account system of our own.
-- **No QR code or 6-digit code needed afterwards.** One tap on each side adds the device to "Your devices", which gives it live clipboard and Quick Send on the same network.
-  The question exists because Google access alone should not open the live clipboard. See the next section.
+- **The account is the group (owner's decision, 2026-12-22).** Signing in makes a device one of "Your devices", everywhere and at once: no code, no number and no question on any device.
+  Devices that were there first show "<name> joined your devices" once, and the list has Remove. The price is that whoever gets into the Google account also gets live clipboard and
+  Quick Send, as with any app people sign in to.
 - **Someone else's computer (later):** the sign-in screen offers "This isn't my computer". Then nothing joins the group, files download only on demand, and signing out, or 12 hours without use,
   removes every item, file and token from it.
 - Each device signs in to Google itself, so a computer never hands its Google access to another device.
@@ -219,10 +220,10 @@ Cargo tracks both variables through option_env! and recompiles the agent when ei
   user revokes it in their Google account; the removal screen must say so and link there.
 - Turning the cloud off asks: keep the backup, or delete it from Drive.
 
-## Adding a device by signing in (contract v1)
+## Joining by signing in (contract v2)
 
 Collections sync as soon as a device is signed in. This part is only about joining the device group of DEVICE_GROUP.md, using Drive as the letterbox instead of a code or QR.
-There is no new kind of membership: it ends in the same signed records that pairing creates.
+There is no new kind of membership: it ends in the same signed records that pairing creates. Version 1 asked on both sides and showed a check number; it was never released.
 
 **What each device leaves in the cloud:** one object, `device/<device id>/<write>.json`, plain JSON up to 256 KiB:
 
@@ -232,11 +233,11 @@ There is no new kind of membership: it ends in the same signed records that pair
 
 - `members` uses the signed records of DEVICE_GROUP.md, including removed ones. It contains at most 128 records with distinct IDs. The writer's record matches the top-level ID and the 64 lowercase
   hexadecimal digits in the path. The write ID is 32 lowercase hexadecimal digits. A phone without an admission can introduce itself with a self-signed placeholder in `added`. This signature
-  identifies the phone for the question. Membership still requires a computer's signed admission.
+  identifies the phone. Membership still requires a computer's signed admission.
 - The writer signs the UTF-8 bytes of `slipstream-device/1\n<id>\n<since>\n<at>\n<sha256>` using its existing device key and signature scheme. The last field is lowercase hex SHA-256 of the exact
   UTF-8 JSON bytes of the `members` array, including its brackets. The checksum ends the signature input. Member and profile signatures still follow DEVICE_GROUP.md. The signature covers the dates
   and the list, so replaying an old object with a different date cannot make it a new request.
-- `since` changes after a successful explicit sign-in. A session saved before this feature uses 1 until the next sign-in. `at` advances with each replacement and may be at most 24 hours ahead
+- `since` is the time of the last successful explicit sign-in, and at least one millisecond after any removal of this device that it knows of. A session saved before this feature uses 1. `at` advances with each replacement and may be at most 24 hours ahead
   of the reader's clock. Publish after sign-in and when the signed records change, including admissions, removals, names, addresses and push registrations. Write and verify a new key first,
   then delete the previous key. The local publication journal recovers interrupted writes and deletions. The shared change feed supplies the newest valid object per writer, ordered by `at`
   then by key. The computer saves up to 256 valid objects on disk and updates its cache before advancing the shared checkpoint. Invalid, oversized and future-version objects are ignored.
@@ -248,27 +249,28 @@ There is no new kind of membership: it ends in the same signed records that pair
 **What a device does with someone else's object:**
 
 1. The writer is already an accepted member: merge its `members` exactly as `POST /mesh/members` would. So additions and removals also travel between networks.
-2. The writer was removed from the group: merge only if it has an admission newer than the removal, signed by an accepted computer. It can ask again if its device is live and
-   `since` is later than the removal time, which requires a fresh sign-in on that device.
-3. Otherwise show the live device as **a device that could be added**. Ignore objects whose `at` is over 30 days old. Save decisions locally next to the device group, by ID and `since`.
-   Not now hides the request for one day. Ignore hides it until that device signs in again. Replacing an object to update the device name or list leaves the decision in effect.
+2. The writer was removed from the group but has an admission newer than the removal, signed by an accepted computer: merge as well.
+3. The writer is live, and `since` is later than every removal of it that the reader or the object knows: **it joins**. The age of the object does not matter, because a device that
+   changes nothing publishes nothing.
+4. Otherwise ignore it.
 
-**Adding needs a tap on both sides, and it is the same action on both:** "Add" on device A for device B means *A accepts B and the list B brings*, as after a successful pairing: A signs an admission
-for B with the join rules of DEVICE_GROUP.md, imports B's list, and publishes. Nothing is granted to B's side until B's user taps Add for A. Order does not matter.
+Repeat over all writers until nothing changes: a list can make another writer acceptable, or contain the removal of a device that joined a moment ago.
 
-- Only a computer's signature admits a device. A phone's Add records its own acceptance of the computer and its list; the computer's Add admits the phone.
-- Two phones never add each other. A phone is offered computers, a computer is offered both.
-- After A adds B, A shows "Waiting for you to confirm on <B>" until B's signed list acknowledges A. B's question says that A already added it. Pending confirmation blocks direct LAN
-  sessions for that device. An out-of-order LAN request can see `401 unknown_device`. Keep the membership and retry with the normal slow backoff.
-- The question names what comes along: "Add Punit's laptop to your devices? It brings: iPhone." Buttons: Add, Not now, Ignore.
-- **Check number:** both screens show the same six digits, never typed: the first 4 bytes, big endian, of SHA-256 over `slipstream-check/1\n<lower id>\n<higher id>` (ids sorted as text), modulo 1,000,000, padded
-  to six digits and shown as `482 913`. It tells two similar names apart and exposes a request the user did not make. It is not proof against someone who controls the Google account and forges a key to match;
-  that person could already read the collections, and still needs the user's tap and the same network to reach the clipboard.
+**Signing in and removing are on one timeline, and the later one wins.** So the admission carries the time of the sign-in, not of the moment someone read about it: its stamp is
+`<since, 12 hex>-0000-<first 16 hex of the writer's id>`. Every computer signs the same stamp. A newcomer that finds the abandoned object of a device removed long ago may admit it for a
+moment, and the older stamp loses as soon as it reads the removal.
+
+- A computer joins the writer by the rules of DEVICE_GROUP.md: import the writer's list, sign the admission with that stamp, and keep the writer's own signed profile. Then publish.
+- A phone cannot admit anyone. It accepts the computer and its list, and vouches for itself until a computer admits it. Until the list of that computer shows the phone as live, the phone
+  does not dial it. Two phones learn about each other through a computer.
+- On an explicit sign-in a device also signs its own admission with the stamp of that sign-in, which covers a removal that it has not heard about yet.
+- A device that has read about another can dial it before that one has: `401 unknown_device`. Keep the membership and retry with the normal slow backoff.
+- A device announces only those that signed in after itself, once, when they become live. A new device announces nothing.
 - The first device to sign in sees nothing. There is no waiting screen anywhere: collections are already arriving.
 
-**Speed:** after signing in, and after tapping Add, look for changes every 5 s for up to 3 minutes, then return to normal checks.
+**Speed:** after signing in, look for changes every 5 s for up to 3 minutes, then return to normal checks. The hub ([HUB.md](HUB.md)) removes the wait on the other devices.
 
-Fixtures for the object, the check number and the merge cases live in `docs/fixtures/cloud_devices.json`, generated by the computer implementation and used by the phones.
+Fixtures for the object and the cases above live in `docs/fixtures/cloud_devices.json`, generated by the computer implementation and used by the phones.
 
 ## Encryption (owner's decision, 2026-12-20)
 
