@@ -461,7 +461,9 @@ internal class CloudBackup(
         schedule.failed()
         val reason = (e as? CloudException)?.reason
         if (!current.ended && reason != Reason.STOPPED) {
-            Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
+            val refused = (e as? CloudException)?.takeIf { it.status == 403 }
+            if (refused != null) Log.w(TAG, "not synced: Drive refused with 403 ${refused.detail}")
+            else Log.d(TAG, "not synced: ${reason ?: e.javaClass.simpleName}")
             _state.update { it.copy(status = message(e), signInAgain = reason in ONLY_THE_USER) }
         }
         e
@@ -549,8 +551,17 @@ internal class CloudBackup(
             Reason.PERMISSION -> "Allow Slipstream to access its files in Google Drive to turn on cloud backup."
             Reason.NOT_REGISTERED -> "This version of Slipstream isn't set up for Google sign-in yet."
             Reason.NO_SPACE -> "Google Drive is low on space."
-            else -> "Google Drive is temporarily unavailable."
+            Reason.SIGN_IN_FAILED -> "Couldn't sign in with Google (code ${(e as CloudException).status}). Try again."
+            else -> (e as CloudException).let { error ->
+                when {
+                    error.status == 429 || error.status == 403 && error.detail in RATE_LIMITS -> "Google Drive is busy. Slipstream will try again shortly."
+                    error.status == 403 -> "Google Drive refused the request (403${error.detail?.let { " $it" }.orEmpty()})."
+                    else -> "Google Drive is temporarily unavailable."
+                }
+            }
         }
+
+        private val RATE_LIMITS = setOf("userRateLimitExceeded", "rateLimitExceeded")
     }
 }
 

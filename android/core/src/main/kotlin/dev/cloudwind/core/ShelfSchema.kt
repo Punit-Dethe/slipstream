@@ -4,10 +4,11 @@ package dev.cloudwind.core
  * The phone's `shelf.db`. The tables up to version 5 show collections and clips and queue edits for
  * a computer with the older protocol. Version 6 adds the mergeable library, of which the same
  * display tables are a projection once this phone belongs to the user's devices. Version 7 adds what
- * the phone knows about the user's cloud, so that none of it has to stay in memory.
+ * the phone knows about the user's cloud, so that none of it has to stay in memory. Version 9 adds the
+ * collection switches: which collections stay on this phone, and which cloud rows stay as they were.
  */
 object ShelfSchema {
-    const val VERSION = 8
+    const val VERSION = 9
 
     private val DISPLAY = listOf(
         "CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)",
@@ -114,7 +115,14 @@ object ShelfSchema {
             WITHOUT ROWID""",
     )
 
-    private const val HUB = """CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
+    private val SWITCHES = listOf(
+        // "Sync with your devices" is off for these collections, on this phone only.
+        "CREATE TABLE library_private (uid TEXT PRIMARY KEY) WITHOUT ROWID",
+        // 1: the row stays in the cloud as last published, because "Back up to Google Drive" is off for it.
+        "ALTER TABLE cloud_local ADD COLUMN held INTEGER NOT NULL DEFAULT 0",
+    )
+
+    private const val HUB ="""CREATE TABLE cloud_hub (id INTEGER PRIMARY KEY CHECK (id = 1), file TEXT NOT NULL,
         sha256 TEXT NOT NULL, body TEXT NOT NULL)"""
 
     fun create(db: SqlDb) {
@@ -122,6 +130,7 @@ object ShelfSchema {
         LIBRARY.forEach { db.run(it) }
         CLOUD.forEach { db.run(it) }
         db.run(HUB)
+        SWITCHES.forEach { db.run(it) }
     }
 
     fun upgrade(db: SqlDb, from: Int) {
@@ -161,6 +170,7 @@ object ShelfSchema {
         }
         if (from < 7) CLOUD.forEach { db.run(it) }
         if (from < 8) db.run(HUB)
+        if (from < 9) SWITCHES.forEach { db.run(it) }
     }
 
     /** Empties everything, as after a first start. The next library is a new participant. */
@@ -184,7 +194,7 @@ object ShelfSchema {
     private val CONTENTS = listOf(
         "sync_meta", "categories", "items", "item_categories", "items_fts", "pending_ops", "recent_categories", "view_removed",
         "library_objects", "library_fields", "library_aliases", "library_keys", "library_peers", "library_files",
-        "library_previews", "library_mirror_names", "library_mirror_edits",
+        "library_previews", "library_mirror_names", "library_mirror_edits", "library_private",
     )
 
     internal const val SEARCH_TEXT = """coalesce(custom_title || ' ', '') || coalesce(text || ' ', '') ||

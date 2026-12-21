@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
@@ -52,6 +53,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -60,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.cloudwind.app.CLIP_VIDEO
+import dev.cloudwind.app.CollectionSwitches
 import dev.cloudwind.app.PendingShelfOp
 import dev.cloudwind.app.clipType
 import dev.cloudwind.app.formatBytes
@@ -940,135 +945,195 @@ private fun DetailIconButton(
     }
 }
 
-/** Modal bottom sheet for creating or editing a shared collection. */
+/**
+ * Modal bottom sheet for creating or editing a shared collection. With [switches] it also shows
+ * "Sync with your devices" and "Back up to Google Drive", which exist once this phone is one of the devices.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryEditorSheet(
     editing: ShelfCategory?,
     onDismiss: () -> Unit,
-    onSave: (name: String, colorHex: String?) -> Unit,
+    onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
     onDelete: (() -> Unit)? = null,
+    switches: Boolean = false,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = CwTheme.colors.sheetBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = { SheetDragHandle() },
+    ) {
+        CategoryEditorBody(editing, switches, onSave, onDelete)
+    }
+}
+
+@Composable
+internal fun CategoryEditorBody(
+    editing: ShelfCategory?,
+    switches: Boolean,
+    onSave: (name: String, colorHex: String?, switches: CollectionSwitches) -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     val col = CwTheme.colors
     var name by remember(editing?.id) { mutableStateOf(editing?.name.orEmpty()) }
     var selectedHex by remember(editing?.id) { mutableStateOf(editing?.color?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = col.sheetBg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { SheetDragHandle() },
+    var shared by remember(editing?.id) { mutableStateOf(editing?.shared ?: true) }
+    var cloud by remember(editing?.id) { mutableStateOf(editing?.cloud ?: true) }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Text(
-                text = if (editing == null) "New Collection" else "Edit Collection",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = col.ink1,
-            )
-            OutlinedTextField(
-                value = name,
-                onValueChange = { name = it },
-                singleLine = true,
-                placeholder = { Text("Collection name", color = col.ink3) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = col.blue,
-                    unfocusedBorderColor = col.hairline,
-                    focusedTextColor = col.ink1,
-                    unfocusedTextColor = col.ink1,
-                ),
-            )
+        Text(
+            text = if (editing == null) "New Collection" else "Edit Collection",
+            fontSize = 20.sp,
+            fontWeight = FontWeight.Bold,
+            color = col.ink1,
+        )
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            singleLine = true,
+            placeholder = { Text("Collection name", color = col.ink3) },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = col.blue,
+                unfocusedBorderColor = col.hairline,
+                focusedTextColor = col.ink1,
+                unfocusedTextColor = col.ink1,
+            ),
+        )
 
-            // Exact 6x2 Liquid Glass palette matching desktop Shelf + Default (no color).
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Exact 6x2 Liquid Glass palette matching desktop Shelf + Default (no color).
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Color", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = col.ink2)
+                val isDefault = selectedHex == null
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isDefault) col.blueTint else col.pillBg)
+                        .border(
+                            width = if (isDefault) 1.dp else 0.5.dp,
+                            color = if (isDefault) col.blue else col.cardBorder,
+                            shape = CircleShape,
+                        )
+                        .clickable { selectedHex = null }
+                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Default",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (isDefault) col.blue else col.ink2,
+                    )
+                }
+            }
+            listOf(CollectionPaletteMuted, CollectionPaletteTonal).forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Color", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = col.ink2)
-                    val isDefault = selectedHex == null
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isDefault) col.blueTint else col.pillBg)
-                            .border(
-                                width = if (isDefault) 1.dp else 0.5.dp,
-                                color = if (isDefault) col.blue else col.cardBorder,
-                                shape = CircleShape,
-                            )
-                            .clickable { selectedHex = null }
-                            .padding(horizontal = 11.dp, vertical = 4.dp),
-                    ) {
-                        Text(
-                            text = "Default",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (isDefault) col.blue else col.ink2,
-                        )
-                    }
-                }
-                listOf(CollectionPaletteMuted, CollectionPaletteTonal).forEach { row ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        row.forEach { (hex, swatch) ->
-                            val active = hex.equals(selectedHex, ignoreCase = true)
+                    row.forEach { (hex, swatch) ->
+                        val active = hex.equals(selectedHex, ignoreCase = true)
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Color $hex"
+                                    role = Role.Button
+                                }
+                                .clickable { selectedHex = hex },
+                            contentAlignment = Alignment.Center,
+                        ) {
                             Box(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .semantics(mergeDescendants = true) {
-                                        contentDescription = "Color $hex"
-                                        role = Role.Button
-                                    }
-                                    .clickable { selectedHex = hex },
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch)
+                                    .border(
+                                        width = if (active) 2.5.dp else 0.75.dp,
+                                        color = if (active) Color.White else Color(0x28FFFFFF),
+                                        shape = CircleShape,
+                                    ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(swatch)
-                                        .border(
-                                            width = if (active) 2.5.dp else 0.75.dp,
-                                            color = if (active) Color.White else Color(0x28FFFFFF),
-                                            shape = CircleShape,
-                                        ),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
-                                }
+                                if (active) CheckSmallIcon(Color.White, Modifier.size(14.dp))
                             }
                         }
                     }
                 }
             }
-
-            SheetFullButton(
-                text = if (editing == null) "Create Collection" else "Save Changes",
-                enabled = name.trim().isNotEmpty(),
-                onClick = { onSave(name.trim(), selectedHex) },
-            )
-            if (editing != null && onDelete != null) {
-                SheetFullButton(
-                    text = "Delete Collection",
-                    bg = col.redTint,
-                    fg = col.red,
-                    onClick = onDelete,
-                )
-            }
-            Spacer(Modifier.height(10.dp))
         }
+
+        if (switches) CollectionSwitchRows(shared, cloud, onShared = { shared = it }, onCloud = { cloud = it })
+
+        SheetFullButton(
+            text = if (editing == null) "Create Collection" else "Save Changes",
+            enabled = name.trim().isNotEmpty(),
+            onClick = { onSave(name.trim(), selectedHex, CollectionSwitches(shared, cloud)) },
+        )
+        if (editing != null && onDelete != null) {
+            SheetFullButton(
+                text = "Delete Collection",
+                bg = col.redTint,
+                fg = col.red,
+                onClick = onDelete,
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+internal const val ONLY_HERE = "Only on this device. Your other devices keep what they already have."
+internal const val ONLY_WIFI = "Syncs only over your Wi-Fi. What's already in Google Drive stays there."
+
+/** Backup only means something while the collection syncs, so it is greyed out otherwise and keeps its value. */
+@Composable
+private fun CollectionSwitchRows(shared: Boolean, cloud: Boolean, onShared: (Boolean) -> Unit, onCloud: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        InsetCard(containerColor = CwTheme.colors.pillBg) {
+            SwitchRow("Sync with your devices", shared, enabled = true, onShared)
+            Hairline()
+            SwitchRow("Back up to Google Drive", cloud, enabled = shared, onCloud)
+        }
+        when {
+            !shared -> SectionFootnote(ONLY_HERE)
+            !cloud -> SectionFootnote(ONLY_WIFI)
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow(title: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val col = CwTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+                if (!enabled) disabled()
+            }
+            .clickable(enabled = enabled) { onChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .alpha(if (enabled) 1f else 0.42f),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 16.sp, color = col.ink1, modifier = Modifier.weight(1f))
+        AppleSwitch(checked = checked, onCheckedChange = { if (enabled) onChange(it) })
     }
 }
 

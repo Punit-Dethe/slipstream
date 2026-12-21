@@ -5,6 +5,7 @@ import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -258,6 +259,35 @@ fun CloudIcon(tint: Color, modifier: Modifier = Modifier.size(18.dp)) {
             close()
         }
         drawPath(p, tint, style = Stroke(2.0f * s, cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+}
+
+/** A collection that stays on this device, drawn like the computers' lock. */
+@Composable
+fun LockIcon(tint: Color, modifier: Modifier = Modifier.size(14.dp)) {
+    Canvas(modifier) {
+        val s = size.minDimension / 24f
+        val stroke = Stroke(2.0f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawRoundRect(tint, Offset(5f * s, 11f * s), Size(14f * s, 10f * s), CornerRadius(2f * s), style = stroke)
+        val shackle = Path().apply {
+            moveTo(8.5f * s, 11f * s)
+            lineTo(8.5f * s, 8f * s)
+            cubicTo(8.5f * s, 3.4f * s, 15.5f * s, 3.4f * s, 15.5f * s, 8f * s)
+            lineTo(15.5f * s, 11f * s)
+        }
+        drawPath(shackle, tint, style = stroke)
+    }
+}
+
+/** A collection whose items stay out of Google Drive. */
+@Composable
+fun CloudOffIcon(tint: Color, modifier: Modifier = Modifier.size(15.dp)) {
+    Box(modifier) {
+        CloudIcon(tint, Modifier.matchParentSize())
+        Canvas(Modifier.matchParentSize()) {
+            val s = size.minDimension / 24f
+            drawLine(tint, Offset(3.5f * s, 3.5f * s), Offset(20.5f * s, 20.5f * s), 2.0f * s, StrokeCap.Round)
+        }
     }
 }
 

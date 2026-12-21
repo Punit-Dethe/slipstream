@@ -56,6 +56,8 @@ class CloudEngine(
     private val retry = ConcurrentHashMap<String, Pair<Long, Long>>()
     /** Files of other devices that the cloud lacked, and since when. */
     private val missingSince = ConcurrentHashMap<String, Long>()
+    /** Items seen over the hub in this session, so deletes and withdrawals still reach online devices. */
+    private val hubSent = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var settledAt = -1L
     @Volatile private var overLimit = 0
 
@@ -75,6 +77,7 @@ class CloudEngine(
             ShelfSchema.clearCloud(db)
             db.run("UPDATE cloud_state SET account = ?, writer = ?", id, randomId())
         }
+        hubSent.clear()
         dir.listFiles()?.forEach { it.delete() }
     }
 
@@ -362,9 +365,17 @@ class CloudEngine(
             add(fieldsOf(entry, names::find))
             entry.keys.mapTo(keys) { names.find(it.substring(0, 32)) + it.substring(32) }
         }
+        val withheld: (String) -> Boolean = { id ->
+            val target = db.canonical(CATEGORY, id)
+            db.private(target) || db.cloudOff(target)
+        }
         fun arrive(uid: String, merged: Merged) {
             if (withdrawn(merged.fields)) merged.fields.keys.removeAll(PAYLOAD)
-            itemRecord(uid, merged.fields, items.aliases(uid)) { merged.keys.toList() }?.let { arrivals.add(CloudRecord(item = it)) }
+            val aliases = items.aliases(uid)
+            val raw = itemRecord(uid, merged.fields, aliases) { merged.keys.toList() } ?: return
+            // Coverage ignores withheld memberships so old backup-off memberships do not trigger relays.
+            val covered = itemRecord(uid, merged.fields, aliases, withheld, bareRedacted = true) { emptyList() }
+            arrivals.add(CloudRecord(item = raw), CloudRecord(item = covered ?: raw).fingerprint())
         }
         for (bucket in dirty + shards.values.flatten().map(CloudWire::bucket)) {
             check(stop)
@@ -405,10 +416,10 @@ class CloudEngine(
         private val rows = ArrayList<Pair<CloudRecord, String>>()
         private var chars = 0
 
-        fun add(record: CloudRecord) {
-            val digest = record.fingerprint()
-            val known = db.first("SELECT digest FROM cloud_rows WHERE kind = ? AND uid = ?", kind, record.uid) { it.string(0) } == digest ||
-                db.exists("SELECT 1 FROM cloud_local WHERE kind = ? AND uid = ? AND digest = ?", kind, record.uid, digest)
+        fun add(record: CloudRecord, digest: String = record.fingerprint()) {
+            val stored = db.first("SELECT digest FROM cloud_rows WHERE kind = ? AND uid = ?", kind, record.uid) { it.string(0) }
+            val known = stored != "" && (stored == digest ||
+                db.exists("SELECT 1 FROM cloud_local WHERE kind = ? AND uid = ? AND digest = ?", kind, record.uid, digest))
             // Only the id is needed for a record that changes nothing.
             rows += (if (known) CloudRecord(record.collection?.let { LibraryCollection(it.uid) }, record.item?.let { LibraryItem(it.uid) }) else record) to digest
             if (!known) {
@@ -448,6 +459,12 @@ class CloudEngine(
             db.transaction {
                 for (row in some) {
                     val record = record(row.kind, row.uid)
+                    // With backup off or local sync off the cloud keeps what this phone published before, unless deleted or protected.
+                    if (record == null && withheldForCloud(row.kind, row.uid) && db.run(
+                            """UPDATE cloud_local SET rev = ?, held = 1, sha256 = NULL, size = 0, mime = NULL, due = NULL
+                               WHERE kind = ? AND uid = ? AND digest IS NOT NULL AND (held = 1 OR ${owned("cloud_local")})""",
+                            row.rev, row.kind, row.uid,
+                        ) != 0) continue
                     val digest = record?.fingerprint()
                     val file = record?.item?.content?.v?.takeIf { it.text == null }
                     // Whoever made the last change uploads it; the others only help out.
@@ -469,10 +486,30 @@ class CloudEngine(
         db.run("UPDATE cloud_local SET due = ? WHERE due IS NULL AND digest IS NOT NULL AND own = 0 AND ${uncovered("cloud_local")}", at + RELAY_MS)
     }
 
+    /** True when the object is withheld by a switch rather than deleted, protected or missing a text file. */
+    private fun withheldForCloud(kind: Int, uid: String): Boolean = if (kind == CATEGORY) {
+        db.private(uid)
+    } else {
+        val fields = db.fields(ITEM, uid)
+        !deleted(fields) && !withdrawn(fields) && db.readItem(uid, cloud = true) == null
+    }
+
+    /** True when the item already has a row in Drive or was prepared for it. */
+    private fun inCloud(uid: String): Boolean = db.exists(
+        """SELECT 1 FROM cloud_rows WHERE kind = 1 AND (uid = ? OR uid IN (SELECT alias FROM library_aliases WHERE kind = 1 AND uid = ?))
+           UNION ALL
+           SELECT 1 FROM cloud_owned WHERE kind = 1 AND (uid = ? OR uid IN (SELECT alias FROM library_aliases WHERE kind = 1 AND uid = ?))
+           UNION ALL
+           SELECT 1 FROM cloud_local WHERE kind = 1 AND uid = ? AND digest IS NOT NULL""",
+        uid, uid, uid, uid, uid,
+    )
+
+    private fun sentOnHub(uid: String): Boolean = uid in hubSent || db.aliases(ITEM, uid).any { it in hubSent }
+
     /** As it goes to the cloud, or null when this phone does not have all of it. */
-    private fun record(kind: Int, uid: String): CloudRecord? {
-        val record = if (kind == CATEGORY) CloudRecord(db.readCollection(uid).takeIf { it.name != null || it.deleted != null } ?: return null) else {
-            val item = db.readItem(uid) ?: return null
+    private fun record(kind: Int, uid: String, hub: Boolean = false): CloudRecord? {
+        val record = if (kind == CATEGORY) CloudRecord(db.readCollection(uid)?.takeIf { it.name != null || it.deleted != null } ?: return null) else {
+            val item = db.readItem(uid, cloud = true, bareRedacted = inCloud(uid) || hub && sentOnHub(uid)) ?: return null
             val content = item.content
             // Long text goes inline, so that the old one is gone as soon as the file is replaced.
             if (content == null || content.v.text != null || content.v.kind == ShelfSync.KIND_IMAGE || content.v.kind == ShelfSync.KIND_FILE) CloudRecord(item = item)
@@ -486,7 +523,9 @@ class CloudEngine(
         db.query(
             """SELECT kind, uid FROM library_objects WHERE base = 0 AND src IS NULL AND rev > ? AND rev <= ?
                ORDER BY kind, rev LIMIT ?""", after, through, LibraryPage.MAX_OBJECTS,
-        ) { it.long(0).toInt() to it.string(1) }.mapNotNull { (kind, uid) -> record(kind, uid)?.sorted() }
+        ) { it.long(0).toInt() to it.string(1) }.mapNotNull { (kind, uid) ->
+            record(kind, uid, hub = true)?.sorted()?.also { if (kind == ITEM) hubSent += uid }
+        }
     }
 
     internal fun hubReceive(note: HubWire.Note): Long? {
@@ -497,6 +536,7 @@ class CloudEngine(
         collections.forEach { distinct += it.uid; distinct += it.aliases }
         val revision = library.revision
         library.applyCloud(collections, items, distinct)
+        for (item in items) hubSent += db.canonical(ITEM, item.uid)
         if (library.revision == revision) return null
         readLibrary(DriveStore.NEVER)
         return db.first("SELECT min(due) FROM cloud_local") { it.text(0)?.toLong() }?.let { it - now() }
@@ -566,37 +606,66 @@ class CloudEngine(
                 continue
             }
             val ready = pending?.takeIf { it.digest == digest && payload(it.key).isFile }
-            val write = ready ?: prepare(bucket, rows, digest, pending)
-            if (write == null) complete = false else jobs += Job(bucket, write, payload(write.key), rows)
+            val prepared = if (ready != null) ready to rows else prepare(bucket, rows, digest, pending)
+            if (prepared == null) complete = false else jobs += Job(bucket, prepared.first, payload(prepared.first.key), prepared.second)
             if (jobs.size == PARALLEL || jobs.any { it.write.content.size > DriveStore.SMALL_UPLOAD }) send(jobs, stop)
         }
         send(jobs, stop)
         return complete
     }
 
-    /** The name of the new file is stored before it is uploaded, and the file is kept, so a repetition is identical. */
-    private fun prepare(bucket: Int, rows: List<Pair<String, String>>, digest: String, before: Write?): Write? {
+    /**
+     * The name of the new file is stored before it is uploaded, and the file is kept, so a repetition is identical.
+     * Returns the rows that are in it.
+     */
+    private fun prepare(bucket: Int, rows: List<Pair<String, String>>, digest: String, before: Write?): Pair<Write, List<Pair<String, String>>>? {
         val key = StateKey(writer, bucket)
         val kind = if (bucket == CloudWire.COLLECTIONS) CATEGORY else ITEM
         val target = payload(key.path)
+        val held = db.query("SELECT uid FROM cloud_local WHERE kind = ? AND bucket = ? AND held = 1", kind, bucket) { it.string(0) }.toHashSet()
+        val kept = held.takeIf { it.isNotEmpty() }?.let { lastWritten(bucket, before) }
+        val lost = HashSet<String>()
         val content = try {
-            CloudWire.write(target, key, device, rows.asSequence().map { (uid, digest) ->
-                record(kind, uid)?.takeIf { it.fingerprint() == digest } ?: throw ChangedMeanwhile()
+            CloudWire.write(target, key, device, rows.asSequence().mapNotNull { (uid, digest) ->
+                if (uid in held) kept?.find(uid)?.takeIf { it.fingerprint() == digest } ?: null.also { lost += uid }
+                else record(kind, uid)?.takeIf { it.fingerprint() == digest } ?: throw ChangedMeanwhile()
             })
         } catch (e: Exception) {
             target.delete()
             if (e is ChangedMeanwhile) return null
             throw e
+        } finally {
+            kept?.close()
         }
+        val written = rows.filter { it.first !in lost }
         db.transaction {
             before?.let(::giveUp)
             db.run(
                 "INSERT INTO cloud_writes(key, bucket, digest, sha256, size, phase, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 key.path, bucket, digest, content.sha256, content.size, PENDING, now(),
             )
-            for ((uid) in rows) db.run("INSERT OR IGNORE INTO cloud_owned(kind, uid, bucket) VALUES (?, ?, ?)", kind, uid, bucket)
+            for ((uid) in written) db.run("INSERT OR IGNORE INTO cloud_owned(kind, uid, bucket) VALUES (?, ?, ?)", kind, uid, bucket)
+            // Nothing is left to keep of these.
+            for (uid in lost) db.run("UPDATE cloud_local SET digest = NULL, held = 0 WHERE kind = ? AND uid = ?", kind, uid)
         }
-        return Write(key.path, digest, content, null)
+        return Write(key.path, digest, content, null) to written
+    }
+
+    /** What this phone wrote last for a shard, read in the order of the ids. */
+    private class Written(private val reader: StateReader) : AutoCloseable {
+        private var head = reader.next()
+        fun find(uid: String): CloudRecord? {
+            while (head != null && head!!.uid < uid) head = reader.next()
+            return head?.takeIf { it.uid == uid }
+        }
+        override fun close() = reader.close()
+    }
+
+    /** The file about to be replaced if there is one, otherwise the one in the cloud. */
+    private fun lastWritten(bucket: Int, pending: Write?): Written? {
+        pending?.let { write -> payload(write.key).takeIf(File::isFile)?.let { return Written(StateReader(it, StateKey.parse(write.key)!!)) } }
+        val file = write(bucket, CURRENT)?.file ?: return null
+        return states("read = 1 AND id = ?", file).firstOrNull()?.let { Written(open(it)) }
     }
 
     private class ChangedMeanwhile : RuntimeException()

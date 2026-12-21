@@ -120,14 +120,17 @@ class DriveStore(
         val code = reply.code
         if (code == 401) return cloudError(Reason.SIGN_IN) to false
         if (code == 404) return cloudError(Reason.MISSING) to false
+        var detail: String? = null
         if (code == 403) {
             val reasons = runCatching { json.decodeFromString(Failure.serializer(), text(reply)).error.errors.map { it.reason } }.getOrDefault(emptyList())
             if ("storageQuotaExceeded" in reasons) return cloudError(Reason.NO_SPACE) to false
             if ("insufficientPermissions" in reasons || reply.header("WWW-Authenticate")?.contains("insufficient_scope") == true) {
                 return cloudError(Reason.SIGN_IN) to false
             }
+            // Says whether Drive is busy or refuses this app, for example when its API is not turned on.
+            detail = reasons.firstOrNull { it.isNotEmpty() }
         }
-        return CloudException(Reason.UNAVAILABLE, code) to (code == 403 || code == 429 || code >= 500)
+        return CloudException(Reason.UNAVAILABLE, code, detail = detail) to (code == 403 || code == 429 || code >= 500)
     }
 
     private fun text(reply: CloudReply): String {

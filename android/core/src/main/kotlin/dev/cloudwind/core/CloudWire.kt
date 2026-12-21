@@ -16,7 +16,8 @@ import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** What can go wrong with the cloud, as far as it makes a difference to what happens next. */
-class CloudException(val reason: Reason, val status: Int = 0, message: String? = null, cause: Throwable? = null) :
+/** [status] is the HTTP status, or the Play services status for [Reason.SIGN_IN_FAILED]. [detail] is the reason Drive gave for a 403. */
+class CloudException(val reason: Reason, val status: Int = 0, message: String? = null, cause: Throwable? = null, val detail: String? = null) :
     IOException(message ?: "Cloud: $reason${if (status != 0) " ($status)" else ""}", cause) {
     enum class Reason {
         /** The access was revoked or has expired; only the user can change that. */
@@ -25,6 +26,8 @@ class CloudException(val reason: Reason, val status: Int = 0, message: String? =
         PERMISSION,
         /** Google does not know this build of the app. */
         NOT_REGISTERED,
+        /** Play services could not sign in for another reason; trying again may work. */
+        SIGN_IN_FAILED,
         NO_SPACE, MISSING, INVALID, UNAVAILABLE,
         /** Stopped here, on purpose. */
         STOPPED,

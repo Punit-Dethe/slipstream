@@ -27,7 +27,7 @@ class CloudWireTest {
 
     @Test fun readsWhatTheComputersWriteAndAgreesOnItsFingerprint() {
         val cases = libraryJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "cloud_state.json").readText()).jsonArray
-        assertEquals(3, cases.size)
+        assertEquals(4, cases.size)
         for (case in cases.map { it.jsonObject }) {
             fun text(name: String) = case.getValue(name).jsonPrimitive.content
             val key = StateKey.parse(text("key"))!!

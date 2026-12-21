@@ -21,9 +21,10 @@ class LibrarySync(
     /** Reads what is new, then tells what is new here. */
     fun sync(remote: LibraryRemote, pull: Boolean = true, shouldStop: () -> Boolean = { false }): Result =
         locks.getOrPut(remote.id) { ReentrantLock() }.withLock {
-            val pulled = if (pull) pull(remote, shouldStop) else 0
+            val read = pull || library.cursor(remote.id) == null
+            val pulled = if (read) pull(remote, shouldStop) else 0
             val pushed = push(remote, shouldStop)
-            if (pull) loadTexts(remote, shouldStop)
+            if (read) loadTexts(remote, shouldStop)
             Result(pulled, pushed, sendFiles(remote, shouldStop))
         }
 

@@ -242,8 +242,22 @@ class CloudBackupTest {
         assertEquals(Reason.NOT_REGISTERED, signInFailure(10, null))
         assertEquals(Reason.NOT_REGISTERED, signInFailure(8, "[28444] Developer console is not set up correctly."))
         assertEquals(Reason.SIGN_IN, signInFailure(4, null))
+        assertEquals(Reason.SIGN_IN_FAILED, signInFailure(13, null))
         assertEquals(Reason.UNAVAILABLE, signInFailure(null, null))
         assertNull(signInFailure(16, null))
+        says("Couldn't sign in with Google (code 13). Try again.") { throw CloudException(Reason.SIGN_IN_FAILED, 13) }
+    }
+
+    @Test fun driveFailuresSayWhatHappened() {
+        fun says(text: String, status: Int, detail: String? = null) =
+            assertEquals(text, CloudBackup.message(CloudException(Reason.UNAVAILABLE, status, detail = detail)))
+        says("Google Drive is busy. Slipstream will try again shortly.", 429)
+        says("Google Drive is busy. Slipstream will try again shortly.", 403, "userRateLimitExceeded")
+        says("Google Drive is busy. Slipstream will try again shortly.", 403, "rateLimitExceeded")
+        says("Google Drive refused the request (403 accessNotConfigured).", 403, "accessNotConfigured")
+        says("Google Drive refused the request (403).", 403)
+        says("Google Drive is temporarily unavailable.", 503)
+        says("Google Drive is temporarily unavailable.", 0)
     }
 
     @Test fun anOlderComputerHasToBeUpdatedFirst() {

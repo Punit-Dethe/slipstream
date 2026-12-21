@@ -138,7 +138,9 @@ class ShelfDb private constructor(private val appCtx: Context) :
         val db = readableDatabase
         val cats = LinkedHashMap<String, ShelfCategory>()
         db.rawQuery(
-            "SELECT id, name, color, sort_order, updated, exclude_from_all FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC",
+            """SELECT id, name, color, sort_order, updated, exclude_from_all, id NOT IN (SELECT uid FROM library_private),
+               NOT EXISTS (SELECT 1 FROM library_fields f WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false')
+               FROM categories ORDER BY sort_order ASC, name COLLATE NOCASE ASC""",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -149,6 +151,8 @@ class ShelfDb private constructor(private val appCtx: Context) :
                     order = c.getInt(3),
                     updated = c.getLong(4),
                     exclude_from_all = c.getInt(5) == 1,
+                    shared = c.getInt(6) == 1,
+                    cloud = c.getInt(7) == 1,
                 )
                 cats[cat.id] = cat
             }
@@ -404,8 +408,13 @@ class ShelfDb private constructor(private val appCtx: Context) :
         share = { deleteItem(itemId) },
     )
 
-    /** Returns the id of the new collection. */
-    fun enqueueCreateCategory(name: String, color: String? = null, clientId: String = UUID.randomUUID().toString()): String = edit(
+    /**
+     * Returns the id of the new collection. [shared] and [cloud] are its two switches, which exist only
+     * once this phone is one of the user's devices.
+     */
+    fun enqueueCreateCategory(
+        name: String, color: String? = null, clientId: String = UUID.randomUUID().toString(), shared: Boolean = true, cloud: Boolean = true,
+    ): String = edit(
         queue = {
             queueOp(OP_CREATE_CAT) {
                 put("client_id", clientId)
@@ -414,8 +423,15 @@ class ShelfDb private constructor(private val appCtx: Context) :
             }
             PendingShelfOp.pendingId(clientId)
         },
-        share = { createCollection(name, color) },
+        share = { createCollection(name, color, private = !shared).also { if (!cloud) setCloud(it, false) } },
     ).also { recordRecentCategory(it) }
+
+    /** "Sync with your devices" (this phone only) and "Back up to Google Drive" (all devices). */
+    fun setCategorySwitches(categoryId: String, shared: Boolean, cloud: Boolean) {
+        if (!library.active) return
+        library.setShared(categoryId, shared)
+        library.setCloud(categoryId, cloud)
+    }
 
     fun enqueueUpdateCategory(categoryId: String, name: String? = null, color: String? = null) = edit(
         queue = {

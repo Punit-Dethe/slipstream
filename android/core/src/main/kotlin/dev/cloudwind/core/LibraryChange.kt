@@ -93,9 +93,10 @@ internal class LibraryChange(
         refresh(kind, uid, current)
     }
 
-    fun createCollection(name: String, color: String?, at: Long?): String {
+    fun createCollection(name: String, color: String?, at: Long?, private: Boolean = false): String {
         val uid = randomId()
         newObject(CATEGORY, uid)
+        if (private) db.run("INSERT INTO library_private(uid) VALUES (?)", uid)
         val t = stamp(emptyMap(), at)
         val order = db.first("SELECT coalesce(max(sort_order), -1) + 1 FROM categories") { it.long(0) } ?: 0
         put(CATEGORY, uid, "name", quote(name.trim()), t)
@@ -114,6 +115,68 @@ internal class LibraryChange(
             name?.trim()?.takeIf(String::isNotEmpty)?.let { put("name", quote(it)) }
             color?.let { put("color", quote(it.takeIf(String::isNotBlank))) }
         }, at)
+    }
+
+    /**
+     * "Sync with your devices", for this phone only. A private collection stops sending and ignores what
+     * comes in; the others keep their copy. Sharing it again is an action on what it holds here now, so
+     * that it wins over what the others did meanwhile, as on the computers.
+     */
+    fun setPrivate(id: String, private: Boolean, at: Long?) {
+        val uid = db.shown(CATEGORY, id)
+        val current = db.fields(CATEGORY, uid)
+        if (current.isEmpty()) return
+        if (private) {
+            if (db.run("INSERT OR IGNORE INTO library_private(uid) VALUES (?)", uid) == 0) return
+            mark(CATEGORY, uid, deletedCollection(current))
+        } else {
+            if (db.run("DELETE FROM library_private WHERE uid = ?", uid) == 0) return
+            // Read again from every route so changes made elsewhere while private are recovered.
+            db.run("UPDATE library_peers SET cursor = NULL")
+            db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) SELECT DISTINCT bucket FROM cloud_objects WHERE read = 1 AND bucket IS NOT NULL")
+            db.run("UPDATE cloud_rows SET digest = ''")
+            edit(CATEGORY, uid, current, current.filterKeys { it == "name" || it == "color" || it == "order" }.mapValues { it.value.v }, at, always = true)
+            for (item in db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ?", uid) { it.string(0) }) {
+                val fields = db.fields(ITEM, item)
+                // A new time would bring a deleted item back or undo a removal made while private.
+                if (fields[uid]?.v == "true" && !deleted(fields) && !withdrawn(fields)) {
+                    edit(ITEM, item, fields, mapOf(uid to "true"), at, always = true)
+                } else {
+                    mark(ITEM, item, deleted(fields))
+                }
+            }
+        }
+        switched(uid)
+    }
+
+    /** "Back up to Google Drive", the same on all devices. */
+    fun setCloud(id: String, on: Boolean, at: Long?) {
+        val uid = db.shown(CATEGORY, id)
+        val current = db.fields(CATEGORY, uid)
+        if (current.isEmpty() || (current["cloud"]?.v != "false") == on) return
+        edit(CATEGORY, uid, current, mapOf("cloud" to on.toString()), at)
+        switched(uid)
+    }
+
+    /**
+     * What goes to the cloud for the collection and its items has changed without their revision: the
+     * cloud reads them again, updates coverage for withheld memberships, and the list shows the new markers.
+     */
+    private fun switched(uid: String) {
+        db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 0 AND uid = ?", uid)
+        val items = db.query("SELECT uid FROM library_fields WHERE kind = 1 AND field = ?", uid) { it.string(0) }
+        db.run("UPDATE cloud_local SET rev = -1 WHERE kind = 1 AND uid IN (SELECT uid FROM library_fields WHERE kind = 1 AND field = ?)", uid)
+        val buckets = HashSet<Int>()
+        for (item in items) {
+            buckets += CloudWire.bucket(item)
+            for (alias in db.aliases(ITEM, item)) buckets += CloudWire.bucket(alias)
+        }
+        for (bucket in buckets) {
+            if (db.exists("SELECT 1 FROM cloud_objects WHERE read = 1 AND bucket = ?", bucket)) {
+                db.run("INSERT OR IGNORE INTO cloud_dirty(bucket) VALUES (?)", bucket)
+            }
+        }
+        db.run("UPDATE categories SET view_rev = ? WHERE id = ?", changedView(), uid)
     }
 
     fun deleteCollection(id: String, at: Long?) {
@@ -222,10 +285,15 @@ internal class LibraryChange(
     fun mergeCollection(peer: String, entry: LibraryCollection): String {
         val incoming = fieldsOf(entry)
         incoming.values.forEach { observe(it.t) }
+        // A collection that stays on this phone ignores what the others do with it, as on the computers.
+        val original = db.canonical(CATEGORY, entry.uid)
+        if (db.private(original) || entry.aliases.any { db.private(db.canonical(CATEGORY, it)) }) return original
         val (uid, joined) = joinCollection(entry)
         val current = db.fields(CATEGORY, uid)
+        val cloud = current["cloud"]?.v
         if (mergeInto(CATEGORY, uid, current, incoming) || joined) {
             showCollection(uid, current)
+            if (current["cloud"]?.v != cloud) switched(uid)
             // The sender need not be told what it has just said itself.
             val complete = uid == entry.uid && db.aliases(CATEGORY, uid).all(entry.aliases::contains) &&
                 db.owners(uid) == entry.sources && current.all { (name, field) -> name.startsWith(OWNER) || incoming[name] == field }
@@ -236,6 +304,8 @@ internal class LibraryChange(
 
     fun mergeItem(peer: String, entry: LibraryItem): String {
         val incoming = fieldsOf(entry) { db.canonical(CATEGORY, it) }
+        // Memberships of a collection that stays on this phone are ignored here.
+        val filteredPrivate = incoming.keys.removeAll { isMember(it) && db.private(it) }
         var keys: Set<String> = if (entry.keys.isNotEmpty()) {
             entry.keys.mapTo(LinkedHashSet()) { db.canonical(CATEGORY, it.substring(0, 32)) + it.substring(32) }
         } else {
@@ -243,8 +313,19 @@ internal class LibraryChange(
                 entry.content?.let { matchKey(db.canonical(CATEGORY, category), it.v) }
             }
         }
+        keys = keys.filterTo(LinkedHashSet()) { !db.private(it.substring(0, 32)) }
         incoming.values.forEach { observe(it.t) }
-        val known = db.fields(ITEM, db.canonical(ITEM, entry.uid))
+        val original = db.canonical(ITEM, entry.uid)
+        val localIds = (listOf(original) + entry.aliases.map { db.canonical(ITEM, it) }).distinct()
+        val liveLocal = localIds.flatMap { id ->
+            db.fields(ITEM, id).entries.filter { isMember(it.key) && it.value.v == "true" }.map { it.key }
+        }.filter { !deletedCollection(db.fields(CATEGORY, it)) }
+        val localHasPrivate = liveLocal.any { db.private(it) }
+        val localHasShared = liveLocal.any { !db.private(it) }
+        val incomingHasShared = incoming.any { isMember(it.key) && it.value.v == "true" && !deletedCollection(db.fields(CATEGORY, it.key)) }
+        // Incoming edits and deletes to an item that is only in private collections here are ignored.
+        if (!incomingHasShared && !localHasShared && (localHasPrivate || filteredPrivate)) return original
+        val known = db.fields(ITEM, original)
         val previous = known["withdrawn"]
         val withdrawal = incoming["withdrawn"]?.takeIf { newer(it, previous) } ?: previous
         if (withdrawal?.v == "true") {
@@ -310,12 +391,12 @@ internal class LibraryChange(
     }
 
     private fun named(name: String): Set<String> {
-        if (state.mirrorOf == null) return db.query("SELECT id FROM categories WHERE match_name = ? LIMIT 2", name) { it.string(0) }.toSet()
+        if (state.mirrorOf == null) return db.query("SELECT id FROM categories WHERE match_name = ? AND $SHARED LIMIT 2", name) { it.string(0) }.toSet()
         // The earlier computer knows its collections by the names they had when they were copied.
         return db.query(
             """SELECT id FROM categories WHERE match_name = ? AND id NOT IN (SELECT uid FROM library_mirror_names)
                UNION SELECT uid FROM library_mirror_names WHERE name = ?""", name, name,
-        ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }
+        ) { it.string(0) }.mapTo(HashSet()) { db.canonical(CATEGORY, it) }.filterTo(HashSet()) { !db.private(it) }
     }
 
     /**
@@ -391,6 +472,7 @@ internal class LibraryChange(
         db.run("DELETE FROM library_keys WHERE kind = ? AND uid = ?", kind, uid)
         db.run("DELETE FROM library_aliases WHERE kind = ? AND uid = ?", kind, uid)
         db.run("DELETE FROM library_objects WHERE kind = ? AND uid = ?", kind, uid)
+        if (kind == CATEGORY) db.run("DELETE FROM library_private WHERE uid = ?", uid)
     }
 
     // ==================== Lists ====================

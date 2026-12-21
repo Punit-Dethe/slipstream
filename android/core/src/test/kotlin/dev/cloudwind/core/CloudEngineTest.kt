@@ -410,6 +410,21 @@ class CloudEngineTest {
         assertEquals(listOf("Ideas", "More"), b.names())
     }
 
+    @Test fun aRefusalSaysWhyAndABusyDriveIsToldApart() {
+        val a = phone(1)
+        a.library.createCollection("Ideas")
+        fun failure(code: Int, body: String) = run {
+            cloud.fault = { _, path, _, _ -> if (path == "/drive/v3/changes" || path == "/drive/v3/files") FakeDrive.Reply(code, body) else null }
+            assertFailsWith<CloudException> { a.sync() }.also { cloud.fault = { _, _, _, _ -> null } }
+        }
+        val refused = failure(403, """{"error":{"errors":[{"domain":"usageLimits","reason":"accessNotConfigured"}],"code":403}}""")
+        assertEquals(Reason.UNAVAILABLE to 403, refused.reason to refused.status)
+        assertEquals("accessNotConfigured", refused.detail)
+        assertEquals("userRateLimitExceeded", failure(403, """{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}""").detail)
+        val down = failure(503, "{}")
+        assertEquals(503 to null, down.status to down.detail)
+    }
+
     @Test fun aRevokedAccessIsReportedAndABusyDriveIsAskedAgain() {
         val a = phone(1)
         a.library.createCollection("Ideas")

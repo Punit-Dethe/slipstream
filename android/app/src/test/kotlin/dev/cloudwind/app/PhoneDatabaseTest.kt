@@ -135,6 +135,27 @@ class PhoneDatabaseTest {
         assertNotNull(db.library.changesFor(pc))
     }
 
+    @Test fun theCollectionSwitchesAreKeptAndShownOnAndroidsDatabase() {
+        released()
+        val db = ShelfDb(ctx)
+        // Before this phone is one of the devices there is nothing to switch.
+        db.setCategorySwitches("cat-1", shared = false, cloud = false)
+        db.joinLibrary(me, null)
+        val ideas = db.collectionSizes().first.single { it.name == "Ideas" }
+        assertTrue(ideas.shared && ideas.cloud)
+        db.setCategorySwitches(ideas.id, shared = true, cloud = false)
+        val secret = db.enqueueCreateCategory("Secret", shared = false)
+        db.enqueueAddTextItem(secret, "text", "only here")
+        val shown = db.library.viewSince(0).collections.associateBy { it.name }
+        assertFalse(shown.getValue("Ideas").cloud)
+        assertTrue(shown.getValue("Ideas").shared)
+        assertFalse(shown.getValue("Secret").shared)
+        val page = db.library.changesFor(pc)!!.page
+        assertTrue(page.collections.none { it.uid == secret })
+        assertTrue(page.items.none { it.content?.v?.text == "only here" })
+        assertEquals(false, page.collections.single { it.uid == ideas.id }.cloud?.v)
+    }
+
     /** The service, a worker and the UI share one database; the phone joins in the middle of it. */
     @Test fun nothingIsLostWhenEverythingWorksAtTheSameTime() {
         released()
