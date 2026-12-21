@@ -354,7 +354,12 @@ impl ControllerState {
             .iter()
             .any(|id| self.downloads.states.get(id).is_some_and(|s| s.active()))
         {
-            self.announce_download(window, "Downloading…", Some((progress / total) as u16));
+            // The cards and the preview show the progress. Only the notch does, with the shelf closed.
+            if self.suspended {
+                self.announce_download(window, "Downloading…", Some((progress / total) as u16));
+            } else {
+                window.set_download_message("".into());
+            }
             window.set_download_can_retry(false);
             return None;
         }

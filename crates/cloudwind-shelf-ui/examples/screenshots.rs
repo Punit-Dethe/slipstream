@@ -250,8 +250,6 @@ fn pending_file_shots(out: &Path) -> anyhow::Result<()> {
     }
     let ctrl = showcase(store, CardSize::Default)?;
     let ui = ctrl.window();
-    ui.set_download_message("Downloading…".into());
-    ui.set_download_progress(0.54);
     for (theme, light, name) in [
         (ThemeMode::Dark, false, "pending-files-dark.png"),
         (ThemeMode::Light, true, "pending-files-light.png"),
