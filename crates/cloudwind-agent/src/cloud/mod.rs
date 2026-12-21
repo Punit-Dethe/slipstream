@@ -356,6 +356,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.recover_writes()?;
         self.work
             .extend(self.shelf.cloud_buckets_with_pending(now, options.flush)?);
+        self.reclaim_reenabled_rows()?;
         for bucket in &self.work {
             self.shelf
                 .cloud_select_bucket(*bucket, now, options.flush, checked)?;
@@ -384,6 +385,13 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             self.files
                 .start_background(self.limits, std::mem::take(&mut self.file_work));
         }
+        // Retire replaced state before aging blobs. Retained snapshots still
+        // reference their files, while actual removals start aging in this pass.
+        let cleanup = if publication.is_ok() {
+            self.cleanup_writes()
+        } else {
+            Ok(())
+        };
         if checked
             && (published || options.flush || now >= self.next_cleanup)
             && !self.dirty
@@ -393,7 +401,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             self.next_cleanup = now.saturating_add(60 * 60);
         }
         publication?;
-        let cleanup = self.cleanup_writes();
         self.status.unreadable_state = self.shelf.cloud_unreadable()?;
         cleanup
     }
@@ -661,6 +668,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         for row in inventory.into_iter().filter(|row| row.health == 1) {
             let key = StateKey::parse(&row.key).ok_or_else(invalid)?;
             let own = key.writer == next_writer;
+            let current = writes
+                .iter()
+                .any(|write| write.key == row.key && write.phase < 2);
             let rescue = !own
                 && (self
                     .shelf
@@ -668,7 +678,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     .is_some_and(|modified| modified <= now.saturating_sub(SILENT))
                     || removed
                         .is_some_and(|ids| row.device.as_ref().is_some_and(|id| ids.contains(id))));
-            if (own && buckets.contains(&key.bucket)) || rescue {
+            if (own && current && buckets.contains(&key.bucket)) || rescue {
                 let object = Object {
                     key: row.key.clone(),
                     bytes: row.bytes,
@@ -749,8 +759,25 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         // Record identities before applying any name matches against local collections.
         for kind in 0..=1 {
             let mut after = String::new();
+            let withheld = if kind == 1 {
+                self.shelf.cloud_withheld_collections()?
+            } else {
+                BTreeSet::new()
+            };
             while let Some(row) = aggregate.cloud_next_record(kind, &after)? {
-                if let Some(record) = row.record {
+                if let Some(mut record) = row.record {
+                    if let CloudRecord::Item(item) = &mut record {
+                        let was_member = item.memberships.values().any(|field| field.v);
+                        item.memberships.retain(|uid, _| !withheld.contains(uid));
+                        if was_member && !item.memberships.values().any(|field| field.v) {
+                            after = row.uid;
+                            continue;
+                        }
+                        item.keys.retain(|key| {
+                            key.split_once('/')
+                                .is_some_and(|(uid, _)| item.memberships.contains_key(uid))
+                        });
+                    }
                     self.shelf.cloud_covered(
                         kind,
                         record.uid(),
@@ -880,6 +907,43 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                     Err(err) => return Err(err),
                 },
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn reclaim_reenabled_rows(&self) -> anyhow::Result<()> {
+        let withheld = self.shelf.cloud_withheld_collections()?;
+        for write in self
+            .shelf
+            .cloud_writes()?
+            .into_iter()
+            .filter(|write| write.phase == 3 && self.work.contains(&write.bucket))
+        {
+            // A retired shard can have the only cloud copy of a row. When it
+            // becomes eligible again, include it in the replacement even if
+            // the old shard already covers its current contents.
+            let outcome = self.read_written_state(&write, |record| {
+                if !self.retains_state(&record, &withheld)? {
+                    let kind = kind(&record);
+                    if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {
+                        let digest = fingerprint(&local)?;
+                        if !self.shelf.cloud_owns_record(kind, local.uid(), &digest)? {
+                            self.shelf.cloud_mark_owner(
+                                kind,
+                                local.uid(),
+                                bucket(&local),
+                                Some(""),
+                            )?;
+                        }
+                    }
+                }
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => {}
+                Err(err) if invalid_state(&err) => {}
+                Err(err) => return Err(err),
             }
         }
         Ok(())
@@ -1095,17 +1159,91 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(true)
     }
 
+    // Keep immutable snapshots with withheld memberships where they are. Their
+    // inventory references also keep the already-backed-up blobs and thumbnails alive.
+    fn retains_state(
+        &self,
+        record: &CloudRecord,
+        withheld: &BTreeSet<String>,
+    ) -> anyhow::Result<bool> {
+        match record {
+            CloudRecord::Item(item) => {
+                Ok(item.memberships.keys().any(|uid| withheld.contains(uid)))
+            }
+            CloudRecord::Collection(collection) => Ok(withheld.contains(&collection.uid)
+                && self.shelf.cloud_collection_is_private(&collection.uid)?),
+        }
+    }
+
+    fn read_written_state(
+        &self,
+        write: &CloudWrite,
+        visit: impl FnMut(CloudRecord) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let state = StateKey::parse(&write.key).ok_or_else(invalid)?;
+        let source: Box<dyn Read> = match File::open(self.cache_path(&write.key)) {
+            Ok(file) => Box::new(file),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                match self.store.get(&write.key, 0) {
+                    Ok(source) => source,
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            Err(err) => return Err(err.into()),
+        };
+        read_state(&state, source, visit)?;
+        Ok(())
+    }
+
+    fn retains_write(
+        &self,
+        write: &CloudWrite,
+        withheld: &BTreeSet<String>,
+    ) -> anyhow::Result<bool> {
+        if withheld.is_empty() {
+            return Ok(false);
+        }
+        let mut keep = false;
+        match self.read_written_state(write, |record| {
+            keep |= self.retains_state(&record, withheld)?;
+            Ok(())
+        }) {
+            Ok(()) => Ok(keep),
+            // Preserve the existing checksum-based handling for damaged objects.
+            Err(err) if invalid_state(&err) => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn reclaimed_write(&self, write: &CloudWrite) -> anyhow::Result<bool> {
+        let mut covered = true;
+        self.read_written_state(write, |record| {
+            let kind = kind(&record);
+            if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {
+                covered &=
+                    self.shelf
+                        .cloud_owns_record(kind, local.uid(), &fingerprint(&local)?)?;
+            }
+            Ok(())
+        })?;
+        Ok(covered)
+    }
+
     fn cleanup_writes(&mut self) -> anyhow::Result<()> {
+        let withheld = self.shelf.cloud_withheld_collections()?;
         let mut pending = Vec::new();
         for write in self
             .shelf
             .cloud_writes()?
             .into_iter()
-            .filter(|write| write.phase == 2)
+            .filter(|write| write.phase >= 2)
         {
             if self.shelf.cloud_object_health(&write.key)? == Some(-1) {
                 self.shelf.cloud_drop_write(&write.key)?;
-            } else {
+            } else if self.retains_write(&write, &withheld)? {
+                self.shelf.cloud_retain_write(&write.key)?;
+            } else if write.phase == 2 || self.reclaimed_write(&write)? {
                 pending.push(write);
             }
         }
@@ -1128,6 +1266,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     fn abandon_write(&mut self, write: &CloudWrite) -> anyhow::Result<()> {
         if self.shelf.cloud_object_health(&write.key)? == Some(-1) {
             self.shelf.cloud_drop_write(&write.key)?;
+            return Ok(());
+        }
+        if self.retains_write(write, &self.shelf.cloud_withheld_collections()?)? {
+            self.shelf.cloud_retain_write(&write.key)?;
             return Ok(());
         }
         let deleted = self.store.delete_verified(&write.key, &write.checksum)?;
@@ -1188,6 +1330,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Err(_) => {}
             }
         }
+        let withheld = self.shelf.cloud_withheld_collections()?;
         for key in std::mem::take(&mut self.takeover) {
             let state = StateKey::parse(&key).ok_or_else(invalid)?;
             let mut safe = true;
@@ -1199,6 +1342,10 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 };
                 let device = read_state(&state, &mut fresh, |record| {
                     self.shelf.cloud_validate(&record)?;
+                    if self.retains_state(&record, &withheld)? {
+                        safe = false;
+                        return Ok(());
+                    }
                     let kind = kind(&record);
                     let current = self.shelf.cloud_record(kind, record.uid())?;
                     safe &= match current {

@@ -640,13 +640,31 @@ impl SqliteStore {
         let tx = conn.transaction().db()?;
         tx.execute(
             "UPDATE cloud_writes SET phase = 2 WHERE bucket =
-                (SELECT bucket FROM cloud_writes WHERE key = ?1) AND key != ?1",
+                (SELECT bucket FROM cloud_writes WHERE key = ?1) AND key != ?1 AND phase != 3",
             [key],
         )
         .db()?;
         tx.execute("UPDATE cloud_writes SET phase = 1 WHERE key = ?1", [key])
             .db()?;
         tx.commit().db()
+    }
+
+    pub fn cloud_retain_write(&self, key: &str) -> Result<()> {
+        self.lock()
+            .execute(
+                "UPDATE cloud_writes SET phase = 3 WHERE key = ?1 AND phase != 3",
+                [key],
+            )
+            .db()?;
+        Ok(())
+    }
+
+    pub fn cloud_owns_record(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
+        self.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM cloud_coverage WHERE kind = ?1 AND uid = ?2 AND own AND own_digest = ?3)",
+            params![kind, uid, digest],
+            |row| row.get(0),
+        ).db()
     }
 
     pub fn cloud_drop_write(&self, key: &str) -> Result<()> {
@@ -1001,8 +1019,8 @@ impl SqliteStore {
         self.lock()
             .execute(
                 "UPDATE cloud_inventory SET unused_since = CASE WHEN
-                  EXISTS(SELECT 1 FROM cloud_refs WHERE hash = substr(key, length(?1) + 1))
-                  OR EXISTS(SELECT 1 FROM cloud_rows WHERE hash = substr(key, length(?1) + 1))
+                  EXISTS(SELECT 1 FROM cloud_refs WHERE hash = substr(cloud_inventory.key, length(?1) + 1))
+                  OR EXISTS(SELECT 1 FROM cloud_rows WHERE hash = substr(cloud_inventory.key, length(?1) + 1))
                 THEN NULL ELSE coalesce(unused_since, ?3) END WHERE key > ?1 AND key < ?2",
                 params![start, end, now],
             )

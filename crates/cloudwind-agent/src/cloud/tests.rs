@@ -509,6 +509,169 @@ fn old_deleted_and_protected_payloads_leave_every_cloud_object() {
 }
 
 #[test]
+fn drive_withholds_new_payloads_and_preserves_old_objects_and_memberships() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let wifi = cat(&a, "Wi-Fi");
+    let backup = cat(&a, "Backup");
+    let mixed = note(&a, &wifi, "mixed");
+    a.add_category(&mixed.id, &backup).unwrap();
+    let old_file = pdf(&a, &wifi, b"existing Wi-Fi file");
+    let thumb = a
+        .write_owned_file("existing.png", b"existing thumbnail", true)
+        .unwrap();
+    a.set_thumb(&old_file.id, Some(&thumb)).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    let old_hash = format!("{:x}", Sha256::digest(b"existing Wi-Fi file"));
+    let old_blob = format!("{BLOB}{old_hash}");
+    let old_thumb = format!("{THUMB}{old_hash}");
+    assert!(cloud.keys().contains(&old_blob));
+    assert!(cloud.keys().contains(&old_thumb));
+    let old_states: BTreeSet<_> = cloud
+        .keys()
+        .into_iter()
+        .filter(|key| StateKey::parse(key).is_some_and(|state| state.bucket != COLLECTIONS))
+        .collect();
+    let wifi_uid = a
+        .library_changes(None, 500)
+        .unwrap()
+        .collections
+        .into_iter()
+        .find(|c| c.name.as_ref().is_some_and(|n| n.v == "Wi-Fi"))
+        .unwrap()
+        .uid;
+    a.set_category_cloud(&wifi, false).unwrap();
+    let new_file = pdf(&a, &wifi, b"new Wi-Fi file");
+    let thumb = a
+        .write_owned_file("new.png", b"new thumbnail", true)
+        .unwrap();
+    a.set_thumb(&new_file.id, Some(&thumb)).unwrap();
+    let new_hash = format!("{:x}", Sha256::digest(b"new Wi-Fi file"));
+    let local = note(&a, &wifi, "direct only");
+    a.set_favorite(&mixed.id, true).unwrap();
+    flush(&mut ca);
+
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    let keys = cloud.keys();
+    assert!(old_states.iter().all(|key| keys.contains(key)));
+    assert!(keys.contains(&old_blob));
+    assert!(keys.contains(&old_thumb));
+    assert!(!keys.contains(&format!("{BLOB}{new_hash}")));
+    assert!(!keys.contains(&format!("{THUMB}{new_hash}")));
+    assert!(!cloud_text(&cloud).contains("direct only"));
+    let mut saw_mixed = false;
+    for key in keys.iter().filter(|key| !old_states.contains(*key)) {
+        if let Some(state) = StateKey::parse(key) {
+            read_state(&state, cloud.get(key, 0).unwrap(), |record| {
+                if let CloudRecord::Item(item) = record {
+                    assert!(!item.memberships.contains_key(&wifi_uid));
+                    assert_ne!(item.uid, local.id.0);
+                    saw_mixed |= item.uid == mixed.id.0 && item.memberships.len() == 1;
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    assert!(saw_mixed);
+
+    // Simulate a writer whose later shard omits both an old item and a membership.
+    // A receiver that already merged the old shard must keep both.
+    let mut originals = Vec::new();
+    for key in &old_states {
+        let mut bytes = Vec::new();
+        cloud.get(key, 0).unwrap().read_to_end(&mut bytes).unwrap();
+        originals.push((key, bytes));
+        cloud.delete(key).unwrap();
+    }
+    flush(&mut cb);
+    let b_wifi = b
+        .sync_categories()
+        .into_iter()
+        .find(|c| c.name == "Wi-Fi")
+        .unwrap();
+    assert!(!b_wifi.cloud);
+    let page = b.library_changes(None, 500).unwrap();
+    assert!(page.items.iter().any(|item| item.uid == old_file.id.0));
+    assert!(page
+        .items
+        .iter()
+        .any(|item| item.uid == mixed.id.0 && item.memberships.contains_key(&wifi_uid)));
+
+    lan(&a, &b, "a");
+    assert!(remote_texts(&b).contains("direct only"));
+    for (key, bytes) in originals {
+        cloud
+            .put(
+                key,
+                Upload {
+                    bytes: bytes.len() as u64,
+                    reader: &mut Cursor::new(&bytes),
+                },
+            )
+            .unwrap();
+    }
+    a.set_category_cloud(&wifi, true).unwrap();
+    flush(&mut ca);
+    let fresh = shelf(&dir.path().join("fresh"), 3);
+    flush(&mut computer(fresh.clone(), &cloud, 3));
+    assert!(fresh
+        .library_changes(None, 500)
+        .unwrap()
+        .items
+        .iter()
+        .any(|item| item.uid == old_file.id.0));
+    flush(&mut cb);
+    assert!(cloud.keys().contains(&format!("{BLOB}{new_hash}")));
+    assert!(cloud.keys().contains(&format!("{THUMB}{new_hash}")));
+    assert!(cloud_text(&cloud).contains("direct only"));
+}
+
+#[test]
+fn hub_sends_the_cloud_switch_and_filters_item_memberships() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    a.hub_capture(true).unwrap();
+    let wifi = cat(&a, "Wi-Fi");
+    let backup = cat(&a, "Backup");
+    let old = note(&a, &wifi, "already synced");
+    hub::tests::deliver_records(&a, &b, true);
+
+    a.set_category_cloud(&wifi, false).unwrap();
+    note(&a, &wifi, "direct only");
+    let mixed = note(&a, &backup, "mixed");
+    a.add_category(&mixed.id, &wifi).unwrap();
+    hub::tests::deliver_records(&a, &b, true);
+    let page = b.library_changes(None, 500).unwrap();
+    assert!(page
+        .collections
+        .iter()
+        .any(|c| c.cloud.as_ref().is_some_and(|f| !f.v)));
+    assert!(page.items.iter().any(|item| item.uid == old.id.0));
+    assert!(page
+        .items
+        .iter()
+        .any(|item| item.uid == mixed.id.0 && item.memberships.len() == 1));
+    assert!(!remote_texts(&b).contains("direct only"));
+
+    a.set_category_cloud(&wifi, true).unwrap();
+    hub::tests::deliver_records(&a, &b, true);
+    assert!(remote_texts(&b).contains("direct only"));
+    let page = b.library_changes(None, 500).unwrap();
+    assert!(page
+        .items
+        .iter()
+        .any(|item| item.uid == mixed.id.0 && item.memberships.len() == 2));
+}
+
+#[test]
 fn initial_private_protected_and_concealed_values_never_reach_store() {
     let dir = tempfile::tempdir().unwrap();
     let cloud = Fake::default();

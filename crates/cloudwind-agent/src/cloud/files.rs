@@ -680,7 +680,10 @@ impl<S: ObjectStore> FileHandle<S> {
         let mut backed = cloud_size == Some(row.bytes) && health != Some(-1);
         let mut over = !backed && row.bytes > limits.file_bytes;
         let retry = shelf.cloud_file_error_state(&row.hash, true)?;
-        if row.record_backed_up && retry.is_none_or(|(retry, _)| now >= retry) {
+        let eligible = shelf
+            .cloud_record(1, &row.uid)?
+            .is_some_and(|record| content_file(&record) == Some((row.hash.as_str(), row.bytes)));
+        if eligible && row.record_backed_up && retry.is_none_or(|(retry, _)| now >= retry) {
             let upload = (|| -> anyhow::Result<()> {
                 if backed && health == Some(0) && local {
                     backed = self.verify_blob(&key, &row, allowed)?;
