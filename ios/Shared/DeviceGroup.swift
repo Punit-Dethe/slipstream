@@ -469,9 +469,13 @@ struct DeviceList: Codable, Equatable {
 
     var records: [String: DeviceMember] = [:]
     var clock = LibraryClock()
+    var awaitingCloudAdmission: Set<String>?
 
     var wire: [DeviceMember] { records.values.sorted { $0.id < $1.id } }
     var computers: [DeviceMember] { wire.filter { $0.kind == "computer" && $0.live } }
+    var dialableComputers: [DeviceMember] {
+        computers.filter { awaitingCloudAdmission?.contains($0.id) != true }
+    }
     var digest: String {
         let lines = wire.map { "\($0.id) \($0.newest)\n" }.joined()
         return hex(SHA256.hash(data: Data(lines.utf8)))
@@ -509,7 +513,17 @@ struct DeviceList: Codable, Equatable {
             throw LANError(status: 0, code: "invalid_device_list")
         }
 
-        // Seed trust from the TLS-pinned server (and any computer chain that issued its grant).
+        seedComputers(from: approved, startingAt: serverID, now: now, replaceExisting: true)
+        merge(Array(approved.values) + [selfRecord], sender: serverID, now: now)
+        awaitingCloudAdmission?.remove(serverID)
+        guard records[phoneID]?.live == true, records[serverID]?.live == true else {
+            throw LANError(status: 401, code: "removed")
+        }
+    }
+
+    // Seed a computer and the computer chain that issued its grant, after authenticating the introduction.
+    mutating func seedComputers(from approved: [String: DeviceMember], startingAt serverID: String,
+                                now: Int64, replaceExisting: Bool = false) {
         var seedIDs: [String] = [serverID]
         var seeded: Set<String> = []
         while let currentID = seedIDs.popLast() {
@@ -521,6 +535,12 @@ struct DeviceList: Codable, Equatable {
                 return candidate.validGrant(grant, using: signer)
             }
             guard let newestGrant = validGrants.max(by: { ($0.t, $0.by) < ($1.t, $1.by) }) else { continue }
+            for grant in validGrants where grant.by != currentID && approved[grant.by]?.live == true {
+                seedIDs.append(grant.by)
+            }
+            if records[candidate.id] != nil {
+                guard replaceExisting else { continue }
+            } else if records.count >= Self.limit { continue }
             trusted.added = newestGrant
             trusted.grants = []
             for grant in validGrants where grant != newestGrant { trusted.keepGrant(grant) }
@@ -534,19 +554,14 @@ struct DeviceList: Codable, Equatable {
             if !trusted.validProfile(in: approved) { trusted.blankProfile() }
             records[trusted.id] = trusted
             clock.observe(trusted.newest, now: now)
-            for grant in validGrants where grant.by != currentID && approved[grant.by]?.live == true {
-                seedIDs.append(grant.by)
-            }
-        }
-
-        merge(Array(approved.values) + [selfRecord], sender: serverID, now: now)
-        guard records[phoneID]?.live == true, records[serverID]?.live == true else {
-            throw LANError(status: 401, code: "removed")
         }
     }
 
-    mutating func merge(_ incoming: [DeviceMember], sender: String, now: Int64 = LibraryClock.wallTime()) {
-        guard records[sender]?.live == true else { return }
+    mutating func merge(_ incoming: [DeviceMember], sender: String, now: Int64 = LibraryClock.wallTime(),
+                        allowRejoin: Bool = false) {
+        guard records[sender]?.live == true || (allowRejoin && incoming.contains(where: {
+            $0.id == sender && canRejoin($0)
+        })) else { return }
         let batch = incoming.filter(\.valid)
         // Authenticate additions and grants against accepted computers, growing trust one pass at a time.
         while true {
@@ -605,6 +620,11 @@ struct DeviceList: Codable, Equatable {
             }
             records[member.id] = current
         }
+    }
+
+    func canRejoin(_ writer: DeviceMember) -> Bool {
+        guard let known = records[writer.id], !known.live, let removed = known.removed else { return false }
+        return writer.admissions.contains { $0.t > removed.t && usableGrant(writer, grant: $0) }
     }
 
     mutating func remove(_ id: String, identity: PhoneIdentity, now: Int64 = LibraryClock.wallTime()) throws {
@@ -711,7 +731,8 @@ actor ComputerSession {
         let identity = try PhoneIdentity.load()
         let disk = try Disk(pairing: lan.pairing)
         let list = try GroupStore(disk: disk).load()
-        guard let own = list.records[identity.id], own.live, list.records[lan.pairing.fingerprint]?.live == true else {
+        guard let own = list.records[identity.id], own.live, list.records[lan.pairing.fingerprint]?.live == true,
+              list.awaitingCloudAdmission?.contains(lan.pairing.fingerprint) != true else {
             throw LANError(status: 401, code: "inactive_device")
         }
         let nonce = try JSONDecoder().decode(Challenge.self, from: await lan.data("mesh/challenge",

@@ -45,7 +45,11 @@ struct LibraryClock: Codable, Equatable {
     var millis: Int64 = 0
     var counter: Int = 0
 
-    static func wallTime() -> Int64 { Int64(Date().timeIntervalSince1970 * 1_000) }
+    static func wallTime() -> Int64 { adjustedTime(Date()) }
+
+    static func adjustedTime(_ date: Date) -> Int64 {
+        Int64(date.timeIntervalSince1970 * 1_000) + SharedConfig.clockOffset
+    }
 
     mutating func observe(_ stamp: String, now: Int64) {
         let parts = stamp.split(separator: "-")

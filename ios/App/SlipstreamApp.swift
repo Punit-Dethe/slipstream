@@ -363,6 +363,7 @@ struct PickerFile: Transferable {
 }
 
 struct SettingsView: View {
+    @Environment(\.openURL) private var openURL
     @ObservedObject var model: ShelfModel
     var scan: () -> Void
     @State private var editing = false
@@ -385,8 +386,7 @@ struct SettingsView: View {
                 if let pairing = model.pairing {
                     if model.usesGroup {
                         ForEach(model.devices.wire.filter { $0.live && $0.id != pairing.deviceID }) { device in
-                            LabeledContent(device.name.v, value: device.kind == "computer"
-                                ? (model.deviceStates[device.id] ?? .offline).label : "Joined")
+                            LabeledContent(device.name.v, value: model.deviceOnline(device.id) ? "Online" : "Offline")
                                 .swipeActions {
                                     Button("Remove", role: .destructive) { selectedDevice = device }
                                 }
@@ -402,7 +402,7 @@ struct SettingsView: View {
                     }
                     Button("Sync Now") { model.syncNow() }
                     Button("Leave", role: .destructive) { removing = true }
-                } else {
+                } else if model.cloudState.email == nil {
                     Button("Scan Pairing Code", action: scan)
                 }
             }
@@ -420,7 +420,7 @@ struct SettingsView: View {
         .confirmationDialog("Leave your devices?", isPresented: $removing, titleVisibility: .visible) {
             Button("Leave", role: .destructive) { Task { await model.leaveDevices() } }
         } message: {
-            if model.usesGroup && !model.connected {
+            if model.usesGroup && !model.connected && model.cloudState.email == nil {
                 Text("No computer is connected. Leaving now removes your devices from this iPhone only; remove this iPhone on a computer later.")
             } else {
                 Text("Your local items stay on this iPhone.")
@@ -430,8 +430,17 @@ struct SettingsView: View {
             get: { selectedDevice != nil }, set: { if !$0 { selectedDevice = nil } }),
             titleVisibility: .visible, presenting: selectedDevice) { device in
                 Button("Remove", role: .destructive) { model.removeDevice(device.id) }
+                if model.cloudState.email != nil {
+                    Button("Open Google Account") {
+                        if let url = URL(string: "https://myaccount.google.com/") { openURL(url) }
+                    }
+                }
         } message: { device in
-            Text(device.name.v)
+            if model.cloudState.email != nil {
+                Text("\(device.name.v) will lose access when it hears about the removal. To revoke access while it is offline, use your Google Account.")
+            } else {
+                Text(device.name.v)
+            }
         }
     }
 }

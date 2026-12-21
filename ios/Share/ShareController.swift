@@ -139,7 +139,7 @@ private struct ShareScreen: View {
     private func startReachabilityProbe() {
         guard probeTask == nil, let paired = pairing, paired.group == true,
               let disk = try? Disk(pairing: paired),
-              let computers = try? GroupStore(disk: disk).load().computers,
+              let computers = try? GroupStore(disk: disk).load().dialableComputers,
               computers.count > 1 else { return }
         let deviceName = SharedConfig.deviceName
         probeTask = Task {

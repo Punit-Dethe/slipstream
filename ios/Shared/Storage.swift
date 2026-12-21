@@ -189,6 +189,11 @@ struct Inbox: Codable {
 }
 
 enum SharedConfig {
+    static var clockOffset: Int64 {
+        get { Int64(defaults.integer(forKey: "hub-clock-offset")) }
+        set { defaults.set(Int(newValue), forKey: "hub-clock-offset") }
+    }
+
     static var appGroup: String {
         Bundle.main.object(forInfoDictionaryKey: "SlipstreamAppGroup") as? String ?? "group.app.slipstream"
     }

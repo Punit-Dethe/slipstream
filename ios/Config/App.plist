@@ -24,6 +24,8 @@
     <string>$(SLIPSTREAM_APP_GROUP)</string>
     <key>SlipstreamGoogleClientID</key>
     <string>$(SLIPSTREAM_GOOGLE_CLIENT_ID)</string>
+    <key>SlipstreamHubURL</key>
+    <string>$(SLIPSTREAM_HUB_URL)</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

@@ -1,0 +1,284 @@
+import CryptoKit
+import XCTest
+@testable import Slipstream
+
+final class HubTests: XCTestCase {
+    private struct Fixtures: Decodable {
+        struct Device: Decodable { let id, address: String }
+        struct Sealed: Decodable { let from, plain, b: String; let to: String? }
+        struct Keys: Decodable {
+            struct Object: Decodable { let path, body: String }
+            let objects: [Object]
+            let chosen: String
+        }
+        let v: Int
+        let key, room_secret, room, seal_key: String
+        let devices: [Device]
+        let sealed: [Sealed]
+        let keys: Keys
+    }
+
+    private func fixture() throws -> (Fixtures, HubKey) {
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "hub", withExtension: "json"))
+        let fixtures = try JSONDecoder().decode(Fixtures.self, from: Data(contentsOf: url))
+        let valid = fixtures.keys.objects.compactMap { HubKey(path: $0.path, body: Data($0.body.utf8)) }
+        return (fixtures, try XCTUnwrap(valid.max { $0.path < $1.path }))
+    }
+
+    func testSharedHubExamples() throws {
+        let (fixture, key) = try fixture()
+        XCTAssertEqual(fixture.v, 1)
+        XCTAssertEqual(key.path, fixture.keys.chosen)
+        XCTAssertEqual(key.bytes.base64EncodedString(), fixture.key)
+        XCTAssertEqual(key.secret, fixture.room_secret)
+        XCTAssertEqual(CloudWire.hash(key.secret), fixture.room)
+        XCTAssertEqual(key.sealingKey.base64EncodedString(), fixture.seal_key)
+        for device in fixture.devices { XCTAssertEqual(key.address(device.id), device.address) }
+        let (path, body) = try HubKey.new(after: 2)
+        let wrong = try XCTUnwrap(HubKey(path: path, body: body))
+        XCTAssertEqual(HubKey.generation(path), 3)
+        for message in fixture.sealed {
+            let plain = Data(message.plain.utf8)
+            let encoded = try XCTUnwrap(Data(base64Encoded: message.b))
+            let nonce = try AES.GCM.Nonce(data: encoded.prefix(12))
+            XCTAssertEqual(try key.seal(plain, from: message.from, to: message.to, nonce: nonce), message.b)
+            XCTAssertEqual(key.open(message.b, from: message.from, to: message.to), plain)
+            XCTAssertNil(key.open(message.b, from: fixture.devices[1].address, to: message.to))
+            XCTAssertNil(key.open(message.b, from: message.from, to: message.to == nil ? fixture.devices[1].address : nil))
+            XCTAssertNil(wrong.open(message.b, from: message.from, to: message.to))
+        }
+        let bodies = fixture.keys.objects.map { HubKey(path: $0.path, body: Data($0.body.utf8)) != nil }
+        XCTAssertEqual(bodies, [true, true, false, false, false])
+        XCTAssertNil(HubClient.endpoint(""))
+        XCTAssertNil(HubClient.endpoint("ws://example.invalid"))
+        XCTAssertEqual(HubClient.endpoint("http://localhost:9999", allowLocal: true)?.absoluteString,
+                       "ws://localhost:9999/v1/connect")
+    }
+
+    @MainActor
+    func testTwoDevicesReceiveLiveRecordsAndDriveHealsLossOnReconnect() async throws {
+        let (fixture, key) = try fixture()
+        let endpoint = try XCTUnwrap(HubClient.endpoint("wss://example.invalid"))
+        let fakeHub = FakeHub()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let drive = try FakeDrive(root: root)
+        let a = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")), writer: fixture.devices[0].id)
+        let b = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")), writer: fixture.devices[1].id)
+        let engineA = try CloudEngine(store: a, drive: drive.store(), account: "fake")
+        let engineB = try CloudEngine(store: b, drive: drive.store(), account: "fake")
+        _ = try await engineA.sync()
+        _ = try await engineB.sync()
+        let first = HubClient(url: endpoint, own: a.writer, connect: fakeHub.connect)
+        let second = HubClient(url: endpoint, own: b.writer, connect: fakeHub.connect)
+        let source = HubSync(client: first)
+        let destination = HubSync(client: second, sleep: { _ in try await Task.sleep(for: .milliseconds(100)) })
+        defer {
+            first.update(active: false, key: nil)
+            second.update(active: false, key: nil)
+        }
+        source.records = { try await engineA.liveRecords(after: $0) }
+        var merged = 0
+        destination.merge = { if (try? await engineB.mergeHubRecords($0)) == true { merged += 1 } }
+        var checks = 0
+        destination.checkDrive = { keys in
+            _ = try? await engineB.sync()
+            checks += 1
+            return await engineB.missingHubKeys(keys)
+        }
+        first.update(active: true, key: key)
+        second.update(active: true, key: key)
+        try await waitFor { first.online.count == 1 && checks == 1 }
+
+        let before = drive.changeRequests
+        let revision = try a.revision()
+        try createCollection("Live", in: a)
+        source.localChange(after: revision)
+        try await waitFor { merged == 1 }
+        XCTAssertEqual(drive.changeRequests, before)
+        XCTAssertTrue(try hasCollection("Live", in: b))
+        XCTAssertTrue(drive.published.isEmpty)
+
+        fakeHub.drop = true
+        let next = try a.revision()
+        try createCollection("After reconnect", in: a)
+        source.localChange(after: next)
+        _ = try await engineA.sync()
+        XCTAssertFalse(try hasCollection("After reconnect", in: b))
+        second.update(active: false, key: key)
+        XCTAssertFalse(second.connected)
+        XCTAssertTrue(second.online.isEmpty)
+        fakeHub.drop = false
+        second.update(active: true, key: key)
+        try await waitFor { checks == 2 }
+        XCTAssertTrue(try hasCollection("After reconnect", in: b))
+        _ = try await engineB.sync(now: Date().addingTimeInterval(400))
+        let cloudObjects = try await drive.store().list()
+        XCTAssertEqual(cloudObjects.compactMap(\.key).filter { CloudStateKey($0) != nil }.count, 1)
+        XCTAssertEqual(drive.published.count, 1)
+
+        try createCollection("Drive look", in: a)
+        _ = try await engineA.sync()
+        let updatedObjects = try await drive.store().list()
+        let updatedKey = try XCTUnwrap(updatedObjects.compactMap(\.key).first { CloudStateKey($0) != nil })
+        let look = try JSONEncoder().encode(HubMessage(k: "look", keys: [updatedKey]))
+        drive.holdChanges = true
+        try await first.send(look)
+        try await waitFor { checks == 3 }
+        XCTAssertFalse(try hasCollection("Drive look", in: b))
+        drive.holdChanges = false
+        try await waitFor { try self.hasCollection("Drive look", in: b) }
+
+        let receivedBefore = merged
+        let frames = try await engineA.liveRecords(after: revision)
+        let body = try XCTUnwrap(frames.first)
+        let from = fixture.devices[0].address
+        let target = fixture.devices[1].address
+        let addressed = try key.seal(body, from: from, to: from)
+        fakeHub.deliver(HubFrame(t: "msg", from: from, to: target, b: addressed), to: target)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(merged, receivedBefore)
+        second.update(active: false, key: nil)
+        XCTAssertNil(second.key)
+        try await waitFor { first.online.isEmpty }
+    }
+
+    @MainActor
+    func testReconnectBackoffReplacedConnectionAndClock() async throws {
+        let (fixture, key) = try fixture()
+        let fake = FakeHub()
+        fake.failures = 2
+        fake.nowOffset = -12_000
+        let url = try XCTUnwrap(HubClient.endpoint("https://example.invalid"))
+        var delays: [Duration] = []
+        let client = HubClient(url: url, own: fixture.devices[0].id, connect: fake.connect,
+                               sleep: { delay in
+            if delay < .seconds(15) {
+                delays.append(delay)
+                try await Task.sleep(for: .milliseconds(5))
+            } else { try await Task.sleep(for: delay) }
+        }, jitter: { $0 })
+        defer { client.update(active: false, key: nil) }
+        var offset: Int64?
+        client.clockChanged = { offset = $0 }
+        client.update(active: true, key: key)
+        try await waitFor { client.connected }
+        XCTAssertEqual(delays, [.seconds(1), .seconds(2)])
+        XCTAssertLessThan(abs(try XCTUnwrap(offset) + 12_000), 1_000)
+        fake.disconnect(address: fixture.devices[0].address, code: 4001)
+        try await waitFor { !client.connected }
+        XCTAssertEqual(fake.attempts, 3)
+        fake.nowOffset = 1_000
+        client.update(active: true, key: key, wake: true)
+        try await waitFor { client.connected }
+        XCTAssertEqual(fake.attempts, 4)
+        XCTAssertEqual(offset, 0)
+    }
+
+    @MainActor
+    private func waitFor(_ condition: () throws -> Bool) async throws {
+        for _ in 0..<200 {
+            if try condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTFail("Timed out waiting for hub test event")
+    }
+
+    private func createCollection(_ name: String, in store: LibraryStore) throws {
+        let data = try JSONSerialization.data(withJSONObject: ["name": name, "client_id": UUID().uuidString])
+        _ = try store.edit(Mutation(path: "shelf/categories", body: data))
+    }
+
+    private func hasCollection(_ name: String, in store: LibraryStore) throws -> Bool {
+        var found = false
+        try store.visitCloudRows(collections: true, collection: {
+            if $0.visible, $0.name?.v == name { found = true }
+        }, item: { _ in })
+        return found
+    }
+}
+
+@MainActor
+private final class FakeHub {
+    var failures = 0
+    var attempts = 0
+    var drop = false
+    var nowOffset: Int64 = 0
+    private var sockets: [String: Socket] = [:]
+
+    func connect(_ request: URLRequest) -> any HubSocket {
+        attempts += 1
+        let address = request.value(forHTTPHeaderField: "X-Slipstream-Address") ?? ""
+        let room = request.value(forHTTPHeaderField: "Authorization") ?? ""
+        let socket = Socket(address: address, room: room, hub: self)
+        if failures > 0 {
+            failures -= 1
+            socket.close()
+            return socket
+        }
+        let others = sockets.values.filter { $0.room == room && $0.address != address }
+        sockets[address] = socket
+        socket.enqueue(HubFrame(t: "hello", v: 1,
+            now: Int64(Date().timeIntervalSince1970 * 1_000) + nowOffset, online: others.map(\.address)))
+        for other in others { other.enqueue(HubFrame(t: "on", id: address)) }
+        return socket
+    }
+
+    func disconnect(address: String, code: Int) { sockets[address]?.finish(code: code) }
+
+    func deliver(_ frame: HubFrame, to address: String) { sockets[address]?.enqueue(frame) }
+
+    private func removed(_ socket: Socket) {
+        guard sockets[socket.address] === socket else { return }
+        sockets[socket.address] = nil
+        for other in sockets.values where other.room == socket.room {
+            other.enqueue(HubFrame(t: "off", id: socket.address))
+        }
+    }
+
+    private final class Socket: HubSocket {
+        let address, room: String
+        weak var hub: FakeHub?
+        var closeCode = 0
+        private var pending: [String] = []
+        private var reader: CheckedContinuation<String?, Error>?
+
+        init(address: String, room: String, hub: FakeHub) { self.address = address; self.room = room; self.hub = hub }
+
+        func enqueue(_ frame: HubFrame) {
+            guard closeCode == 0, let packed = try? JSONEncoder().encode(frame) else { return }
+            let text = String(decoding: packed, as: UTF8.self)
+            if let reader {
+                self.reader = nil
+                reader.resume(returning: text)
+            } else { pending.append(text) }
+        }
+
+        func receive() async throws -> String? {
+            if closeCode != 0 { throw CancellationError() }
+            if !pending.isEmpty { return pending.removeFirst() }
+            return try await withCheckedThrowingContinuation { reader = $0 }
+        }
+
+        func send(_ text: String) async throws {
+            guard let hub, !hub.drop else { return }
+            var frame = try JSONDecoder().decode(HubFrame.self, from: Data(text.utf8))
+            frame.from = address
+            for socket in hub.sockets.values where socket.address != address && socket.room == room
+                && (frame.to == nil || frame.to == socket.address) { socket.enqueue(frame) }
+        }
+
+        func ping(_ reply: @escaping (Bool) -> Void) { reply(closeCode == 0) }
+        func close() { finish(code: 1001) }
+
+        func finish(code: Int) {
+            guard closeCode == 0 else { return }
+            closeCode = code
+            hub?.removed(self)
+            let waiting = reader
+            reader = nil
+            waiting?.resume(throwing: CancellationError())
+        }
+    }
+}

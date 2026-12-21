@@ -48,7 +48,7 @@ enum GroupSync {
     static func firstComputer(_ pairing: Pairing, preferred: String? = nil) async throws -> LAN {
         if pairing.group != true { return try await Discovery().connect(pairing, name: SharedConfig.deviceName).0 }
         let list = try GroupStore(disk: Disk(pairing: pairing)).load()
-        let computers = list.computers.filter { preferred == nil || $0.id == preferred }
+        let computers = list.dialableComputers.filter { preferred == nil || $0.id == preferred }
         let name = SharedConfig.deviceName
         return try await withThrowingTaskGroup(of: LAN?.self) { group in
             for device in computers {

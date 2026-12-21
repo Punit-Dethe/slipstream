@@ -390,7 +390,7 @@ struct LibraryStore {
         }
     }
 
-    func visitCloudRows(collections: Bool, ids: [String]? = nil,
+    func visitCloudRows(collections: Bool, ids: [String]? = nil, after revision: Int64? = nil,
                         collection: (LibraryCollection) throws -> Void,
                         item: (LibraryItem) throws -> Void) throws {
         engine.lock.lock()
@@ -400,13 +400,15 @@ struct LibraryStore {
             try engine.ensureLoaded(db: db)
             guard let state = engine.state else { return }
             if collections {
-                for uid in ids ?? state.collections.keys.sorted() {
+                let selected = try ids ?? revision.map { try db.ids(Self.collection, after: $0) } ?? state.collections.keys.sorted()
+                for uid in selected {
                     if let row = state.collections[uid] {
                         if !row.stamps.isEmpty { try collection(row) }
                     }
                 }
             } else {
-                for uid in ids ?? state.items.keys.sorted() {
+                let selected = try ids ?? revision.map { try db.ids(Self.item, after: $0) } ?? state.items.keys.sorted()
+                for uid in selected {
                     guard var row = state.items[uid] else { continue }
                     if !row.suppressed, !(row.membership ?? [:]).contains(where: {
                         $0.value.v && (state.collections[$0.key]?.visible != false)
@@ -664,7 +666,7 @@ struct LibraryStore {
 
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
         try update { state, meta, _ in
-            let stamp = state.clock.stamp(writer: writer, now: milliseconds(now))
+            let stamp = state.clock.stamp(writer: writer, now: LibraryClock.adjustedTime(now))
             let (_, delta) = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: false)
             return ((), delta)
         }
@@ -690,7 +692,7 @@ struct LibraryStore {
 
     private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata,
                            historicalCounter: Int? = nil) throws -> LibraryDelta {
-        let time = max(0, milliseconds(job.created))
+        let time = max(0, historicalCounter == nil ? LibraryClock.adjustedTime(job.created) : milliseconds(job.created))
         let stamp = historicalCounter.map { LibraryClock.at(time, $0, writer) }
             ?? state.clock.stamp(writer: writer, now: time)
         var category = job.category
