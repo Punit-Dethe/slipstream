@@ -420,7 +420,7 @@ fun PairingScreen(
                 text = "Gets the collections you back up. $NOT_ENCRYPTED",
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
-                color = col.ink3,
+                color = col.ink2,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
             )

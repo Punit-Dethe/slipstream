@@ -52,7 +52,8 @@ internal fun CloudBackupSection(cloud: CloudState, actions: CloudActions) {
             return
         }
         InsetCard {
-            CloudRow(cloud.email, cloud.status, col.ink1, if (cloud.signInAgain) col.amber else col.ink2)
+            // The button below says it already.
+            CloudRow(cloud.email, cloud.status.takeIf { it != "Sign in again" }.orEmpty(), col.ink1, if (cloud.signInAgain) col.amber else col.ink2)
             Hairline(indent = 58.dp)
             val syncing = cloud.status == "Syncing…"
             if (cloud.signInAgain) ActionRow(if (cloud.busy) "Signing in…" else "Sign In Again", col.blue, !cloud.busy, actions.signIn)
@@ -128,8 +129,9 @@ internal fun DeviceQuestion(device: DeviceCard, onDecide: (DeviceCard, DeviceDec
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     QuestionButton("Add", col.blue, Color.White) { onDecide(device, DeviceDecision.ADD) }
-                    QuestionButton("Not now", col.fillSecondary, col.ink1) { onDecide(device, DeviceDecision.NOT_NOW) }
-                    QuestionButton("Ignore", col.fillSecondary, col.ink1) { onDecide(device, DeviceDecision.IGNORE) }
+                    val quiet = col.ink1.copy(alpha = 0.1f)
+                    QuestionButton("Not now", quiet, col.ink1) { onDecide(device, DeviceDecision.NOT_NOW) }
+                    QuestionButton("Ignore", quiet, col.ink1) { onDecide(device, DeviceDecision.IGNORE) }
                 }
             }
         }

@@ -40,6 +40,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -207,7 +208,9 @@ internal class CloudBackup(
 
     /** Without the devices there is no account either. The credentials are gone already. */
     internal fun dropped() {
+        val last = session
         end()
+        last?.access?.forget()
         cancelWork(ctx)
         _state.update { CloudState(it.missing) }
     }
@@ -241,6 +244,7 @@ internal class CloudBackup(
             // At once, without waiting for a request that is on its way.
             try { awaitCancellation() } finally {
                 if (signedIn && !_state.value.signInAgain && (schedule.unsaved || _state.value.waiting > 0)) finishLater(ctx)
+                withContext(NonCancellable + Dispatchers.IO) { session?.drive?.rest() }
             }
         }
         var files: Job? = null
@@ -250,8 +254,7 @@ internal class CloudBackup(
             val current = if (_state.value.signInAgain) null else withContext(Dispatchers.IO) { session() }
             val wait = current?.let { schedule.due(allConnected()) }
             when {
-                wait == null -> nudges.receive()
-                wait > 0 -> withTimeoutOrNull(wait) { nudges.receive() }
+                wait == null || wait > 0 -> pause(wait, current)
                 withContext(Dispatchers.IO) { pass(current) { !isActive } } == null -> {
                     // Files take their time; meanwhile changes still go up.
                     again = true
@@ -267,6 +270,14 @@ internal class CloudBackup(
         }
     }
 
+    /** Waits until something happens or [wait] is over, and lets go of connections that nobody uses. */
+    private suspend fun pause(wait: Long?, current: Session?) {
+        val first = minOf(wait ?: REST_MS, REST_MS)
+        if (withTimeoutOrNull(first) { nudges.receive() } != null || wait == first) return
+        withContext(Dispatchers.IO) { current?.drive?.rest() }
+        if (wait == null) nudges.receive() else withTimeoutOrNull(wait - first) { nudges.receive() }
+    }
+
     private fun allConnected(): Boolean {
         val computers = YourDevices.current(ctx)?.computers.orEmpty()
         return computers.isNotEmpty() && computers.all { it.id in DeviceLinks.online.value }
@@ -275,7 +286,7 @@ internal class CloudBackup(
     /** Finishes what was begun on screen. */
     internal fun finish(stop: () -> Boolean): IOException? {
         val current = session() ?: return null
-        return pass(current, stop) ?: send(current, stop)
+        return (pass(current, stop) ?: send(current, stop)).also { current.drive.rest() }
     }
 
     internal val waitsForUnmetered: Boolean get() = session?.engine?.status()?.metered == true
@@ -379,6 +390,7 @@ internal class CloudBackup(
         private const val TAG = "SlipstreamCloud"
         private const val WORK = "slipstream-cloud"
         private const val LARGE = "slipstream-cloud-large"
+        private const val REST_MS = 10_000L
         private const val SIGN_IN_AGAIN = "Sign in again"
         private const val OFFLINE = "Waiting for an internet connection."
         internal const val SYNCING = "Syncing…"
@@ -402,7 +414,8 @@ internal class CloudBackup(
 
         internal fun finishLater(ctx: Context) {
             WorkManager.getInstance(ctx).enqueueUniqueWork(
-                WORK, ExistingWorkPolicy.APPEND_OR_REPLACE,
+                // Whatever an earlier job was uploading continues where it stopped.
+                WORK, ExistingWorkPolicy.REPLACE,
                 request(NetworkType.CONNECTED).setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST).build(),
             )
         }
