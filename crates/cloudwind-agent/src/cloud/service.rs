@@ -701,14 +701,17 @@ impl<A: Login> Service<A> {
         }
         if let Some(peers) = rt.peers.get().filter(|peers| peers.take_cloud_departure()) {
             let leaving = peers.take_cloud_leave();
-            state.signing_out = auth.scope().is_ok();
-            state.leaving = state.signing_out && leaving;
-            if let Some(job) = &state.job {
-                job.disconnect_hub();
-            }
-            if !state.signing_out {
-                self.stop_job(&mut state);
-                return;
+            // A sign-in can have readmitted this device while the notification was pending.
+            if !peers.members.own().live() {
+                state.signing_out = auth.scope().is_ok();
+                state.leaving = state.signing_out && leaving;
+                if let Some(job) = &state.job {
+                    job.disconnect_hub();
+                }
+                if !state.signing_out {
+                    self.stop_job(&mut state);
+                    return;
+                }
             }
         }
         let scope = auth.scope().ok();

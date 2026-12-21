@@ -452,6 +452,70 @@ fn signed_in_service_publishes_changes_and_clears_the_introduction_on_sign_out()
 }
 
 #[test]
+fn sign_in_can_rejoin_after_a_removal_arrives_while_the_browser_is_open() {
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (dir, rt, service) = setup(Some(auth.clone()));
+    let other_dir = tempfile::tempdir().unwrap();
+    let peer = |dir: &Path| {
+        let identity = crate::lan::load_or_create_identity(dir).unwrap();
+        crate::peer::PeerManager::new(
+            dir,
+            &identity,
+            "Computer".into(),
+            49731,
+            cloudwind_shelf_core::DeviceSyncSettings {
+                enabled: false,
+                collections: false,
+                ..Default::default()
+            },
+            Arc::new(crate::peer::NoopFeed),
+            false,
+            Box::new(Vec::new),
+        )
+        .unwrap()
+    };
+    let local = peer(dir.path());
+    let other = peer(other_dir.path());
+    for (a, b) in [(&local, &other), (&other, &local)] {
+        a.members
+            .join_computer(
+                &b.members.own(),
+                &b.members.list(),
+                std::net::Ipv4Addr::LOCALHOST,
+                49731,
+            )
+            .unwrap();
+    }
+    let weak = Arc::downgrade(&service);
+    local.set_changed_hook(move || {
+        if let Some(service) = weak.upgrade() {
+            service.reconcile();
+        }
+    });
+    assert!(rt.peers.set(local.clone()).is_ok());
+    // Hold the sign-in callback until the removal has arrived on the local network.
+    service.state.lock().unwrap().signing_in = Some(1);
+    *auth.account.lock().unwrap() = Account::WaitingForBrowser;
+    assert!(other.members.remove(local.members.id()).unwrap());
+    local
+        .members
+        .merge(other.members.id(), &other.members.list())
+        .unwrap();
+    local.membership_changed(Some(other.members.id())).unwrap();
+    assert!(!local.members.own().live());
+
+    *auth.account.lock().unwrap() = Account::SignedIn;
+    service.sign_in_finished(1, &Ok(()));
+    wait_for(|| service.snapshot().account == Account::SignedOut || !auth.store.keys().is_empty());
+    assert_eq!(service.snapshot().account, Account::SignedIn);
+    assert!(local.members.own().live());
+    service.shutdown();
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+    local.shutdown();
+    other.shutdown();
+}
+
+#[test]
 fn signing_out_and_pausing_close_the_hub_and_release_the_worker() {
     let server = hub::tests::FakeHub::start();
     let auth = FakeLogin::new(Account::SignedIn);
