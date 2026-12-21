@@ -384,7 +384,7 @@ final class CloudTests: XCTestCase {
     }
 }
 
-private final class FakeDrive {
+final class FakeDrive {
     struct Entry {
         var metadata: [String: Any]
         let path: URL
@@ -405,6 +405,7 @@ private final class FakeDrive {
     var largestRange = 0
     var ranges: [String] = []
     var published: [String] = []
+    var changeRequests = 0
     var quota: Int64 = 15_000_000_000
     var idRequests = 0
     var blobSearches = 0
@@ -528,6 +529,7 @@ private final class FakeDrive {
             return try json(["startPageToken": String(events.count)])
         }
         if path.hasSuffix("/changes") {
+            changeRequests += 1
             if expireCheckpoint {
                 expireCheckpoint = false
                 return try json([:], status: 410)

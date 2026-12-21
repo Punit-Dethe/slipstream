@@ -59,6 +59,43 @@ final class CloudDeviceTests: XCTestCase {
         }
     }
 
+    func testInterruptedReplacementAndWithdrawalOnFakeDrive() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fake = try FakeDrive(root: root)
+        let drive = fake.store()
+        let disk = try Disk(root: root.appendingPathComponent("phone"))
+        let identity = PhoneIdentity(privateKey: P256.Signing.PrivateKey())
+        let devices = try CloudDevices(drive: drive, directory: disk.root, disk: disk, identity: identity)
+        _ = try await devices.signIn(name: "Original", now: 100)
+        let initial = try await devices.sync([:], now: 100)
+        let oldKey = try XCTUnwrap(initial.published)
+        _ = try GroupStore(disk: disk).change { try $0.rename("Renamed", identity: identity, now: 200) }
+        fake.wrongUploadChecksum = true
+        do {
+            _ = try await devices.sync([:], now: 200)
+            XCTFail("The replacement had the wrong checksum")
+        } catch CloudError.invalid {}
+        let old = try await drive.list(key: oldKey)
+        XCTAssertEqual(old.count, 1)
+
+        fake.wrongUploadChecksum = false
+        let reopened = try CloudDevices(drive: drive, directory: disk.root, disk: disk, identity: identity)
+        let recovered = try await reopened.sync([:], now: 201)
+        let newKey = try XCTUnwrap(recovered.published)
+        XCTAssertNotEqual(newKey, oldKey)
+        let oldAfterRecovery = try await drive.list(key: oldKey)
+        XCTAssertTrue(oldAfterRecovery.isEmpty)
+        let replacement = try await drive.list(key: newKey)
+        let object = try XCTUnwrap(replacement.first)
+        let body = try await drive.readSmall(object, maximum: CloudIntroduction.limit, directory: disk.root)
+        XCTAssertEqual(CloudIntroduction(key: newKey, body: body, now: 201)?.writer.name.v, "Renamed")
+        try await reopened.withdraw()
+        let remaining = try await drive.list(key: newKey)
+        XCTAssertTrue(remaining.isEmpty)
+    }
+
     private func introduction(_ list: DeviceList, identity: PhoneIdentity, since: Int64, at: Int64) throws -> CloudIntroduction {
         let body = try XCTUnwrap(CloudIntroduction.encode(list.wire, identity: identity, since: since, at: at))
         let key = CloudIntroduction.prefix + identity.id + "/" + CloudWire.id() + ".json"

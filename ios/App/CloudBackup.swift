@@ -46,6 +46,7 @@ final class CloudBackup {
         var needsSignIn = false
         var blobs: Set<String> = []
         var thumbnails: Set<String> = []
+        var online = Set<String>()
     }
 
     var changed: ((ViewState) -> Void)?
@@ -60,17 +61,18 @@ final class CloudBackup {
     private var engine: CloudEngine?
     private var root: URL?
     private var active = false
-    private var allComputersConnected = false
     private let poll = CloudPoll()
+    private var hub: HubSync?
+    private let hubURL = HubClient.endpoint(Bundle.main.object(forInfoDictionaryKey: "SlipstreamHubURL") as? String ?? "")
     private var work: Task<Void, Never>?
     private var files: Task<Void, Never>?
     private var wake: Task<Void, Never>?
+    private var relayWake: Task<Void, Never>?
     private var firstEdit: Date?
     private var pending = false
     private var retryDelay: Double = 0
     private var background: UIBackgroundTaskIdentifier = .invalid
     private var generation = 0
-    private var lastCheck: Date?
     private var downloads = 0
     private var signingOut = false
     private var fastPollingUntil: Date?
@@ -85,29 +87,86 @@ final class CloudBackup {
         } catch {
             state.status = error.localizedDescription
         }
+        if hubURL == nil, SharedConfig.clockOffset != 0 { SharedConfig.clockOffset = 0 }
     }
 
     func attach(_ library: LibraryStore) throws {
         guard let account, root != library.disk.root || engine == nil else { return }
         let drive = drive ?? DriveStore(client: client, account: account)
-        engine = try CloudEngine(store: library, drive: drive, account: account.id, identity: PhoneIdentity.load())
+        let engine = try CloudEngine(store: library, drive: drive, account: account.id,
+                                     identity: PhoneIdentity.load(), hubEnabled: hubURL != nil)
+        self.engine = engine
         self.drive = drive
         root = library.disk.root
+        if let hubURL { attachHub(url: hubURL, engine: engine, own: library.writer) }
+    }
+
+    private func attachHub(url: URL, engine: CloudEngine, own: String) {
+        hub?.client.update(active: false, key: nil)
+        let client = HubClient(url: url, own: own)
+        let sync = HubSync(client: client)
+        sync.connectionChanged = { [weak self] _ in self?.updatePolling() }
+        sync.checkDrive = { [weak self] keys in
+            guard let self, active, self.engine === engine else { return keys }
+            if let work { await work.value }
+            guard !Task.isCancelled, active, self.engine === engine else { return keys }
+            run()
+            await work?.value
+            return await engine.missingHubKeys(keys)
+        }
+        sync.merge = { [weak self] message in
+            guard let self, active, self.engine === engine else { return }
+            if (try? await engine.mergeHubRecords(message)) == true, self.engine === engine {
+                merged?()
+                scheduleRelay()
+            }
+        }
+        sync.records = { try await engine.liveRecords(after: $0) }
+        client.clockChanged = { SharedConfig.clockOffset = $0 }
+        client.onlineChanged = { [weak self] addresses in self?.state.online = addresses }
+        hub = sync
+        Task { [weak self, weak client] in
+            let key = await engine.restoreHubKey()
+            guard let self, let client, self.engine === engine, !signingOut else { return }
+            client.update(active: active && !state.needsSignIn, key: key)
+        }
+    }
+
+    func hubOnline(_ id: String) -> Bool {
+        guard let client = hub?.client, let key = client.key else { return false }
+        return client.online.contains(key.address(id))
+    }
+
+    private func updateHub(_ engine: CloudEngine) async {
+        guard let hub else { return }
+        let key = await engine.hubKey
+        let publications = await engine.takePublications()
+        guard self.engine === engine, !signingOut, !Task.isCancelled else { return }
+        hub.publish(publications)
+        if hub.client.key != key { await hub.flushPublications() }
+        guard self.engine === engine, !signingOut, !Task.isCancelled else { return }
+        hub.client.update(active: active && !state.needsSignIn, key: key)
     }
 
     func signIn(library: () throws -> LibraryStore) async {
-        guard !state.signingIn else { return }
+        guard !state.signingIn, !signingOut else { return }
         state.signingIn = true
-        defer { state.signingIn = false }
+        defer { state.signingIn = false; updatePolling() }
         do {
             guard !client.isEmpty else { throw CloudError.configuration }
             let authorization = try GoogleAuthorization.create(client: client)
             let code = try await GoogleSignIn().authorize(authorization)
-            stop()
-            if let drive { await drive.invalidate() }
-            engine = nil
             let newDrive = DriveStore(client: client, account: nil)
             let signedIn = try await newDrive.completeSignIn(authorization, code: code)
+            let priorWork = work, priorFiles = files
+            stop()
+            await priorWork?.value
+            await priorFiles?.value
+            if account?.id != signedIn.id {
+                try? await engine?.clearHubKey()
+            }
+            if let drive { await drive.invalidate() }
+            engine = nil
             drive = newDrive
             account = signedIn
             state = ViewState(email: signedIn.email, signingIn: true)
@@ -115,7 +174,7 @@ final class CloudBackup {
             if let list = try await engine?.signIn(name: SharedConfig.deviceName) { devicesChanged?(list) }
             fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
-            run(force: true)
+            run()
         } catch CloudError.cancelled {}
         catch { state.status = error.localizedDescription }
     }
@@ -134,11 +193,13 @@ final class CloudBackup {
             await priorWork?.value
             await priorFiles?.value
             if withdraw { try? await previousEngine?.withdrawIntroduction() }
+            try? await previousEngine?.clearHubKey()
             if let previous { await previous.invalidate() }
             do { try CloudKeychain.remove(DriveStore.credential) }
             catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
             account = nil
             root = nil
+            hub = nil
             state = ViewState(signingIn: true)
         }
     }
@@ -147,10 +208,15 @@ final class CloudBackup {
         guard let engine, !signingOut else { throw CloudError.unavailable }
         signingOut = true
         let priorWork = work, priorFiles = files
-        stop()
+        stop(disconnectHub: false)
         await priorWork?.value
         await priorFiles?.value
-        do { _ = try await engine.leaveDevices() }
+        do {
+            if let key = try await engine.leaveDevices(), let hub {
+                hub.publish([key])
+                await hub.flushPublications()
+            }
+        }
         catch {
             signingOut = false
             updatePolling()
@@ -160,35 +226,41 @@ final class CloudBackup {
         signOut(withdraw: false)
     }
 
-    private func stop() {
+    private func stop(disconnectHub: Bool = true) {
         generation += 1
         work?.cancel()
         files?.cancel()
         wake?.cancel()
+        relayWake?.cancel()
         poll.stop()
+        if disconnectHub { hub?.client.update(active: false, key: nil) }
         work = nil
         files = nil
         wake = nil
+        relayWake = nil
         pending = false
         firstEdit = nil
-        lastCheck = nil
         retryDelay = 0
         fastPollingUntil = nil
         endBackground()
     }
 
-    func onForeground(allComputersConnected: Bool) {
+    func onForeground() {
         active = true
-        setComputersConnected(allComputersConnected)
+        if let client = hub?.client { client.update(active: !state.needsSignIn && !signingOut, key: client.key, wake: true) }
+        updatePolling()
         retryDelay = 0
-        run(force: false)
+        if hub?.client.connected != true { run() }
     }
 
     func onBackground() {
         active = false
+        if let client = hub?.client { client.update(active: false, key: client.key) }
         updatePolling()
         wake?.cancel()
         wake = nil
+        relayWake?.cancel()
+        relayWake = nil
         guard engine != nil, !state.needsSignIn else { return }
         if firstEdit != nil || work != nil || files != nil {
             if background == .invalid {
@@ -202,23 +274,24 @@ final class CloudBackup {
                 }
             }
             guard background != .invalid else { return }
-            if firstEdit != nil { run(force: true) }
+            if firstEdit != nil { run() }
         }
     }
 
-    func setComputersConnected(_ connected: Bool) {
-        allComputersConnected = connected
-        updatePolling()
+    func networkChanged() {
+        guard active, !signingOut, !state.needsSignIn, let client = hub?.client else { return }
+        client.update(active: true, key: client.key, wake: true)
     }
 
     private func updatePolling() {
         let fast = fastPollingUntil.map { $0 > Date() } ?? false
-        poll.update(active: active, signedIn: engine != nil && !state.needsSignIn && !signingOut,
-                    allComputersConnected: false, every: fast ? .seconds(5) : .seconds(60)) { [weak self] in
+        let interval: Duration = hub?.client.connected == true ? .seconds(900) : (fast ? .seconds(5) : .seconds(60))
+        poll.update(active: active, signedIn: engine != nil && !state.needsSignIn && !state.signingIn && !signingOut,
+                    allComputersConnected: false, every: interval) { [weak self] in
             guard let self else { return }
             updatePolling()
             guard work == nil, retryDelay == 0 else { return }
-            run(force: false)
+            run()
         }
     }
 
@@ -229,8 +302,9 @@ final class CloudBackup {
         }
     }
 
-    func localChange() {
+    func localChange(after revision: Int64? = nil) {
         guard active, engine != nil, !state.needsSignIn else { return }
+        if let revision { hub?.localChange(after: revision) }
         let now = Date()
         if firstEdit == nil { firstEdit = now }
         files?.cancel()
@@ -245,18 +319,38 @@ final class CloudBackup {
             catch { return }
             guard let self, active else { return }
             wake = nil
-            run(force: false)
+            run()
+        }
+    }
+
+    private func scheduleRelay() {
+        guard active, relayWake == nil else { return }
+        relayWake = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(300)) }
+            catch { return }
+            guard let self, !Task.isCancelled else { return }
+            relayWake = nil
+            run()
         }
     }
 
     func syncNow() {
         retryDelay = 0
-        run(force: true)
+        networkChanged()
+        run()
     }
 
-    func membershipChanged() { run(force: false) }
+    func membershipChanged(rotateHub: Bool = false) {
+        if rotateHub, let engine {
+            Task {
+                do { try await engine.rotateHubKey() }
+                catch { if self.engine === engine { fail(error, retry: false) } }
+                if self.engine === engine { run() }
+            }
+        } else { run() }
+    }
 
-    private func run(force: Bool, deferFetch: Bool = false) {
+    private func run() {
         guard let engine, !state.needsSignIn, !signingOut, active || background != .invalid else { return }
         if work != nil { pending = true; return }
         wake?.cancel()
@@ -272,14 +366,14 @@ final class CloudBackup {
             defer {
                 if generation == epoch {
                     work = nil
-                    if pending, !Task.isCancelled { pending = false; run(force: true) }
+                    if pending, !Task.isCancelled { pending = false; run() }
                     else if !active, files == nil { endBackground() }
                 }
             }
             do {
                 await previousTransfers?.value
                 try Task.checkCancellation()
-                let result = try await engine.sync(deferFetch: deferFetch)
+                let result = try await engine.sync()
                 guard generation == epoch, !Task.isCancelled else { return }
                 if let membership = await engine.deviceResult {
                     guard generation == epoch, !Task.isCancelled else { return }
@@ -290,13 +384,16 @@ final class CloudBackup {
                     }
                     devicesChanged?(membership.list)
                 }
-                if !deferFetch { lastCheck = Date() }
+                await updateHub(engine)
+                guard generation == epoch, !Task.isCancelled else { return }
                 retryDelay = 0
                 merged?()
                 show(result)
                 if firstEdit == nil, let relay = result.wake { schedule(at: relay) }
                 startFiles()
             } catch {
+                guard generation == epoch, !Task.isCancelled else { return }
+                await updateHub(engine)
                 guard generation == epoch, !Task.isCancelled else { return }
                 fail(error, retry: true)
             }
@@ -320,9 +417,13 @@ final class CloudBackup {
             do {
                 let result = try await engine.backupFiles(wifi: wifi)
                 guard generation == epoch, !Task.isCancelled else { return }
+                await updateHub(engine)
+                guard generation == epoch, !Task.isCancelled else { return }
                 show(result)
                 if firstEdit == nil, let next = result.wake { schedule(at: next) }
             } catch {
+                guard generation == epoch, !Task.isCancelled else { return }
+                await updateHub(engine)
                 guard generation == epoch, !Task.isCancelled else { return }
                 fail(error, retry: true)
             }
@@ -344,6 +445,7 @@ final class CloudBackup {
         if (error as? CloudError) == .signInAgain || (error as? CloudError) == .permission {
             state.needsSignIn = true
             state.status = "Sign in again"
+            if let client = hub?.client { client.update(active: false, key: client.key) }
             updatePolling()
             wake?.cancel()
             wake = nil

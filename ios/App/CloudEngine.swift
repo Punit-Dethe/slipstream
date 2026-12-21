@@ -123,8 +123,13 @@ actor CloudEngine {
     private var mediaIndex: [String: [DriveObject]]?
     private let devices: CloudDevices?
     private(set) var deviceResult: CloudDevices.Result?
+    private let hubKeys: HubKeys?
+    private(set) var hubKey: HubKey?
+    private var publishedKeys = Set<String>()
+    private var hubCollections = Set<String>()
 
-    init(store: LibraryStore, drive: DriveStore, account: String, identity: PhoneIdentity? = nil) throws {
+    init(store: LibraryStore, drive: DriveStore, account: String, identity: PhoneIdentity? = nil,
+         hubEnabled: Bool = false) throws {
         self.store = store
         self.drive = drive
         directory = store.disk.root.appendingPathComponent("drive-" + CloudWire.hash(account), isDirectory: true)
@@ -138,6 +143,7 @@ actor CloudEngine {
             try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic)
         }
         devices = try identity.map { try CloudDevices(drive: drive, directory: directory, disk: store.disk, identity: $0) }
+        hubKeys = hubEnabled ? HubKeys(drive: drive, directory: directory, account: account) : nil
     }
 
     private func save() throws { try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic) }
@@ -150,6 +156,67 @@ actor CloudEngine {
 
     func leaveDevices() async throws -> String? {
         try await devices?.leave(now: LibraryClock.wallTime())
+    }
+
+    func rotateHubKey() async throws { try await hubKeys?.rotate() }
+
+    func clearHubKey() async throws { try await hubKeys?.clear() }
+
+    func restoreHubKey() async -> HubKey? {
+        if hubKey == nil { hubKey = await hubKeys?.savedKey() }
+        return hubKey
+    }
+
+    func takePublications() -> Set<String> {
+        defer { publishedKeys.removeAll() }
+        return publishedKeys
+    }
+
+    func missingHubKeys(_ keys: Set<String>) -> Set<String> {
+        keys.subtracting(journal.objects.values.compactMap(\.key))
+    }
+
+    func mergeHubRecords(_ message: HubMessage) throws -> Bool {
+        let collections = message.collections ?? []
+        var items = message.items ?? []
+        for row in collections { try CloudRecord.collection(row).validate() }
+        for index in items.indices {
+            try CloudRecord.item(items[index]).validate()
+            items[index].dropWithdrawnContent()
+        }
+        let revision = try store.revision()
+        let coverage = try LibraryDatabase(directory.appendingPathComponent("coverage.sqlite"))
+        hubCollections.formUnion(collections.flatMap { [$0.uid] + ($0.aliases ?? []) })
+        let identities = hubCollections.union(try coverage.ids(Self.collectionKind, after: -1))
+        try store.applyCloud(collections: collections, items: items, identities: identities)
+        guard try store.revision() != revision else { return false }
+        let due = Date().addingTimeInterval(300)
+        for record in collections.map(CloudRecord.collection) + items.map(CloudRecord.item) {
+            let key = "\(record.bucket):\(record.uid):\(try record.fingerprint())"
+            if journal.relay[key] == nil { journal.relay[key] = due }
+        }
+        try save()
+        return true
+    }
+
+    func liveRecords(after revision: Int64) throws -> [Data] {
+        var records: [CloudRecord] = []
+        let encoder = JSONEncoder()
+        var bytes = 0
+        func append(_ record: CloudRecord) throws {
+            guard bytes < 4 * HubMessage.recordLimit,
+                  record.stamps.max()?.suffix(16) == store.writer.prefix(16) else { return }
+            let size = try encoder.encode(record).count
+            guard size < HubMessage.recordLimit else { return }
+            bytes += size
+            records.append(record)
+        }
+        try store.visitCloudRows(collections: true, after: revision,
+                                 collection: { try append(.collection($0)) }, item: { _ in })
+        try store.visitCloudRows(collections: false, after: revision, collection: { _ in }, item: {
+            if let row = try itemForCloud($0) { try append(.item(row)) }
+        })
+        return try HubMessage.encodeRecords(records)
     }
 
     func sync(now: Date = Date(), deferFetch: Bool = false) async throws -> Result {
@@ -169,7 +236,21 @@ actor CloudEngine {
         var inventory = try await drive.inventory(since: journal.token, known: journal.objects)
         try Task.checkCancellation()
         deviceResult = try await devices?.sync(inventory.objects, now: LibraryClock.wallTime())
+        if let path = deviceResult?.published, hubKeys != nil { publishedKeys.insert(path) }
         if deviceResult?.removed == true { return result() }
+        if let hubKeys {
+            do {
+                let (key, publication) = try await hubKeys.sync(inventory.objects)
+                hubKey = key
+                if let publication {
+                    var objects = inventory.objects
+                    objects[publication.id] = publication
+                    inventory = DriveStore.Inventory(token: inventory.token, objects: objects)
+                    publishedKeys.insert(key.path)
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch { /* Drive collection sync also works when the hub key is unavailable. */ }
+        }
         let known = Set(journal.active.values.map(\.key) + journal.pending.values.map(\.key) + Array(journal.obsolete.keys))
         if inventory.objects.values.contains(where: {
             guard let key = $0.key, let state = CloudStateKey(key) else { return false }
@@ -626,6 +707,7 @@ actor CloudEngine {
                 journal.active[bucket] = committed
                 journal.pending[bucket] = nil
                 journal.objects[object.id] = object
+                if hubKeys != nil { publishedKeys.insert(write.key) }
                 journal.rebuild = true
                 journal.dirty = (journal.dirty ?? []).union([bucket])
                 finished.append((job, object))
@@ -780,6 +862,7 @@ actor CloudEngine {
             for outcome in outcomes {
                 for upload in outcome.uploaded {
                     journal.objects[upload.object.id] = upload.object
+                    if hubKeys != nil { publishedKeys.insert(upload.key) }
                     retry[upload.key] = nil
                     used += upload.charged
                     available = available.map { $0 - upload.charged }

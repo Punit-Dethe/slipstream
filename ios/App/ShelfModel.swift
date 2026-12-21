@@ -21,6 +21,7 @@ final class ShelfModel: ObservableObject {
     @Published private(set) var cloudState = CloudBackup.ViewState()
 
     var connected: Bool { connectionState == .connected }
+    func deviceOnline(_ id: String) -> Bool { deviceStates[id] == .connected || cloud.hubOnline(id) }
     var usesGroup: Bool { pairing?.group == true }
     var hasLocalLibrary: Bool { library != nil }
     var computersForSending: [DeviceMember] {
@@ -194,7 +195,7 @@ final class ShelfModel: ObservableObject {
             catch { message = error.localizedDescription }
             refreshLocalLibrary()
         }
-        cloud.onForeground(allComputersConnected: allComputersConnected)
+        cloud.onForeground()
         guard pairing != nil else { return }
         if usesGroup {
             refreshLocalLibrary()
@@ -225,9 +226,9 @@ final class ShelfModel: ObservableObject {
         }
     }
 
-    private func nudgeWork() {
+    private func nudgeWork(after revision: Int64? = nil) {
         guard active, demo == nil else { return }
-        cloud.localChange()
+        cloud.localChange(after: revision)
         guard pairing != nil else { return }
         if usesGroup { nudgeGroup(); return }
         if lan != nil {
@@ -297,8 +298,9 @@ final class ShelfModel: ObservableObject {
         let previous = lastPathSignature
         lastPathSignature = signature
         if changedWiFi && wifi { cloud.localChange() }
-        guard pairing != nil else { return }
         guard previous != nil, previous != signature else { return }
+        cloud.networkChanged()
+        guard pairing != nil else { return }
         if usesGroup {
             stopGroupLinks()
             reconcileGroupLinks()
@@ -411,6 +413,7 @@ final class ShelfModel: ObservableObject {
     func enqueue(_ input: [Incoming], category: String?, computer: String? = nil) async throws {
         guard let disk else { throw LANError(status: 0, code: "offline") }
         let now = Date()
+        let revision = category == nil ? nil : try? library?.revision()
         if let library, let category {
             shelf = try await Task.detached(priority: .userInitiated) { try library.add(input, category: category, now: now) }.value
         } else {
@@ -423,18 +426,19 @@ final class ShelfModel: ObservableObject {
             if let computer { SharedConfig.lastComputer = computer }
         }
         updateQueue()
-        nudgeWork()
+        nudgeWork(after: revision)
     }
 
     func edit(_ path: String, _ data: [String: Any]? = nil) {
         guard let disk else { return }
         do {
+            let revision = try? library?.revision()
             let body = try data.map { try JSONSerialization.data(withJSONObject: $0) }
             let mutation = Mutation(path: path, body: body)
             if let library { shelf = try library.edit(mutation) }
             else { try disk.enqueue([], mutation: mutation) }
             updateQueue()
-            nudgeWork()
+            nudgeWork(after: revision)
         } catch { message = error.localizedDescription }
     }
 
@@ -645,7 +649,6 @@ final class ShelfModel: ObservableObject {
                 self.lan = lan
                 if try await upgradeLegacyConnection(lan, disk: disk) { return }
                 connectionState = .connected
-                cloud.setComputersConnected(allComputersConnected)
                 multiCategory = lan.multiCategory
                 if updated != current {
                     try PairingStore.save(updated)
@@ -795,7 +798,6 @@ final class ShelfModel: ObservableObject {
             } catch {
                 if Task.isCancelled { break }
                 connectionState = .offline
-                cloud.setComputersConnected(allComputersConnected)
                 lan?.session.invalidateAndCancel()
                 lan = nil
                 progress = nil
@@ -904,13 +906,6 @@ final class ShelfModel: ObservableObject {
         if !groupLAN.isEmpty { connectionState = .connected }
         else if deviceStates.values.contains(.connecting) { connectionState = .connecting }
         else { connectionState = pairing == nil ? .needsPairing : .offline }
-        cloud.setComputersConnected(allComputersConnected)
-    }
-
-    private var allComputersConnected: Bool {
-        guard usesGroup else { return pairing != nil && connected }
-        let computers = devices.computers
-        return !computers.isEmpty && computers.allSatisfy { deviceStates[$0.id] == .connected }
     }
 
     private func runComputer(_ id: String, pairing: Pairing, disk: Disk, store: LibraryStore) async {
@@ -1073,7 +1068,7 @@ final class ShelfModel: ObservableObject {
             devices = try group.change { try $0.remove(id, identity: identity) }
             reconcileGroupLinks()
             nudgeGroup()
-            cloud.membershipChanged()
+            cloud.membershipChanged(rotateHub: true)
         } catch { message = error.localizedDescription }
     }
 
@@ -1117,7 +1112,6 @@ final class ShelfModel: ObservableObject {
             self.pairing = nil
             devices = DeviceList()
             connectionState = .needsPairing
-            cloud.setComputersConnected(false)
             if !retainDevices && !cloud.signedIn { try GroupStore(disk: disk).clear() }
             try library?.resetLinks()
             if reason != nil { cloud.signOut() }
