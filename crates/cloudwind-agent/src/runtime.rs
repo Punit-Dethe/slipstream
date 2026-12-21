@@ -1065,6 +1065,12 @@ impl Runtime {
     /// faulted by OS threadpool workers exiting after hide.
     #[cfg_attr(not(all(windows, feature = "shelf")), allow(dead_code))]
     pub(crate) fn set_shelf_open(&self, open: bool) {
+        #[cfg(feature = "shelf")]
+        if open {
+            if let Some(service) = self.cloud_backup.get() {
+                service.opened();
+            }
+        }
         let should_wake = {
             let mut state = self.idle_release.lock().unwrap_or_else(|e| e.into_inner());
             let was_open = state.shelf_open;

@@ -155,6 +155,28 @@ pub(super) fn dispatch_feedback(feedback: CaptureFeedback) {
     queue(move |host| host.capture_feedback(feedback));
 }
 
+pub(super) fn dispatch_device_request(name: String) {
+    queue(move |host| {
+        if host.is_shown() {
+            let (message, _) =
+                cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceRequest, &name);
+            with_window(|window| window.controller.show_toast(message));
+        } else if !arrival_suppressed() {
+            let reduced = !client_area_animations();
+            let action = host.notch_scheduler.borrow_mut().push(
+                NotchEvent::Single {
+                    notice: StatusNotice::DeviceRequest,
+                    device: name,
+                    item: None,
+                },
+                Instant::now(),
+                reduced,
+            );
+            host.apply_notch_action(action, reduced);
+        }
+    });
+}
+
 pub(super) fn dispatch_pair(notice: Option<IncomingPairNotice>) {
     queue(move |host| host.incoming_pair(notice));
 }
@@ -846,8 +868,13 @@ impl Host {
 
     /// Notices belong to the shelf; a pairing code shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
-        self.runtime.with_shelf_settings(|s| s.enabled)
-            || self.notch_scheduler.borrow().pair_pending(Instant::now())
+        self.runtime.with_shelf_settings(|s| s.enabled) || {
+            let scheduler = self.notch_scheduler.borrow();
+            scheduler.pair_pending(Instant::now())
+                || scheduler
+                    .active_presentation()
+                    .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
+        }
     }
 
     fn on_notch_close_finished(&self) {
@@ -967,13 +994,27 @@ impl Host {
 
     /// The notch was clicked: open the full shelf at its configured edge.
     fn notch_clicked(&self) {
-        let capture = self.notch_scheduler.borrow().active_presentation().and_then(|shown| {
-            match shown.notice {
-                StatusNotice::Captured { .. } => Some(self.capture_targets.borrow().get(&shown.device)),
+        if self
+            .notch_scheduler
+            .borrow()
+            .active_presentation()
+            .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
+        {
+            self.dismiss_notch();
+            crate::desktop_launch::open_desktop(&self.runtime.ui_url, Some("send"));
+            return;
+        }
+        let capture = self
+            .notch_scheduler
+            .borrow()
+            .active_presentation()
+            .and_then(|shown| match shown.notice {
+                StatusNotice::Captured { .. } => {
+                    Some(self.capture_targets.borrow().get(&shown.device))
+                }
                 StatusNotice::CaptureNote(_) => Some(None),
                 _ => None,
-            }
-        });
+            });
         if let Some(target) = capture {
             self.reveal(Reveal::Collection(target));
             return;

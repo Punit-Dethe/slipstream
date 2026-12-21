@@ -37,7 +37,7 @@ type ChangeHook = Arc<dyn Fn() + Send + Sync>;
 
 pub(crate) struct PeerManager {
     pub(super) store: Store,
-    pub(super) members: Members,
+    pub(crate) members: Members,
     pub(super) sessions: Sessions,
     phone_seen: Mutex<BTreeMap<String, u64>>,
     pub(super) pairing: Mutex<Pairing>,
@@ -54,6 +54,8 @@ pub(crate) struct PeerManager {
     discovery_task: Mutex<Option<flume::Sender<()>>>,
     stopping: AtomicBool,
     cloud_departed: AtomicBool,
+    #[cfg(feature = "shelf")]
+    cloud_leaving: AtomicBool,
     addresses: Box<dyn Fn() -> Vec<Ipv4Addr> + Send + Sync>,
 }
 
@@ -235,7 +237,7 @@ impl PeerManager {
         )
     }
 
-    pub(super) fn new(
+    pub(crate) fn new(
         dir: &Path,
         identity: &crate::lan::Identity,
         name: String,
@@ -296,6 +298,8 @@ impl PeerManager {
             discovery_task: Mutex::default(),
             stopping: AtomicBool::new(false),
             cloud_departed: AtomicBool::new(departed),
+            #[cfg(feature = "shelf")]
+            cloud_leaving: AtomicBool::new(false),
             addresses,
         });
         manager.refresh_network(false);
@@ -384,29 +388,18 @@ impl PeerManager {
         self.cloud_departed.swap(false, Ordering::Relaxed)
     }
 
-    pub(crate) fn cloud_devices(&self) -> (bool, std::collections::BTreeSet<String>) {
-        let members = self.members.list();
-        let own = self.device().id;
-        let now = crate::paired_devices::now_secs();
-        let entries = self.entries.lock().unwrap();
-        let mut all_on_lan = true;
-        let mut removed = std::collections::BTreeSet::new();
-        for member in members {
-            if !member.live() {
-                removed.insert(member.id);
-            } else if member.id != own {
-                all_on_lan &= match member.kind {
-                    Kind::Computer => entries
-                        .get(&member.id)
-                        .is_some_and(|entry| entry.state == PeerState::Connected),
-                    Kind::Phone => {
-                        now.saturating_sub(self.phone_seen(&member.id))
-                            < crate::paired_devices::ONLINE_SECS
-                    }
-                };
-            }
-        }
-        (all_on_lan, removed)
+    #[cfg(feature = "shelf")]
+    pub(crate) fn take_cloud_leave(&self) -> bool {
+        self.cloud_leaving.swap(false, Ordering::Relaxed)
+    }
+
+    pub(crate) fn removed_devices(&self) -> std::collections::BTreeSet<String> {
+        self.members
+            .list()
+            .into_iter()
+            .filter(|record| !record.live())
+            .map(|record| record.id)
+            .collect()
     }
 
     pub(crate) fn quick_target(&self, target: &str) -> bool {
@@ -578,7 +571,7 @@ impl PeerManager {
         self.notify_pair();
     }
 
-    pub(super) fn membership_changed(self: &Arc<Self>, source: Option<&str>) -> anyhow::Result<()> {
+    pub(crate) fn membership_changed(self: &Arc<Self>, source: Option<&str>) -> anyhow::Result<()> {
         let old = self.store.list();
         let dropped = !self.members.own().live();
         if dropped {
@@ -664,6 +657,8 @@ impl PeerManager {
             let _ = outbox.purge_device(id);
         }
         if leaving {
+            #[cfg(feature = "shelf")]
+            self.cloud_leaving.store(true, Ordering::Relaxed);
             self.membership_changed(None)?;
         }
         Ok(true)
@@ -943,6 +938,7 @@ impl PeerManager {
                     worker.control.wake(true, false);
                 }
             }
+            self.notify();
         }
     }
 
@@ -1020,6 +1016,12 @@ impl PeerManager {
                 break;
             };
             self.publish_state(id, control, AttemptState::Connecting);
+            #[cfg(feature = "shelf")]
+            if self.members.awaiting_confirmation(id) {
+                self.publish_state(id, control, AttemptState::Offline);
+                control.wait(Duration::from_secs(60));
+                continue;
+            }
             let result = match dial(&self.endpoints(&record), id, &stop) {
                 Ok(client) => {
                     last_dialed = Some(client.address);
@@ -1044,7 +1046,12 @@ impl PeerManager {
             };
             self.publish_state(id, control, attempt);
             let jitter = rand::thread_rng().gen_range(80..=120);
-            failures = if control.wait(backoff(failures, jitter)) {
+            let retry = if matches!(result, Err(LinkError::Peer(PeerError::AwaitingApproval))) {
+                Duration::from_secs(60)
+            } else {
+                backoff(failures, jitter)
+            };
+            failures = if control.wait(retry) {
                 0
             } else {
                 failures.saturating_add(1)

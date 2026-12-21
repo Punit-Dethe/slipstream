@@ -1325,3 +1325,28 @@ fn collections_reach_the_whole_group_and_survive_a_computer_being_away() {
         });
     }
 }
+
+#[cfg(feature = "shelf")]
+#[test]
+fn signed_in_device_waits_for_mutual_confirmation_on_lan() {
+    let a = Agent::new("A", false);
+    let b = Agent::new("B", false);
+    let members = &a.manager.members;
+    let remote = b.manager.members.own();
+    members.join_cloud(&remote, &[remote.clone()], 1).unwrap();
+    let loopback = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), a.manager.port());
+    let client = Client::connect(loopback, Some(members.id()), Arc::new(Stop::default())).unwrap();
+    assert!(matches!(
+        client.session(&b.manager.members),
+        Err(PeerError::AwaitingApproval)
+    ));
+    assert!(members.live_kind(&remote.id).is_some());
+    assert!(!b.manager.members.awaiting_confirmation(members.id()));
+    assert!(b.manager.members.live_kind(members.id()).is_none());
+    b.manager
+        .members
+        .join_cloud(&members.own(), &members.list(), 1)
+        .unwrap();
+    members.cloud_confirmed(&[remote.id]).unwrap();
+    assert!(client.session(&b.manager.members).is_ok());
+}

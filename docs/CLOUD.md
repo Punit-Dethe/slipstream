@@ -74,8 +74,11 @@ miss anything: it only decides what is lost if the device itself is destroyed in
 
 ## When devices look
 
-- A computer checks every 60 seconds while it is in use, and only if one of your devices is not connected over the LAN. Otherwise every 15 minutes.
+- A computer checks about every 60 seconds for 10 minutes after a library change, an arrival, or opening the shelf or desktop app. After that it checks
+  about every five minutes, regardless of which devices are on the LAN. Opening after a quiet period or waking the computer asks for a check sooner.
+  Signing in or choosing Add starts a three-minute period with checks every five seconds. Network errors still back off.
   A phone checks on opening, on pull to refresh, and when the system grants background time.
+- These checks leave file transfers running. Sync now is an explicit flush and can pause them.
 - A timed idle poll uses `changes.getStartPageToken` (5 quota units) and calls `changes.list` (100 units) if the token advanced. A wake, flush or pass already
   processing changes calls `changes.list` directly with the saved token and gets both the changes and the next checkpoint.
 - Drive's own notifications need a public web server, so they are not used. Our existing wake relay can later tell phones "look now", without content.
@@ -188,7 +191,7 @@ and processes records and blob ranges incrementally.
 ## How the app uses it
 
 - **One service** (`cloud/service.rs`) owns sign-in, the engine, its schedule and the files. Signed out it uses no thread, timer or connection. Signed in and idle, one parked thread.
-- **When it runs:** a local change, a time the engine asks for, the regular check, the computer waking up, or something the user did. Only the last one asks for a flush.
+- **When it runs:** a local change, a time the engine asks for, the regular check, the computer waking up, or something the user did. Sync now asks for a flush.
   After an error it waits longer each time: up to a minute while offline, up to 15 minutes otherwise. It starts again at once when the user asks or the computer wakes up.
 - **Files not here:** `ItemFiles` in `Runtime::item_files` is the only thing the shelf knows about routes. It is installed also while signed out, and then only uses your devices on the LAN.
   Take it again for each request: signing in or out replaces it.
@@ -224,27 +227,39 @@ There is no new kind of membership: it ends in the same signed records that pair
 **What each device leaves in the cloud:** one object, `device/<device id>/<write>.json`, plain JSON up to 256 KiB:
 
 ```json
-{"v":1,"id":"<own member id>","at":<unix ms>,"members":[<signed member records, own record included>]}
+{"v":1,"id":"<own member id>","since":<sign-in unix ms>,"at":<publication unix ms>,"members":[<signed member records, own record included>],"sig":"<padded base64>"}
 ```
 
-- `members` are the records of DEVICE_GROUP.md, unchanged, including removed ones. The record whose `id` equals the path and the top-level `id` is the writer's own, signed by its own key.
-- Published after signing in and when the members change (admission, removal, name, address, push). Never on a timer. As with state files, write a new key first, then delete the old one.
-  Readers use the newest valid object of a device and ignore anything invalid, oversized or of an unknown version.
-- Signing out with "keep the backup" deletes the device's own object. The engine does not treat these objects as state, coverage or a reason to keep a file.
+- `members` uses the signed records of DEVICE_GROUP.md, including removed ones. It contains at most 128 records with distinct IDs. The writer's record matches the top-level ID and the 64 lowercase
+  hexadecimal digits in the path. The write ID is 32 lowercase hexadecimal digits. A phone without an admission can introduce itself with a self-signed placeholder in `added`. This signature
+  identifies the phone for the question. Membership still requires a computer's signed admission.
+- The writer signs the UTF-8 bytes of `slipstream-device/1\n<id>\n<since>\n<at>\n<sha256>` using its existing device key and signature scheme. The last field is lowercase hex SHA-256 of the exact
+  UTF-8 JSON bytes of the `members` array, including its brackets. The checksum ends the signature input. Member and profile signatures still follow DEVICE_GROUP.md. The signature covers the dates
+  and the list, so replaying an old object with a different date cannot make it a new request.
+- `since` changes after a successful explicit sign-in. A session saved before this feature uses 1 until the next sign-in. `at` advances with each replacement and may be at most 24 hours ahead
+  of the reader's clock. Publish after sign-in and when the signed records change, including admissions, removals, names, addresses and push registrations. Write and verify a new key first,
+  then delete the previous key. The local publication journal recovers interrupted writes and deletions. The shared change feed supplies the newest valid object per writer, ordered by `at`
+  then by key. The computer saves up to 256 valid objects on disk and updates its cache before advancing the shared checkpoint. Invalid, oversized and future-version objects are ignored.
+  If the full local list exceeds the wire limit, keep the previous cloud introduction until the list fits again. Pausing collection sync leaves introductions available while signed in
+  with Cloud backup enabled.
+- Signing out with "keep the backup" deletes the device's own object when Drive is reachable. When a device leaves the group itself, publish its signed removal before clearing Google access,
+  leaving that object for the other devices to read. The engine excludes introductions from library state, coverage and file retention.
 
 **What a device does with someone else's object:**
 
 1. The writer is already an accepted member: merge its `members` exactly as `POST /mesh/members` would. So additions and removals also travel between networks.
-2. The writer was removed from the group: ignore it, unless its own admission is newer than the removal and issued by an accepted computer. A removed device never asks again by itself;
-   signing in again on it, which is an explicit act, writes a new `at` later than the removal and may ask.
-3. Otherwise it is **a device that could be added**: show it. Ignore objects whose `at` is over 30 days old, and ones the user has dismissed (kept locally by id and `at`).
+2. The writer was removed from the group: merge only if it has an admission newer than the removal, signed by an accepted computer. It can ask again if its device is live and
+   `since` is later than the removal time, which requires a fresh sign-in on that device.
+3. Otherwise show the live device as **a device that could be added**. Ignore objects whose `at` is over 30 days old. Save decisions locally next to the device group, by ID and `since`.
+   Not now hides the request for one day. Ignore hides it until that device signs in again. Replacing an object to update the device name or list leaves the decision in effect.
 
 **Adding needs a tap on both sides, and it is the same action on both:** "Add" on device A for device B means *A accepts B and the list B brings*, as after a successful pairing: A signs an admission
 for B with the join rules of DEVICE_GROUP.md, imports B's list, and publishes. Nothing is granted to B's side until B's user taps Add for A. Order does not matter.
 
 - Only a computer's signature admits a device. A phone's Add records its own acceptance of the computer and its list; the computer's Add admits the phone.
 - Two phones never add each other. A phone is offered computers, a computer is offered both.
-- After A has added B but not the reverse, A shows B as "Waiting for you to confirm on <B>". B's question then says that A already added it. LAN calls to B can get `401 unknown_device` meanwhile; that is not a removal.
+- After A adds B, A shows "Waiting for you to confirm on <B>" until B's signed list acknowledges A. B's question says that A already added it. Pending confirmation blocks direct LAN
+  sessions for that device. An out-of-order LAN request can see `401 unknown_device`. Keep the membership and retry with the normal slow backoff.
 - The question names what comes along: "Add Punit's laptop to your devices? It brings: iPhone." Buttons: Add, Not now, Ignore.
 - **Check number:** both screens show the same six digits, never typed: the first 4 bytes, big endian, of SHA-256 over `slipstream-check/1\n<lower id>\n<higher id>` (ids sorted as text), modulo 1,000,000, padded
   to six digits and shown as `482 913`. It tells two similar names apart and exposes a request the user did not make. It is not proof against someone who controls the Google account and forges a key to match;

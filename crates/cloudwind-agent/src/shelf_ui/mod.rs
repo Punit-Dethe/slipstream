@@ -94,6 +94,10 @@ impl ShelfUiHandle for SlintShelfUi {
         native::dispatch_pair(notice);
     }
 
+    fn cloud_device_request(&self, name: String) {
+        native::dispatch_device_request(name);
+    }
+
     fn toggle_paste_stack(&self) {
         native::dispatch(Command::PasteStack);
     }

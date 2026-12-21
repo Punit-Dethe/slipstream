@@ -119,6 +119,21 @@ pub(super) fn feedback(feedback: CaptureFeedback, toast: impl FnOnce(String)) {
     });
 }
 
+/// Announce a cloud device request in the existing notch.
+pub(super) fn device_request(name: String, toast: impl FnOnce(String)) {
+    with_presenter(|presenter| {
+        if (presenter.hooks.shelf_open)() {
+            toast(cloudwind_shelf_ui::status_notch_text(StatusNotice::DeviceRequest, &name).0);
+        } else {
+            presenter.push(NotchEvent::Single {
+                notice: StatusNotice::DeviceRequest,
+                device: name,
+                item: None,
+            });
+        }
+    });
+}
+
 /// Show or end an incoming pairing code (UI thread), also with the shelf switched off. With the
 /// shelf open it is a `toast` first, and the notch once the shelf closes.
 pub(super) fn incoming_pair(notice: Option<IncomingPairNotice>, toast: impl FnOnce(String)) {
@@ -205,12 +220,24 @@ impl Presenter {
 
     /// Notices belong to the shelf; a pairing code shows even with the shelf off.
     fn notch_enabled(&self) -> bool {
-        self.enabled() || self.scheduler.borrow().pair_pending(Instant::now())
+        let scheduler = self.scheduler.borrow();
+        self.enabled()
+            || scheduler.pair_pending(Instant::now())
+            || scheduler
+                .active_presentation()
+                .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest)
     }
 
     fn push(&self, event: NotchEvent) {
         // The pinned stack panel owns the notch window while collect mode is on.
-        if !self.enabled() || self.stack_pinned.get() {
+        let request = matches!(
+            &event,
+            NotchEvent::Single {
+                notice: StatusNotice::DeviceRequest,
+                ..
+            }
+        );
+        if (!self.enabled() && !request) || self.stack_pinned.get() {
             return;
         }
         let action = self
@@ -369,14 +396,21 @@ fn close_finished() {
 fn clicked() {
     let target = PRESENTER.with_borrow(Clone::clone).map(|presenter| {
         let shown = presenter.scheduler.borrow().active_presentation().cloned();
+        let devices = shown
+            .as_ref()
+            .is_some_and(|shown| shown.notice == StatusNotice::DeviceRequest);
         let target = shown.and_then(|shown| match shown.notice {
             StatusNotice::Captured { .. } => presenter.targets.borrow().get(&shown.device),
             _ => None,
         });
-        (presenter, target)
+        (presenter, target, devices)
     });
-    if let Some((presenter, target)) = target {
+    if let Some((presenter, target, devices)) = target {
         dismiss();
-        (presenter.hooks.open)(target);
+        if devices {
+            crate::desktop_launch::open_desktop(&presenter.runtime.ui_url, Some("send"));
+        } else {
+            (presenter.hooks.open)(target);
+        }
     }
 }

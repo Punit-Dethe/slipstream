@@ -6,10 +6,10 @@
 
 mod client;
 mod discovery;
-mod link;
 #[cfg(feature = "shelf")]
 pub(crate) mod library;
-mod members;
+mod link;
+pub(crate) mod members;
 mod pairing;
 mod routes;
 mod sessions;
@@ -94,6 +94,7 @@ pub(crate) enum PeerError {
     Offline(std::io::Error),
     /// The peer no longer knows our token, or its certificate changed.
     NeedsPairing,
+    AwaitingApproval,
     /// The link is shutting down (unpaired, sync switched off, exit).
     Stopped,
 }
@@ -103,6 +104,7 @@ impl std::fmt::Display for PeerError {
         match self {
             Self::Offline(e) => write!(f, "peer offline: {e}"),
             Self::NeedsPairing => f.write_str("peer needs pairing"),
+            Self::AwaitingApproval => f.write_str("waiting for device confirmation"),
             Self::Stopped => f.write_str("peer link stopped"),
         }
     }

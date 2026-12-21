@@ -19,7 +19,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use crate::{
     api::{Api, CallError},
     send::fmt_ago,
-    ComputersState, DeviceView, DevicesState, MainWindow, NearbyComputerView,
+    CloudDeviceView, ComputersState, DeviceView, DevicesState, MainWindow, NearbyComputerView,
 };
 
 const POLL_PAIRING: Duration = Duration::from_secs(1);
@@ -58,6 +58,19 @@ struct Snapshot {
     nearby: Vec<Nearby>,
     peers: Vec<PeerDevice>,
     incoming_pair: Option<Incoming>,
+    cloud_devices: Vec<CloudDevice>,
+}
+
+#[derive(Deserialize, Clone)]
+struct CloudDevice {
+    id: String,
+    revision: String,
+    name: String,
+    os: String,
+    brings: Vec<String>,
+    check: String,
+    already_added: bool,
+    waiting: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -228,6 +241,22 @@ pub fn attach(window: &MainWindow, api: Api) {
     s.set_this_os(current_os_name().into());
     s.set_devices(ModelRc::new(VecModel::<DeviceView>::default()));
     s.set_nearby(ModelRc::new(VecModel::<NearbyComputerView>::default()));
+    s.set_cloud_devices(ModelRc::new(VecModel::<CloudDeviceView>::default()));
+    s.on_decide_cloud_device(|id, revision, decision| {
+        with(|c, _| {
+            c.change_optional(
+                "/api/peers/cloud-device".into(),
+                json!({
+                    "id": id.as_str(), "revision": revision.as_str(), "decision": decision.as_str(),
+                }),
+                |c, w, snapshot| {
+                    if let Some(snapshot) = snapshot {
+                        c.apply(w, snapshot);
+                    }
+                },
+            );
+        });
+    });
     s.on_toggle_add(|| with(Controller::toggle_add));
     s.on_open_add(|| with(Controller::open_add));
     s.on_close_add(|| with(Controller::close_add));
@@ -392,6 +421,22 @@ impl Controller {
         let s = w.global::<ComputersState>();
         s.set_available(true);
         s.set_can_search(data.discovery != "unavailable");
+        update_rows(
+            &s.get_cloud_devices(),
+            data.cloud_devices
+                .iter()
+                .map(|card| CloudDeviceView {
+                    id: card.id.clone().into(),
+                    revision: card.revision.clone().into(),
+                    name: card.name.clone().into(),
+                    os: card.os.clone().into(),
+                    brings: card.brings.join(", ").into(),
+                    check: card.check.clone().into(),
+                    already_added: card.already_added,
+                    waiting: card.waiting,
+                })
+                .collect(),
+        );
         apply_settings(&s, &data.settings);
         update_rows(
             &s.get_nearby(),

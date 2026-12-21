@@ -36,11 +36,15 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let page = single_instance::normalize_page(&page).to_string();
+    let api = api::Api::new(api_base.clone());
 
     #[allow(unused_mut)]
     let Some(mut _single_guard) = single_instance::try_acquire_or_activate(&page) else {
+        cloud_backup::opened(&api);
         return Ok(());
     };
+    let opened_api = api.clone();
+    std::thread::spawn(move || cloud_backup::opened(&opened_api));
 
     #[cfg(windows)]
     {
@@ -101,7 +105,6 @@ fn main() -> anyhow::Result<()> {
     }
 
     let library_backend = std::sync::Arc::new(library::HttpBackend::new(&api_base));
-    let api = api::Api::new(api_base);
     let window = MainWindow::new()?;
     window.set_agent_offline(!api.is_agent_reachable());
     {

@@ -167,12 +167,12 @@ fn idle_and_signed_out_do_no_cloud_work() {
     let before = auth.store.operations();
     service.wake(false);
     assert_eq!(auth.store.operations(), before);
-    auth.store.advance(59);
+    auth.store.advance(4);
     service.wake(false);
     assert_eq!(auth.store.operations(), before);
     auth.store.advance(1);
     service.wake(false);
-    wait_for(|| service.snapshot().last_sync == Some(1060));
+    wait_for(|| service.snapshot().last_sync == Some(1005));
 
     service.action(Action::SignOut).unwrap();
     wait_for(|| service.state.lock().unwrap().job.is_none());
@@ -379,4 +379,70 @@ fn library_change_wakes_worker_and_publishes_after_quiet_time() {
     assert!(auth.store.uploads() > 0);
     service.shutdown();
     wait_for(|| service.state.lock().unwrap().job.is_none());
+}
+
+#[test]
+fn polling_transitions_between_active_quiet_and_confirming_without_flush() {
+    let mut polling = Polling::new();
+    assert_eq!(polling.interval(999), 300);
+    assert!(!polling.update(1_000, 0, true));
+    assert_eq!(polling.interval(1_599), 60);
+    assert_eq!(polling.interval(1_600), 300);
+    assert!(!polling.update(1_610, 0, true));
+    assert_eq!(polling.interval(1_610), 60);
+    assert!(polling.update(2_300, OPENED, false));
+    assert_eq!(polling.interval(2_300), 60);
+    assert!(!polling.update(2_310, OPENED, false));
+    assert!(polling.update(2_320, FAST, false));
+    assert_eq!(polling.interval(2_499), 5);
+    assert_eq!(polling.interval(2_500), 60);
+    let mut schedule = Schedule::default();
+    assert_eq!(schedule.tick(2_320, 2_325, FAST), Some(false));
+    assert_eq!(schedule.tick(2_499, 2_499, 0), Some(false));
+}
+
+#[test]
+fn signed_in_service_publishes_changes_and_clears_the_introduction_on_sign_out() {
+    let auth = FakeLogin::new(Account::SignedOut);
+    let (dir, rt, service) = setup(Some(auth.clone()));
+    let identity = crate::lan::load_or_create_identity(dir.path()).unwrap();
+    let peers = crate::peer::PeerManager::new(
+        dir.path(),
+        &identity,
+        "This PC".into(),
+        49731,
+        cloudwind_shelf_core::DeviceSyncSettings {
+            enabled: false,
+            collections: false,
+            ..Default::default()
+        },
+        Arc::new(crate::peer::NoopFeed),
+        false,
+        Box::new(Vec::new),
+    )
+    .unwrap();
+    let weak = Arc::downgrade(&service);
+    peers.set_changed_hook(move || {
+        if let Some(service) = weak.upgrade() {
+            service.reconcile();
+        }
+    });
+    assert!(rt.peers.set(peers.clone()).is_ok());
+    service.action(Action::SignIn).unwrap();
+    wait_for(|| auth.store.keys().iter().any(|key| key.contains("/device/")));
+    let keys = auth.store.keys();
+    peers
+        .members
+        .update_local("Renamed".into(), Vec::new(), 49731)
+        .unwrap();
+    service.reconcile();
+    wait_for(|| {
+        let current = auth.store.keys();
+        current.len() == keys.len() && current != keys
+    });
+    service.action(Action::SignOut).unwrap();
+    wait_for(|| service.snapshot().account == Account::SignedOut);
+    assert!(!auth.store.keys().iter().any(|key| key.contains("/device/")));
+    wait_for(|| service.state.lock().unwrap().job.is_none());
+    peers.shutdown();
 }

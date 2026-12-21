@@ -1,4 +1,4 @@
-//! Signed, replicated device membership. Pairing is the only out-of-band trust entry point.
+//! Signed, replicated device membership and the shared join rules.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,10 +25,18 @@ use crate::paired_devices::{clean_device_name, PushRegistration};
 
 use super::{pairing::valid_hex, store::hash};
 
+#[cfg(feature = "shelf")]
+mod cloud;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "shelf")]
+use cloud::begin_cloud_join;
+#[cfg(all(test, feature = "shelf"))]
+pub(crate) use cloud::fixture_case;
+#[cfg(feature = "shelf")]
+pub(crate) use cloud::{read_members, valid_introduction, ReaderCase};
 
-pub(super) const LIMIT: usize = 128;
+pub(crate) const LIMIT: usize = 128;
 pub(crate) const MAX_LIST_BODY: u64 = 2 << 20;
 const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
 
@@ -387,6 +395,12 @@ fn blank_profile(member: &mut Member) {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Data {
+    #[cfg(feature = "shelf")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cloud_decisions: BTreeMap<String, (u64, u64)>,
+    #[cfg(feature = "shelf")]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    cloud_waiting: BTreeSet<String>,
     records: BTreeMap<String, Member>,
     #[serde(default)]
     upgrades: BTreeMap<String, String>,
@@ -446,6 +460,18 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn can_rejoin(data: &Data, writer: &Member) -> bool {
+    data.records
+        .get(&writer.id)
+        .filter(|known| !known.live())
+        .and_then(|known| known.removed.as_ref())
+        .is_some_and(|removal| {
+            writer
+                .admissions()
+                .any(|grant| grant.t > removal.t && usable_grant(&data.records, writer, grant))
+        })
 }
 
 #[cfg(test)]
@@ -541,14 +567,16 @@ fn digest(records: &BTreeMap<String, Member>) -> String {
     format!("{:x}", digest.finalize())
 }
 
-pub(super) struct Members {
+pub(crate) struct Members {
     path: PathBuf,
-    pub key: Arc<LocalKey>,
+    pub(super) key: Arc<LocalKey>,
     data: Mutex<Data>,
+    #[cfg(feature = "shelf")]
+    revision: std::sync::atomic::AtomicU64,
 }
 
 impl Members {
-    pub fn open(
+    pub(super) fn open(
         dir: &Path,
         key: Arc<LocalKey>,
         name: String,
@@ -566,6 +594,8 @@ impl Members {
             path,
             key,
             data: Mutex::new(data),
+            #[cfg(feature = "shelf")]
+            revision: Default::default(),
         };
         members.transaction(|next, key, now| {
             if next.records.contains_key(&key.id) {
@@ -600,6 +630,9 @@ impl Members {
         if changed {
             persist(&self.path, &next)?;
             *current = next;
+            #[cfg(feature = "shelf")]
+            self.revision
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(value)
     }
@@ -680,9 +713,23 @@ impl Members {
     }
 
     pub fn merge(&self, caller: &str, records: &[Member]) -> Result<BTreeSet<String>> {
+        self.merge_from(caller, records, None)
+    }
+
+    fn merge_from(
+        &self,
+        caller: &str,
+        records: &[Member],
+        rejoining: Option<&Member>,
+    ) -> Result<BTreeSet<String>> {
         self.transaction(|data, key, now| {
+            if let Some(own) = rejoining {
+                if !can_rejoin(data, own) {
+                    return Ok((BTreeSet::new(), false));
+                }
+            }
             ensure!(
-                data.records.get(caller).is_some_and(Member::live),
+                rejoining.is_some() || data.records.get(caller).is_some_and(Member::live),
                 "unknown or removed member"
             );
             let mut changes = merge_records(data, records, now);
@@ -717,6 +764,17 @@ impl Members {
         address: Ipv4Addr,
         port: u16,
     ) -> Result<()> {
+        self.join_computer_at(remote, records, vec![address], port, None)
+    }
+
+    fn join_computer_at(
+        &self,
+        remote: &Member,
+        records: &[Member],
+        addresses: Vec<Ipv4Addr>,
+        port: u16,
+        _cloud_since: Option<u64>,
+    ) -> Result<()> {
         ensure!(
             remote.kind == Kind::Computer && remote.valid(),
             "invalid computer identity"
@@ -724,6 +782,10 @@ impl Members {
         self.transaction(|data, key, now| {
             // The pairing transcript authenticates both identities. An existing record for
             // the local member may have been removed before this new, explicitly approved join.
+            #[cfg(feature = "shelf")]
+            if let Some(since) = _cloud_since {
+                begin_cloud_join(data, remote, since)?;
+            }
             restore_self(data, key, now)?;
             import_joined(data, key, now, records, &remote.id)?;
             let removal = remote.pairing_removal(&data.records);
@@ -735,7 +797,7 @@ impl Members {
                 remote.os.clone(),
                 remote.key.clone(),
                 remote.name.v.clone(),
-                vec![address],
+                addresses,
                 port,
                 None,
                 removal,
@@ -753,6 +815,19 @@ impl Members {
         push: Option<PushRegistration>,
         records: &[Member],
         legacy_id: Option<&str>,
+    ) -> Result<Member> {
+        self.join_phone_at(key, os, name, push, records, legacy_id, None)
+    }
+
+    fn join_phone_at(
+        &self,
+        key: String,
+        os: String,
+        name: String,
+        push: Option<PushRegistration>,
+        records: &[Member],
+        legacy_id: Option<&str>,
+        _cloud_writer: Option<(&Member, u64)>,
     ) -> Result<Member> {
         let id =
             key_id(Kind::Phone, &key).ok_or_else(|| anyhow::anyhow!("invalid phone public key"))?;
@@ -774,6 +849,10 @@ impl Members {
                     data.upgrades.insert(legacy_id.into(), id);
                     return Ok((existing.clone(), true));
                 }
+            }
+            #[cfg(feature = "shelf")]
+            if let Some((writer, since)) = _cloud_writer {
+                begin_cloud_join(data, writer, since)?;
             }
             restore_self(data, signer, now)?;
             import_joined(data, signer, now, records, &id)?;
@@ -837,6 +916,8 @@ impl Members {
                 sig,
             });
             data.records.insert(id.into(), removed);
+            #[cfg(feature = "shelf")]
+            data.cloud_waiting.remove(id);
             resign_orphans(data, key, now)?;
             Ok((true, true))
         })
@@ -846,6 +927,8 @@ impl Members {
         self.transaction(|data, key, _| {
             data.records.retain(|id, _| id == &key.id);
             data.upgrades.clear();
+            #[cfg(feature = "shelf")]
+            data.cloud_waiting.clear();
             Ok(((), true))
         })
     }
@@ -952,6 +1035,22 @@ fn grant(
     Ok(member)
 }
 
+fn importable(
+    member: &Member,
+    offered: &BTreeMap<String, Member>,
+    local: &BTreeMap<String, Member>,
+) -> bool {
+    member.valid()
+        && member.live()
+        && member.signed_by(
+            offered
+                .get(&member.added.by)
+                .or_else(|| local.get(&member.added.by))
+                .unwrap_or(member),
+        )
+        && !local.get(&member.id).is_some_and(|known| !known.live())
+}
+
 fn import_joined(
     data: &mut Data,
     key: &LocalKey,
@@ -968,17 +1067,7 @@ fn import_joined(
     for member in offered.values() {
         if member.id == joining
             || member.id == key.id
-            || !member.live()
-            || !member.signed_by(
-                offered
-                    .get(&member.added.by)
-                    .or_else(|| data.records.get(&member.added.by))
-                    .unwrap_or(member),
-            )
-            || data
-                .records
-                .get(&member.id)
-                .is_some_and(|local| !local.live())
+            || !importable(member, &offered, &data.records)
         {
             continue;
         }
