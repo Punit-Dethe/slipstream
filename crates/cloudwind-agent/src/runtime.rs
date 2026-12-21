@@ -433,6 +433,9 @@ pub struct Runtime {
     pub(crate) paired_devices: OnceLock<Arc<crate::paired_devices::PairedDevices>>,
     #[cfg(feature = "shelf")]
     pub(crate) peers: OnceLock<Arc<crate::peer::PeerManager>>,
+    /// Replaced when the user signs in or out, so take it anew for each request.
+    #[cfg(feature = "shelf")]
+    pub(crate) item_files: std::sync::RwLock<Option<Arc<dyn crate::cloud::ItemFiles>>>,
     pairing_source: OnceLock<PairingSource>,
     #[cfg(feature = "shelf")]
     settings_lock: Mutex<()>,
@@ -548,6 +551,8 @@ impl Runtime {
             paired_devices: OnceLock::new(),
             #[cfg(feature = "shelf")]
             peers: OnceLock::new(),
+            #[cfg(feature = "shelf")]
+            item_files: std::sync::RwLock::new(None),
             pairing_source: OnceLock::new(),
             #[cfg(feature = "shelf")]
             settings_lock: Mutex::new(()),

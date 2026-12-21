@@ -1,4 +1,4 @@
-# Cloud backup and sync (design v2, not built yet)
+# Cloud backup and sync (design v2)
 
 Google Drive first; any S3-compatible store (R2, B2, MinIO) later behind the same small interface. The cloud does two jobs:
 
@@ -174,6 +174,15 @@ records and blob ranges incrementally.
 - **Real Drive run, 2026-12-21** (`examples/drive_probe.rs`, two computers with empty libraries): backing up a collection, a note and a 3 MB file took 3.5 s;
   the second computer saw the note after 2.8 s and downloaded the selected file in 3.5 s; an edit and a deletion each reached the other computer in about 17 s while both asked to
   sync every half second. Why it is 17 s and not 3 s is not known yet. A "sync now" request pauses file transfers, so the app asks for it only after something the user did, never on a timer.
+## How the app uses it
+
+- **One service** (`cloud/service.rs`) owns sign-in, the engine, its schedule and the files. Signed out it uses no thread, timer or connection. Signed in and idle, one parked thread.
+- **When it runs:** a local change, a time the engine asks for, the regular check, the network or computer coming back, or something the user did. Only the last one asks for a flush.
+  Offline or rate limited it waits longer each time, up to 15 minutes, and starts again at once when the user asks or the network returns.
+- **Files not here:** `ItemFiles` in `Runtime::item_files` is the only thing the shelf knows about routes. It is installed also while signed out, and then only uses your devices on the LAN.
+  Take it again for each request: signing in or out replaces it.
+- **Settings:** account, on/off, how much is backed up or waiting, what is over the limit, limits, Sync now, and signing out with "keep the backup" or "delete it from Drive".
+
 ## Signing in, your devices and other people's computers
 
 - **Signing in with Google is a way in of its own.** Install Slipstream, choose "Sign in with Google", and the collections appear, with no other device switched on or nearby.

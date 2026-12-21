@@ -24,6 +24,30 @@ pub trait LanFiles: Send + Sync {
     fn fetch(&self, item: &LibraryPending, allowed: &dyn Fn() -> bool) -> io::Result<bool>;
 }
 
+/// Files of shared items that may not be on this computer, whatever route brings them. The shelf
+/// uses only this. The cloud service installs it in `Runtime`, also while signed out (LAN only).
+pub trait ItemFiles: Send + Sync {
+    /// Starts downloading at once and returns immediately.
+    fn fetch(&self, uids: Vec<String>) -> FetchTicket;
+    fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>>;
+    /// Blocks on the network. Call it from a worker thread.
+    fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>>;
+}
+
+impl<S: ObjectStore> ItemFiles for FileHandle<S> {
+    fn fetch(&self, uids: Vec<String>) -> FetchTicket {
+        self.fetch_now(uids)
+    }
+
+    fn availability(&self, uid: &str) -> anyhow::Result<Option<FileAvailability>> {
+        self.file_availability(uid)
+    }
+
+    fn thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {
+        self.fetch_thumbnail(uid)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackupState {
     Waiting,

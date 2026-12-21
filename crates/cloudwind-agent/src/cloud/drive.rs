@@ -123,9 +123,9 @@ impl Drive {
         mut send: impl FnMut(Request) -> http::Result<Response>,
     ) -> http::Result<Response> {
         self.auth.request(self.generation, &self.stop, |token| {
-            self.auth
-                .http
-                .retry(&self.stop, || send(self.authorized(method, url, token)))
+            self.auth.http.retry(&self.stop, || {
+                http::timed(method, url, || send(self.authorized(method, url, token)))
+            })
         })
     }
 
@@ -153,7 +153,9 @@ impl Drive {
     ) -> http::Result<Response> {
         self.auth.request(self.generation, &self.stop, |token| {
             self.auth.http.retry(&self.stop, || {
-                send(self.authorized_transfer(method, url, token))
+                http::timed(method, url, || {
+                    send(self.authorized_transfer(method, url, token))
+                })
             })
         })
     }
@@ -646,12 +648,14 @@ impl Drive {
                         self.stop.clone(),
                         &mut source_err,
                     );
-                    let result = http::response(
-                        self.authorized_transfer("PUT", uri, token)
-                            .set("Content-Length", &count.to_string())
-                            .set("Content-Range", &header)
-                            .send(body),
-                    );
+                    let result = http::timed("PUT", uri, || {
+                        http::response(
+                            self.authorized_transfer("PUT", uri, token)
+                                .set("Content-Length", &count.to_string())
+                                .set("Content-Range", &header)
+                                .send(body),
+                        )
+                    });
                     if let Some(kind) = source_err {
                         return Err(Error::Io(io::Error::from(kind)));
                     }

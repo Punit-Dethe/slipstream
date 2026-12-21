@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeSet,
     io::{self, Cursor, Read, Write},
-    sync::Arc,
+    path::PathBuf,
+    sync::{atomic::Ordering, Arc},
     thread,
     time::{Duration, Instant},
 };
@@ -10,8 +11,8 @@ use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin, Payload, Query};
 
 use super::{
     auth::{self, Credentials, Endpoints},
-    http::{invalid, Http},
-    Change, Drive, ObjectStore, SignIn, SqliteStore, Upload, FOLDER_KEY, README_KEY,
+    http::{invalid, Http, TRACE},
+    Change, Drive, ObjectStore, SignIn, SignInState, SqliteStore, Upload, FOLDER_KEY, README_KEY,
 };
 use crate::cloud::{Engine, Limits, Tick};
 
@@ -25,6 +26,8 @@ const LARGE_BYTES: u64 = 20 * 1024 * 1024;
 const VISIBILITY_WAIT: Duration = Duration::from_secs(90);
 
 pub fn run(second_client: bool) -> io::Result<()> {
+    let trace = std::env::var_os("SLIPSTREAM_DRIVE_PROBE_TRACE").is_some();
+    TRACE.store(trace, Ordering::Relaxed);
     let credentials = Credentials::configured()
         .ok_or_else(|| io::Error::other("Configure the first Desktop OAuth client"))?;
     let second = if second_client {
@@ -65,8 +68,14 @@ pub fn run(second_client: bool) -> io::Result<()> {
 }
 
 fn sign_in(credentials: Credentials) -> io::Result<std::sync::Arc<SignIn>> {
+    // Repeated measurements can keep one sealed sign-in instead of asking every time.
+    let vault = std::env::var_os("SLIPSTREAM_DRIVE_PROBE_STATE")
+        .map(|dir| PathBuf::from(dir).join("google-drive.sealed"));
+    let sign_in = SignIn::with_config(credentials, Endpoints::default(), Http::default(), vault)?;
+    if matches!(sign_in.state(), SignInState::SignedIn { .. }) {
+        return Ok(sign_in);
+    }
     println!("Complete Google Drive sign-in in the browser.");
-    let sign_in = SignIn::with_config(credentials, Endpoints::default(), Http::default(), None)?;
     sign_in
         .start_sign_in()?
         .join()
@@ -102,6 +111,7 @@ fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
     }
     let mut source = tempfile::tempfile()?;
     io::copy(&mut io::repeat(0x72).take(LARGE_BYTES), &mut source)?;
+    let started = Instant::now();
     drive.put(
         LARGE_KEY,
         Upload {
@@ -109,6 +119,7 @@ fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
             reader: &mut source,
         },
     )?;
+    speed("Uploaded", started);
 
     let keys: BTreeSet<_> = SMALL
         .map(|(key, _)| key)
@@ -212,11 +223,21 @@ fn check_listing_and_downloads(drive: &Drive, keys: &BTreeSet<&str>) -> io::Resu
     }
     let offset = 1234;
     let mut verify = RepeatCheck { bytes: 0 };
+    let started = Instant::now();
     io::copy(&mut drive.get(LARGE_KEY, offset)?, &mut verify)?;
+    speed("Downloaded", started);
     if verify.bytes != LARGE_BYTES - offset {
         return Err(invalid("The ranged Drive download was incomplete"));
     }
     Ok(())
+}
+
+fn speed(what: &str, started: Instant) {
+    let seconds = started.elapsed().as_secs_f64();
+    println!(
+        "{what} 20 MiB in {seconds:.1} s ({:.0} Mbit/s)",
+        LARGE_BYTES as f64 * 8.0 / 1e6 / seconds
+    );
 }
 
 struct RepeatCheck {

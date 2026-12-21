@@ -5,7 +5,8 @@ mod store;
 mod wire;
 
 pub use files::{
-    BackupState, FetchProgress, FetchTicket, FileAvailability, FileHandle, FileState, LanFiles,
+    BackupState, FetchProgress, FetchTicket, FileAvailability, FileHandle, FileState, ItemFiles,
+    LanFiles,
 };
 pub use store::{
     Change, Changes, Listing, Object, ObjectStore, Upload, UploadReader, Usage, CHUNK_BYTES,

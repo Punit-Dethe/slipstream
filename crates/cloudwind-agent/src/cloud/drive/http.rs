@@ -1,15 +1,53 @@
 use std::{
     io::{self, Read},
-    sync::{Arc, Condvar, Mutex},
-    time::Duration,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Condvar, Mutex,
+    },
+    time::{Duration, Instant},
 };
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use time::{format_description::well_known::Rfc2822, OffsetDateTime};
 use ureq::Response;
+use url::Url;
 
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(300);
+
+/// Prints each request's method, kind and time to the first response byte. Probe only.
+pub(super) static TRACE: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn timed<T>(method: &str, url: &Url, send: impl FnOnce() -> Result<T>) -> Result<T> {
+    if !TRACE.load(Ordering::Relaxed) {
+        return send();
+    }
+    let start = Instant::now();
+    let result = send();
+    // File ids and upload sessions stay out of the output.
+    let path = url.path();
+    let kind = [
+        "startPageToken",
+        "changes",
+        "generateIds",
+        "upload",
+        "about",
+        "files/",
+    ]
+    .into_iter()
+    .find(|kind| path.contains(kind))
+    .unwrap_or("files search");
+    println!(
+        "    {method} {kind}: {} ms{}",
+        start.elapsed().as_millis(),
+        match &result {
+            Err(Error::Status(status, _, _)) => format!(" HTTP {status}"),
+            Err(_) => " failed".into(),
+            Ok(_) => String::new(),
+        }
+    );
+    result
+}
 
 #[derive(Clone, Default)]
 pub struct Shutdown(Arc<(Mutex<bool>, Condvar)>);
