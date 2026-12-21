@@ -25,6 +25,10 @@ data class ShelfCategory(
     val order: Int = 0,
     val updated: Long = 0,
     val exclude_from_all: Boolean = false,
+    /** "Sync with your devices" on this phone. Not on the wire. */
+    @kotlinx.serialization.Transient val shared: Boolean = true,
+    /** "Back up to Google Drive". Not on the wire of the older connection. */
+    @kotlinx.serialization.Transient val cloud: Boolean = true,
 ) {
     /** True for built-in collections like Grain that stay out of "All Clips" and Type views. */
     val isExcludedFromAll: Boolean

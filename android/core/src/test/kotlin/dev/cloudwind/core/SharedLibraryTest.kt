@@ -24,7 +24,7 @@ class SharedLibraryTest {
     @Test fun everySharedMergeFixtureHasTheSameResult() {
         val root = libraryJson.parseToJsonElement(File(System.getProperty("wireFixtures"), "collection_merge.json").readText()).jsonObject
         val cases = root.getValue("cases").jsonArray.map { it.jsonObject }
-        assertEquals(22, cases.size)
+        assertEquals(24, cases.size)
         for (case in cases) {
             val name = case.getValue("name").jsonPrimitive.content
             val device = TestDevice(1, System.currentTimeMillis())

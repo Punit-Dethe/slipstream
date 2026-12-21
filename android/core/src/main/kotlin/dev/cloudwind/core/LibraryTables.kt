@@ -124,14 +124,25 @@ internal fun SqlDb.savePreview(sha256: String, text: String) {
 
 // ==================== What other devices are told ====================
 
-internal fun SqlDb.readCollection(uid: String): LibraryCollection {
+/** "Sync with your devices" is off here: the collection stays on this device. */
+internal fun SqlDb.private(uid: String) = exists("SELECT 1 FROM library_private WHERE uid = ?", uid)
+
+/** "Back up to Google Drive" is off: its items and memberships travel only over the local network. */
+internal fun SqlDb.cloudOff(uid: String) = exists("SELECT 1 FROM library_fields WHERE kind = 0 AND uid = ? AND field = 'cloud' AND value = 'false'", uid)
+
+/** Null for a collection that stays on this device. */
+internal fun SqlDb.readCollection(uid: String): LibraryCollection? {
+    if (private(uid)) return null
     val fields = fields(CATEGORY, uid)
     // Without a key the others know that this name does not identify one collection here.
     val key = fields["name"]?.takeUnless { deletedCollection(fields) }?.let { normalizedName(unquote(it.v).orEmpty()) }?.takeIf {
-        query("SELECT id FROM categories WHERE match_name = ? LIMIT 2", it) { row -> row.string(0) } == listOf(uid)
+        query("SELECT id FROM categories WHERE match_name = ? AND $SHARED LIMIT 2", it) { row -> row.string(0) } == listOf(uid)
     }
     return collectionRecord(uid, fields, aliases(CATEGORY, uid), listOfNotNull(key), owners(uid))
 }
+
+/** For a query on `categories`. */
+internal const val SHARED = "id NOT IN (SELECT uid FROM library_private)"
 
 internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>, keys: List<String>, sources: Map<String, String>) =
     LibraryCollection(
@@ -139,13 +150,25 @@ internal fun collectionRecord(uid: String, fields: Fields, aliases: List<String>
         color = fields["color"]?.let { Field(unquote(it.v), it.t) },
         order = fields["order"]?.let { Field(it.v.toLong(), it.t) },
         deleted = fields["deleted"]?.let { Field(it.v == "true", it.t) },
+        cloud = fields["cloud"]?.let { Field(it.v == "true", it.t) },
         aliases = aliases, keys = keys, sources = sources,
     )
 
-internal fun SqlDb.readItem(uid: String): LibraryItem? = itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid)) { itemKeys(uid) }
+/** As it goes to the computers, or with [cloud] through Google Drive and the hub. */
+internal fun SqlDb.readItem(uid: String, cloud: Boolean = false): LibraryItem? =
+    itemRecord(uid, fields(ITEM, uid), aliases(ITEM, uid), { private(it) || cloud && cloudOff(it) }) { itemKeys(uid) }
 
-internal fun itemRecord(uid: String, fields: Fields, aliases: List<String>, keys: () -> List<String>): LibraryItem? {
-    val memberships = fields.filterKeys(::isMember).mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
+/**
+ * Memberships of [withheld] collections are left out. An item whose only collections are such ones is
+ * not told about at all, so that nothing of it leaves on this route.
+ */
+internal fun itemRecord(
+    uid: String, fields: Fields, aliases: List<String>, withheld: (String) -> Boolean = { false }, keys: () -> List<String>,
+): LibraryItem? {
+    val all = fields.filterKeys(::isMember)
+    val memberships = all.filterKeys { !withheld(it) }.mapValuesTo(sortedMapOf()) { Field(it.value.v == "true", it.value.t) }
+    if (memberships.size < all.size && memberships.values.none { it.v } &&
+        (memberships.isEmpty() || all.any { it.key !in memberships && it.value.v == "true" })) return null
     val redacted = withdrawn(fields) || deleted(fields)
     if (memberships.isEmpty() && !redacted) return null
     // An item that has left all collections tells the others no more than where it was removed.
@@ -173,6 +196,7 @@ internal fun fieldsOf(entry: LibraryCollection): MutableMap<String, Field<String
     entry.color?.let { put("color", Field(quote(it.v), it.t)) }
     entry.order?.let { put("order", Field(it.v.toString(), it.t)) }
     entry.deleted?.let { put("deleted", Field(it.v.toString(), it.t)) }
+    entry.cloud?.let { put("cloud", Field(it.v.toString(), it.t)) }
 }
 
 /** [collection] gives the id under which a collection is known now. */

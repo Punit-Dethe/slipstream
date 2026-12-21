@@ -25,6 +25,8 @@ val libraryJson = Json { ignoreUnknownKeys = true; encodeDefaults = false; expli
     val color: Field<String?>? = null,
     val order: Field<Long>? = null,
     val deleted: Field<Boolean>? = null,
+    /** "Back up to Google Drive", the same on all devices. Absent means on. */
+    val cloud: Field<Boolean>? = null,
     val aliases: List<String> = emptyList(),
     val keys: List<String> = emptyList(),
     val sources: Map<String, String> = emptyMap(),
@@ -118,7 +120,7 @@ internal object LibraryRules {
     fun valid(entry: LibraryCollection): Boolean = collectionId(entry.uid) && entry.aliases.all(::collectionId) &&
         entry.sources.all { isHex(it.key, 32) && collectionId(it.value) } && entry.keys.all { bytes(it) <= 4096 } &&
         entry.name?.let { name(it.v) } != false && entry.color?.let { color(it.v) } != false &&
-        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t).all(Stamps::valid)
+        listOfNotNull(entry.name?.t, entry.color?.t, entry.order?.t, entry.deleted?.t, entry.cloud?.t).all(Stamps::valid)
 
     /** In the [cloud] long texts are inline, limited only by the length of a line. */
     fun valid(entry: LibraryItem, cloud: Boolean = false): Boolean = itemId(entry.uid) && entry.aliases.all(::itemId) &&

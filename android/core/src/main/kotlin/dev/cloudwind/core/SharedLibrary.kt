@@ -72,7 +72,13 @@ class SharedLibrary(
 
     // ==================== Actions of the user ====================
 
-    fun createCollection(name: String, color: String? = null, at: Long? = null): String = write { createCollection(name, color, at) }
+    /** A [private] collection never appears on another device. */
+    fun createCollection(name: String, color: String? = null, at: Long? = null, private: Boolean = false): String =
+        write { createCollection(name, color, at, private) }
+    /** "Sync with your devices", for this phone only. */
+    fun setShared(id: String, shared: Boolean, at: Long? = null) = write { setPrivate(id, !shared, at) }
+    /** "Back up to Google Drive", for all devices. */
+    fun setCloud(id: String, on: Boolean, at: Long? = null) = write { setCloud(id, on, at) }
     fun updateCollection(id: String, name: String? = null, color: String? = null, at: Long? = null) = write { updateCollection(id, name, color, at) }
     fun deleteCollection(id: String, at: Long? = null) = write { deleteCollection(id, at) }
 
@@ -162,7 +168,7 @@ class SharedLibrary(
         for (row in rows.take(limit)) {
             if (row.source != peer) {
                 if (row.kind == CATEGORY) {
-                    collections[row.uid] = db.readCollection(row.uid)
+                    db.readCollection(row.uid)?.let { collections[row.uid] = it }
                 } else db.readItem(row.uid)?.let { item ->
                     val content = item.content?.v
                     val size = 512 + (content?.text?.length ?: 0) + content?.formats.orEmpty().values.sumOf(String::length)
@@ -170,7 +176,7 @@ class SharedLibrary(
                     chars += size
                     items += item
                     // Never an item before its collection, even if that has changed again since.
-                    for (uid in item.memberships.keys) if (uid !in collections && unsent(uid, sent)) collections[uid] = db.readCollection(uid)
+                    for (uid in item.memberships.keys) if (uid !in collections && unsent(uid, sent)) db.readCollection(uid)?.let { collections[uid] = it }
                 }
             }
             upTo = row.rev
@@ -297,8 +303,12 @@ class SharedLibrary(
         ) { memberships.getOrPut(it.string(0)) { ArrayList(1) }.add(it.string(1)) }
         LibraryView(
             rev, full,
-            db.query("SELECT id, name, color, sort_order, updated, exclude_from_all FROM categories WHERE view_rev > ?", from) {
-                ShelfCategory(it.string(0), it.string(1), it.text(2), it.long(3).toInt(), it.long(4), it.long(5) == 1L)
+            db.query(
+                """SELECT id, name, color, sort_order, updated, exclude_from_all, $SHARED, NOT EXISTS (SELECT 1 FROM library_fields f
+                   WHERE f.kind = 0 AND f.uid = categories.id AND f.field = 'cloud' AND f.value = 'false') FROM categories WHERE view_rev > ?""",
+                from,
+            ) {
+                ShelfCategory(it.string(0), it.string(1), it.text(2), it.long(3).toInt(), it.long(4), it.long(5) == 1L, it.long(6) == 1L, it.long(7) == 1L)
             },
             db.query("$ITEM_COLUMNS FROM items WHERE view_rev > ?", from) { shelfItem(it, memberships) },
             removed.filter { it.first == CATEGORY }.associate { it.second to it.third },
@@ -315,7 +325,7 @@ class SharedLibrary(
     /** The complete state as others would receive it, sorted by id. */
     fun snapshot(): LibraryPage = db.transaction {
         LibraryPage(
-            collections = db.query("SELECT uid FROM library_objects WHERE kind = 0 ORDER BY uid") { it.string(0) }.map(db::readCollection),
+            collections = db.query("SELECT uid FROM library_objects WHERE kind = 0 ORDER BY uid") { it.string(0) }.mapNotNull(db::readCollection),
             items = db.query("SELECT uid FROM library_objects WHERE kind = 1 ORDER BY uid") { it.string(0) }.mapNotNull(db::readItem),
         )
     }
