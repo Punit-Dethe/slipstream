@@ -122,6 +122,35 @@ fn remote_texts(shelf: &SqliteStore) -> BTreeSet<String> {
     result
 }
 
+/// The item rows in Drive by uid. Several writers' rows of one item keep the last one read.
+fn drive_items(cloud: &Fake) -> BTreeMap<String, cloudwind_shelf_core::sqlite::LibraryItem> {
+    let mut result = BTreeMap::new();
+    for key in cloud.keys() {
+        if let Some(state) = StateKey::parse(&key) {
+            read_state(&state, cloud.get(&key, 0).unwrap(), |record| {
+                if let CloudRecord::Item(item) = record {
+                    result.insert(item.uid.clone(), *item);
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+    result
+}
+
+fn one_file_per_shard(cloud: &Fake) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for key in cloud.keys() {
+        if let Some(state) = StateKey::parse(&key) {
+            if !seen.insert((state.writer.to_owned(), state.bucket)) {
+                return Err(key);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn cloud_text(cloud: &Fake) -> String {
     let mut result = String::new();
     for key in cloud.keys() {
@@ -559,32 +588,32 @@ fn drive_withholds_new_payloads_and_preserves_old_objects_and_memberships() {
     cloud.advance(31 * 24 * 60 * 60);
     flush(&mut ca);
     let keys = cloud.keys();
-    assert!(old_states.iter().all(|key| keys.contains(key)));
+    // One current file per shard: the withheld row moved into the replacement on its own.
+    assert!(old_states.iter().all(|key| !keys.contains(key)));
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
     assert!(keys.contains(&old_blob));
     assert!(keys.contains(&old_thumb));
     assert!(!keys.contains(&format!("{BLOB}{new_hash}")));
     assert!(!keys.contains(&format!("{THUMB}{new_hash}")));
     assert!(!cloud_text(&cloud).contains("direct only"));
-    let mut saw_mixed = false;
-    for key in keys.iter().filter(|key| !old_states.contains(*key)) {
-        if let Some(state) = StateKey::parse(key) {
-            read_state(&state, cloud.get(key, 0).unwrap(), |record| {
-                if let CloudRecord::Item(item) = record {
-                    assert!(!item.memberships.contains_key(&wifi_uid));
-                    assert_ne!(item.uid, local.id.0);
-                    saw_mixed |= item.uid == mixed.id.0 && item.memberships.len() == 1;
-                }
-                Ok(())
-            })
-            .unwrap();
-        }
-    }
-    assert!(saw_mixed);
+    let rows = drive_items(&cloud);
+    assert!(!rows.contains_key(&local.id.0));
+    // A republished mixed item keeps only its backed-up membership.
+    assert_eq!(rows[&mixed.id.0].memberships.len(), 1);
+    assert!(!rows[&mixed.id.0].memberships.contains_key(&wifi_uid));
+    // The old row of an item only in the not-backed-up collection stays as it was.
+    assert!(rows[&old_file.id.0].memberships[&wifi_uid].v);
+    assert!(rows[&old_file.id.0].content.is_some());
+    let current_states: BTreeSet<_> = cloud
+        .keys()
+        .into_iter()
+        .filter(|key| StateKey::parse(key).is_some_and(|state| state.bucket != COLLECTIONS))
+        .collect();
 
     // Simulate a writer whose later shard omits both an old item and a membership.
     // A receiver that already merged the old shard must keep both.
     let mut originals = Vec::new();
-    for key in &old_states {
+    for key in &current_states {
         let mut bytes = Vec::new();
         cloud.get(key, 0).unwrap().read_to_end(&mut bytes).unwrap();
         originals.push((key, bytes));
@@ -2112,4 +2141,264 @@ fn a_selected_file_does_not_wait_for_downloads_ahead_of_need() {
     assert!(ticket.all_here());
     assert!(started <= 2);
     handle.wait_idle();
+}
+
+// What the computers send when collection switches are in play (send cases a-e). LAN is
+// `library_changes`, the hub is `hub_take_records`, Drive is the published shards.
+
+fn hub_sent(store: &SqliteStore) -> BTreeMap<String, cloudwind_shelf_core::sqlite::LibraryItem> {
+    let mut result = BTreeMap::new();
+    store
+        .hub_take_records(|record| {
+            if let CloudRecord::Item(item) = record {
+                result.insert(item.uid.clone(), *item);
+            }
+            true
+        })
+        .unwrap();
+    result
+}
+
+fn lan_sent(
+    store: &SqliteStore,
+    since: Option<&str>,
+) -> BTreeMap<String, cloudwind_shelf_core::sqlite::LibraryItem> {
+    let page = store.library_changes(since, 500).unwrap();
+    assert!(!page.more);
+    page.items
+        .into_iter()
+        .map(|item| (item.uid.clone(), item))
+        .collect()
+}
+
+fn bare(item: &cloudwind_shelf_core::sqlite::LibraryItem) -> bool {
+    item.content.is_none()
+        && item.title.is_none()
+        && item.memberships.is_empty()
+        && item.keys.is_empty()
+}
+
+fn texts_in(store: &SqliteStore, name: &str) -> BTreeSet<String> {
+    let category = store
+        .categories()
+        .into_iter()
+        .find(|category| category.name == name)
+        .unwrap()
+        .id;
+    store
+        .list(&cloudwind_shelf_core::Query::Category(category), 100, 0)
+        .into_iter()
+        .filter_map(|item| match item.payload {
+            cloudwind_shelf_core::Payload::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn send_a_deletes_and_protections_in_a_collection_backed_up_nowhere_reach_drive_and_the_hub() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let recipes = cat(&a, "Recipes");
+    let deleted = note(&a, &recipes, "delete marker");
+    let protected = note(&a, &recipes, "protect marker");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    let mut cb = computer(b.clone(), &cloud, 2);
+    flush(&mut ca);
+    flush(&mut cb);
+    assert!(remote_texts(&b).contains("delete marker"));
+    a.set_category_cloud(&recipes, false).unwrap();
+    flush(&mut ca);
+    a.hub_capture(true).unwrap();
+
+    a.delete(&deleted.id).unwrap();
+    a.protect_existing_item(&protected.id).unwrap();
+    let hub = hub_sent(&a);
+    assert!(bare(&hub[&deleted.id.0]) && hub[&deleted.id.0].deleted.as_ref().unwrap().v);
+    assert!(bare(&hub[&protected.id.0]) && hub[&protected.id.0].withdrawn.as_ref().unwrap().v);
+
+    flush(&mut ca);
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    let rows = drive_items(&cloud);
+    assert!(bare(&rows[&deleted.id.0]) && rows[&deleted.id.0].deleted.as_ref().unwrap().v);
+    assert!(bare(&rows[&protected.id.0]) && rows[&protected.id.0].withdrawn.as_ref().unwrap().v);
+    let dump = cloud_text(&cloud);
+    assert!(!dump.contains("delete marker") && !dump.contains("protect marker"));
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    flush(&mut cb);
+    assert!(!remote_texts(&b).contains("delete marker"));
+    assert!(!remote_texts(&b).contains("protect marker"));
+}
+
+#[test]
+fn send_b_a_delete_in_a_private_collection_that_was_shared_reaches_drive_and_the_hub_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let work = cat(&a, "Work");
+    let gone = note(&a, &work, "deleted while private");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    lan(&a, &b, "a");
+    a.set_category_shared(&work, false).unwrap();
+    flush(&mut ca);
+    a.hub_capture(true).unwrap();
+    let since = b.library_cursor("a").unwrap();
+
+    a.delete(&gone.id).unwrap();
+    let hub = hub_sent(&a);
+    assert!(bare(&hub[&gone.id.0]) && hub[&gone.id.0].deleted.as_ref().unwrap().v);
+    // The network keeps the private rule until sync is turned back on.
+    assert!(!lan_sent(&a, since.as_deref()).contains_key(&gone.id.0));
+    flush(&mut ca);
+    let rows = drive_items(&cloud);
+    assert!(bare(&rows[&gone.id.0]) && rows[&gone.id.0].deleted.as_ref().unwrap().v);
+    assert!(!cloud_text(&cloud).contains("deleted while private"));
+
+    a.set_category_shared(&work, true).unwrap();
+    flush(&mut ca);
+    lan(&a, &b, "a");
+    assert!(!texts_in(&b, "Work").contains("deleted while private"));
+}
+
+#[test]
+fn send_c_leaving_the_last_backed_up_collection_sends_only_the_removal() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let kept = cat(&a, "Backed up");
+    let offline = cat(&a, "Not backed up");
+    let private = cat(&a, "Private");
+    let to_offline = note(&a, &kept, "moves to not backed up");
+    let to_private = note(&a, &kept, "moves to private");
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    let kept_uid = drive_items(&cloud)[&to_offline.id.0]
+        .memberships
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    a.set_category_cloud(&offline, false).unwrap();
+    a.set_category_shared(&private, false).unwrap();
+    flush(&mut ca);
+    a.hub_capture(true).unwrap();
+    let since = a.library_tip().unwrap();
+
+    a.set_category(&to_offline.id, Some(offline.clone()))
+        .unwrap();
+    a.set_category(&to_private.id, Some(private.clone()))
+        .unwrap();
+    let hub = hub_sent(&a);
+    flush(&mut ca);
+    let rows = drive_items(&cloud);
+    for sent in [&hub, &rows] {
+        for item in [&to_offline, &to_private] {
+            let record = &sent[&item.id.0];
+            assert!(record.content.is_none() && record.title.is_none());
+            assert_eq!(record.memberships.len(), 1);
+            assert!(!record.memberships[&kept_uid].v);
+        }
+    }
+    assert!(!cloud_text(&cloud).contains("moves to"));
+    // On the network a not-backed-up collection is still shared; a private one is not.
+    let lan = lan_sent(&a, Some(&since));
+    assert_eq!(lan[&to_offline.id.0].memberships.len(), 2);
+    assert!(lan[&to_offline.id.0].content.is_some());
+    let record = &lan[&to_private.id.0];
+    assert!(record.content.is_none());
+    assert_eq!(record.memberships.len(), 1);
+    assert!(!record.memberships[&kept_uid].v);
+}
+
+#[test]
+fn send_d_a_republished_mixed_item_drops_its_old_membership_from_drive() {
+    let dir = tempfile::tempdir().unwrap();
+    let cloud = Fake::default();
+    let a = shelf(&dir.path().join("a"), 1);
+    let on = cat(&a, "On");
+    let off = cat(&a, "Off");
+    let mixed = note(&a, &on, "mixed item");
+    a.add_category(&mixed.id, &off).unwrap();
+    let mut ca = computer(a.clone(), &cloud, 1);
+    flush(&mut ca);
+    assert_eq!(drive_items(&cloud)[&mixed.id.0].memberships.len(), 2);
+    a.hub_capture(true).unwrap();
+    a.set_category_cloud(&off, false).unwrap();
+    a.set_favorite(&mixed.id, true).unwrap();
+    let hub = hub_sent(&a);
+    assert_eq!(hub[&mixed.id.0].memberships.len(), 1);
+    flush(&mut ca);
+    cloud.advance(31 * 24 * 60 * 60);
+    flush(&mut ca);
+    assert_eq!(one_file_per_shard(&cloud), Ok(()));
+    let row = &drive_items(&cloud)[&mixed.id.0];
+    assert_eq!(row.memberships.len(), 1);
+    assert!(row.favorite.as_ref().unwrap().v);
+    let fresh = shelf(&dir.path().join("fresh"), 3);
+    flush(&mut computer(fresh.clone(), &cloud, 3));
+    assert_eq!(
+        texts_in(&fresh, "On"),
+        BTreeSet::from(["mixed item".to_owned()])
+    );
+    assert!(texts_in(&fresh, "Off").is_empty());
+}
+
+#[test]
+fn send_e_a_private_collection_edited_then_shared_again_reads_again_before_it_restamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = shelf(&dir.path().join("a"), 1);
+    let b = shelf(&dir.path().join("b"), 2);
+    let work = cat(&a, "Work");
+    let deleted = note(&a, &work, "deleted while private");
+    let moved = note(&a, &work, "moved out while private");
+    note(&a, &work, "removed elsewhere");
+    note(&a, &work, "stays");
+    lan(&a, &b, "a");
+    lan(&b, &a, "b");
+    a.set_category_shared(&work, false).unwrap();
+    let since = b.library_cursor("a").unwrap();
+    a.delete(&deleted.id).unwrap();
+    a.set_category(&moved.id, None).unwrap();
+    a.update_category(&work, Some("Work (renamed here)"), None)
+        .unwrap();
+    // Elsewhere, meanwhile: one item leaves, one arrives, and the collection is renamed.
+    let b_work = b
+        .categories()
+        .into_iter()
+        .find(|category| category.name == "Work")
+        .unwrap()
+        .id;
+    let removed = b
+        .list(
+            &cloudwind_shelf_core::Query::Category(b_work.clone()),
+            100,
+            0,
+        )
+        .into_iter()
+        .find(|item| {
+            item.payload == cloudwind_shelf_core::Payload::Text("removed elsewhere".into())
+        })
+        .unwrap();
+    b.remove_category(&removed.id, &b_work).unwrap();
+    note(&b, &b_work, "added elsewhere");
+    b.update_category(&b_work, Some("Work (renamed elsewhere)"), None)
+        .unwrap();
+    // Nothing of the private collection went out on the network.
+    assert!(lan_sent(&a, since.as_deref()).is_empty());
+
+    a.set_category_shared(&work, true).unwrap();
+    // The restamp waits for the full read from the other computer.
+    lan(&b, &a, "b");
+    lan(&a, &b, "a");
+    for store in [&a, &b] {
+        assert_eq!(
+            texts_in(store, "Work (renamed elsewhere)"),
+            BTreeSet::from(["stays".to_owned(), "added elsewhere".to_owned()])
+        );
+    }
 }

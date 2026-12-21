@@ -633,8 +633,19 @@ impl SqliteStore {
 
     /// Mark a category shared (the default) or private on this device. Emits `CountsChanged`.
     pub fn set_category_shared(&self, id: &CategoryId, shared: bool) -> Result<()> {
-        let conn = self.lock();
-        let n = conn
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        if shared {
+            super::library_sync_schema::begin_reshare(&tx, &id.0)?;
+        } else {
+            tx.execute(
+                "DELETE FROM library_fields WHERE kind = 0 AND field = ?2
+                 AND uid = (SELECT sync_uid FROM categories WHERE id = ?1)",
+                params![id.0, super::library_sync_schema::RESHARE],
+            )
+            .db()?;
+        }
+        let n = tx
             .execute(
                 "UPDATE categories SET shared = ?1 WHERE id = ?2",
                 params![shared, id.0],
@@ -643,6 +654,9 @@ impl SqliteStore {
         if n == 0 {
             return Err(ShelfError::CategoryNotFound(id.0.clone()));
         }
+        super::library_sync_schema::finish_reshare(&tx)?;
+        tx.commit().db()?;
+        drop(conn);
         self.emit([ShelfEvent::CountsChanged]);
         Ok(())
     }

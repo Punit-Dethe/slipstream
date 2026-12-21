@@ -1464,7 +1464,20 @@ fn read_item(
         }
     }
     let redacted = withdrawn(&f) || deleted(&f);
-    if !any_shared && (withheld || (!any_removed && !redacted)) {
+    if cloud && redacted && withheld && !any_shared {
+        // A delete or protection always reaches Drive and the hub, even from collections that
+        // are private or backed up nowhere: a bare record without content or memberships.
+        return Ok(Some(LibraryItem {
+            uid: uid.clone(),
+            deleted: get(&f, "deleted")?,
+            withdrawn: get(&f, "withdrawn")?,
+            aliases: aliases(conn, ITEM, &uid)?,
+            ..LibraryItem::default()
+        }));
+    }
+    // Leaving the last collection this route may carry still sends those removals, without
+    // content. Only an item with nothing left to send on this route is withheld entirely.
+    if !any_shared && ((withheld && memberships.is_empty()) || (!any_removed && !redacted)) {
         return Ok(None);
     }
     // An item that is only in History tells the others no more than where it was removed.
@@ -1868,7 +1881,23 @@ impl SqliteStore {
             .db()?;
         tx.execute("DELETE FROM library_sent WHERE peer = ?1", [peer])
             .db()?;
+        tx.execute(
+            "DELETE FROM meta WHERE key = 'library_reread:' || ?1",
+            [peer],
+        )
+        .db()?;
+        super::library_sync_schema::finish_reshare(&tx)?;
         tx.commit().db()
+    }
+
+    /// Restamp collections whose sync was turned back on once the other devices were read again,
+    /// or once that took too long. Called periodically.
+    pub fn library_finish_reshare(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        let restamped = super::library_sync_schema::finish_reshare(&tx)?;
+        tx.commit().db()?;
+        Ok(restamped)
     }
 
     pub fn apply_library_page(&self, peer: &str, page: &LibraryPage) -> Result<Vec<String>> {
@@ -2059,6 +2088,42 @@ impl SqliteStore {
         let conn = self.lock();
         let uid = canonical(&conn, kind, uid)?;
         cloud_wire_record(&conn, kind, uid, true)
+    }
+
+    /// Whether this device keeps its previous Drive row of the object unchanged: the object is
+    /// still here but withheld from cloud routes, as a private collection or as an item whose
+    /// remaining collections are all private or not backed up. Deleted and protected items are
+    /// never kept: they publish a bare record instead.
+    pub fn cloud_preserves(&self, kind: i64, uid: &str) -> Result<bool> {
+        let conn = self.lock();
+        let uid = canonical(&conn, kind, uid)?;
+        let exists = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM library_objects WHERE kind = ?1 AND uid = ?2)",
+                params![kind, uid],
+                |row| row.get::<_, bool>(0),
+            )
+            .db()?;
+        if !exists || cloud_wire_record(&conn, kind, uid.clone(), true)?.is_some() {
+            return Ok(false);
+        }
+        if kind == CATEGORY {
+            return private(&conn, &uid);
+        }
+        let f = fields(&conn, ITEM, &uid)?;
+        if withdrawn(&f) || deleted(&f) {
+            return Ok(false);
+        }
+        for (field, s) in &f {
+            if is_member(field) && s.v == "true" {
+                let category = fields(&conn, CATEGORY, field)?;
+                if private(&conn, field)? || backup_off(&category) || !category.contains_key("name")
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     pub fn cloud_next_record(&self, kind: i64, after: &str) -> Result<Option<CloudRow>> {
@@ -2415,6 +2480,14 @@ impl SqliteStore {
                 params![peer, page.cursor],
             )
             .db()?;
+            if !page.more {
+                tx.execute(
+                    "DELETE FROM meta WHERE key = 'library_reread:' || ?1",
+                    [peer],
+                )
+                .db()?;
+                super::library_sync_schema::finish_reshare(&tx)?;
+            }
         }
         let changed = state(&tx)?.1 != prior_rev;
         tx.commit().db()?;

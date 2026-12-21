@@ -109,6 +109,11 @@ impl AgentShelfApi {
         api
     }
 
+    /// Restamp collections whose sync was turned back on, once the wait for a re-read is over.
+    pub(crate) fn finish_reshare(&self) {
+        let _ = self.bridge.store().library_finish_reshare();
+    }
+
     #[cfg(test)]
     fn with_fakes(mut self, auth: Authenticator, io: SecretIo) -> Self {
         self.authenticator = auth;

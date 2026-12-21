@@ -510,10 +510,13 @@ impl SqliteStore {
     }
 
     pub fn cloud_clear_rebuild(&self, bucket: u8) -> Result<()> {
-        self.lock()
-            .execute("DELETE FROM cloud_rebuild WHERE bucket = ?1", [bucket])
+        let mut conn = self.lock();
+        let tx = conn.transaction().db()?;
+        tx.execute("DELETE FROM cloud_rebuild WHERE bucket = ?1", [bucket])
             .db()?;
-        Ok(())
+        // Drive was read again: a re-shared collection may now be restamped.
+        super::library_sync_schema::finish_reshare(&tx)?;
+        tx.commit().db()
     }
 
     pub fn cloud_take_dirty(&self) -> Result<Option<(i64, String, String)>> {
@@ -640,7 +643,7 @@ impl SqliteStore {
         let tx = conn.transaction().db()?;
         tx.execute(
             "UPDATE cloud_writes SET phase = 2 WHERE bucket =
-                (SELECT bucket FROM cloud_writes WHERE key = ?1) AND key != ?1 AND phase != 3",
+                (SELECT bucket FROM cloud_writes WHERE key = ?1) AND key != ?1",
             [key],
         )
         .db()?;
@@ -649,14 +652,16 @@ impl SqliteStore {
         tx.commit().db()
     }
 
-    pub fn cloud_retain_write(&self, key: &str) -> Result<()> {
-        self.lock()
+    /// Select a tracked row for the write being prepared. Returns whether it was tracked as is.
+    pub fn cloud_claim_row(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {
+        Ok(self
+            .lock()
             .execute(
-                "UPDATE cloud_writes SET phase = 3 WHERE key = ?1 AND phase != 3",
-                [key],
+                "UPDATE cloud_rows SET selected = 1 WHERE (kind, uid, digest) = (?1, ?2, ?3)",
+                params![kind, uid, digest],
             )
-            .db()?;
-        Ok(())
+            .db()?
+            != 0)
     }
 
     pub fn cloud_owns_record(&self, kind: i64, uid: &str, digest: &str) -> Result<bool> {

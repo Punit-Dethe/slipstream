@@ -50,9 +50,20 @@ route ([COLLECTION_SYNC.md](COLLECTION_SYNC.md)). The cloud adds a route, not a 
 
 “Back up to Google Drive” is a replicated collection setting shared by your devices. When it is off, the collection record
 keeps syncing through Drive, but its memberships and items travel only directly over the local network. A mixed item still
-qualifies through a cloud-on shared collection, with only its cloud-on shared memberships. An item with only cloud-off shared
-memberships sends no payload, file or thumbnail. The change leaves existing Drive data in place. Turning backup on again
-makes current items eligible. A private collection and its memberships are excluded entirely. See [COLLECTION_SYNC.md](COLLECTION_SYNC.md).
+qualifies through a cloud-on shared collection, with only its cloud-on shared memberships; a republish drops an old cloud-off
+membership. An item with only cloud-off or private memberships sends no content, file or thumbnail. Two records still go out
+for it: a record with only the membership changes, no content, when it leaves its last cloud-on shared collection, and a bare
+record (uid and `deleted` or `withdrawn` stamp, no content, no memberships) when it is deleted or protected. Drive never keeps
+an old row of a deleted or protected item. The switch, or making a collection private, leaves other existing Drive data in
+place: each device carries its previous rows of withheld items and private collections into its next write of the shard.
+Turning backup on again makes current items eligible. A private collection and its memberships are otherwise excluded
+entirely. The full send rules are in [COLLECTION_SYNC.md](COLLECTION_SYNC.md#what-each-device-sends).
+
+**Older devices ignore `cloud`.** A device from before these switches does not know the field. It sees the withheld rows as
+missing from Drive and, after its usual 5 minutes, publishes those items with all their memberships, files and thumbnails.
+While such a device is in the group, “Back up to Google Drive” off does not keep the collection's items out of Drive. Its
+collection fingerprint also differs, so it republishes the collection record once; that is harmless, because a record without
+`cloud` leaves the stored value alone.
 
 A thumbnail is worth its space because a phone away from home cannot make one without downloading the whole file: a thousand of them
 are about 30 MB.
@@ -150,8 +161,10 @@ slipstream/v1/
   Ordinary changes only rebuild affected shards. Item aliases can connect shards, so they are merged together. A changed collection alias can affect memberships in
   every shard. A verified local publication updates coverage without being imported back into the library. SQLite tracks changed library rows and file work by shard.
   Shard replacement, missing objects, and omitted rows or memberships only change cloud coverage. They never retract fields from
-  the local library. Only explicit stamped changes can remove an item or membership. Existing Drive data withheld by the
-  backup switch is retained when publishing other changes and during cleanup.
+  the local library. Only explicit stamped changes can remove an item or membership. A writer has at most one current file per
+  shard: rows it withholds (backup switch or a private collection) are copied unchanged from its previous file into the next one,
+  together with the file and thumbnail references they keep alive, and the previous file is cleaned up as usual. Rows of deleted
+  or protected items and old cloud-off memberships of mixed items are not copied.
 - Unreadable state objects remain in place, do not count as coverage, and are surfaced in status. Other objects still merge. Readers cap headers at 4 KiB,
   record lines at 8 MiB, and each gzip stream at 256 MiB after decompression. Unknown versions and non-null `enc` headers are unreadable.
   Before deleting a replaced shard, the engine checks the current Drive checksum by file ID, or reads the bytes if the checksum is unavailable. A takeover

@@ -16,7 +16,7 @@ pub use store::{
 };
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, BufWriter, Read, Seek, Write},
     path::{Path, PathBuf},
@@ -85,6 +85,8 @@ struct PreparedWrite {
     aliases: i64,
     body: tempfile::NamedTempFile,
     bytes: u64,
+    /// Files referenced by the rows kept from the previous write.
+    kept_files: Vec<String>,
 }
 
 pub struct Engine<S, C> {
@@ -356,7 +358,14 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.recover_writes()?;
         self.work
             .extend(self.shelf.cloud_buckets_with_pending(now, options.flush)?);
-        self.reclaim_reenabled_rows()?;
+        // Earlier builds kept whole superseded shards; fold their withheld rows into a new write.
+        self.work.extend(
+            self.shelf
+                .cloud_writes()?
+                .into_iter()
+                .filter(|write| write.phase == 3)
+                .map(|write| write.bucket),
+        );
         for bucket in &self.work {
             self.shelf
                 .cloud_select_bucket(*bucket, now, options.flush, checked)?;
@@ -912,43 +921,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(())
     }
 
-    fn reclaim_reenabled_rows(&self) -> anyhow::Result<()> {
-        let withheld = self.shelf.cloud_withheld_collections()?;
-        for write in self
-            .shelf
-            .cloud_writes()?
-            .into_iter()
-            .filter(|write| write.phase == 3 && self.work.contains(&write.bucket))
-        {
-            // A retired shard can have the only cloud copy of a row. When it
-            // becomes eligible again, include it in the replacement even if
-            // the old shard already covers its current contents.
-            let outcome = self.read_written_state(&write, |record| {
-                if !self.retains_state(&record, &withheld)? {
-                    let kind = kind(&record);
-                    if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {
-                        let digest = fingerprint(&local)?;
-                        if !self.shelf.cloud_owns_record(kind, local.uid(), &digest)? {
-                            self.shelf.cloud_mark_owner(
-                                kind,
-                                local.uid(),
-                                bucket(&local),
-                                Some(""),
-                            )?;
-                        }
-                    }
-                }
-                Ok(())
-            });
-            match outcome {
-                Ok(()) => {}
-                Err(err) if invalid_state(&err) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
     fn publish(&mut self, writer: &str, now: i64, flush: bool) -> anyhow::Result<bool> {
         let writes = self.shelf.cloud_writes()?;
         let mut changed = false;
@@ -994,6 +966,67 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         failure.map_or(Ok(changed), |err| Err(err.into()))
     }
 
+    /// The digest of the rows selected for this shard, and whether there are any.
+    fn selection_digest(&self, bucket: u8) -> anyhow::Result<(String, bool)> {
+        let mut after = String::new();
+        let mut any = false;
+        let mut digest = Sha256::new();
+        while let Some(row) = self.shelf.cloud_next_selected(bucket, &after)? {
+            any = true;
+            digest.update(row.digest);
+            after = row.uid;
+        }
+        Ok((format!("{:x}", digest.finalize()), any))
+    }
+
+    /// Rows of this device's previous write that the next write keeps one by one: those of
+    /// objects now withheld from Drive (a private collection, or an item only in private or
+    /// not-backed-up collections). Deleted and protected items are not kept, and neither is any
+    /// row the current record replaces, so a mixed item loses its old not-backed-up membership.
+    /// A row withheld until now that may be published again is selected here, so it is not lost
+    /// while it waits for other devices to cover it. Returns the kept rows by uid and whether the
+    /// selection changed.
+    fn kept_rows(
+        &self,
+        bucket: u8,
+        writes: &[CloudWrite],
+    ) -> anyhow::Result<(BTreeMap<String, CloudRecord>, bool)> {
+        let mut kept = BTreeMap::new();
+        let mut reclaimed = false;
+        let sources = writes
+            .iter()
+            .filter(|write| write.bucket == bucket && write.phase == 1)
+            .chain(
+                writes
+                    .iter()
+                    .filter(|write| write.bucket == bucket && write.phase == 3),
+            );
+        for write in sources {
+            let outcome = self.read_written_state(write, |record| {
+                if kept.contains_key(record.uid()) {
+                    return Ok(());
+                }
+                let kind = kind(&record);
+                if self.shelf.cloud_preserves(kind, record.uid())? {
+                    kept.insert(record.uid().to_owned(), record);
+                } else if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {
+                    let digest = fingerprint(&local)?;
+                    reclaimed |= wire::bucket(&local) == bucket
+                        && !self.shelf.cloud_selected(kind, local.uid(), &digest)?
+                        && self.shelf.cloud_claim_row(kind, local.uid(), &digest)?;
+                }
+                Ok(())
+            });
+            match outcome {
+                Ok(()) => {}
+                // A damaged write keeps its existing checksum-based handling.
+                Err(err) if invalid_state(&err) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok((kept, reclaimed))
+    }
+
     fn prepare_write(
         &mut self,
         writes: &[CloudWrite],
@@ -1011,22 +1044,17 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         if !flush && self.shelf.cloud_bucket_waiting(bucket, now)? && self.takeover.is_empty() {
             return Ok(None);
         }
-        let mut after = String::new();
-        let mut next = self.shelf.cloud_next_selected(bucket, &after)?;
-        if next.is_none() && active.is_none() {
+        let retired = writes
+            .iter()
+            .any(|write| write.bucket == bucket && write.phase == 3);
+        let (mut digest, any) = self.selection_digest(bucket)?;
+        if !any && active.is_none() && !retired {
             if let Some(pending) = pending {
                 self.abandon_write(pending)?;
             }
             return Ok(None);
         }
-        let mut digest = Sha256::new();
-        while let Some(row) = next {
-            digest.update(row.digest);
-            after = row.uid;
-            next = self.shelf.cloud_next_selected(bucket, &after)?;
-        }
-        let digest = format!("{:x}", digest.finalize());
-        if let Some(active) = active.filter(|write| write.digest == digest) {
+        if let Some(active) = active.filter(|write| write.digest == digest && !retired) {
             if let Some(pending) = pending.take() {
                 self.abandon_write(pending)?;
             }
@@ -1040,11 +1068,45 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Err(err) => return Err(err),
             }
         }
-        after.clear();
+        let (mut kept, reclaimed) = self.kept_rows(bucket, writes)?;
+        if reclaimed {
+            digest = self.selection_digest(bucket)?.0;
+        }
+        let mut after = String::new();
         let mut records = BufWriter::new(tempfile::tempfile()?);
         let mut line = Vec::new();
         let mut aliases = 0;
-        while let Some(row) = self.shelf.cloud_next_selected(bucket, &after)? {
+        let mut kept_files = Vec::new();
+        let mut write_line = |record: &CloudRecord, records: &mut BufWriter<File>| {
+            aliases |= alias_buckets(record);
+            line.clear();
+            serde_json::to_writer(&mut line, record)?;
+            if line.len() as u64 >= LINE_BYTES {
+                return Err(anyhow::Error::from(invalid()));
+            }
+            records.write_all(&line)?;
+            records.write_all(b"\n")?;
+            Ok(())
+        };
+        loop {
+            let row = self.shelf.cloud_next_selected(bucket, &after)?;
+            // Rows kept from the previous write go in uid order between the selected ones.
+            while let Some(entry) = kept.first_entry() {
+                if row.as_ref().is_some_and(|row| entry.key() >= &row.uid) {
+                    if entry.key() == &row.as_ref().unwrap().uid {
+                        entry.remove();
+                    }
+                    break;
+                }
+                let record = entry.remove();
+                if let Some((hash, _)) = content_file(&record) {
+                    kept_files.push(hash.to_owned());
+                }
+                write_line(&record, &mut records)?;
+            }
+            let Some(row) = row else {
+                break;
+            };
             let kind = i64::from(bucket != COLLECTIONS);
             let record = self
                 .shelf
@@ -1054,14 +1116,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 self.work.insert(bucket);
                 anyhow::bail!("library changed while preparing cloud state");
             }
-            aliases |= alias_buckets(&record);
-            line.clear();
-            serde_json::to_writer(&mut line, &record)?;
-            if line.len() as u64 >= LINE_BYTES {
-                return Err(invalid().into());
-            }
-            records.write_all(&line)?;
-            records.write_all(b"\n")?;
+            write_line(&record, &mut records)?;
             after = row.uid;
         }
         let mut records = records.into_inner().map_err(|err| err.into_error())?;
@@ -1109,6 +1164,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             aliases,
             body,
             bytes,
+            kept_files,
         }))
     }
 
@@ -1122,6 +1178,7 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             write,
             aliases,
             body,
+            kept_files,
             ..
         } = pending;
         let bucket = write.bucket;
@@ -1149,6 +1206,9 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         self.shelf
             .cloud_index_state(&write.key, Some(&self.device), aliases)?;
         self.shelf.cloud_own_references(&write.key, bucket)?;
+        for hash in &kept_files {
+            self.shelf.cloud_reference(&write.key, hash)?;
+        }
         self.shelf.cloud_commit_write(&write.key)?;
         if self.shelf.cloud_commit_coverage(bucket)? {
             self.shelf.cloud_mark_rebuild(bucket)?;
@@ -1157,22 +1217,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
             hub.published(&write.key);
         }
         Ok(true)
-    }
-
-    // Keep immutable snapshots with withheld memberships where they are. Their
-    // inventory references also keep the already-backed-up blobs and thumbnails alive.
-    fn retains_state(
-        &self,
-        record: &CloudRecord,
-        withheld: &BTreeSet<String>,
-    ) -> anyhow::Result<bool> {
-        match record {
-            CloudRecord::Item(item) => {
-                Ok(item.memberships.keys().any(|uid| withheld.contains(uid)))
-            }
-            CloudRecord::Collection(collection) => Ok(withheld.contains(&collection.uid)
-                && self.shelf.cloud_collection_is_private(&collection.uid)?),
-        }
     }
 
     fn read_written_state(
@@ -1196,54 +1240,17 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
         Ok(())
     }
 
-    fn retains_write(
-        &self,
-        write: &CloudWrite,
-        withheld: &BTreeSet<String>,
-    ) -> anyhow::Result<bool> {
-        if withheld.is_empty() {
-            return Ok(false);
-        }
-        let mut keep = false;
-        match self.read_written_state(write, |record| {
-            keep |= self.retains_state(&record, withheld)?;
-            Ok(())
-        }) {
-            Ok(()) => Ok(keep),
-            // Preserve the existing checksum-based handling for damaged objects.
-            Err(err) if invalid_state(&err) => Ok(false),
-            Err(err) => Err(err),
-        }
-    }
-
-    fn reclaimed_write(&self, write: &CloudWrite) -> anyhow::Result<bool> {
-        let mut covered = true;
-        self.read_written_state(write, |record| {
-            let kind = kind(&record);
-            if let Some(local) = self.shelf.cloud_record(kind, record.uid())? {
-                covered &=
-                    self.shelf
-                        .cloud_owns_record(kind, local.uid(), &fingerprint(&local)?)?;
-            }
-            Ok(())
-        })?;
-        Ok(covered)
-    }
-
     fn cleanup_writes(&mut self) -> anyhow::Result<()> {
-        let withheld = self.shelf.cloud_withheld_collections()?;
         let mut pending = Vec::new();
         for write in self
             .shelf
             .cloud_writes()?
             .into_iter()
-            .filter(|write| write.phase >= 2)
+            .filter(|write| write.phase == 2)
         {
             if self.shelf.cloud_object_health(&write.key)? == Some(-1) {
                 self.shelf.cloud_drop_write(&write.key)?;
-            } else if self.retains_write(&write, &withheld)? {
-                self.shelf.cloud_retain_write(&write.key)?;
-            } else if write.phase == 2 || self.reclaimed_write(&write)? {
+            } else {
                 pending.push(write);
             }
         }
@@ -1266,10 +1273,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
     fn abandon_write(&mut self, write: &CloudWrite) -> anyhow::Result<()> {
         if self.shelf.cloud_object_health(&write.key)? == Some(-1) {
             self.shelf.cloud_drop_write(&write.key)?;
-            return Ok(());
-        }
-        if self.retains_write(write, &self.shelf.cloud_withheld_collections()?)? {
-            self.shelf.cloud_retain_write(&write.key)?;
             return Ok(());
         }
         let deleted = self.store.delete_verified(&write.key, &write.checksum)?;
@@ -1330,7 +1333,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 Err(_) => {}
             }
         }
-        let withheld = self.shelf.cloud_withheld_collections()?;
         for key in std::mem::take(&mut self.takeover) {
             let state = StateKey::parse(&key).ok_or_else(invalid)?;
             let mut safe = true;
@@ -1342,10 +1344,6 @@ impl<S: ObjectStore, C: Fn() -> i64> Engine<S, C> {
                 };
                 let device = read_state(&state, &mut fresh, |record| {
                     self.shelf.cloud_validate(&record)?;
-                    if self.retains_state(&record, &withheld)? {
-                        safe = false;
-                        return Ok(());
-                    }
                     let kind = kind(&record);
                     let current = self.shelf.cloud_record(kind, record.uid())?;
                     safe &= match current {
