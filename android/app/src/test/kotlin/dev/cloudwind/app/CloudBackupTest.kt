@@ -271,6 +271,66 @@ class CloudBackupTest {
         assertEquals("Up to date", state.status)
     }
 
+    @Test fun cancellingGoogleKeepsThePermissionInstructions() = runBlocking {
+        cloud.signIn()
+        google.next = { throw CloudException(Reason.PERMISSION) }
+        drive.revoked = true
+        assertNotNull(finish())
+        val status = state.status
+        assertTrue(state.signInAgain)
+
+        google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+        assertNotNull(cloud.signIn())
+        google.next = { Grant() }
+        cloud.answer(null)
+
+        assertFalse(state.busy)
+        assertTrue(state.signInAgain)
+        assertEquals(status, state.status)
+    }
+
+    @Test fun anOldConnectionErrorIsGoneAtTheNextAttempt() = runBlocking {
+        fun offline() { google.ask = null; google.next = { throw IOException("no route") } }
+        suspend fun cancel() {
+            google.ask = PendingIntent.getActivity(ctx, 0, Intent(), PendingIntent.FLAG_IMMUTABLE)
+            assertNotNull(cloud.signIn())
+            google.next = { Grant() }
+            cloud.answer(null)
+        }
+        offline()
+        cloud.signIn()
+        assertEquals("Connect to the internet and try again.", state.status)
+        cancel()
+        assertEquals("", state.status)
+
+        google.ask = null
+        google.next = { Grant("good") }
+        cloud.signIn()
+        drive.revoked = true
+        google.next = { Grant("newer") }
+        assertNotNull(finish())
+        offline()
+        cloud.signIn()
+        assertEquals("Connect to the internet and try again.", state.status)
+        cancel()
+        assertEquals("Sign in again", state.status)
+        assertTrue(state.signInAgain)
+    }
+
+    @Test fun queuedBackupWaitsForTheUserAfterGoogleAccessIsLost() {
+        signIn()
+        drive.revoked = true
+        assertNotNull(finish())
+        assertTrue(state.signInAgain)
+        val requests = AtomicInteger()
+        drive.fault = { _, _, _, _ -> requests.incrementAndGet(); null }
+
+        assertNull(finish())
+
+        assertEquals(0, requests.get())
+        assertTrue(state.signInAgain)
+    }
+
     @Test fun signingOutStopsAnUploadAndKeepsTheBackup() {
         signIn()
         library.createCollection("Kept")

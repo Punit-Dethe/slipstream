@@ -184,18 +184,19 @@ internal class CloudBackup(
 
     private suspend fun signIn(ask: () -> Grant): PendingIntent? = changing.withLock {
         withContext(Dispatchers.IO) {
-            _state.update { it.copy(busy = true, status = "") }
+            // An earlier failure to connect says nothing any more; what the user has to do about Google stays.
+            _state.update { it.copy(busy = true, status = if (it.status != TRY_AGAIN) it.status else if (it.signInAgain) SIGN_IN_AGAIN else "") }
             var screen: PendingIntent? = null
             try {
                 val grant = ask()
                 screen = grant.ask
                 if (grant.token != null) begin(grant.token)
-                else if (screen == null && _state.value.signInAgain) _state.update { it.copy(status = SIGN_IN_AGAIN) }
             } catch (e: IOException) {
                 val offline = e !is CloudException && message(e) == OFFLINE
-                _state.update { it.copy(status = if (offline) "Connect to the internet and try again." else message(e)) }
+                _state.update { it.copy(status = if (offline) TRY_AGAIN else message(e)) }
+            } finally {
+                _state.update { it.copy(busy = screen != null) }
             }
-            _state.update { it.copy(busy = screen != null) }
             screen
         }
     }
@@ -380,11 +381,13 @@ internal class CloudBackup(
 
     /** Finishes what was begun on screen. */
     internal fun finish(stop: () -> Boolean): IOException? {
+        if (_state.value.signInAgain) return null
         val current = session() ?: return null
         return (pass(current, foreground = false, stop) ?: send(current, stop)).also { current.drive.rest() }
     }
 
-    internal val waitsForUnmetered: Boolean get() = session?.engine?.status()?.metered == true
+    internal val waitsForUnmetered: Boolean
+        get() = !_state.value.signInAgain && session?.engine?.status()?.metered == true
 
     /** Reads and tells everything but files. Returns why it failed. */
     private fun pass(current: Session, foreground: Boolean, stop: () -> Boolean): IOException? = guarded(current) {
@@ -492,6 +495,7 @@ internal class CloudBackup(
         private const val WORK = "slipstream-cloud"
         private const val LARGE = "slipstream-cloud-large"
         private const val REST_MS = 10_000L
+        private const val TRY_AGAIN = "Connect to the internet and try again."
         private const val SIGN_IN_AGAIN = "Sign in again"
         private const val OFFLINE = "Waiting for an internet connection."
         internal const val SYNCING = "Syncing…"

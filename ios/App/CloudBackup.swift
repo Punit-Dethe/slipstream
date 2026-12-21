@@ -175,8 +175,10 @@ final class CloudBackup {
             fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
             run()
-        } catch CloudError.cancelled {}
-        catch { state.status = error.localizedDescription }
+        } catch CloudError.cancelled {
+            // An earlier failure says nothing any more; what the user has to allow in Google stays.
+            if state.status != CloudError.permission.localizedDescription { state.status = state.needsSignIn ? "Sign in again" : "" }
+        } catch { state.status = error.localizedDescription }
     }
 
     func signOut(withdraw: Bool = true) {
