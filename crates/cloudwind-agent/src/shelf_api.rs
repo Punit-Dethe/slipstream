@@ -705,6 +705,10 @@ impl ShelfApi for AgentShelfApi {
         self.bridge.store().insert(item)
     }
 
+    fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
+        self.bridge.store().category_cloud(id)
+    }
+
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {
         self.bridge.store().category_shared(id)
     }

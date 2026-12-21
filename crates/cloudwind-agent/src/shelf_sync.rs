@@ -1179,6 +1179,7 @@ struct DashCategory {
     color: Option<String>,
     order: u32,
     shared: bool,
+    cloud: bool,
 }
 
 /// `GET /api/shelf/categories`: every category with its `shared` flag.
@@ -1192,6 +1193,7 @@ pub(crate) fn web_categories(store: &SqliteStore) -> String {
             color: c.color,
             order: c.position,
             shared: c.shared,
+            cloud: c.cloud,
         })
         .collect();
     serde_json::json!({ "categories": list }).to_string()
@@ -1199,15 +1201,35 @@ pub(crate) fn web_categories(store: &SqliteStore) -> String {
 
 /// `POST /api/shelf/categories/{id}/shared` with `{"shared": bool}` -> (status, json).
 pub(crate) fn web_set_shared(store: &SqliteStore, id: &str, body: &[u8]) -> (u16, String) {
-    let Some(shared) = serde_json::from_slice::<Value>(body)
+    web_set_category_switch(id, body, "shared", |id, value| {
+        store.set_category_shared(id, value)
+    })
+}
+
+pub(crate) fn web_set_cloud(store: &SqliteStore, id: &str, body: &[u8]) -> (u16, String) {
+    web_set_category_switch(id, body, "cloud", |id, value| {
+        store.set_category_cloud(id, value)
+    })
+}
+
+fn web_set_category_switch(
+    id: &str,
+    body: &[u8],
+    field: &str,
+    set: impl FnOnce(&CategoryId, bool) -> cloudwind_shelf_core::Result<()>,
+) -> (u16, String) {
+    let Some(value) = serde_json::from_slice::<Value>(body)
         .ok()
-        .and_then(|v| v.get("shared").and_then(Value::as_bool))
+        .and_then(|v| v.get(field).and_then(Value::as_bool))
     else {
         return (400, r#"{"error":"bad_request"}"#.into());
     };
     let id = CategoryId(percent_decode(id));
-    match store.set_category_shared(&id, shared) {
-        Ok(()) => (200, serde_json::json!({ "id": id.0, "shared": shared }).to_string()),
+    match set(&id, value) {
+        Ok(()) => (
+            200,
+            serde_json::json!({ "id": id.0, (field): value }).to_string(),
+        ),
         Err(ShelfError::CategoryNotFound(_)) => (404, r#"{"error":"not_found"}"#.into()),
         Err(_) => (500, r#"{"error":"internal"}"#.into()),
     }

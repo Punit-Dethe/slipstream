@@ -551,6 +551,7 @@ fn main() -> anyhow::Result<()> {
             active: false,
             is_category: true,
             private_cat: false,
+            cloud_off: false,
             has_color: false,
             color_hex: "".into(),
             pill_bg: zero,
@@ -1571,6 +1572,8 @@ fn main() -> anyhow::Result<()> {
                 })?;
                 if i == 1 {
                     muted_store.set_category_shared(&cid, false)?;
+                } else if i == 2 {
+                    muted_store.set_category_cloud(&cid, false)?;
                 }
             }
             for (i, hex) in ["#1A2B45", "#0A84FF", "#3E1D24", "#1B3526"].iter().enumerate() {

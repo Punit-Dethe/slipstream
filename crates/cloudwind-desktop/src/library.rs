@@ -277,7 +277,12 @@ pub fn install(window: &MainWindow, backend: Arc<dyn Backend>, post: Poster) -> 
     state.on_add_category(|name| with_lib(|l| l.add_category(&name)));
     state.on_rename_category(|id, name| with_lib(|l| l.rename_category(&id, &name)));
     state.on_delete_category(|id| with_lib(|l| l.delete_category(&id)));
-    state.on_set_category_private(|id, private| with_lib(|l| l.set_category_private(&id, private)));
+    state.on_set_category_shared(|id, shared| {
+        with_lib(|l| l.set_category_switch(&id, "shared", shared))
+    });
+    state.on_set_category_cloud(|id, cloud| {
+        with_lib(|l| l.set_category_switch(&id, "cloud", cloud))
+    });
     state.on_close_detail(|| with_lib(|l| l.close_detail()));
     state.on_load_devices(|| with_lib(|l| l.load_devices()));
     state.on_open_new_clip(|| with_lib(|l| l.open_new_clip()));
@@ -807,7 +812,14 @@ impl Library {
         for cat in &st.overview.categories {
             tabs.push(LibTab {
                 private: !cat.shared,
-                ..tab(&format!("cat:{}", cat.id), &cat.name, cat.count, &st.tab, true)
+                cloud_off: !cat.cloud,
+                ..tab(
+                    &format!("cat:{}", cat.id),
+                    &cat.name,
+                    cat.count,
+                    &st.tab,
+                    true,
+                )
             });
         }
         let state = ui.global::<LibraryState>();
@@ -1747,19 +1759,21 @@ impl Library {
         );
     }
 
-    /// Private categories are only on this computer; shared ones (the default) sync to phones and
-    /// other computers.
-    fn set_category_private(&self, tab_id: &str, private: bool) {
-        let Some(id) = tab_id.strip_prefix("cat:").map(str::to_owned) else { return };
-        let body = json!({ "shared": !private });
+    fn set_category_switch(&self, tab_id: &str, field: &'static str, value: bool) {
+        let Some(id) = tab_id.strip_prefix("cat:").map(str::to_owned) else {
+            return;
+        };
+        let body = json!({ (field): value });
         self.spawn(
             true,
-            move |b| b.post(&format!("/api/shelf/categories/{}/shared", backend::encode(&id)), &body),
+            move |b| {
+                b.post(
+                    &format!("/api/shelf/categories/{}/{field}", backend::encode(&id)),
+                    &body,
+                )
+            },
             move |l, res| match res {
-                Ok(_) => {
-                    l.toast(if private { "Only on this device" } else { "Shared with your devices" });
-                    l.load_overview();
-                }
+                Ok(_) => l.load_overview(),
                 Err(e) => l.error_toast(error_text(&e)),
             },
         );
@@ -1917,6 +1931,7 @@ fn tab(id: &str, label: &str, count: u32, active: &str, is_category: bool) -> Li
         active: id == active,
         is_category,
         private: false,
+        cloud_off: false,
     }
 }
 

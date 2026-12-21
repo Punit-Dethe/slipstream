@@ -47,6 +47,7 @@ export struct LibTab {
     is-category: bool,
     // Private category: only on this computer, not synced to phones or other computers.
     private: bool,
+    cloud-off: bool,
 }
 
 export struct LibOption {
@@ -153,7 +154,8 @@ export global LibraryState {
     callback add-category(string);
     callback rename-category(string, string);
     callback delete-category(string);
-    callback set-category-private(/* tab id */ string, bool);
+    callback set-category-shared(/* tab id */ string, bool);
+    callback set-category-cloud(/* tab id */ string, bool);
     callback close-detail();
     callback load-devices();
     callback open-new-clip();

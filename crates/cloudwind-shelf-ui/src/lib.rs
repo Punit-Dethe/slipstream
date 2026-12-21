@@ -1308,6 +1308,7 @@ impl ControllerState {
             &self.categories,
             &self.active_tab,
             |id| self.api.category_shared(id) == Some(false),
+            |id| self.api.category_cloud(id) == Some(false),
             is_light,
         );
         if !self.tabs_bound {

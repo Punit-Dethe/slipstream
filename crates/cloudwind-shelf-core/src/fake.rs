@@ -36,6 +36,7 @@ struct State {
     categories: Vec<Category>,
     /// Shared flag per category (`true` by default, matching SQLite).
     category_shared: HashMap<CategoryId, bool>,
+    category_cloud: HashMap<CategoryId, bool>,
     subscribers: Vec<(Sender<ShelfEvent>, EventWake)>,
     next_id: u64,
     recent_grain_dictations: HashMap<String, u64>,
@@ -124,6 +125,18 @@ impl FakeStore {
         Ok(())
     }
 
+    pub fn set_category_cloud(&self, id: &CategoryId, cloud: bool) -> Result<()> {
+        let mut st = self.lock();
+        if !st.categories.iter().any(|c| &c.id == id) {
+            return Err(ShelfError::CategoryNotFound(id.0.clone()));
+        }
+        if st.category_shared.get(id) != Some(&false) {
+            st.category_cloud.insert(id.clone(), cloud);
+            st.emit(ShelfEvent::CountsChanged);
+        }
+        Ok(())
+    }
+
     /// Set or clear a category's pill background colour (`#RRGGBB` uppercase or `None`).
     pub fn set_category_color(&self, id: &CategoryId, color: Option<&str>) -> Result<()> {
         let normalized = match color {
@@ -152,6 +165,7 @@ impl FakeStore {
             return Ok(false);
         }
         st.category_shared.remove(id);
+        st.category_cloud.remove(id);
         let mut moved = Vec::new();
         for item in &mut st.items {
             let had = item.has_category(id);
@@ -1028,6 +1042,10 @@ impl ShelfApi for FakeShelfApi {
         }
         self.unlocked.forget(id);
         self.store.delete(id)
+    }
+
+    fn category_cloud(&self, id: &CategoryId) -> Option<bool> {
+        self.store.lock().category_cloud.get(id).copied()
     }
 
     fn category_shared(&self, id: &CategoryId) -> Option<bool> {

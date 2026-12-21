@@ -34,6 +34,7 @@ import {
     ChevronRightIcon,
     ChevronLeftIcon,
     LockIcon,
+    CloudOffIcon,
     SlashIcon,
     PaletteIcon,
     TransformIcon,
@@ -399,6 +400,15 @@ component TextTabChip inherits Rectangle {
         alignment: center;
 
         if tab.is-category && tab.private-cat : LockIcon {
+            y: (Theme.tab-height - 11px) / 2;
+            width: 11px;
+            height: 11px;
+            icon-color: tab.active
+                ? Theme.tab-active-count
+                : tab.has-color ? tab.pill-count-fg : Theme.tab-count;
+        }
+
+        if tab.is-category && tab.cloud-off : CloudOffIcon {
             y: (Theme.tab-height - 11px) / 2;
             width: 11px;
             height: 11px;

@@ -514,11 +514,24 @@ fn handle_conn(mut stream: TcpStream, runtime: &Arc<Runtime>, drops: &Arc<DropSt
             write_response(&mut stream, "200 OK", "application/json; charset=utf-8", body.as_bytes());
         }
         #[cfg(feature = "shelf")]
-        ("POST", p) if p.starts_with(SHELF_CATEGORIES) && p.ends_with("/shared") && runtime.shelf_bridge.get().is_some() => {
-            let id = &p[SHELF_CATEGORIES.len()..p.len() - "/shared".len()];
-            let id = id.strip_prefix('/').filter(|id| !id.is_empty() && !id.contains('/'));
+        ("POST", p)
+            if p.starts_with(SHELF_CATEGORIES)
+                && (p.ends_with("/shared") || p.ends_with("/cloud"))
+                && runtime.shelf_bridge.get().is_some() =>
+        {
+            let (id, field) = p[SHELF_CATEGORIES.len()..].rsplit_once('/').unwrap();
+            let id = id
+                .strip_prefix('/')
+                .filter(|id| !id.is_empty() && !id.contains('/'));
             let (status, json) = match id {
-                Some(id) => crate::shelf_sync::web_set_shared(runtime.shelf_bridge.get().unwrap().store(), id, &body),
+                Some(id) => {
+                    let store = runtime.shelf_bridge.get().unwrap().store();
+                    if field == "shared" {
+                        crate::shelf_sync::web_set_shared(store, id, &body)
+                    } else {
+                        crate::shelf_sync::web_set_cloud(store, id, &body)
+                    }
+                }
                 None => (404, r#"{"error":"not_found"}"#.to_owned()),
             };
             let status = match status { 200 => "200 OK", 400 => "400 Bad Request", 404 => "404 Not Found", _ => "500 Internal Server Error" };

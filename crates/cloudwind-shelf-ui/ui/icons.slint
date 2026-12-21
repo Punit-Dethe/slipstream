@@ -602,6 +602,18 @@ export component AlertIcon inherits Rectangle {
 }
 
 // Padlock glyph for private (PC-only) categories.
+export component CloudOffIcon inherits Path {
+    in property <color> icon-color: #ffffff;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: transparent;
+    stroke: root.icon-color;
+    stroke-width: 2px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    commands: "M 2 2 L 22 22 M 5 8 A 6 6 0 0 0 7 19 L 16 19 M 10 5 A 7 7 0 0 1 18 10 L 19 10 A 4.5 4.5 0 0 1 22 17";
+}
+
 export component LockIcon inherits Rectangle {
     in property <color> icon-color: Theme.ink;
     width: 12px;

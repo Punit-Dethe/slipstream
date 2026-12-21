@@ -771,6 +771,10 @@ pub trait ShelfApi: Send + Sync {
     }
     /// Whether a category is shared with the paired phone (`docs/SHELF_SYNC.md`); `None` if
     /// unknown or the implementation has no sync.
+    fn category_cloud(&self, _id: &CategoryId) -> Option<bool> {
+        None
+    }
+
     fn category_shared(&self, _id: &CategoryId) -> Option<bool> {
         None
     }

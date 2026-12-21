@@ -1,3 +1,4 @@
+import { CloudIcon, CloudOffIcon } from "../../../cloudwind-shelf-ui/ui/icons.slint";
 // Library page: the full clipboard / shelf library (WP-D1). Data and actions come from
 // src/library.rs through the `LibraryState` global.
 import { Theme } from "../../../cloudwind-shelf-ui/ui/theme.slint";
@@ -111,6 +112,12 @@ component TabPill inherits Rectangle {
             height: 12px;
             icon-color: tab.active ? #0d0e1188 : #6f7584;
         }
+        if tab.cloud-off : CloudOffIcon {
+            y: 9px;
+            width: 12px;
+            height: 12px;
+            icon-color: tab.active ? #0d0e1188 : #6f7584;
+        }
         Text {
             text: tab.label;
             overflow: elide;
@@ -174,6 +181,7 @@ component MenuRow inherits Rectangle {
     in property <bool> danger;
     in property <bool> submenu;
     in property <bool> checked;
+    in property <bool> switch-control;
     callback clicked();
     height: 28px;
     border-radius: 7px;
@@ -210,8 +218,37 @@ component MenuRow inherits Rectangle {
             font-size: 10.5px;
             vertical-alignment: center;
         }
-        if root.checked : CheckIcon { y: 8px; width: 12px; height: 12px; icon-color: Theme.accent; }
+        if root.switch-control : Rectangle {
+            y: 6px;
+            width: 27px;
+            height: 16px;
+            border-radius: 8px;
+            background: root.checked ? Theme.accent : Theme.popup-separator;
+            opacity: root.enabled ? 1 : 0.45;
+            Rectangle {
+                x: root.checked ? parent.width - self.width - 3px : 3px;
+                y: 3px;
+                width: 10px;
+                height: 10px;
+                border-radius: 5px;
+                background: Theme.ink;
+            }
+        }
+        if root.checked && !root.switch-control : CheckIcon { y: 8px; width: 12px; height: 12px; icon-color: Theme.accent; }
         if root.submenu : ChevronRightIcon { y: 9px; width: 10px; height: 10px; icon-color: Theme.ink-3; }
+    }
+}
+
+component CollectionFootnote inherits VerticalLayout {
+    in property <string> text;
+    padding-left: 30px;
+    padding-right: 8px;
+    padding-bottom: 5px;
+    Text {
+        text: root.text;
+        color: Theme.ink-2;
+        font-size: 11px;
+        wrap: word-wrap;
     }
 }
 
@@ -250,6 +287,7 @@ export component LibraryPage inherits Rectangle {
     private property <string> menu-item-id;
     private property <string> menu-tab-id;
     private property <bool> menu-tab-private;
+    private property <bool> menu-tab-cloud-off;
     private property <bool> menu-from-panel;
 
     // Too narrow for search + type chips on one row.
@@ -423,6 +461,7 @@ export component LibraryPage inherits Rectangle {
                                     if tab.is-category {
                                         root.menu-tab-id = tab.id;
                                         root.menu-tab-private = tab.private;
+                                        root.menu-tab-cloud-off = tab.cloud-off;
                                         root.open-menu("tab", x, y);
                                     }
                                 }
@@ -673,7 +712,7 @@ export component LibraryPage inherits Rectangle {
     }
     if root.menu-mode != "" : menu-box := Rectangle {
         property <bool> upward: root.menu-mode == "send-up";
-        width: root.menu-mode == "confirm-delete-tab" ? 268px : 220px;
+        width: root.menu-mode == "tab" ? 276px : root.menu-mode == "confirm-delete-tab" ? 268px : 220px;
         height: min(menu-col.preferred-height, root.height - 16px);
         x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
         y: self.upward
@@ -832,10 +871,26 @@ export component LibraryPage inherits Rectangle {
                         clicked => { root.renaming-id = root.menu-tab-id; root.menu-mode = ""; }
                     }
                     MenuRow {
-                        text: "Only on this device";
-                        checked: root.menu-tab-private;
-                        clicked => { LibraryState.set-category-private(root.menu-tab-id, !root.menu-tab-private); root.close-menu(); }
+                        text: "Sync with your devices";
+                        switch-control: true;
+                        checked: !root.menu-tab-private;
+                        clicked => { LibraryState.set-category-shared(root.menu-tab-id, root.menu-tab-private); root.close-menu(); }
                         LockIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    if root.menu-tab-private : CollectionFootnote {
+                        text: "Only on this device. Your other devices keep what they already have.";
+                    }
+                    MenuRow {
+                        text: "Back up to Google Drive";
+                        switch-control: true;
+                        checked: !root.menu-tab-cloud-off;
+                        enabled: !root.menu-tab-private;
+                        clicked => { LibraryState.set-category-cloud(root.menu-tab-id, root.menu-tab-cloud-off); root.close-menu(); }
+                        if root.menu-tab-cloud-off : CloudOffIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                        if !root.menu-tab-cloud-off : CloudIcon { y: 7.5px; width: 13px; height: 13px; icon-color: Theme.ink-2; }
+                    }
+                    if root.menu-tab-cloud-off : CollectionFootnote {
+                        text: "Syncs only over your Wi-Fi. What's already in Google Drive stays there.";
                     }
                     MenuSeparator { }
                     MenuRow {
