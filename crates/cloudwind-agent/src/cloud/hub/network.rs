@@ -133,7 +133,7 @@ mod windows {
         NetworkManagement::IpHelper::{
             CancelMibChangeNotify2, NotifyIpInterfaceChange, NotifyRouteChange2,
             NotifyUnicastIpAddressChange, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW,
-            MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
+            MibParameterNotification, MIB_NOTIFICATION_TYPE, MIB_UNICASTIPADDRESS_ROW,
         },
         Networking::WinSock::AF_UNSPEC,
         System::Power::{
@@ -209,29 +209,36 @@ mod windows {
         }
     }
 
+    /// Routers renew lifetimes and metrics every few minutes. Only what comes and goes matters.
+    unsafe fn changed(context: *const c_void, kind: MIB_NOTIFICATION_TYPE) {
+        if kind != MibParameterNotification {
+            (&*context.cast::<Socket>()).reconnect();
+        }
+    }
+
     unsafe extern "system" fn interface(
         context: *const c_void,
         _: *const MIB_IPINTERFACE_ROW,
-        _: MIB_NOTIFICATION_TYPE,
+        kind: MIB_NOTIFICATION_TYPE,
     ) {
-        (&*context.cast::<Socket>()).reconnect();
+        changed(context, kind);
     }
 
     unsafe extern "system" fn address(
         context: *const c_void,
         _: *const MIB_UNICASTIPADDRESS_ROW,
-        _: MIB_NOTIFICATION_TYPE,
+        kind: MIB_NOTIFICATION_TYPE,
     ) {
-        (&*context.cast::<Socket>()).reconnect();
+        changed(context, kind);
     }
 
     unsafe extern "system" fn route(
         context: *const c_void,
         row: *const MIB_IPFORWARD_ROW2,
-        _: MIB_NOTIFICATION_TYPE,
+        kind: MIB_NOTIFICATION_TYPE,
     ) {
         if !row.is_null() && (*row).DestinationPrefix.PrefixLength == 0 {
-            (&*context.cast::<Socket>()).reconnect();
+            changed(context, kind);
         }
     }
 

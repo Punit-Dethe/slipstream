@@ -73,7 +73,11 @@ impl Poller {
             .port()
             .unwrap_or(if url.scheme() == "wss" { 443 } else { 80 });
         let mut stream = None;
-        for address in (host, port).to_socket_addrs().ok()? {
+        // An address of a kind the network only pretends to carry must not use up all the time.
+        let mut addresses: Vec<_> = (host, port).to_socket_addrs().ok()?.collect();
+        addresses.sort_by_key(|address| address.is_ipv6());
+        for address in addresses {
+            let until = deadline.min(Instant::now() + TIMEOUT / 3);
             if cancelled() || Instant::now() >= deadline {
                 return None;
             }
@@ -85,14 +89,14 @@ impl Poller {
                 .register(&mut tcp, SOCKET, Interest::READABLE | Interest::WRITABLE)
                 .ok()?;
             loop {
-                if cancelled() || Instant::now() >= deadline || tcp.take_error().ok()?.is_some() {
+                if cancelled() || Instant::now() >= until || tcp.take_error().ok()?.is_some() {
                     break;
                 }
                 if tcp.peer_addr().is_ok() {
                     stream = Some(tcp);
                     break;
                 }
-                self.wait(Some(deadline));
+                self.wait(Some(until));
             }
             if stream.is_some() {
                 break;

@@ -717,6 +717,13 @@ impl<A: Login> Service<A> {
             && state.prefs.deleting.is_none()
             && state.prefs.enabled
             && (collections || rt.peers.get().is_some() || self.hub_url.get().is_some());
+        if !(sync && self.hub_url.get().is_some()) && !state.signing_out {
+            // Nothing would notice any more that the clock has been set.
+            let _ = self.shelf.set_library_clock_offset(0);
+            if let Some(peers) = rt.peers.get() {
+                let _ = peers.members.set_clock_offset(0);
+            }
+        }
         if let Some(job) = &state.job {
             if state.signing_out
                 || (job.deleting && deleting)

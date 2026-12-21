@@ -11,6 +11,16 @@ use tungstenite::{
 
 use super::*;
 
+#[test]
+fn setting_the_clock_or_sleeping_asks_for_the_time_again() {
+    let minute = Duration::from_secs(60);
+    assert!(!clock_moved(minute, 1_000_000, 1_061_999));
+    assert!(!clock_moved(minute, 1_000_000, 1_058_001));
+    assert!(clock_moved(minute, 1_000_000, 1_072_000));
+    assert!(clock_moved(minute, 1_000_000, 900_000));
+    assert!(clock_moved(minute, 1_000_000, 9_000_000));
+}
+
 struct Client {
     room: String,
     address: String,

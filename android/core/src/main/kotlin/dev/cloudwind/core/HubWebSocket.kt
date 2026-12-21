@@ -5,6 +5,8 @@ import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.IOException
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URI
@@ -36,7 +38,8 @@ internal class HubWebSocket(
     private val address: String,
     private val tls: () -> SSLSocketFactory = { SSLSocketFactory.getDefault() as SSLSocketFactory },
 ) : HubSocket {
-    private val tcp = Socket()
+    @Volatile private var tcp = Socket()
+    @Volatile private var closed = false
     private val random = SecureRandom()
     private val writeLock = Any()
     private lateinit var input: DataInputStream
@@ -46,7 +49,7 @@ internal class HubWebSocket(
     override fun open() {
         val local = url.scheme == "ws"
         val port = if (url.port != -1) url.port else if (local) 80 else 443
-        tcp.connect(InetSocketAddress(url.host, port), TIMEOUT)
+        dial(port)
         tcp.soTimeout = TIMEOUT
         socket = if (local) tcp else tls().createSocket(tcp, url.host, port, true).let { it as SSLSocket }.apply {
                 soTimeout = TIMEOUT
@@ -71,6 +74,19 @@ internal class HubWebSocket(
             fields["sec-websocket-accept"]?.singleOrNull() != accept ||
             "sec-websocket-extensions" in fields || "sec-websocket-protocol" in fields) bad()
         socket.soTimeout = 0
+    }
+
+    /** An address of a kind the network only pretends to carry must not use up all the time. */
+    private fun dial(port: Int) {
+        val addresses = InetAddress.getAllByName(url.host).sortedBy { it is Inet6Address }
+        for ((n, address) in addresses.withIndex()) try {
+            return tcp.connect(InetSocketAddress(address, port), TIMEOUT / 3)
+        } catch (error: IOException) {
+            if (closed || n == addresses.lastIndex) throw error
+            tcp.close()
+            tcp = Socket()
+            if (closed) tcp.close()
+        }
     }
 
     private fun response(): String {
@@ -160,7 +176,10 @@ internal class HubWebSocket(
         out.flush()
     }
 
-    override fun close() = tcp.close()
+    override fun close() {
+        closed = true
+        tcp.close()
+    }
 
     private fun utf8(bytes: ByteArray) = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString()
     private fun bad(): Nothing = throw IOException("Invalid WebSocket response")

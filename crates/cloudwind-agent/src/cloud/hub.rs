@@ -323,6 +323,7 @@ impl Socket {
         let mut first = None;
         let mut sending = VecDeque::new();
         let mut write_pending = false;
+        let mut greeted = None;
         while !(connection.cancelled)() {
             loop {
                 match connection.transport.read() {
@@ -337,6 +338,7 @@ impl Socket {
                     Ok(Message::Text(text)) => {
                         if self.receive(connection, text.as_str(), hello.is_some()) {
                             hello = None;
+                            greeted = Some((Instant::now(), devices::wall_ms()));
                             ping = Instant::now() + PING;
                         }
                     }
@@ -350,6 +352,12 @@ impl Socket {
             }
             let now = Instant::now();
             if hello.or(pong).is_some_and(|deadline| now >= deadline) {
+                return End::Failed;
+            }
+            // The clock was set, or the computer slept: the greeting tells the difference anew.
+            if greeted.is_some_and(|(at, wall)| {
+                clock_moved(now.saturating_duration_since(at), wall, devices::wall_ms())
+            }) {
                 return End::Failed;
             }
             let (others, publish_at, switching) = {
@@ -555,6 +563,10 @@ struct Connection<'a> {
 enum End {
     Failed,
     Replaced,
+}
+
+fn clock_moved(elapsed: Duration, from: u64, to: u64) -> bool {
+    to.abs_diff(from.saturating_add(elapsed.as_millis() as u64)) >= 2_000
 }
 
 fn backoff(failures: u32, percent: u64) -> Duration {
