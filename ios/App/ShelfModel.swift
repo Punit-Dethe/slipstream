@@ -1006,7 +1006,7 @@ final class ShelfModel: ObservableObject {
                     }
                     linkPolls[id] = nil
                 }
-            } catch let error as LANError where error.code == "removed" {
+            } catch let error as LANError where error.code == "removed" && !removalIsOlder {
                 if !Task.isCancelled { forgetGroup(error.localizedDescription) }
                 return
             } catch {
@@ -1099,9 +1099,16 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
+    /// A computer that has not read a new sign-in yet answers with the removal before it. A signed removal is in the list.
+    private var removalIsOlder: Bool {
+        guard cloud.justJoined, let disk, let own = pairing?.deviceID else { return false }
+        return (try? GroupStore(disk: disk).load().records[own]?.live) == true
+    }
+
     private func forgetGroup(_ reason: String? = nil, retainDevices: Bool = false) {
-        guard let disk else { return }
+        guard let disk, reason == nil || !removalIsOlder else { return }
         do {
+            let own = pairing?.deviceID ?? ""
             if let pairing { SharedConfig.retainedLibrary = pairing.storageID }
             SharedConfig.lastComputer = nil
             try PairingStore.clear()
@@ -1112,7 +1119,11 @@ final class ShelfModel: ObservableObject {
             self.pairing = nil
             devices = DeviceList()
             connectionState = .needsPairing
-            if !retainDevices && !cloud.signedIn { try GroupStore(disk: disk).clear() }
+            // Only a signed removal is worth keeping, for signing in again. With the old computers still listed as
+            // they were, the phone would dial them after signing in and get the same removal before they read it.
+            let group = GroupStore(disk: disk)
+            let stillListed = try group.load().records[own]?.live != false
+            if !retainDevices, stillListed || !cloud.signedIn { try group.clear() }
             try library?.resetLinks()
             if reason != nil { cloud.signOut() }
             startNetworkMonitor()

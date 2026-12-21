@@ -172,6 +172,11 @@ internal class CloudBackup(
             ?.let { (id, email) -> Session(DriveAccount(id, email), Access(email)).also { session = it } }
     }
 
+    @Volatile private var joinedAt: Long? = null
+
+    /** The computers need a moment to read that this phone has joined. Until then they answer with its earlier removal. */
+    val justJoined: Boolean get() = joinedAt?.let { SystemClock.elapsedRealtime() - it < JOINING_MS } == true
+
     // ==================== Signing in and out ====================
 
     /** Explains it when this phone cannot sign in. */
@@ -205,6 +210,7 @@ internal class CloudBackup(
         val access = Access(null, token)
         val probe = drive(access)
         val account = try { probe.account() } finally { probe.close() }
+        joinedAt = SystemClock.elapsedRealtime()
         YourDevices.begin(ctx)
         end()
         if (secure.loadCloud()?.first != account.id) synchronized(rotation) { secure.hubRotation(null) }
@@ -497,6 +503,7 @@ internal class CloudBackup(
         private const val WORK = "slipstream-cloud"
         private const val LARGE = "slipstream-cloud-large"
         private const val REST_MS = 10_000L
+        private const val JOINING_MS = 180_000L
         private const val TRY_AGAIN = "Connect to the internet and try again."
         private const val SIGN_IN_AGAIN = "Sign in again"
         private const val OFFLINE = "Waiting for an internet connection."

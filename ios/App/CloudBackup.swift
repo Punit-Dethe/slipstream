@@ -75,10 +75,15 @@ final class CloudBackup {
     private var generation = 0
     private var downloads = 0
     private var signingOut = false
+    private var signOutTask: Task<Void, Never>?
+    private var committing = false
     private var fastPollingUntil: Date?
     private let client = Bundle.main.object(forInfoDictionaryKey: "SlipstreamGoogleClientID") as? String ?? ""
 
     var signedIn: Bool { account != nil }
+
+    /// Right after a sign-in the computers have not read it yet. Until then they may answer with an earlier removal.
+    var justJoined: Bool { committing || (fastPollingUntil.map { $0 > Date() } ?? false) }
 
     init() {
         do {
@@ -156,6 +161,11 @@ final class CloudBackup {
             guard !client.isEmpty else { throw CloudError.configuration }
             let authorization = try GoogleAuthorization.create(client: client)
             let code = try await GoogleSignIn().authorize(authorization)
+            // A removal may have signed out while Google's sheet was open. This sign-in comes after it.
+            await signOutTask?.value
+            committing = true
+            defer { committing = false }
+            state.signingIn = true
             let newDrive = DriveStore(client: client, account: nil)
             let signedIn = try await newDrive.completeSignIn(authorization, code: code)
             let priorWork = work, priorFiles = files
@@ -182,7 +192,8 @@ final class CloudBackup {
     }
 
     func signOut(withdraw: Bool = true) {
-        guard !signingOut else { return }
+        // The removal is older than the sign-in being completed.
+        guard !signingOut, !committing else { return }
         state.signingIn = true
         signingOut = true
         let priorWork = work, priorFiles = files, previousEngine = engine
@@ -190,7 +201,7 @@ final class CloudBackup {
         let previous = drive
         drive = nil
         engine = nil
-        Task {
+        signOutTask = Task {
             defer { state.signingIn = false; signingOut = false }
             await priorWork?.value
             await priorFiles?.value

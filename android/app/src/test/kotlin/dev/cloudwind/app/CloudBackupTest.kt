@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.work.Configuration
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
@@ -18,6 +19,7 @@ import dev.cloudwind.core.ConnectionState
 import dev.cloudwind.core.FakeDrive
 import dev.cloudwind.core.HubConnector
 import dev.cloudwind.core.HubSocket
+import dev.cloudwind.core.LanRevoked
 import dev.cloudwind.core.Pairing
 import dev.cloudwind.core.StagedFile
 import java.security.MessageDigest
@@ -316,6 +318,23 @@ class CloudBackupTest {
         cancel()
         assertEquals("Sign in again", state.status)
         assertTrue(state.signInAgain)
+    }
+
+    @Test fun anEarlierRemovalDoesNotUndoANewSignIn() {
+        signIn()
+        // A computer that has not read the sign-in yet still answers with the removal before it.
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true))
+        assertTrue(cloud.signedIn)
+        assertNotNull(YourDevices.current(ctx))
+        assertNull(finish())
+        // Later the same answer counts, as does a signed removal at any time.
+        SystemClock.setCurrentTimeMillis(SystemClock.uptimeMillis() + 181_000)
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true))
+        assertFalse(cloud.signedIn)
+        signIn()
+        RevocationHandler.handleRevoked(ctx, LanRevoked(removed = true, removalMillis = System.currentTimeMillis()))
+        assertFalse(cloud.signedIn)
+        assertNull(YourDevices.current(ctx))
     }
 
     @Test fun aReturningConnectionIsUsedAtOnce() = runBlocking {
