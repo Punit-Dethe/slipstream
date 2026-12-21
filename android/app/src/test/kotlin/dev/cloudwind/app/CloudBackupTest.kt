@@ -246,7 +246,7 @@ class CloudBackupTest {
     @Test fun anOlderComputerHasToBeUpdatedFirst() {
         SecureStore(ctx).savePairing(Pairing(lanFingerprint = "a".repeat(64), lanPort = 1234, deviceId = "d", lanToken = "t", pcName = "Desk"))
         signIn()
-        assertTrue(state.status, state.status.startsWith("Update Slipstream on Desk first"))
+        assertEquals("Couldn't add this phone yet. Open the latest Slipstream on Desk on the same Wi-Fi, then try again.", state.status)
         assertFalse(cloud.signedIn)
         assertNotNull(SecureStore(ctx).loadPairing())
     }

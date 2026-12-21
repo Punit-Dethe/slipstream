@@ -97,7 +97,7 @@ internal object YourDevices {
         synchronized(lock) {
             if (current(ctx) == null) {
                 SecureStore(ctx).loadPairing()?.let {
-                    throw IOException("Update Slipstream on ${it.pcName ?: "your computer"} first. The version there can't share collections between several devices.")
+                    throw IOException("Couldn't add this phone yet. Open the latest Slipstream on ${it.pcName ?: "your computer"} on the same Wi-Fi, then try again.")
                 }
                 save(ctx, DeviceList.start(publicKey(), Settings(ctx).effectiveDeviceName(), null, HubClock.now(), ::sign))
             }
