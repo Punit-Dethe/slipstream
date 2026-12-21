@@ -1250,5 +1250,8 @@ func fileDigest(_ url: URL) throws -> (size: Int64, sha: String) {
 }
 
 func fileSize(_ url: URL) -> Int64 {
-    Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+    // URLs remember resource values, so a growing file would keep its first size.
+    var url = url
+    url.removeAllCachedResourceValues()
+    return Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 }
