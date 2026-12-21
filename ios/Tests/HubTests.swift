@@ -219,7 +219,8 @@ final class HubTests: XCTestCase {
         // Adding an item only to Off produces no hub records.
         let beforeOffItem = try a.revision()
         _ = try a.add([.text("WiFi only")], category: offID)
-        XCTAssertTrue(try await engineA.liveRecords(after: beforeOffItem).isEmpty)
+        let offFrames = try await engineA.liveRecords(after: beforeOffItem)
+        XCTAssertTrue(offFrames.isEmpty)
 
         // Editing mixed sends ONLY On membership over the hub, and B keeps both On and Off memberships.
         let beforeMixedEdit = try a.revision()
@@ -237,7 +238,8 @@ final class HubTests: XCTestCase {
         let sPriv = try a.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Secret","shared":false}"#.utf8)))
         let privID = try XCTUnwrap(sPriv.ordered.first { $0.name == "Secret" }?.id)
         _ = try a.add([.text("Private note")], category: privID)
-        XCTAssertTrue(try await engineA.liveRecords(after: beforePrivate).isEmpty)
+        let privateFrames = try await engineA.liveRecords(after: beforePrivate)
+        XCTAssertTrue(privateFrames.isEmpty)
 
         _ = try b.edit(Mutation(path: "shelf/categories/\(onID)/update", body: Data(#"{"shared":false}"#.utf8)))
         let beforeRename = try a.revision()
