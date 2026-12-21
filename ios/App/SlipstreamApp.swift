@@ -65,6 +65,9 @@ struct ShelfHome: View {
                     } footer: {
                         Text("Scan the pairing code on one of your computers.")
                     }
+                    if model.cloudState.email == nil {
+                        CloudBackupSection(model: model, onboarding: true)
+                    }
                 }
                 if model.pairing != nil || model.hasLocalLibrary {
                     if model.pairing != nil {
@@ -73,7 +76,7 @@ struct ShelfHome: View {
                             path.append(.settings)
                         } label: {
                             HStack {
-                                Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "PC",
+                                Label(model.usesGroup ? "Your devices" : model.pairing?.pcName ?? "Computer",
                                       systemImage: "desktopcomputer")
                                 Spacer()
                                 Text(model.connectionState.label).font(.subheadline).foregroundStyle(.secondary)
@@ -83,8 +86,7 @@ struct ShelfHome: View {
                             Label("Transfers queued", systemImage: "clock").foregroundStyle(.secondary)
                         }
                     }
-                    }
-                    Section(model.usesGroup ? "From Your Devices" : "From PC") {
+                    Section(model.usesGroup ? "From Your Devices" : "From Computer") {
                         if model.inbox.pending.isEmpty && model.inbox.received.isEmpty {
                             Text("Received items appear here.").foregroundStyle(.secondary)
                         }
@@ -97,6 +99,7 @@ struct ShelfHome: View {
                         if model.inbox.received.count > 3 || model.inbox.pending.count > 2 {
                             NavigationLink("See all", value: Route.inbox)
                         }
+                    }
                     }
                     Section("Shelf") {
                         let counts = model.shelf.counts()
@@ -392,7 +395,7 @@ struct SettingsView: View {
                                 }
                         }
                     } else {
-                        LabeledContent(pairing.pcName ?? "PC", value: model.connectionState.label)
+                        LabeledContent(pairing.pcName ?? "Computer", value: model.connectionState.label)
                     }
                     if let lastSync = model.lastSync {
                         LabeledContent("Last Sync") { Text(lastSync, style: .relative).foregroundStyle(.secondary) }
@@ -403,6 +406,7 @@ struct SettingsView: View {
                     Button("Scan Pairing Code", action: scan)
                 }
             }
+            CloudBackupSection(model: model)
             Section("About") {
                 LabeledContent("Slipstream", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
             }
@@ -429,5 +433,46 @@ struct SettingsView: View {
         } message: { device in
             Text(device.name.v)
         }
+    }
+}
+
+private struct CloudBackupSection: View {
+    @ObservedObject var model: ShelfModel
+    var onboarding = false
+
+    var body: some View {
+        Section {
+            let info = model.cloudState
+            if let email = info.email {
+                LabeledContent("Account", value: email)
+                if !info.status.isEmpty { Text(info.status).foregroundStyle(.secondary) }
+                if info.needsSignIn { signIn("Sign in again") }
+                else { Button("Sync now") { model.syncCloudNow() } }
+                Button("Sign out", role: .destructive) { model.signOutOfCloud() }
+                    .disabled(info.signingIn)
+            } else {
+                if !onboarding { Text("Back up your collections and keep them in sync away from home.") }
+                signIn("Sign in with Google")
+                if !info.status.isEmpty { Text(info.status).foregroundStyle(.secondary) }
+            }
+        } header: {
+            if !onboarding { Text("Cloud backup") }
+        } footer: {
+            if model.cloudState.email == nil {
+                Text("Your files are stored in your Google Drive without additional encryption from Slipstream.")
+            } else {
+                Text("Your backup stays in Google Drive when you sign out.")
+            }
+        }
+    }
+
+    private func signIn(_ title: String) -> some View {
+        Button {
+            Task { await model.signInToCloud() }
+        } label: {
+            if model.cloudState.signingIn { ProgressView() }
+            else { Label(title, systemImage: "icloud") }
+        }
+        .disabled(model.cloudState.signingIn)
     }
 }

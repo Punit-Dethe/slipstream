@@ -18,6 +18,18 @@ private final class DriveRedirects: NSObject, URLSessionTaskDelegate {
 }
 
 actor DriveStore {
+    struct SessionStorage {
+        var read: (String) throws -> String?
+        var save: (String, String) throws -> Void
+        var remove: (String) throws -> Void
+
+        static let keychain = Self(
+            read: { try CloudKeychain.read("upload-" + $0).flatMap { String(data: $0, encoding: .utf8) } },
+            save: { try CloudKeychain.save(Data($1.utf8), as: "upload-" + $0) },
+            remove: { try CloudKeychain.remove("upload-" + $0) }
+        )
+    }
+
     struct Account: Codable {
         let id, email, refresh: String
     }
@@ -58,6 +70,7 @@ actor DriveStore {
     private let client: String
     private let session: URLSession
     private let saveCredentials: (Account) throws -> Void
+    private let uploadSessions: SessionStorage
     private var account: Account?
     private var access: (value: String, expiry: Date)?
     private var refresh: Task<Tokens, Error>?
@@ -65,12 +78,14 @@ actor DriveStore {
     private var generation = 0
 
     init(client: String, account: Account?, configuration: URLSessionConfiguration = .ephemeral,
+         uploadSessions: SessionStorage = .keychain,
          saveCredentials: @escaping (Account) throws -> Void = {
              try CloudKeychain.save(JSONEncoder().encode($0), as: DriveStore.credential)
          }) {
         self.client = client
         self.account = account
         self.saveCredentials = saveCredentials
+        self.uploadSessions = uploadSessions
         configuration.timeoutIntervalForRequest = 20
         configuration.urlCache = nil
         session = URLSession(configuration: configuration, delegate: DriveRedirects(), delegateQueue: nil)
@@ -397,7 +412,7 @@ actor DriveStore {
                         try verify(existing, key: key, size: size, sha: sha)
                         return existing
                     }
-                    try CloudKeychain.remove("upload-" + upload.id)
+                    try uploadSessions.remove(upload.id)
                     upload = Upload(id: try await newID(), sha: sha)
                     try JSONEncoder().encode(upload).write(to: journal, options: .atomic)
                 } catch CloudError.missing {}
@@ -444,7 +459,7 @@ actor DriveStore {
     }
 
     private func finishUpload(_ id: String, journal: URL) {
-        try? CloudKeychain.remove("upload-" + id)
+        try? uploadSessions.remove(id)
         try? FileManager.default.removeItem(at: journal)
     }
 
@@ -463,11 +478,10 @@ actor DriveStore {
 
     private func resumable(_ id: String, metadata: Data, mime: String, file: URL,
                            size: Int64, wifiOnly: Bool) async throws -> DriveObject {
-        let sessionKey = "upload-" + id
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         for _ in 0..<2 {
-            let saved = try CloudKeychain.read(sessionKey).flatMap { String(data: $0, encoding: .utf8) }
+            let saved = try uploadSessions.read(id)
             let location: URL
             var probe = saved != nil
             if let saved { location = try uploadLocation(saved) }
@@ -482,7 +496,7 @@ actor DriveStore {
                 if http.statusCode == 409 { return try await self.metadata(id) }
                 guard let url = http.value(forHTTPHeaderField: "Location") else { throw CloudError.invalid }
                 location = try uploadLocation(url)
-                try CloudKeychain.save(Data(url.utf8), as: sessionKey)
+                try uploadSessions.save(id, url)
             }
             var offset: Int64 = 0
             var retries = 0
@@ -509,7 +523,7 @@ actor DriveStore {
                     continue
                 }
                 if http.statusCode == 404 || http.statusCode == 410 {
-                    try CloudKeychain.remove(sessionKey)
+                    try uploadSessions.remove(id)
                     break
                 }
                 if http.statusCode != 308 { return try JSONDecoder().decode(DriveObject.self, from: data) }
@@ -584,4 +598,3 @@ actor DriveStore {
         }
     }
 }
-

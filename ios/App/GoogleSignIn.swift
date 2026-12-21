@@ -147,4 +147,3 @@ final class GoogleSignIn: NSObject, ASWebAuthenticationPresentationContextProvid
         window ?? UIWindow()
     }
 }
-

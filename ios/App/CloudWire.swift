@@ -297,4 +297,3 @@ enum CloudWire {
         guard result == Z_OK else { throw CloudError.unavailable }
     }
 }
-

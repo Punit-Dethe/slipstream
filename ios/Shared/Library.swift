@@ -326,7 +326,7 @@ struct LibraryState {
 
     @discardableResult
     mutating func applyTracking(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime(),
-                                observeClock: Bool = true) -> LibraryDelta {
+                                observeClock: Bool = true, cloudCollections: Set<String>? = nil) -> LibraryDelta {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
@@ -339,8 +339,13 @@ struct LibraryState {
             // Another device has joined the aliases. Refusing that here would leave the devices apart for good,
             // so only a match by name looks at what was kept side by side. Without a key the sender saw several
             // collections with this name and cannot say which one it is.
-            if known?.visible != true, let key, row.sources?.isEmpty != false || row.keys?.isEmpty == false {
-                let candidates = collections.values.filter { $0.visible && $0.name.map { Self.nameKey($0.v) } == key }
+            if known?.visible != true, let key,
+               cloudCollections != nil || row.sources?.isEmpty != false || row.keys?.isEmpty == false {
+                let candidates = collections.values.filter {
+                    guard $0.visible && $0.name.map({ Self.nameKey($0.v) }) == key else { return false }
+                    guard let cloudCollections else { return true }
+                    return !cloudCollections.contains($0.uid) && ($0.aliases ?? []).allSatisfy { !cloudCollections.contains($0) }
+                }
                 let evidence = ([row] + matches.compactMap { collections[$0] }).compactMap(\.sources)
                 if candidates.count == 1, let other = candidates.first, !evidence.contains(where: { sources in
                     sources.contains { replica, uid in other.sources?[replica].map { $0 != uid } ?? false }
@@ -400,17 +405,18 @@ struct LibraryState {
                 delta.itemsRemoved.insert(row.uid)
             }
             for row in affected {
-                mergeItem(row, remapping: true, delta: &delta)
+                mergeItem(row, remapping: true, matchContent: cloudCollections == nil, delta: &delta)
             }
         }
         for row in page.items {
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
-            mergeItem(row, delta: &delta)
+            mergeItem(row, matchContent: cloudCollections == nil, delta: &delta)
         }
         return delta
     }
 
-    private mutating func mergeItem(_ row: LibraryItem, remapping: Bool = false, delta: inout LibraryDelta) {
+    private mutating func mergeItem(_ row: LibraryItem, remapping: Bool = false, matchContent: Bool = true,
+                                    delta: inout LibraryDelta) {
         let known = items[itemIndex.resolve(row.uid)]
         var incoming = row
         if let fields = row.membership {
@@ -433,7 +439,7 @@ struct LibraryState {
         // Keys also remember earlier content. Only what both items hold now counts, or saving a text again
         // would replace the item that was made from it and edited.
         var matches = itemIndex.candidates(row.uid, aliases: row.aliases, keys: nil)
-        if !incoming.suppressed, known == nil || remapping,
+        if matchContent, !incoming.suppressed, known == nil || remapping,
            let identity = newest(known?.content, incoming.content)?.v.identity {
             for key in incoming.keys ?? [] where key.hasSuffix("/\(identity)") {
                 matches.formUnion(itemIndex.holders(key).filter { items[$0]?.content?.v.identity == identity })

@@ -18,6 +18,7 @@ final class ShelfModel: ObservableObject {
     @Published var phoneName = SharedConfig.deviceName
     @Published private(set) var devices = DeviceList()
     @Published private(set) var deviceStates: [String: ConnectionState] = [:]
+    @Published private(set) var cloudState = CloudBackup.ViewState()
 
     var connected: Bool { connectionState == .connected }
     var usesGroup: Bool { pairing?.group == true }
@@ -31,6 +32,7 @@ final class ShelfModel: ObservableObject {
     }
 
     private let discovery = Discovery()
+    private lazy var cloud = CloudBackup()
     private var batchProgress = BatchProgress()
     private var disk: Disk?
     private var library: LibraryStore?
@@ -76,7 +78,42 @@ final class ShelfModel: ObservableObject {
                 }
             }
         }
+        if demo == nil {
+            cloud.changed = { [weak self] in self?.cloudState = $0 }
+            cloud.merged = { [weak self] in
+                self?.refreshLocalLibrary()
+                self?.nudgeGroup()
+            }
+            cloudState = cloud.state
+            if cloud.signedIn {
+                do { try cloud.attach(openLocalLibrary()) }
+                catch { message = error.localizedDescription }
+            }
+        }
     }
+
+    private func openLocalLibrary() throws -> LibraryStore {
+        if let library { return library }
+        let local = Pairing(fingerprint: "", port: 0, addresses: [],
+                            storageID: pairing?.storageID ?? SharedConfig.retainedLibrary ?? UUID())
+        let disk = try self.disk ?? Disk(pairing: local)
+        let store = LibraryStore(disk: disk, writer: try PhoneIdentity.load().id)
+        try store.migrate()
+        self.disk = disk
+        library = store
+        displayedRevision = nil
+        shelf = try store.shelf()
+        multiCategory = true
+        SharedConfig.retainedLibrary = local.storageID
+        return store
+    }
+
+    func signInToCloud() async {
+        await cloud.signIn { try openLocalLibrary() }
+    }
+
+    func signOutOfCloud() { cloud.signOut() }
+    func syncCloudNow() { cloud.syncNow() }
 
     private func open(_ pairing: Pairing) {
         self.pairing = pairing
@@ -108,6 +145,7 @@ final class ShelfModel: ObservableObject {
             startNetworkMonitor()
             restart()
         } else {
+            if demo == nil { cloud.onBackground() }
             stopNetworkMonitor()
             let prior = loop
             prior?.cancel()
@@ -123,12 +161,22 @@ final class ShelfModel: ObservableObject {
     }
 
     func onForegroundActive() {
-        guard active, demo == nil, pairing != nil else { return }
+        guard active, demo == nil else { return }
+        if usesGroup, PairingStore.load()?.group != true {
+            forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
+            return
+        }
+        if let library, pairing == nil {
+            do { try library.migrate() }
+            catch { message = error.localizedDescription }
+            refreshLocalLibrary()
+        }
+        let computers = devices.computers
+        cloud.onForeground(allComputersConnected: !computers.isEmpty && computers.allSatisfy {
+            deviceStates[$0.id] == .connected
+        })
+        guard pairing != nil else { return }
         if usesGroup {
-            if PairingStore.load()?.group != true {
-                forgetGroup(LANError(status: 401, code: "removed").localizedDescription)
-                return
-            }
             refreshLocalLibrary()
             nudgeGroup()
             return
@@ -140,7 +188,9 @@ final class ShelfModel: ObservableObject {
     }
 
     func syncNow() {
-        guard active, demo == nil, pairing != nil else { return }
+        guard active, demo == nil else { return }
+        cloud.syncNow()
+        guard pairing != nil else { return }
         if usesGroup { nudgeGroup(); return }
         if lan != nil {
             pendingWork = true
@@ -156,7 +206,9 @@ final class ShelfModel: ObservableObject {
     }
 
     private func nudgeWork() {
-        guard active, demo == nil, pairing != nil else { return }
+        guard active, demo == nil else { return }
+        cloud.localChange()
+        guard pairing != nil else { return }
         if usesGroup { nudgeGroup(); return }
         if lan != nil {
             pendingWork = true
@@ -191,7 +243,7 @@ final class ShelfModel: ObservableObject {
     }
 
     private func startNetworkMonitor() {
-        guard active, demo == nil, pairing != nil, pathMonitor == nil else { return }
+        guard active, demo == nil, pathMonitor == nil else { return }
         lastPathSignature = nil
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
@@ -202,8 +254,9 @@ final class ShelfModel: ObservableObject {
                 .joined(separator: ",")
             let signature = "\(path.status)-\(localInterfaces)"
             let hasLocal = path.status == .satisfied && !localInterfaces.isEmpty
+            let wifi = path.status == .satisfied && path.usesInterfaceType(.wifi)
             Task { @MainActor [weak self] in
-                self?.handleNetworkPath(signature: signature, hasLocal: hasLocal)
+                self?.handleNetworkPath(signature: signature, hasLocal: hasLocal, wifi: wifi)
             }
         }
         pathMonitor = monitor
@@ -217,10 +270,14 @@ final class ShelfModel: ObservableObject {
         lastPathSignature = nil
     }
 
-    private func handleNetworkPath(signature: String, hasLocal: Bool) {
-        guard active, pairing != nil else { return }
+    private func handleNetworkPath(signature: String, hasLocal: Bool, wifi: Bool) {
+        guard active else { return }
+        let changedWiFi = cloud.wifi != wifi
+        cloud.wifi = wifi
         let previous = lastPathSignature
         lastPathSignature = signature
+        if changedWiFi && wifi { cloud.localChange() }
+        guard pairing != nil else { return }
         guard previous != nil, previous != signature else { return }
         if usesGroup {
             stopGroupLinks()
@@ -266,6 +323,7 @@ final class ShelfModel: ObservableObject {
             let (_, paired) = try await discovery.connect(offer, name: phoneName, manual: true)
             try PairingStore.save(paired)
             open(paired)
+            if cloud.signedIn { try cloud.attach(openLocalLibrary()) }
             startNetworkMonitor()
             restart()
         } catch {
@@ -302,6 +360,12 @@ final class ShelfModel: ObservableObject {
         wakeWait = nil
         lan?.session.invalidateAndCancel()
         lan = nil
+        if cloud.signedIn {
+            pairing = nil
+            connectionState = .needsPairing
+            startNetworkMonitor()
+            return
+        }
         disk = nil
         pairing = nil
         shelf = Shelf()
@@ -391,6 +455,16 @@ final class ShelfModel: ObservableObject {
         return nil
     }
 
+    func cloudFileIsRemote(_ clip: Clip) -> Bool {
+        guard let library, let hash = clip.blobHash, cloudState.blobs.contains(hash) else { return false }
+        let files = FileManager.default
+        return !files.fileExists(atPath: library.blob(hash).path) && !files.fileExists(atPath: library.awaiting(hash).path)
+    }
+
+    func hasThumbnail(_ clip: Clip) -> Bool {
+        clip.has_thumb || (clip.blobHash.map(cloudState.thumbnails.contains) ?? false)
+    }
+
     func clipFile(_ clip: Clip, thumbnail: Bool = false) async throws -> URL {
         guard let disk else { throw LANError(status: 0, code: "offline") }
         if let library, let hash = clip.blobHash, !thumbnail {
@@ -398,12 +472,18 @@ final class ShelfModel: ObservableObject {
             if let task = downloadTasks[hash] { file = try await task.value }
             else {
                 let computers = computersForSending.compactMap { groupLAN[$0.id] }
-                let task = Task { try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
+                let task = Task {
+                    do { return try await GroupSync.download(clip, hash: hash, store: library, computers: computers) }
+                    catch let error as LANError where error.code == "removed" { throw error }
+                    catch { try Task.checkCancellation() }
+                    return try await cloud.fetch(.blob, hash: hash, size: clip.size, target: library.blob(hash))
+                }
                 downloadTasks[hash] = task
                 defer { downloadTasks[hash] = nil }
                 do { file = try await task.value }
                 catch let error as LANError where error.code == "removed" { forgetGroup(error.localizedDescription); throw error }
             }
+            if cloudState.blobs.contains(hash) { objectWillChange.send() }
             return try library.namedBlob(file, for: clip, hash: hash)
         }
         let legacyID = try library?.legacyID(for: clip.syncUID ?? clip.id) ?? clip.id
@@ -412,16 +492,30 @@ final class ShelfModel: ObservableObject {
         let name = safeName(clip.name ?? (clip.has_file && clip.text != nil ? "Note.txt" : "Item"))
         let target = version.appendingPathComponent(thumbnail ? "thumbnail" : name)
         if FileManager.default.fileExists(atPath: target.path) { return target }
-        guard let lan = lan ?? pairing.flatMap({ groupLAN[$0.fingerprint] }) else {
-            throw LANError(status: 0, code: "offline")
+        let computers = lan.map { [$0] } ?? computersForSending.compactMap { groupLAN[$0.id] }
+        for lan in computers {
+            let partial = version.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: partial) }
+            do {
+                try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
+                try await lan.download("shelf/items/\(wireEncode(legacyID))/\(thumbnail ? "thumb" : "file")",
+                                       to: partial, expectedSize: thumbnail ? nil : clip.size)
+                if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: partial, to: target) }
+                return target
+            } catch let error as LANError where error.code == "removed" {
+                forgetGroup(error.localizedDescription)
+                throw error
+            } catch { try Task.checkCancellation() }
         }
-        try FileManager.default.createDirectory(at: version, withIntermediateDirectories: true)
-        let partial = version.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: partial) }
-        try await lan.download("shelf/items/\(wireEncode(legacyID))/\(thumbnail ? "thumb" : "file")",
-                               to: partial, expectedSize: thumbnail ? nil : clip.size)
-        if !FileManager.default.fileExists(atPath: target.path) { try FileManager.default.moveItem(at: partial, to: target) }
-        return target
+        if thumbnail, let hash = clip.blobHash, cloudState.thumbnails.contains(hash) {
+            if let task = downloadTasks["thumb:" + hash] { return try await task.value }
+            let target = disk.root.appendingPathComponent("cache").appendingPathComponent("thumb-" + hash)
+            let task = Task { try await cloud.fetch(.thumbnail, hash: hash, size: 0, target: target) }
+            downloadTasks["thumb:" + hash] = task
+            defer { downloadTasks["thumb:" + hash] = nil }
+            return try await task.value
+        }
+        throw LANError(status: 0, code: "offline")
     }
 
     private func updateQueue() {
@@ -704,6 +798,7 @@ final class ShelfModel: ObservableObject {
         try store.migrate()
         try PairingStore.save(upgraded)
         open(upgraded)
+        if cloud.signedIn { try cloud.attach(openLocalLibrary()) }
         lan.session.invalidateAndCancel()
         self.lan = nil
         loop = nil
@@ -832,7 +927,9 @@ final class ShelfModel: ObservableObject {
                     catch let failure as LANError where [403, 404].contains(failure.status) { changed = false }
                     try Task.checkCancellation()
                     if changed { nudgeGroup(except: id) }
+                    let previousRevision = displayedRevision
                     refreshLocalLibrary()
+                    if changed || displayedRevision != previousRevision { cloud.localChange() }
                     do {
                         let failures = try await Transfers.drain(disk, over: lan, isCurrent: {
                             pairing.matchesConnection(PairingStore.load())
@@ -980,6 +1077,8 @@ final class ShelfModel: ObservableObject {
             connectionState = .needsPairing
             try GroupStore(disk: disk).clear()
             try library?.resetLinks()
+            if reason != nil { cloud.signOut() }
+            startNetworkMonitor()
             message = reason
         } catch { message = error.localizedDescription }
     }
