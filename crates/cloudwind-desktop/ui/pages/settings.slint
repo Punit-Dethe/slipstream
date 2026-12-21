@@ -120,9 +120,9 @@ export global SettingsState {
     in property <bool> cloud-deleting;
     in property <bool> cloud-delete-pending;
     in property <bool> cloud-busy;
-    in property <string> cloud-file-mib;
-    in property <string> cloud-total-mib;
-    in property <string> cloud-reserve-mib;
+    in property <string> cloud-file-gb;
+    in property <string> cloud-total-gb;
+    in property <string> cloud-reserve-gb;
     callback cloud-refresh();
     callback cloud-action(string);
     callback cloud-save-limits(string, string, string);
@@ -825,9 +825,9 @@ component CloudBackupSection inherits VerticalLayout {
     property <bool> signed-in: SettingsState.cloud-account == "signed_in";
     property <bool> waiting: SettingsState.cloud-account == "waiting_for_browser";
     property <bool> busy: SettingsState.cloud-busy || SettingsState.cloud-deleting;
-    property <string> file-mib;
-    property <string> total-mib;
-    property <string> reserve-mib;
+    property <string> file-gb;
+    property <string> total-gb;
+    property <string> reserve-gb;
     SectionHeader { title: "Cloud backup"; }
     SurfaceCard {
         VerticalLayout {
@@ -886,9 +886,9 @@ component CloudBackupSection inherits VerticalLayout {
                     label: "Limits";
                     enabled: !root.busy;
                     clicked => {
-                        root.file-mib = SettingsState.cloud-file-mib;
-                        root.total-mib = SettingsState.cloud-total-mib;
-                        root.reserve-mib = SettingsState.cloud-reserve-mib;
+                        root.file-gb = SettingsState.cloud-file-gb;
+                        root.total-gb = SettingsState.cloud-total-gb;
+                        root.reserve-gb = SettingsState.cloud-reserve-gb;
                         root.editing = true;
                     }
                 }
@@ -906,7 +906,7 @@ component CloudBackupSection inherits VerticalLayout {
             if root.signed-in && root.confirming: VerticalLayout {
                 spacing: 8px;
                 CloudNote {
-                    text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer.";
+                    text: "Keep your backup in Google Drive, or delete it? Your collections stay on this computer. Other devices that still use Cloud backup will upload theirs again.";
                 }
                 HorizontalLayout {
                     spacing: 8px;
@@ -925,16 +925,16 @@ component CloudBackupSection inherits VerticalLayout {
             }
             if root.signed-in && root.editing: VerticalLayout {
                 spacing: 8px;
-                CloudLimit { label: "Maximum per file (MiB)"; value <=> root.file-mib; }
-                CloudLimit { label: "Maximum backup size (MiB)"; value <=> root.total-mib; }
-                CloudLimit { label: "Free space to keep in Drive (MiB)"; value <=> root.reserve-mib; }
+                CloudLimit { label: "Maximum per file (GB)"; value <=> root.file-gb; }
+                CloudLimit { label: "Maximum backup size (GB)"; value <=> root.total-gb; }
+                CloudLimit { label: "Free space to keep in Drive (GB)"; value <=> root.reserve-gb; }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
                     PillButton {
                         label: "Save limits";
                         clicked => {
-                            SettingsState.cloud-save-limits(root.file-mib, root.total-mib, root.reserve-mib);
+                            SettingsState.cloud-save-limits(root.file-gb, root.total-gb, root.reserve-gb);
                             root.editing = false;
                         }
                     }

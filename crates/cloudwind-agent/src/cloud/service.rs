@@ -207,8 +207,10 @@ impl Schedule {
         *self = Self::default();
     }
 
-    fn fail(&mut self, now: i64) {
-        self.retry_at = now.saturating_add((5 << self.failures.min(8)).min(900));
+    /// Trying while offline costs nothing, and nothing else reports that the network is back.
+    fn fail(&mut self, now: i64, offline: bool) {
+        let longest = if offline { 60 } else { 900 };
+        self.retry_at = now.saturating_add((5 << self.failures.min(8)).min(longest));
         self.failures = self.failures.saturating_add(1);
     }
 
@@ -738,7 +740,7 @@ impl<A: Login> Service<A> {
                                 Some(kind) => retry_activity(kind).unwrap_or(Activity::Error),
                                 None => Activity::Error,
                             };
-                            schedule.fail(now);
+                            schedule.fail(now, activity == Activity::Offline);
                             due = now;
                             (activity, engine.status())
                         }
