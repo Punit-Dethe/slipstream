@@ -80,6 +80,8 @@ final class ShelfModel: ObservableObject {
         }
         if demo == nil {
             cloud.changed = { [weak self] in self?.cloudState = $0 }
+            cloud.devicesChanged = { [weak self] in self?.applyCloudDevices($0) }
+            cloud.removed = { [weak self] in self?.forgetGroup(retainDevices: true) }
             cloud.merged = { [weak self] in
                 guard let self else { return }
                 let previous = self.displayedRevision
@@ -116,6 +118,25 @@ final class ShelfModel: ObservableObject {
 
     func signOutOfCloud() { cloud.signOut() }
     func syncCloudNow() { cloud.syncNow() }
+
+    private func applyCloudDevices(_ list: DeviceList) {
+        guard let disk, let own = library?.writer else { return }
+        if pairing == nil, list.records[own]?.live == true {
+            guard let storageID = SharedConfig.retainedLibrary else { return }
+            let connection = Pairing(fingerprint: "", port: 0, deviceID: own, addresses: [],
+                                     storageID: storageID, group: true, authorizationID: UUID())
+            do {
+                try PairingStore.save(connection)
+                pairing = connection
+                updateQueue()
+            } catch { message = error.localizedDescription }
+        }
+        // A legacy pairing can still upgrade through its existing connection.
+        if usesGroup {
+            devices = (try? GroupStore(disk: disk).load()) ?? list
+            reconcileGroupLinks()
+        }
+    }
 
     private func open(_ pairing: Pairing) {
         self.pairing = pairing
@@ -338,6 +359,7 @@ final class ShelfModel: ObservableObject {
             do {
                 let identity = try PhoneIdentity.load()
                 devices = try GroupStore(disk: disk).change { try $0.rename(phoneName, identity: identity) }
+                cloud.membershipChanged()
                 nudgeGroup()
             } catch { message = error.localizedDescription }
             return
@@ -862,7 +884,7 @@ final class ShelfModel: ObservableObject {
 
     private func reconcileGroupLinks() {
         guard active, let pairing, pairing.group == true, let disk, let library else { return }
-        let members = devices.computers
+        let members = devices.dialableComputers
         let ids = Set(members.map(\.id))
         for id in Array(links.keys) where !ids.contains(id) {
             links.removeValue(forKey: id)?.cancel()
@@ -931,6 +953,7 @@ final class ShelfModel: ObservableObject {
                             devices = current
                             reconcileGroupLinks()
                             nudgeGroup(except: id)
+                            cloud.membershipChanged()
                         }
                     }
                     let changed: Bool
@@ -1026,7 +1049,7 @@ final class ShelfModel: ObservableObject {
         guard let disk, let own = pairing?.deviceID, id != own else { return }
         let group = GroupStore(disk: disk)
         // Give the last computer the removal while the connection still has a valid session.
-        if devices.computers.count == 1, devices.computers.first?.id == id {
+        if !cloud.signedIn, devices.computers.count == 1, devices.computers.first?.id == id {
             guard let lan = groupLAN[id] else {
                 message = "Connect to this computer before removing it."
                 return
@@ -1050,10 +1073,18 @@ final class ShelfModel: ObservableObject {
             devices = try group.change { try $0.remove(id, identity: identity) }
             reconcileGroupLinks()
             nudgeGroup()
+            cloud.membershipChanged()
         } catch { message = error.localizedDescription }
     }
 
     func leaveDevices() async {
+        if cloud.signedIn {
+            do {
+                try await cloud.leave()
+                forgetGroup(retainDevices: true)
+            } catch { message = error.localizedDescription }
+            return
+        }
         guard usesGroup else { unpair(); return }
         guard let disk, let own = pairing?.deviceID else { return }
         let group = GroupStore(disk: disk)
@@ -1073,10 +1104,10 @@ final class ShelfModel: ObservableObject {
         } catch { message = error.localizedDescription }
     }
 
-    private func forgetGroup(_ reason: String? = nil) {
-        guard let pairing, let disk else { return }
+    private func forgetGroup(_ reason: String? = nil, retainDevices: Bool = false) {
+        guard let disk else { return }
         do {
-            SharedConfig.retainedLibrary = pairing.storageID
+            if let pairing { SharedConfig.retainedLibrary = pairing.storageID }
             SharedConfig.lastComputer = nil
             try PairingStore.clear()
             stopGroupLinks()
@@ -1087,7 +1118,7 @@ final class ShelfModel: ObservableObject {
             devices = DeviceList()
             connectionState = .needsPairing
             cloud.setComputersConnected(false)
-            try GroupStore(disk: disk).clear()
+            if !retainDevices && !cloud.signedIn { try GroupStore(disk: disk).clear() }
             try library?.resetLinks()
             if reason != nil { cloud.signOut() }
             startNetworkMonitor()

@@ -121,8 +121,10 @@ actor CloudEngine {
     private var retry: [String: (date: Date, delay: Double)] = [:]
     private var filesToUpload: [FileRow] = []
     private var mediaIndex: [String: [DriveObject]]?
+    private let devices: CloudDevices?
+    private(set) var deviceResult: CloudDevices.Result?
 
-    init(store: LibraryStore, drive: DriveStore, account: String) throws {
+    init(store: LibraryStore, drive: DriveStore, account: String, identity: PhoneIdentity? = nil) throws {
         self.store = store
         self.drive = drive
         directory = store.disk.root.appendingPathComponent("drive-" + CloudWire.hash(account), isDirectory: true)
@@ -135,9 +137,20 @@ actor CloudEngine {
             journal = Journal()
             try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic)
         }
+        devices = try identity.map { try CloudDevices(drive: drive, directory: directory, disk: store.disk, identity: $0) }
     }
 
     private func save() throws { try JSONEncoder().encode(journal).write(to: journalURL, options: .atomic) }
+
+    func signIn(name: String) async throws -> DeviceList? {
+        try await devices?.signIn(name: name, now: LibraryClock.wallTime())
+    }
+
+    func withdrawIntroduction() async throws { try await devices?.withdraw() }
+
+    func leaveDevices() async throws -> String? {
+        try await devices?.leave(now: LibraryClock.wallTime())
+    }
 
     func sync(now: Date = Date(), deferFetch: Bool = false) async throws -> Result {
         guard !syncing, !backupRunning else { throw CancellationError() }
@@ -155,6 +168,8 @@ actor CloudEngine {
 
         var inventory = try await drive.inventory(since: journal.token, known: journal.objects)
         try Task.checkCancellation()
+        deviceResult = try await devices?.sync(inventory.objects, now: LibraryClock.wallTime())
+        if deviceResult?.removed == true { return result() }
         let known = Set(journal.active.values.map(\.key) + journal.pending.values.map(\.key) + Array(journal.obsolete.keys))
         if inventory.objects.values.contains(where: {
             guard let key = $0.key, let state = CloudStateKey(key) else { return false }

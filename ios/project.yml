@@ -59,6 +59,8 @@ targets:
         buildPhase: resources
       - path: ../docs/fixtures/cloud_state.json
         buildPhase: resources
+      - path: ../docs/fixtures/cloud_devices.json
+        buildPhase: resources
     dependencies:
       - target: Slipstream
       - sdk: libz.tbd

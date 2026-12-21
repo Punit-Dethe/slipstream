@@ -462,7 +462,8 @@ actor DriveStore {
             if upload.started {
                 do {
                     let existing = try await metadata(upload.id)
-                    if existing.live, existing.sha256Checksum == sha || CloudStateKey(key) != nil {
+                    if existing.live, existing.sha256Checksum == sha || CloudStateKey(key) != nil
+                        || Self.isSmallControlObject(key) {
                         try verify(existing, key: key, size: size, sha: sha)
                         return existing
                     }
@@ -525,8 +526,13 @@ actor DriveStore {
     }
 
     private func verify(_ object: DriveObject, key: String, size: Int64, sha: String) throws {
-        guard object.live, object.key == key, object.bytes == size, object.sha256Checksum == sha
+        guard object.live, object.key == key, object.bytes == size,
+              object.sha256Checksum == sha || (object.sha256Checksum == nil && Self.isSmallControlObject(key))
         else { throw CloudError.invalid }
+    }
+
+    private static func isSmallControlObject(_ key: String) -> Bool {
+        key.hasPrefix(CloudIntroduction.prefix) || key.hasPrefix("slipstream/v1/hub/")
     }
 
     private func uploadRequest(_ kind: String) -> URLRequest {

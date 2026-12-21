@@ -5,14 +5,18 @@ import UIKit
 final class CloudPoll {
     private let interval: Duration
     private var task: Task<Void, Never>?
+    private var scheduledInterval: Duration?
 
     init(interval: Duration = .seconds(60)) { self.interval = interval }
 
-    func update(active: Bool, signedIn: Bool, allComputersConnected: Bool, tick: @escaping @MainActor () -> Void) {
+    func update(active: Bool, signedIn: Bool, allComputersConnected: Bool, every custom: Duration? = nil,
+                tick: @escaping @MainActor () -> Void) {
+        let interval = custom ?? self.interval
         if !active || !signedIn || allComputersConnected {
             stop()
-        } else if task == nil {
-            let interval = self.interval
+        } else if task == nil || interval != scheduledInterval {
+            stop()
+            scheduledInterval = interval
             task = Task {
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: interval) }
@@ -27,6 +31,7 @@ final class CloudPoll {
     func stop() {
         task?.cancel()
         task = nil
+        scheduledInterval = nil
     }
 
     deinit { task?.cancel() }
@@ -45,6 +50,8 @@ final class CloudBackup {
 
     var changed: ((ViewState) -> Void)?
     var merged: (() -> Void)?
+    var devicesChanged: ((DeviceList) -> Void)?
+    var removed: (() -> Void)?
     var state = ViewState() { didSet { if state != oldValue { changed?(state) } } }
     var wifi = false
 
@@ -65,6 +72,8 @@ final class CloudBackup {
     private var generation = 0
     private var lastCheck: Date?
     private var downloads = 0
+    private var signingOut = false
+    private var fastPollingUntil: Date?
     private let client = Bundle.main.object(forInfoDictionaryKey: "SlipstreamGoogleClientID") as? String ?? ""
 
     var signedIn: Bool { account != nil }
@@ -81,7 +90,7 @@ final class CloudBackup {
     func attach(_ library: LibraryStore) throws {
         guard let account, root != library.disk.root || engine == nil else { return }
         let drive = drive ?? DriveStore(client: client, account: account)
-        engine = try CloudEngine(store: library, drive: drive, account: account.id)
+        engine = try CloudEngine(store: library, drive: drive, account: account.id, identity: PhoneIdentity.load())
         self.drive = drive
         root = library.disk.root
     }
@@ -103,21 +112,28 @@ final class CloudBackup {
             account = signedIn
             state = ViewState(email: signedIn.email, signingIn: true)
             try attach(library())
+            if let list = try await engine?.signIn(name: SharedConfig.deviceName) { devicesChanged?(list) }
+            fastPollingUntil = Date().addingTimeInterval(180)
             updatePolling()
             run(force: true)
         } catch CloudError.cancelled {}
         catch { state.status = error.localizedDescription }
     }
 
-    func signOut() {
-        guard !state.signingIn else { return }
+    func signOut(withdraw: Bool = true) {
+        guard !signingOut else { return }
         state.signingIn = true
+        signingOut = true
+        let priorWork = work, priorFiles = files, previousEngine = engine
         stop()
         let previous = drive
         drive = nil
         engine = nil
         Task {
-            defer { state.signingIn = false }
+            defer { state.signingIn = false; signingOut = false }
+            await priorWork?.value
+            await priorFiles?.value
+            if withdraw { try? await previousEngine?.withdrawIntroduction() }
             if let previous { await previous.invalidate() }
             do { try CloudKeychain.remove(DriveStore.credential) }
             catch { state.status = error.localizedDescription; state.needsSignIn = true; return }
@@ -125,6 +141,23 @@ final class CloudBackup {
             root = nil
             state = ViewState(signingIn: true)
         }
+    }
+
+    func leave() async throws {
+        guard let engine, !signingOut else { throw CloudError.unavailable }
+        signingOut = true
+        let priorWork = work, priorFiles = files
+        stop()
+        await priorWork?.value
+        await priorFiles?.value
+        do { _ = try await engine.leaveDevices() }
+        catch {
+            signingOut = false
+            updatePolling()
+            throw error
+        }
+        signingOut = false
+        signOut(withdraw: false)
     }
 
     private func stop() {
@@ -140,6 +173,7 @@ final class CloudBackup {
         firstEdit = nil
         lastCheck = nil
         retryDelay = 0
+        fastPollingUntil = nil
         endBackground()
     }
 
@@ -147,8 +181,7 @@ final class CloudBackup {
         active = true
         setComputersConnected(allComputersConnected)
         retryDelay = 0
-        let recentlyChecked = lastCheck.map { Date().timeIntervalSince($0) < 900 } ?? false
-        run(force: false, deferFetch: allComputersConnected && recentlyChecked)
+        run(force: false)
     }
 
     func onBackground() {
@@ -179,9 +212,12 @@ final class CloudBackup {
     }
 
     private func updatePolling() {
-        poll.update(active: active, signedIn: engine != nil && !state.needsSignIn,
-                    allComputersConnected: allComputersConnected) { [weak self] in
-            guard let self, work == nil, firstEdit == nil, retryDelay == 0 else { return }
+        let fast = fastPollingUntil.map { $0 > Date() } ?? false
+        poll.update(active: active, signedIn: engine != nil && !state.needsSignIn && !signingOut,
+                    allComputersConnected: false, every: fast ? .seconds(5) : .seconds(60)) { [weak self] in
+            guard let self else { return }
+            updatePolling()
+            guard work == nil, retryDelay == 0 else { return }
             run(force: false)
         }
     }
@@ -218,8 +254,10 @@ final class CloudBackup {
         run(force: true)
     }
 
+    func membershipChanged() { run(force: false) }
+
     private func run(force: Bool, deferFetch: Bool = false) {
-        guard let engine, !state.needsSignIn, active || background != .invalid else { return }
+        guard let engine, !state.needsSignIn, !signingOut, active || background != .invalid else { return }
         if work != nil { pending = true; return }
         wake?.cancel()
         wake = nil
@@ -243,6 +281,15 @@ final class CloudBackup {
                 try Task.checkCancellation()
                 let result = try await engine.sync(deferFetch: deferFetch)
                 guard generation == epoch, !Task.isCancelled else { return }
+                if let membership = await engine.deviceResult {
+                    guard generation == epoch, !Task.isCancelled else { return }
+                    if membership.removed {
+                        signOut(withdraw: !membership.leaving)
+                        removed?()
+                        return
+                    }
+                    devicesChanged?(membership.list)
+                }
                 if !deferFetch { lastCheck = Date() }
                 retryDelay = 0
                 merged?()
