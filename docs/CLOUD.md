@@ -177,11 +177,18 @@ records and blob ranges incrementally.
 ## How the app uses it
 
 - **One service** (`cloud/service.rs`) owns sign-in, the engine, its schedule and the files. Signed out it uses no thread, timer or connection. Signed in and idle, one parked thread.
-- **When it runs:** a local change, a time the engine asks for, the regular check, the network or computer coming back, or something the user did. Only the last one asks for a flush.
-  Offline or rate limited it waits longer each time, up to 15 minutes, and starts again at once when the user asks or the network returns.
+- **When it runs:** a local change, a time the engine asks for, the regular check, the computer waking up, or something the user did. Only the last one asks for a flush.
+  After an error it waits longer each time: up to a minute while offline, up to 15 minutes otherwise. It starts again at once when the user asks or the computer wakes up.
 - **Files not here:** `ItemFiles` in `Runtime::item_files` is the only thing the shelf knows about routes. It is installed also while signed out, and then only uses your devices on the LAN.
   Take it again for each request: signing in or out replaces it.
 - **Settings:** account, on/off, how much is backed up or waiting, what is over the limit, limits, Sync now, and signing out with "keep the backup" or "delete it from Drive".
+
+## Building with Google sign-in
+
+Set SLIPSTREAM_GOOGLE_CLIENT_ID and SLIPSTREAM_GOOGLE_CLIENT_SECRET in your local build environment,
+then run the usual packaging script or build the agent with cargo build --release -p cloudwind-agent --features shelf --bins.
+Use OAuth credentials for a Google Desktop app. Builds without both values hide Cloud backup in Settings.
+Cargo tracks both variables through option_env! and recompiles the agent when either value changes.
 
 ## Signing in, your devices and other people's computers
 

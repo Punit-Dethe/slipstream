@@ -116,6 +116,30 @@ impl Drive {
         self.stop.clone()
     }
 
+    pub(super) fn delete_backup(&self) -> io::Result<()> {
+        let mut ids = tempfile::tempfile()?;
+        self.walk_files(&self.query(None, true), |files| {
+            for file in files {
+                if file.owned_by_me
+                    && file.belongs(&self.namespace)
+                    && file.mime_type.as_deref() != Some(FOLDER)
+                    && file.key().is_some_and(|key| {
+                        key == README_KEY || key.starts_with(super::service::BACKUP_PREFIX)
+                    })
+                {
+                    validate_id(&file.id)?;
+                    writeln!(ids, "{}", file.id)?;
+                }
+            }
+            Ok(())
+        })?;
+        ids.rewind()?;
+        for id in BufReader::new(ids).lines() {
+            self.purge_id(&id?)?;
+        }
+        Ok(())
+    }
+
     fn request(
         &self,
         method: &str,

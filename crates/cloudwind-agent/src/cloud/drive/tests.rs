@@ -840,6 +840,38 @@ fn uploads_recover_conflicts_and_chunk_interruptions_with_ranges() {
 }
 
 #[test]
+fn delete_backup_removes_only_owned_namespace_objects_including_trash() {
+    let server = Mock::new();
+    let auth = server.auth(None);
+    server.login(&auth);
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+    let drive = Drive::new(auth, store).unwrap();
+    {
+        let mut mock = server.data.lock().unwrap();
+        mock.add("backup", "slipstream/v1/state/backup", b"x");
+        mock.add("trashed", "slipstream/v1/blob/trash", b"x");
+        mock.trash("trashed");
+        mock.add("other-key", "unrelated", b"x");
+        mock.add("other-owner", "slipstream/v1/blob/shared", b"x");
+        mock.files.get_mut("other-owner").unwrap().metadata["ownedByMe"] = json!(false);
+        mock.add("other-namespace", "slipstream/v1/blob/other", b"x");
+        mock.files.get_mut("other-namespace").unwrap().metadata["appProperties"]["s"] =
+            json!("separate-namespace");
+        mock.add("folder", FOLDER_KEY, b"");
+        mock.files.get_mut("folder").unwrap().metadata["mimeType"] = json!(FOLDER);
+        mock.add("readme", README_KEY, b"");
+    }
+    drive.delete_backup().unwrap();
+    drive.delete_backup().unwrap();
+    let mock = server.data.lock().unwrap();
+    assert_eq!(
+        mock.files.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["folder", "other-key", "other-namespace", "other-owner"]
+    );
+}
+
+#[test]
 fn change_index_handles_catch_up_pagination_removals_and_restart() {
     let server = Mock::new();
     let auth = server.auth(None);

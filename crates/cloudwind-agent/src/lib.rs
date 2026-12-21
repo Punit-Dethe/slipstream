@@ -826,7 +826,7 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         None => None,
     };
     #[cfg(feature = "shelf")]
-    let sync_feed: Option<Arc<peer::feed::SyncFeed>> = shelf.as_ref().zip(library).map(|(shelf, library)| {
+    let sync_feed: Option<Arc<peer::feed::SyncFeed>> = shelf.as_ref().zip(library.clone()).map(|(shelf, library)| {
         let policy_runtime = Arc::downgrade(&rt);
         let lookup_runtime = policy_runtime.clone();
         let directory_runtime = policy_runtime.clone();
@@ -891,8 +891,13 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
         {
             let rt_changed = Arc::downgrade(&rt);
             peers.set_changed_hook(move || {
-                if let Some(api) = rt_changed.upgrade().and_then(|rt| rt.shelf_api()) {
-                    api.notify_devices();
+                if let Some(rt) = rt_changed.upgrade() {
+                    if let Some(api) = rt.shelf_api() {
+                        api.notify_devices();
+                    }
+                    if let Some(service) = rt.cloud_backup.get() {
+                        service.reconcile();
+                    }
                 }
             });
         }
@@ -910,6 +915,14 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
             });
         }
         let _ = rt.peers.set(peers);
+    }
+    #[cfg(feature = "shelf")]
+    if let Some((shelf, library)) = shelf.as_ref().zip(library) {
+        if let Err(err) = cloud::service::Service::install(
+            &rt, &state_dir, shelf.sync().store().clone(), library, identity.fingerprint.clone(),
+        ) {
+            rt.record_error(format!("Could not open cloud backup: {err:#}"));
+        }
     }
     #[cfg(feature = "shelf")]
     if let Some(outbox) = rt.outbox.get() {
@@ -1019,6 +1032,9 @@ fn daemon(cfg: Config, key: LibraryKey, state_dir: PathBuf, opts: RunOpts<'_>) -
                             let _ = outbox.sweep(now_s);
                         }
                         if resumed {
+                            if let Some(service) = rt_maintenance.cloud_backup.get() {
+                                service.wake(true);
+                            }
                             if let Some(api) = rt_maintenance.shelf_api() {
                                 api.runtime_wake.wake();
                             }

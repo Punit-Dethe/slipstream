@@ -219,6 +219,58 @@ pub struct CloudFileRow {
 }
 
 impl SqliteStore {
+    pub fn cloud_bind_account(&self, account: &str) -> Result<()> {
+        let mut conn = self.lock();
+        if schema::get_meta(&conn, "cloud_account").db()?.as_deref() == Some(account) {
+            return Ok(());
+        }
+        let tx = conn.transaction().db()?;
+        tx.execute_batch(
+            "DELETE FROM cloud_writes;
+             DELETE FROM cloud_inventory;
+             DELETE FROM cloud_coverage;
+             DELETE FROM cloud_collection_view;
+             DELETE FROM cloud_rebuild;
+             DELETE FROM cloud_rows;
+             DELETE FROM cloud_file_errors;
+             DELETE FROM cloud_dirty;
+             DELETE FROM cloud_state;",
+        )
+        .db()?;
+        schema::set_meta(&tx, "cloud_account", account).db()?;
+        tx.commit().db()
+    }
+
+    pub fn cloud_backup_bytes(&self) -> Result<u64> {
+        self.lock()
+            .query_row(
+                "SELECT COALESCE(sum(bytes), 0) FROM cloud_inventory",
+                [],
+                |r| r.get(0),
+            )
+            .db()
+    }
+
+    pub fn cloud_next_work(&self, blob_prefix: &str) -> Result<Option<i64>> {
+        self.lock()
+            .query_row(
+                "SELECT min(due) FROM (
+                SELECT min(CASE WHEN r.local OR c.own THEN min(r.last + 10, r.first + 60)
+                                ELSE r.last + 300 END) AS due
+                FROM cloud_rows r LEFT JOIN cloud_coverage c USING(kind, uid)
+                WHERE r.needs AND (r.local OR c.own OR (r.present AND NOT coalesce(c.rescue, 0)))
+                UNION ALL
+                SELECT min(e.retry) FROM cloud_file_errors e
+                JOIN cloud_rows r ON r.hash = e.hash
+                LEFT JOIN cloud_inventory i ON i.key = ?1 || e.hash
+                WHERE e.direction = 1 OR (i.health >= 0 AND i.bytes = r.size)
+            )",
+                [blob_prefix],
+                |r| r.get(0),
+            )
+            .db()
+    }
+
     pub fn cloud_identity(&self) -> Result<(String, Option<String>)> {
         let mut conn = self.lock();
         let sql = "SELECT writer, token FROM cloud_state";
