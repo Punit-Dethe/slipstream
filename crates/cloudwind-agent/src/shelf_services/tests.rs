@@ -393,13 +393,8 @@ fn thumbnail_completion_preserves_concurrent_user_edits_and_drops_deleted_thumb(
     drop(services);
 
     assert!(store.get(&deleted.id).is_none());
-    assert!(
-        !store
-            .thumbs_dir()
-            .join(format!("{}.png", deleted.id.0))
-            .exists(),
-        "orphan thumbnail PNG must be removed when item was deleted"
-    );
+    let orphan = store.thumbs_dir().join(format!("{}.png", deleted.id.0));
+    wait_for("orphan thumbnail PNG removed", || !orphan.exists());
 }
 
 /// A loopback page with a title and an `og:image`, counting requests.
@@ -577,7 +572,9 @@ fn captured_history_links_fetch_and_retry_previews() {
     let assert_preview = |id: &ItemId, format: &str| {
         wait_for("preview change event", || {
             store.get(id).is_some_and(|item| item.link_meta.is_some())
-                && events.try_iter().any(|event| event == ShelfEvent::Changed(id.clone()))
+                && events
+                    .try_iter()
+                    .any(|event| event == ShelfEvent::Changed(id.clone()))
         });
         let meta = store.get(id).unwrap().link_meta.unwrap();
         assert_eq!(meta.title.as_deref(), Some("Loopback Page"));
@@ -847,7 +844,10 @@ fn stack_collect_mode_appends_copies_even_with_capture_off() {
         excluded: true,
         ..text_input("private")
     };
-    assert!(matches!(services.capture(&excluded), Some(CaptureOutcome::Skipped(_))));
+    assert!(matches!(
+        services.capture(&excluded),
+        Some(CaptureOutcome::Skipped(_))
+    ));
     assert!(services.toggle_capture_pause());
     assert!(matches!(
         services.capture(&text_input("while paused")),
@@ -907,9 +907,10 @@ fn collection_keep_out_of_all_hides_shortcut_captures_from_history() {
     };
 
     // Capture into the keep_out_of_all collection -> present ONLY in that collection, NOT in All.
-    let Ok(CaptureOutcome::Stored(hidden_res)) =
-        shortcut.capture(text_input("secret screenshot note"), Some(hidden_cat.clone()))
-    else {
+    let Ok(CaptureOutcome::Stored(hidden_res)) = shortcut.capture(
+        text_input("secret screenshot note"),
+        Some(hidden_cat.clone()),
+    ) else {
         panic!("capture into hidden collection failed");
     };
     assert!(hidden_res[0].item.hidden_from_history);

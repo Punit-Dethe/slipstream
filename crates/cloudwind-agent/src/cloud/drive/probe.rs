@@ -14,7 +14,7 @@ use super::{
     http::{invalid, Http, TRACE},
     Change, Drive, ObjectStore, SignIn, SignInState, SqliteStore, Upload, FOLDER_KEY, README_KEY,
 };
-use crate::cloud::{Engine, Limits, Tick};
+use crate::cloud::{wire::item_bucket, Engine, Limits, Tick};
 
 const SMALL: [(&str, &[u8]); 3] = [
     ("probe/a", b"alpha"),
@@ -22,19 +22,23 @@ const SMALL: [(&str, &[u8]); 3] = [
     ("probe/empty", b""),
 ];
 const LARGE_KEY: &str = "probe/large";
-const LARGE_BYTES: u64 = 20 * 1024 * 1024;
-const VISIBILITY_WAIT: Duration = Duration::from_secs(90);
+const LARGE_BYTES: u64 = 100 * 1024 * 1024;
+const VISIBILITY_WAIT: Duration = Duration::from_secs(25);
 
-pub fn run(second_client: bool) -> io::Result<()> {
+pub fn run(part: &str, second_client: bool) -> io::Result<()> {
     let trace = std::env::var_os("SLIPSTREAM_DRIVE_PROBE_TRACE").is_some();
     TRACE.store(trace, Ordering::Relaxed);
     let credentials = Credentials::configured()
         .ok_or_else(|| io::Error::other("Configure the first Desktop OAuth client"))?;
+    let first = sign_in(credentials)?;
+    if part == "edits" {
+        return two_computers(&first);
+    }
     let second = if second_client {
         let id = std::env::var("SLIPSTREAM_GOOGLE_SECOND_CLIENT_ID").unwrap_or_default();
         let secret = std::env::var("SLIPSTREAM_GOOGLE_SECOND_CLIENT_SECRET").unwrap_or_default();
         let second = Credentials::new(id, secret)
-            .filter(|second| second.id != credentials.id)
+            .filter(|second| second.id != first.credentials.id)
             .ok_or_else(|| io::Error::other("Configure a different second Desktop OAuth client"))?;
         Some(second)
     } else {
@@ -44,7 +48,6 @@ pub fn run(second_client: bool) -> io::Result<()> {
     let shelf = super::SqliteStore::open_in_state_dir(temp.path()).map_err(super::db)?;
     let shelf = std::sync::Arc::new(shelf);
     let namespace = format!("slipstream-probe-{}", auth::random_string()?);
-    let first = sign_in(credentials)?;
     let drive = Drive::with_namespace(first.clone(), shelf.clone(), namespace.clone())?;
     let observer = if let Some(second) = second {
         let second = sign_in(second)?;
@@ -57,8 +60,16 @@ pub fn run(second_client: bool) -> io::Result<()> {
     } else {
         None
     };
-    let result = exercise(&drive, observer.as_ref()).and_then(|()| two_computers(&first));
-    match (result, cleanup(&drive)) {
+    let result = match part {
+        "contract" => exercise(&drive, observer.as_ref()),
+        "files" => many_files(&drive),
+        "large" => large_file(&drive),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Unknown probe part",
+        )),
+    };
+    match (result, cleanup(&drive, part)) {
         (Ok(()), cleanup) => cleanup,
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(cleanup)) => Err(io::Error::other(format!(
@@ -75,12 +86,10 @@ fn sign_in(credentials: Credentials) -> io::Result<std::sync::Arc<SignIn>> {
     if matches!(sign_in.state(), SignInState::SignedIn { .. }) {
         return Ok(sign_in);
     }
-    println!("Complete Google Drive sign-in in the browser.");
-    sign_in
-        .start_sign_in()?
-        .join()
-        .map_err(|_| io::Error::other("The sign-in worker failed"))??;
-    Ok(sign_in)
+    Err(io::Error::new(
+        io::ErrorKind::NotConnected,
+        "The probe requires a saved Google Drive sign-in",
+    ))
 }
 
 fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
@@ -109,23 +118,7 @@ fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
             },
         )?;
     }
-    let mut source = tempfile::tempfile()?;
-    io::copy(&mut io::repeat(0x72).take(LARGE_BYTES), &mut source)?;
-    let started = Instant::now();
-    drive.put(
-        LARGE_KEY,
-        Upload {
-            bytes: LARGE_BYTES,
-            reader: &mut source,
-        },
-    )?;
-    speed("Uploaded", started);
-
-    let keys: BTreeSet<_> = SMALL
-        .map(|(key, _)| key)
-        .into_iter()
-        .chain([LARGE_KEY])
-        .collect();
+    let keys: BTreeSet<_> = SMALL.map(|(key, _)| key).into_iter().collect();
     let remaining = keys
         .iter()
         .copied()
@@ -141,7 +134,12 @@ fn exercise(drive: &Drive, observer: Option<&Drive>) -> io::Result<()> {
             )
         })?;
         check_listing_and_downloads(observer, &keys)?;
-        println!("The second OAuth client listed and read all four objects.");
+        println!("The second OAuth client listed and read all three objects.");
+    }
+    let mut tail = Vec::new();
+    drive.get(SMALL[0].0, 2)?.read_to_end(&mut tail)?;
+    if tail != SMALL[0].1[2..] {
+        return Err(invalid("A ranged Drive download did not match"));
     }
     for key in &keys {
         drive.delete(key)?;
@@ -221,21 +219,101 @@ fn check_listing_and_downloads(drive: &Drive, keys: &BTreeSet<&str>) -> io::Resu
             return Err(invalid("A small Drive download did not match"));
         }
     }
-    let offset = 1234;
-    let mut verify = RepeatCheck { bytes: 0 };
+    Ok(())
+}
+
+fn large_file(drive: &Drive) -> io::Result<()> {
+    begin(drive)?;
+    drive.put_new(
+        "probe/warm",
+        Upload {
+            bytes: 1,
+            reader: &mut Cursor::new([0x23]),
+        },
+    )?;
+    let mut source = tempfile::tempfile()?;
+    io::copy(&mut io::repeat(0x72).take(LARGE_BYTES), &mut source)?;
     let started = Instant::now();
-    io::copy(&mut drive.get(LARGE_KEY, offset)?, &mut verify)?;
+    drive.put_new(
+        LARGE_KEY,
+        Upload {
+            bytes: LARGE_BYTES,
+            reader: &mut source,
+        },
+    )?;
+    speed("Uploaded", started);
+
+    let started = Instant::now();
+    let mut verify = RepeatCheck { bytes: 0 };
+    io::copy(&mut drive.get(LARGE_KEY, 0)?, &mut verify)?;
     speed("Downloaded", started);
-    if verify.bytes != LARGE_BYTES - offset {
-        return Err(invalid("The ranged Drive download was incomplete"));
+    if verify.bytes != LARGE_BYTES {
+        return Err(invalid("The Drive download was incomplete"));
     }
+    Ok(())
+}
+
+fn many_files(drive: &Drive) -> io::Result<()> {
+    begin(drive)?;
+    let warm = [0x23; 1];
+    drive.put_new(
+        "probe/warm",
+        Upload {
+            bytes: 1,
+            reader: &mut Cursor::new(warm),
+        },
+    )?;
+    let size = 3 * 1024 * 1024;
+    let mut source = tempfile::tempfile()?;
+    io::copy(&mut io::repeat(0x72).take(size), &mut source)?;
+    let started = Instant::now();
+    drive.put_new(
+        "probe/warm-3m",
+        Upload {
+            bytes: size,
+            reader: &mut source,
+        },
+    )?;
+    println!(
+        "Warm 3 MiB upload: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    let started = Instant::now();
+    let mut verify = RepeatCheck { bytes: 0 };
+    io::copy(&mut drive.get("probe/warm-3m", 0)?, &mut verify)?;
+    if verify.bytes != size {
+        return Err(invalid("The warm download was incomplete"));
+    }
+    println!(
+        "Warm 3 MiB download: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    let body = vec![0xc2; 200 * 1024];
+    let started = Instant::now();
+    for batch in (0..20).collect::<Vec<_>>().chunks(4) {
+        crate::cloud::parallel(batch.to_vec(), |i| {
+            drive.put_new(
+                &format!("probe/files/{i}"),
+                Upload {
+                    bytes: body.len() as u64,
+                    reader: &mut Cursor::new(&body),
+                },
+            )
+        })
+        .into_iter()
+        .collect::<io::Result<Vec<_>>>()?;
+    }
+    println!(
+        "Uploaded 20 x 200 KiB in {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
     Ok(())
 }
 
 fn speed(what: &str, started: Instant) {
     let seconds = started.elapsed().as_secs_f64();
     println!(
-        "{what} 20 MiB in {seconds:.1} s ({:.0} Mbit/s)",
+        "{what} 100 MiB in {seconds:.1} s ({:.0} Mbit/s)",
         LARGE_BYTES as f64 * 8.0 / 1e6 / seconds
     );
 }
@@ -258,11 +336,32 @@ impl Write for RepeatCheck {
     }
 }
 
-fn cleanup(drive: &Drive) -> io::Result<()> {
+fn cleanup(drive: &Drive, part: &str) -> io::Result<()> {
+    let keys = match part {
+        "contract" => SMALL.into_iter().map(|(key, _)| key.to_owned()).collect(),
+        "large" => vec![LARGE_KEY.to_owned(), "probe/warm".to_owned()],
+        "files" => ["probe/warm".to_owned(), "probe/warm-3m".to_owned()]
+            .into_iter()
+            .chain((0..20).map(|i| format!("probe/files/{i}")))
+            .collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
     let mut failure = None;
-    for key in SMALL.map(|(key, _)| key).into_iter().chain([LARGE_KEY]) {
-        if let Err(error) = drive.delete(key) {
-            failure.get_or_insert(error);
+    for batch in keys.chunks(4) {
+        for result in crate::cloud::parallel(batch.to_vec(), |key| {
+            if let Some(row) = drive.index.reservation(&key).map_err(super::db)? {
+                if drive
+                    .metadata(&row.id)?
+                    .is_some_and(|file| drive.matches(&file, &key))
+                {
+                    return drive.purge_id(&row.id);
+                }
+            }
+            Ok(())
+        }) {
+            if let Err(err) = result {
+                failure.get_or_insert(err);
+            }
         }
     }
     if let Err(error) = clean_layout(drive) {
@@ -323,17 +422,60 @@ fn two_computers(auth: &Arc<SignIn>) -> io::Result<()> {
             .iter()
             .map(|shelf| Drive::with_namespace(auth.clone(), shelf.clone(), namespace.clone()))
             .collect::<io::Result<Vec<_>>>()?;
-        let keys = drives[0]
-            .list("")?
-            .map(|object| object.map(|object| object.key))
-            .collect::<io::Result<Vec<_>>>()?;
-        println!("Removing {} test files.", keys.len());
-        for key in keys {
-            drives[0].delete(&key)?;
+        let mut objects = std::collections::BTreeMap::new();
+        drives[0].walk_files(&drives[0].query(None, true), |files| {
+            for file in files {
+                if let Some(key) = file
+                    .key()
+                    .filter(|&key| key != FOLDER_KEY && key != README_KEY)
+                {
+                    if drives[0].matches(&file, key) {
+                        let key = key.to_owned();
+                        objects.insert(file.id, key);
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        for (drive, shelf) in drives.iter().zip(shelves) {
+            for write in shelf.cloud_writes().map_err(super::db)? {
+                if let Some(row) = drive.index.reservation(&write.key).map_err(super::db)? {
+                    objects.insert(row.id, write.key);
+                }
+            }
         }
-        drives.iter().try_for_each(clean_layout)
+        let objects = objects.into_iter().collect::<Vec<_>>();
+        println!("Removing {} test files.", objects.len());
+        let mut failure = None;
+        for batch in objects.chunks(4) {
+            for result in crate::cloud::parallel(batch.to_vec(), |(id, key)| {
+                if drives[0]
+                    .metadata(&id)?
+                    .is_some_and(|file| drives[0].matches(&file, &key))
+                {
+                    drives[0].purge_id(&id)?;
+                }
+                Ok::<_, io::Error>(())
+            }) {
+                if let Err(err) = result {
+                    failure.get_or_insert(err);
+                }
+            }
+        }
+        for drive in &drives {
+            if let Err(err) = clean_layout(drive) {
+                failure.get_or_insert(err);
+            }
+        }
+        failure.map_or(Ok(()), Err)
     })();
-    result.and(clean)
+    match (result, clean) {
+        (Ok(()), clean) => clean,
+        (Err(err), Ok(())) => Err(err),
+        (Err(err), Err(clean)) => Err(io::Error::other(format!(
+            "{err}. Probe cleanup also failed: {clean}"
+        ))),
+    }
 }
 
 fn share(
@@ -388,10 +530,15 @@ fn share(
     a.insert_with_status(file.in_category(Some(collection)), false)?;
 
     // Asking to sync now pauses file transfers so small changes go first, as the app will.
+    let backup = Instant::now();
     first.tick(flush)?;
     until("Backed up a collection, a note and a 3 MB file", || {
         Ok(first.tick(Tick::default())?.backed_up == 2)
     })?;
+    println!(
+        "Initial backup including state publication: {:.2} s",
+        backup.elapsed().as_secs_f64()
+    );
     until("A second, empty computer received the note", || {
         second.tick(flush)?;
         has_text(b, "written on one")
@@ -416,35 +563,145 @@ fn share(
         }
     }
     .ok_or_else(|| anyhow::anyhow!("The second computer does not know the file"))?;
+    let download = Instant::now();
     let ticket = second.fetch_now([uid]);
-    until(
-        "Downloaded the selected 3 MB file",
-        || Ok(ticket.finished()),
-    )?;
+    while !ticket.finished() {
+        anyhow::ensure!(
+            download.elapsed() < VISIBILITY_WAIT,
+            "The selected file timed out"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     anyhow::ensure!(ticket.all_here(), "The selected file did not arrive");
-    let item = items(b)?
-        .into_iter()
-        .find(|item| matches!(item.payload, Payload::Text(_)))
-        .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
-    b.update_item(&item.id, Some("edited on two".into()), None)?;
-    until("An edit on the second computer reached the first", || {
-        second.tick(flush)?;
-        first.tick(flush)?;
-        has_text(a, "edited on two")
-    })?;
+    println!(
+        "3 MiB requested to installed: {:.2} s",
+        download.elapsed().as_secs_f64()
+    );
+    let bucket_of =
+        |shelf: &SqliteStore, item: &cloudwind_shelf_core::Item| -> anyhow::Result<u8> {
+            let uid = shelf
+                .cloud_item_uid(&item.id)?
+                .ok_or_else(|| anyhow::anyhow!("The note has no sync identity"))?;
+            Ok(item_bucket(&uid))
+        };
+    let edit = |shelf: &SqliteStore, text| -> anyhow::Result<u8> {
+        let item = items(shelf)?
+            .into_iter()
+            .find(|item| matches!(item.payload, Payload::Text(_)))
+            .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+        let bucket = bucket_of(shelf, &item)?;
+        shelf.update_item(&item.id, Some(String::from(text)), None)?;
+        Ok(bucket)
+    };
+    let bucket = edit(b, "edited on two")?;
+    measure_change(
+        "B to A edit",
+        b,
+        bucket,
+        || second.tick(flush),
+        || {
+            first.wake();
+            first.tick(Tick::default())
+        },
+        || has_text(a, "edited on two"),
+    )?;
+    let bucket = edit(a, "edited on one")?;
+    measure_change(
+        "A to B edit",
+        a,
+        bucket,
+        || first.tick(flush),
+        || {
+            second.wake();
+            second.tick(Tick::default())
+        },
+        || has_text(b, "edited on one"),
+    )?;
     let item = items(a)?
         .into_iter()
         .find(|item| matches!(item.payload, Payload::Text(_)))
         .ok_or_else(|| anyhow::anyhow!("The note is missing"))?;
+    let bucket = bucket_of(a, &item)?;
     a.delete(&item.id)?;
-    until(
-        "A deletion on the first computer reached the second",
+    measure_change(
+        "A to B deletion",
+        a,
+        bucket,
+        || first.tick(flush),
         || {
-            first.tick(flush)?;
-            second.tick(flush)?;
-            Ok(!has_text(b, "edited on two")?)
+            second.wake();
+            second.tick(Tick::default())
         },
-    )
+        || Ok(!has_text(b, "edited on one")?),
+    )?;
+    second.tick(flush)?;
+    Ok(())
+}
+
+fn measure_change(
+    label: &str,
+    source: &SqliteStore,
+    bucket: u8,
+    publish: impl FnOnce() -> anyhow::Result<crate::cloud::Status> + Send,
+    mut receive: impl FnMut() -> anyhow::Result<crate::cloud::Status>,
+    visible: impl Fn() -> anyhow::Result<bool> + Sync,
+) -> anyhow::Result<()> {
+    let active = || -> anyhow::Result<Option<String>> {
+        Ok(source
+            .cloud_writes()?
+            .into_iter()
+            .find(|write| write.phase == 1 && write.bucket == bucket)
+            .map(|write| write.key))
+    };
+    let previous = active()?;
+    let started = Instant::now();
+    thread::scope(|scope| -> anyhow::Result<()> {
+        let upload = scope.spawn(publish);
+        while active()? == previous {
+            if upload.is_finished() && active()? == previous {
+                upload.join().map_err(|_| invalid("Publication failed"))??;
+                anyhow::bail!("{label} did not publish a state file");
+            }
+            anyhow::ensure!(
+                started.elapsed() < VISIBILITY_WAIT,
+                "{label} publication timed out"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let published = Instant::now();
+        println!(
+            "{label} published: {:.2} s",
+            published.duration_since(started).as_secs_f64()
+        );
+        let visible = &visible;
+        let monitor = scope.spawn(move || -> anyhow::Result<Instant> {
+            while !visible()? {
+                anyhow::ensure!(
+                    published.elapsed() < VISIBILITY_WAIT,
+                    "{label} did not arrive"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Instant::now())
+        });
+        until("Receiving pass finished", || {
+            receive()?;
+            visible()
+        })?;
+        let seen = monitor
+            .join()
+            .map_err(|_| invalid("Visibility monitor failed"))??;
+        println!(
+            "{label} seen after publication: {:.2} s",
+            seen.duration_since(published).as_secs_f64()
+        );
+        println!(
+            "{label} total until seen: {:.2} s",
+            seen.duration_since(started).as_secs_f64()
+        );
+        upload.join().map_err(|_| invalid("Publication failed"))??;
+        Ok(())
+    })
 }
 
 fn until(what: &str, mut done: impl FnMut() -> anyhow::Result<bool>) -> anyhow::Result<()> {

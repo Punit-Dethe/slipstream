@@ -26,7 +26,7 @@ shelf = [
     "dep:rand", "dep:objc2", "dep:objc2-app-kit", "dep:image", "dep:raw-window-handle", "dep:async-channel",
     "dep:futures-lite", "dep:zbus", "dep:softbuffer",
     "dep:mdns-sd", "dep:flume", "dep:mio", "dep:spake2", "dep:hmac", "dep:subtle", "dep:webpki", "zeroize/serde",
-    "dep:log", "dep:time", "dep:url",
+    "dep:log", "dep:time", "dep:url", "dep:ureq3",
 ]
 # Diagnostics (docs/perf/HARNESS.md): track live Rust allocations by stack and probe phase
 # for `shelf_perf --memdump` (very slow; never for a shipped build).
@@ -39,6 +39,7 @@ cloudwind-shelf-core = { path = "../cloudwind-shelf-core", optional = true }
 cloudwind-platform = { path = "../cloudwind-platform", optional = true }
 clap = { version = "4", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context"] }
 ureq = { version = "2", features = ["native-certs", "json"] }
+ureq3 = { package = "ureq", version = "3.5", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip"], optional = true }
 # ureq traces request URLs at debug level, including Drive resumable session URLs.
 log = { version = "0.4", features = ["max_level_info"], optional = true }
 time = { version = "0.3", features = ["parsing"], optional = true }

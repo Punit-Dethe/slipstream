@@ -32,6 +32,8 @@ struct Data {
     uploads: BTreeMap<String, Entry>,
     next_id: usize,
     fail_create: bool,
+    bad_next_checksum: bool,
+    fail_delete: bool,
     stop_on_fail_create: Option<Shutdown>,
     conflicts: usize,
     interrupt_chunk: bool,
@@ -41,6 +43,7 @@ struct Data {
     chunk_offsets: Vec<u64>,
     probes: usize,
     changes_calls: usize,
+    change_page: usize,
     fail_changes_at_offset: Option<usize>,
     publish_during_list: bool,
     reject_checkpoint: bool,
@@ -60,6 +63,7 @@ struct Data {
     slow_download: Option<(usize, Duration)>,
     stall_download: bool,
     stall_multipart_response: Option<Duration>,
+    blob_gate: Option<(mpsc::Sender<()>, Arc<(Mutex<bool>, Condvar)>)>,
     delay_about: Option<Duration>,
     get_barrier: Option<Arc<Barrier>>,
 }
@@ -129,6 +133,8 @@ impl Mock {
             uploads: BTreeMap::new(),
             next_id: 0,
             fail_create: false,
+            bad_next_checksum: false,
+            fail_delete: false,
             stop_on_fail_create: None,
             conflicts: 0,
             interrupt_chunk: false,
@@ -138,6 +144,7 @@ impl Mock {
             chunk_offsets: Vec::new(),
             probes: 0,
             changes_calls: 0,
+            change_page: 1,
             fail_changes_at_offset: None,
             publish_during_list: false,
             reject_checkpoint: false,
@@ -157,6 +164,7 @@ impl Mock {
             slow_download: None,
             stall_download: false,
             stall_multipart_response: None,
+            blob_gate: None,
             delay_about: None,
             get_barrier: None,
         }));
@@ -263,15 +271,12 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
     let url = origin.join(request.url()).unwrap();
     let query = url.query_pairs().collect::<BTreeMap<_, _>>();
     let mut body = Vec::new();
-    if request.as_reader().read_to_end(&mut body).is_err() {
+    let incomplete = request.as_reader().read_to_end(&mut body).is_err()
+        || header(&request, "Content-Length")
+            .and_then(|value| value.parse::<usize>().ok())
+            .is_some_and(|expected| body.len() != expected);
+    if incomplete && !url.path().starts_with("/session/") {
         return;
-    }
-    if let Some(expected) =
-        header(&request, "Content-Length").and_then(|value| value.parse::<usize>().ok())
-    {
-        if body.len() != expected {
-            return;
-        }
     }
     let mut data = data_lock.lock().unwrap();
     match url.path() {
@@ -446,6 +451,20 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
                 .strip_suffix(format!("\r\n--{boundary}--\r\n").as_bytes())
                 .unwrap()
                 .to_vec();
+            if metadata["appProperties"]["k"]
+                .as_str()
+                .is_some_and(|key| key.starts_with(crate::cloud::wire::BLOB))
+            {
+                if let Some((entered, gate)) = data.blob_gate.clone() {
+                    drop(data);
+                    let _ = entered.send(());
+                    let _guard = gate
+                        .1
+                        .wait_while(gate.0.lock().unwrap(), |open| !*open)
+                        .unwrap();
+                    data = data_lock.lock().unwrap();
+                }
+            }
             create(request, &mut data, metadata, content);
         }
         (&Method::Post, "/upload/drive/v3/files") => {
@@ -510,10 +529,12 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
             if span != "*" {
                 let start: u64 = span.split_once('-').unwrap().0.parse().unwrap();
                 assert_eq!(start as usize, entry.bytes.len());
-                assert!(body.len() <= CHUNK_BYTES);
                 data.chunk_offsets.push(start);
-                if std::mem::take(&mut data.interrupt_chunk) {
+                if std::mem::take(&mut data.interrupt_chunk) || data.stop_after_chunks.is_some() {
                     entry.bytes.extend_from_slice(&body[..1024 * 1024]);
+                    if let Some((_, stop)) = data.stop_after_chunks.take() {
+                        stop.stop();
+                    }
                     send(request, 503, &[], vec![]);
                     return;
                 }
@@ -565,7 +586,7 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
                 send(request, 500, &[], vec![]);
                 return;
             }
-            let end = (start + 1).min(data.journal.len());
+            let end = (start + data.change_page).min(data.journal.len());
             let mut page = json!({"changes": data.journal[start..end]});
             if end == data.journal.len() {
                 page["newStartPageToken"] = json!(end.to_string());
@@ -579,6 +600,10 @@ fn serve(mut request: LocalRequest, origin: &Url, data_lock: &Mutex<Data>) {
             if let Some(entry) = data.files.get(id) {
                 match method {
                     Method::Delete => {
+                        if std::mem::take(&mut data.fail_delete) {
+                            answer(request, 400, json!({}));
+                            return;
+                        }
                         data.remove(id);
                         send(request, 204, &[], vec![]);
                     }
@@ -670,8 +695,11 @@ fn create(request: LocalRequest, data: &mut Data, metadata: Value, bytes: Vec<u8
         .as_str()
         .is_some_and(valid_key);
     let entry = Entry::new(metadata, bytes);
-    let meta = entry.metadata.clone();
+    let mut meta = entry.metadata.clone();
     data.insert(entry);
+    if object && std::mem::take(&mut data.bad_next_checksum) {
+        meta["sha256Checksum"] = json!("0".repeat(64));
+    }
     if object && std::mem::take(&mut data.fail_create) {
         if let Some(stop) = data.stop_on_fail_create.take() {
             stop.stop();
@@ -773,7 +801,7 @@ fn uploads_recover_conflicts_and_chunk_interruptions_with_ranges() {
     let state = server.data.lock().unwrap();
     assert_eq!(state.files.len(), 5);
     assert_eq!(state.probes, 1);
-    assert_eq!(state.chunk_offsets, vec![0, 1 << 20, 9 << 20, 17 << 20]);
+    assert_eq!(state.chunk_offsets, vec![0, 1 << 20]);
     assert_eq!(
         state
             .files
@@ -799,7 +827,7 @@ fn uploads_recover_conflicts_and_chunk_interruptions_with_ranges() {
     assert_eq!(
         drive
             .put(
-                &"é".repeat(62),
+                &"ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¾Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¾ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â‚¬Å¾Ã‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã‚Â¦ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã¢â‚¬Â ÃƒÂ¢Ã¢â€šÂ¬Ã¢â€žÂ¢ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã¢â‚¬Â¦Ãƒâ€šÃ‚Â¡ÃƒÆ’Ã†â€™Ãƒâ€ Ã¢â‚¬â„¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã‚Â¡ÃƒÆ’Ã†â€™ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â©".repeat(62),
                 Upload {
                     bytes: 0,
                     reader: &mut Cursor::new(b"")
@@ -1035,7 +1063,7 @@ fn backoff_stops_promptly() {
     let (sent, recv) = mpsc::channel();
     let worker = thread::spawn(move || {
         let http = Http::default();
-        http.retry(&worker_stop, || {
+        http.retry::<()>(&worker_stop, || {
             sent.send(()).unwrap();
             Err(Error::Status(429, http::Reason::Other, None))
         })
@@ -1572,7 +1600,7 @@ fn windows_resumable_session_resumes_across_restart_and_revocation_persists() {
         let data = server.data.lock().unwrap();
         assert_eq!(data.next_id, ids_before);
         assert_eq!(data.probes, 1);
-        assert_eq!(data.chunk_offsets, vec![0, 8 << 20, 16 << 20]);
+        assert_eq!(data.chunk_offsets, vec![0, 1 << 20]);
     }
 
     // Revocation persists NeedsSignInAgain across SignIn reload without deleting files.
@@ -2092,14 +2120,12 @@ fn source_reader_would_block_and_seek_errors_return_immediately_and_resume() {
     assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
     {
         let data = server.data.lock().unwrap();
-        // 1 pre-upload files.list + 1 POST resumable session + 1 completed first chunk.
-        // Chunk 2 aborted before completing; zero probes and zero retries.
-        assert_eq!(data.requests, 3);
+        // A source pause must leave the saved session without spending retries.
+        assert!(data.requests <= 3);
         assert_eq!(data.probes, 0);
-        assert_eq!(data.chunk_offsets, vec![0]);
     }
 
-    // Next put of the same key resumes from 8 MiB using the saved session.
+    // Next put asks Drive how much of the interrupted request arrived.
     let mut full = tempfile::tempfile().unwrap();
     io::copy(&mut io::repeat(0x44).take(size), &mut full).unwrap();
     let obj = drive
@@ -2115,7 +2141,9 @@ fn source_reader_would_block_and_seek_errors_return_immediately_and_resume() {
     {
         let data = server.data.lock().unwrap();
         assert_eq!(data.probes, 1);
-        assert_eq!(data.chunk_offsets, vec![0, 8 << 20, 16 << 20]);
+        assert_eq!(data.chunk_offsets.len(), 2);
+        assert_eq!(data.chunk_offsets[0], 0);
+        assert!((1..=10 << 20).contains(&data.chunk_offsets[1]));
         assert_eq!(
             data.files
                 .values()
@@ -2350,4 +2378,331 @@ fn concurrent_gets_run_in_parallel_without_serialization() {
     for handle in handles {
         handle.join().unwrap();
     }
+}
+
+struct SyncFixture {
+    server: Mock,
+    auth: Arc<SignIn>,
+    shelf: Arc<SqliteStore>,
+    now: Arc<std::sync::atomic::AtomicI64>,
+    _dir: tempfile::TempDir,
+}
+
+impl SyncFixture {
+    fn new() -> Self {
+        let server = Mock::new();
+        let auth = server.auth(None);
+        server.login(&auth);
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = Arc::new(SqliteStore::open_in_state_dir(dir.path()).unwrap());
+        let time = OffsetDateTime::parse("2026-12-20T08:00:00Z", &Rfc3339).unwrap();
+        Self {
+            server,
+            auth,
+            shelf,
+            _dir: dir,
+            now: Arc::new(std::sync::atomic::AtomicI64::new(time.unix_timestamp())),
+        }
+    }
+
+    fn engine(&self) -> crate::cloud::Engine<Drive, impl Fn() -> i64 + use<>> {
+        let now = self.now.clone();
+        crate::cloud::Engine::new(
+            self.shelf.clone(),
+            Drive::new(self.auth.clone(), self.shelf.clone()).unwrap(),
+            move || now.load(std::sync::atomic::Ordering::Relaxed),
+            "test-pc".into(),
+            crate::cloud::Limits {
+                reserve_bytes: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn requests(&self) -> usize {
+        std::mem::take(&mut self.server.data.lock().unwrap().requests)
+    }
+}
+
+#[test]
+fn engine_edit_delete_and_idle_request_counts() {
+    use crate::cloud::Tick;
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+
+    let test = SyncFixture::new();
+    let mut engine = test.engine();
+    let shelf = &test.shelf;
+    test.server.data.lock().unwrap().change_page = 200;
+    let category = shelf
+        .sync_create_category(&format!("test-{:032x}", 1), "Sync", None)
+        .unwrap()
+        .category
+        .id;
+    let text = |body| {
+        NewItem::from_text(Lane::Clipboard, body, Origin::pc(None), 1)
+            .in_category(Some(category.clone()))
+    };
+    let item = shelf.insert_with_status(text("before"), false).unwrap().0;
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    engine.tick(flush).unwrap();
+    engine.file_handle().wait_idle();
+
+    // Synchronize our local publications before timing a clean poll.
+    engine.wake();
+    engine.tick(Tick::default()).unwrap();
+    engine.file_handle().wait_idle();
+    test.requests();
+    test.now.fetch_add(60, std::sync::atomic::Ordering::Relaxed);
+    engine.tick(Tick::default()).unwrap();
+    assert_eq!(test.requests(), 1); // startPageToken
+    engine.wake();
+    engine.tick(Tick::default()).unwrap();
+    assert_eq!(test.requests(), 1); // changes.list
+
+    shelf
+        .update_item(&item.id, Some("after".into()), None)
+        .unwrap();
+    engine.tick(flush).unwrap();
+    assert_eq!(test.requests(), 4); // changes, multipart, previous checksum, delete
+
+    shelf.delete(&item.id).unwrap();
+    engine.tick(flush).unwrap();
+    assert_eq!(test.requests(), 4);
+}
+
+#[test]
+fn new_blob_uses_one_upload_without_a_search_or_readback() {
+    use crate::cloud::Tick;
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+    let test = SyncFixture::new();
+    test.server.data.lock().unwrap().change_page = 200;
+    let mut engine = test.engine();
+    let shelf = &test.shelf;
+    let category = shelf
+        .sync_create_category(&format!("test-{:032x}", 1), "Sync", None)
+        .unwrap()
+        .category
+        .id;
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    engine.tick(flush).unwrap();
+    test.requests();
+    let bytes = b"different content for every shared file";
+    let (path, hash) = shelf
+        .write_owned_file_from("new.pdf", &mut &bytes[..], bytes.len() as u64)
+        .unwrap();
+    let file = NewItem::from_file(
+        Lane::Clipboard,
+        path,
+        bytes.len() as u64,
+        "application/pdf",
+        Some(hash),
+        Origin::pc(None),
+        1,
+    )
+    .in_category(Some(category));
+    shelf.insert_with_status(file, false).unwrap();
+    engine.tick(flush).unwrap();
+    engine.file_handle().wait_idle();
+    assert_eq!(test.requests(), 4); // changes, state upload, quota, blob upload
+}
+
+#[test]
+fn wrong_upload_checksum_does_not_commit_a_state_write() {
+    use crate::cloud::Tick;
+    let test = SyncFixture::new();
+    let mut engine = test.engine();
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    engine.tick(flush).unwrap();
+    test.shelf
+        .sync_create_category(&format!("test-{:032x}", 1), "Sync", None)
+        .unwrap();
+    test.server.data.lock().unwrap().bad_next_checksum = true;
+    let status = engine.tick(flush).unwrap();
+    assert!(status.unreadable_state);
+    assert!(test.shelf.cloud_writes().unwrap().is_empty());
+    assert_eq!(status.backed_up, 0);
+}
+
+#[test]
+fn failed_cleanup_after_publish_is_resumed_on_restart() {
+    use crate::cloud::Tick;
+    use cloudwind_shelf_core::ItemStore;
+    let test = SyncFixture::new();
+    let mut engine = test.engine();
+    let flush = Tick {
+        flush: true,
+        ..Tick::default()
+    };
+    test.shelf
+        .sync_create_category(&format!("test-{:032x}", 1), "Before", None)
+        .unwrap();
+    let mut category = test.shelf.categories().pop().unwrap();
+    engine.tick(flush).unwrap();
+    let original = test.shelf.cloud_writes().unwrap().pop().unwrap();
+    category.name = "After".into();
+    test.shelf.upsert_category(category).unwrap();
+    test.server.data.lock().unwrap().fail_delete = true;
+    assert!(engine.tick(flush).is_err());
+    let writes = test.shelf.cloud_writes().unwrap();
+    assert_eq!(writes.iter().filter(|write| write.phase == 1).count(), 1);
+    assert!(writes
+        .iter()
+        .any(|write| write.key == original.key && write.phase == 2));
+    drop(engine);
+
+    let mut engine = test.engine();
+    engine.tick(flush).unwrap();
+    assert_eq!(test.shelf.cloud_writes().unwrap().len(), 1);
+    assert!(!test
+        .server
+        .data
+        .lock()
+        .unwrap()
+        .files
+        .values()
+        .any(|entry| entry.metadata["appProperties"]["k"] == original.key));
+}
+
+#[test]
+fn duplicate_known_absent_puts_converge_to_the_same_winner() {
+    let test = SyncFixture::new();
+    let b = tempfile::tempdir().unwrap();
+    let other = Arc::new(SqliteStore::open_in_state_dir(b.path()).unwrap());
+    let (a, b) = (
+        Drive::new(test.auth.clone(), test.shelf.clone()).unwrap(),
+        Drive::new(test.auth.clone(), other).unwrap(),
+    );
+    put(&a, "probe/preload", b"warm");
+    let (a_token, _, _) = checkpoint(&a, None);
+    let (b_token, _, _) = checkpoint(&b, None);
+    let body = b"same contents";
+    let key = format!("blob/{:x}", Sha256::digest(body));
+    for drive in [&a, &b] {
+        drive
+            .put_new(
+                &key,
+                Upload {
+                    bytes: body.len() as u64,
+                    reader: &mut Cursor::new(body),
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        test.server
+            .data
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .filter(|entry| entry.metadata["appProperties"]["k"] == key)
+            .count(),
+        2
+    );
+    checkpoint(&a, Some(&a_token));
+    checkpoint(&b, Some(&b_token));
+    assert_eq!(
+        a.index.first_object(&key).unwrap(),
+        b.index.first_object(&key).unwrap()
+    );
+    let mut read = Vec::new();
+    b.get(&key, 0).unwrap().read_to_end(&mut read).unwrap();
+    assert_eq!(read, body);
+    assert_eq!(
+        test.server
+            .data
+            .lock()
+            .unwrap()
+            .files
+            .values()
+            .filter(|entry| entry.metadata["appProperties"]["k"] == key)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn parallel_requests_back_off_and_stop_after_a_429_storm() {
+    let test = SyncFixture::new();
+    let drive = Drive::new(test.auth.clone(), test.shelf.clone()).unwrap();
+    test.server.data.lock().unwrap().quota_responses = ["429"; 15].into();
+    test.requests();
+    let started = Instant::now();
+    let results = crate::cloud::parallel(vec![(); 3], |()| drive.usage());
+    assert_eq!(test.requests(), 15);
+    assert!(results.into_iter().all(|result| matches!(result,
+        Err(err) if err.kind() == io::ErrorKind::ResourceBusy)));
+    assert!(started.elapsed() >= Duration::from_millis(15));
+}
+
+#[test]
+fn parallel_blob_uploads_reserve_space_before_sending() {
+    use crate::cloud::{Limits, Tick};
+    use cloudwind_shelf_core::{ItemStore, Lane, NewItem, Origin};
+    let test = SyncFixture::new();
+    let mut engine = test.engine();
+    engine.set_limits(Limits {
+        total_bytes: 400,
+        reserve_bytes: 0,
+        ..Default::default()
+    });
+    let shelf = &test.shelf;
+    let category = shelf
+        .sync_create_category(&format!("test-{:032x}", 1), "Sync", None)
+        .unwrap()
+        .category
+        .id;
+    for fill in 1..=4 {
+        let bytes = [fill; 200];
+        let (path, hash) = shelf
+            .write_owned_file_from("budget.pdf", &mut &bytes[..], 200)
+            .unwrap();
+        let file = NewItem::from_file(
+            Lane::Clipboard,
+            path,
+            200,
+            "application/pdf",
+            Some(hash),
+            Origin::pc(None),
+            1,
+        )
+        .in_category(Some(category.clone()));
+        shelf.insert_with_status(file, false).unwrap();
+    }
+    let (send, entered) = mpsc::channel();
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    test.server.data.lock().unwrap().blob_gate = Some((send, gate.clone()));
+    engine
+        .tick(Tick {
+            flush: true,
+            ..Tick::default()
+        })
+        .unwrap();
+    let first = entered.recv_timeout(Duration::from_secs(3));
+    let second = entered.recv_timeout(Duration::from_secs(3));
+    let third = entered.recv_timeout(Duration::from_millis(50));
+    let files = engine.file_handle();
+    let (stopped, done) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        files.stop();
+        stopped.send(()).unwrap();
+    });
+    let waited = done.recv_timeout(Duration::from_millis(50)).is_err();
+    *gate.0.lock().unwrap() = true;
+    gate.1.notify_all();
+    worker.join().unwrap();
+    assert!(first.is_ok() && second.is_ok() && third.is_err());
+    assert!(waited);
+    assert_eq!(engine.status().backed_up, 2);
+    assert_eq!(engine.status().over_limit, 2);
 }

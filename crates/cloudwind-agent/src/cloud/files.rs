@@ -8,15 +8,17 @@ use std::{
     },
 };
 
-use cloudwind_shelf_core::sqlite::{LibraryPending, SqliteStore};
+use cloudwind_shelf_core::sqlite::{CloudFileRow, LibraryPending, SqliteStore};
 use sha2::{Digest, Sha256};
 
-use super::{wire::*, Engine, Limits, ObjectStore, Status, Upload, CHUNK_BYTES};
+use super::{parallel, wire::*, Engine, Limits, ObjectStore, Status, Upload, CHUNK_BYTES};
 use crate::peer::{
     receive::{receive_blob_part, BlobPart},
     PeerError,
 };
 
+const SMALL_FILE: u64 = 5 * 1024 * 1024;
+const FILE_WORKERS: usize = 4;
 const THUMB_BYTES: u64 = 30 * 1024;
 
 pub trait LanFiles: Send + Sync {
@@ -173,6 +175,12 @@ fn new_request(uid: String) -> Request {
         total: 0,
         state: FileState::Waiting,
     }))
+}
+
+#[derive(Default)]
+struct UploadBudget {
+    used: Option<u64>,
+    free: Option<u64>,
 }
 
 struct Work {
@@ -407,6 +415,7 @@ impl<S: ObjectStore> FileHandle<S> {
                 work.pending
                     .insert(item_bucket(&request.lock().unwrap().uid));
                 handle.start_queued(&mut work);
+                handle.close_if_idle(&work);
                 handle.inner.done.notify_all();
                 handle.wake();
             });
@@ -495,9 +504,20 @@ impl<S: ObjectStore> FileHandle<S> {
                 work.pending.extend(buckets);
             }
             work.background = false;
+            handle.close_if_idle(&work);
             handle.inner.done.notify_all();
             handle.wake();
         });
+    }
+
+    pub(super) fn close_idle(&self) {
+        self.close_if_idle(&self.inner.work.lock().unwrap());
+    }
+
+    fn close_if_idle(&self, work: &Work) {
+        if !work.background && work.active.is_empty() && work.queue.is_empty() {
+            self.inner.store.close_idle();
+        }
     }
 
     #[cfg(test)]
@@ -579,8 +599,8 @@ impl<S: ObjectStore> FileHandle<S> {
         let now = self.inner.now.load(Ordering::Relaxed);
         let shelf = &self.inner.shelf;
         let mut status = [Status::default(); COLLECTIONS as usize];
-        let mut bytes = None;
-        let mut available = None;
+        let budget = Mutex::new(UploadBudget::default());
+        let workers = self.inner.store.upload_parallelism().clamp(1, FILE_WORKERS);
         // One candidate per changed shard keeps small transfers first without a
         // library-sized sort or scan of file rows in other shards.
         let mut next = BTreeMap::new();
@@ -589,154 +609,201 @@ impl<S: ObjectStore> FileHandle<S> {
                 next.insert((row.bytes, row.uid.clone()), (bucket, row));
             }
         }
-        while let Some(((size, uid), (bucket, row))) = next.pop_first() {
+        while !next.is_empty() {
             if !allowed() {
                 return Err(pause().into());
             }
-            if let Some(row) = shelf.cloud_next_file(bucket, size, &uid)? {
-                next.insert((row.bytes, row.uid.clone()), (bucket, row));
-            }
-            let status = &mut status[bucket as usize];
-            let key = format!("{BLOB}{}", row.hash);
-            let cloud_size = shelf.cloud_object_size(&key)?;
-            let health = shelf.cloud_object_health(&key)?;
-            let mut backed = cloud_size == Some(row.bytes) && health != Some(-1);
-            let mut over = !backed && row.bytes > limits.file_bytes;
-            let retry = shelf.cloud_file_error_state(&row.hash, true)?;
-            if row.record_backed_up && retry.is_none_or(|(retry, _)| now >= retry) {
-                let upload = (|| -> anyhow::Result<()> {
-                    let local = shelf
+            let mut batch = Vec::new();
+            let mut hashes = BTreeSet::new();
+            while let Some(((size, _), (_, row))) = next.first_key_value() {
+                let local = row.record_backed_up
+                    && shelf
                         .cloud_pending_item(&row.uid)?
                         .is_some_and(|item| shelf.cloud_file_here(&item).unwrap_or(false));
-                    if backed && health == Some(0) && local {
-                        backed = match self.inner.store.get(&key, 0) {
-                            Ok(source) => {
-                                let mut reader = ChunkReader {
-                                    source,
-                                    allowed: &allowed,
-                                };
-                                let mut digest = Sha256::new();
-                                let count = io::copy(
-                                    &mut reader.by_ref().take(row.bytes.saturating_add(1)),
-                                    &mut digest,
-                                )?;
-                                count == row.bytes && format!("{:x}", digest.finalize()) == row.hash
-                            }
-                            Err(err) if err.kind() == io::ErrorKind::NotFound => false,
-                            Err(err) => return Err(err.into()),
-                        };
-                        shelf.cloud_mark_blob(&key, if backed { 1 } else { -1 })?;
-                    }
-                    if !backed {
-                        over = row.bytes > limits.file_bytes;
-                        if !over {
-                            if let Some(blob) =
-                                shelf.library_blob(&row.uid, &row.hash, limits.file_bytes)?
-                            {
-                                let added = blob.size.saturating_sub(cloud_size.unwrap_or(0));
-                                if self.upload_room(limits, &mut available, &mut bytes, added)? {
-                                    if cloud_size.is_some() {
-                                        // This verified copy replaces a damaged one. Forget the
-                                        // old object so a paused upload resumes next time.
-                                        match self.inner.store.delete(&key) {
-                                            Err(err) if err.kind() != io::ErrorKind::NotFound => {
-                                                return Err(err.into())
-                                            }
-                                            _ => shelf.cloud_object_drop(&key)?,
-                                        }
-                                    }
-                                    let mut reader = ChunkReader {
-                                        source: blob.body,
-                                        allowed: &allowed,
-                                    };
-                                    let object = self.inner.store.put(
-                                        &key,
-                                        Upload {
-                                            bytes: blob.size,
-                                            reader: &mut reader,
-                                        },
-                                    )?;
-                                    shelf.cloud_object_put(&object, None)?;
-                                    shelf.cloud_mark_blob(&key, 1)?;
-                                    shelf.cloud_clear_file_error(&row.hash, false)?;
-                                    debit(&mut available, &mut bytes, added);
-                                    backed = true;
-                                } else {
-                                    over = true;
-                                    return Err(io::Error::from(io::ErrorKind::StorageFull).into());
-                                }
-                            }
-                        }
-                    }
-                    if local {
-                        self.upload_thumbnail(
-                            limits,
-                            &row.uid,
-                            &row.hash,
-                            &mut available,
-                            &mut bytes,
-                        )?;
-                    }
-                    Ok(())
-                })();
-                if let Err(err) = upload {
-                    if paused(&err) {
-                        return Err(err);
-                    }
-                    shelf.cloud_file_error(&row.hash, true, now, false)?;
-                    if network_down(&err) {
-                        return Err(err);
-                    }
-                    if !backed && io_kind(&err) == Some(io::ErrorKind::StorageFull) {
-                        over = true;
-                    }
-                    status.error = true;
-                } else {
-                    shelf.cloud_clear_file_error(&row.hash, true)?;
+                if !batch.is_empty() && (!local || *size > SMALL_FILE || hashes.contains(&row.hash))
+                {
+                    break;
                 }
-            } else if retry.is_some() {
-                over |= !backed && row.over_limit;
-                status.error = true;
-            }
-            shelf.cloud_set_over_limit(&row.uid, over)?;
-            if backed && row.record_backed_up {
-                status.backed_up += 1;
-            } else if over {
-                status.over_limit += 1;
-            } else {
-                status.waiting += 1;
-            }
-            let retry_download = shelf.cloud_file_error_state(&row.hash, false)?;
-            if backed
-                && (row.bytes <= limits.automatic_download_bytes || retry_download.is_some())
-                && retry_download.is_none_or(|(retry, _)| now >= retry)
-            {
-                if let Some(item) = shelf.cloud_pending_item(&row.uid)? {
-                    if let Err(err) = self.fetch(&item, false, &allowed, |_| {}) {
-                        if paused(&err) {
-                            return Err(err);
-                        }
-                        shelf.cloud_file_error(&row.hash, false, now, corrupt(&err))?;
-                        if network_down(&err) {
-                            return Err(err);
-                        }
-                        status.error = true;
-                    }
+                let ((size, uid), (bucket, row)) = next.pop_first().unwrap();
+                hashes.insert(row.hash.clone());
+                batch.push((bucket, row, local));
+                if let Some(row) = shelf.cloud_next_file(bucket, size, &uid)? {
+                    next.insert((row.bytes, row.uid.clone()), (bucket, row));
+                }
+                if !local || batch.len() == workers || size > SMALL_FILE {
+                    break;
                 }
             }
-            status.error |= shelf.cloud_file_error_state(&row.hash, false)?.is_some();
+            for (bucket, result) in parallel(batch, |(bucket, row, local)| {
+                (
+                    bucket,
+                    self.sync_file(limits, now, row, local, &allowed, &budget),
+                )
+            }) {
+                let result = result?;
+                let total = &mut status[bucket as usize];
+                total.backed_up += result.backed_up;
+                total.waiting += result.waiting;
+                total.over_limit += result.over_limit;
+                total.error |= result.error;
+            }
         }
         Ok(status)
     }
 
-    fn upload_room(
+    fn sync_file(
         &self,
         limits: Limits,
-        free: &mut Option<u64>,
-        used: &mut Option<u64>,
+        now: i64,
+        row: CloudFileRow,
+        local: bool,
+        allowed: &(impl Fn() -> bool + Sync),
+        budget: &Mutex<UploadBudget>,
+    ) -> anyhow::Result<Status> {
+        let shelf = &self.inner.shelf;
+        let mut status = Status::default();
+        let key = format!("{BLOB}{}", row.hash);
+        let cloud_size = shelf.cloud_object_size(&key)?;
+        let health = shelf.cloud_object_health(&key)?;
+        let mut backed = cloud_size == Some(row.bytes) && health != Some(-1);
+        let mut over = !backed && row.bytes > limits.file_bytes;
+        let retry = shelf.cloud_file_error_state(&row.hash, true)?;
+        if row.record_backed_up && retry.is_none_or(|(retry, _)| now >= retry) {
+            let upload = (|| -> anyhow::Result<()> {
+                if backed && health == Some(0) && local {
+                    backed = self.verify_blob(&key, &row, allowed)?;
+                    shelf.cloud_mark_blob(&key, if backed { 1 } else { -1 })?;
+                }
+                if !backed {
+                    over = row.bytes > limits.file_bytes;
+                    if !over {
+                        if let Some(blob) =
+                            shelf.library_blob(&row.uid, &row.hash, limits.file_bytes)?
+                        {
+                            let added = blob.size.saturating_sub(cloud_size.unwrap_or(0));
+                            if self.reserve_room(limits, budget, added, blob.size)? {
+                                if cloud_size.is_some() {
+                                    // This verified copy replaces a damaged one. Forget the
+                                    // old object so a paused upload resumes next time.
+                                    match self.inner.store.delete(&key) {
+                                        Err(err) if err.kind() != io::ErrorKind::NotFound => {
+                                            return Err(err.into())
+                                        }
+                                        _ => shelf.cloud_object_drop(&key)?,
+                                    }
+                                }
+                                let mut reader = ChunkReader {
+                                    source: blob.body,
+                                    allowed,
+                                };
+                                let upload = Upload {
+                                    bytes: blob.size,
+                                    reader: &mut reader,
+                                };
+                                let object = if cloud_size.is_none() {
+                                    self.inner.store.put_new(&key, upload)?
+                                } else {
+                                    self.inner.store.put(&key, upload)?
+                                };
+                                shelf.cloud_object_put(&object, None)?;
+                                let valid = match object.sha256.as_deref() {
+                                    Some(hash) => hash == row.hash,
+                                    None => self.verify_blob(&key, &row, allowed)?,
+                                };
+                                shelf.cloud_mark_blob(&key, if valid { 1 } else { -1 })?;
+                                if !valid {
+                                    return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+                                }
+                                shelf.cloud_clear_file_error(&row.hash, false)?;
+                                backed = true;
+                            } else {
+                                over = true;
+                                return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+                            }
+                        }
+                    }
+                }
+                if local {
+                    self.upload_thumbnail(limits, &row.uid, &row.hash, budget)?;
+                }
+                Ok(())
+            })();
+            if let Err(err) = upload {
+                if paused(&err) {
+                    return Err(err);
+                }
+                shelf.cloud_file_error(&row.hash, true, now, false)?;
+                if network_down(&err) {
+                    return Err(err);
+                }
+                if !backed && io_kind(&err) == Some(io::ErrorKind::StorageFull) {
+                    over = true;
+                }
+                status.error = true;
+            } else {
+                shelf.cloud_clear_file_error(&row.hash, true)?;
+            }
+        } else if retry.is_some() {
+            over |= !backed && row.over_limit;
+            status.error = true;
+        }
+        shelf.cloud_set_over_limit(&row.uid, over)?;
+        if backed && row.record_backed_up {
+            status.backed_up += 1;
+        } else if over {
+            status.over_limit += 1;
+        } else {
+            status.waiting += 1;
+        }
+        let retry_download = shelf.cloud_file_error_state(&row.hash, false)?;
+        if backed
+            && (row.bytes <= limits.automatic_download_bytes || retry_download.is_some())
+            && retry_download.is_none_or(|(retry, _)| now >= retry)
+        {
+            if let Some(item) = shelf.cloud_pending_item(&row.uid)? {
+                if let Err(err) = self.fetch(&item, false, allowed, |_| {}) {
+                    if paused(&err) {
+                        return Err(err);
+                    }
+                    shelf.cloud_file_error(&row.hash, false, now, corrupt(&err))?;
+                    if network_down(&err) {
+                        return Err(err);
+                    }
+                    status.error = true;
+                }
+            }
+        }
+        status.error |= shelf.cloud_file_error_state(&row.hash, false)?.is_some();
+        Ok(status)
+    }
+
+    fn verify_blob(
+        &self,
+        key: &str,
+        row: &CloudFileRow,
+        allowed: impl Fn() -> bool,
+    ) -> anyhow::Result<bool> {
+        let source = match self.inner.store.get(key, 0) {
+            Ok(source) => source,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => return Err(err.into()),
+        };
+        let reader = ChunkReader { source, allowed };
+        let mut digest = Sha256::new();
+        let count = io::copy(&mut reader.take(row.bytes.saturating_add(1)), &mut digest)?;
+        Ok(count == row.bytes && format!("{:x}", digest.finalize()) == row.hash)
+    }
+
+    fn reserve_room(
+        &self,
+        limits: Limits,
+        budget: &Mutex<UploadBudget>,
+        added: u64,
         bytes: u64,
     ) -> anyhow::Result<bool> {
-        let used = match *used {
+        let mut budget = budget.lock().unwrap();
+        let UploadBudget { free, used } = &mut *budget;
+        let total = match *used {
             Some(used) => used,
             None => {
                 let total = self.inner.shelf.cloud_file_bytes()?;
@@ -744,10 +811,10 @@ impl<S: ObjectStore> FileHandle<S> {
                 total
             }
         };
-        if used.saturating_add(bytes) > limits.total_bytes {
+        if total.saturating_add(added) > limits.total_bytes {
             return Ok(false);
         }
-        let free = match *free {
+        let available = match *free {
             Some(free) => free,
             None => {
                 let value = self.inner.store.usage()?.available.unwrap_or(u64::MAX);
@@ -755,7 +822,12 @@ impl<S: ObjectStore> FileHandle<S> {
                 value
             }
         };
-        Ok(free.saturating_sub(limits.reserve_bytes) >= bytes)
+        if available.saturating_sub(limits.reserve_bytes) < bytes {
+            return Ok(false);
+        }
+        *used = Some(total.saturating_add(added));
+        *free = Some(available.saturating_sub(bytes));
+        Ok(true)
     }
 
     fn upload_thumbnail(
@@ -763,8 +835,7 @@ impl<S: ObjectStore> FileHandle<S> {
         limits: Limits,
         uid: &str,
         hash: &str,
-        free: &mut Option<u64>,
-        used: &mut Option<u64>,
+        budget: &Mutex<UploadBudget>,
     ) -> anyhow::Result<()> {
         let key = format!("{THUMB}{hash}");
         if self.inner.shelf.cloud_object_size(&key)?.is_some() {
@@ -780,7 +851,7 @@ impl<S: ObjectStore> FileHandle<S> {
         if len > THUMB_BYTES {
             return Ok(());
         }
-        if !self.upload_room(limits, free, used, len + 32)? {
+        if !self.reserve_room(limits, budget, len + 32, len + 32)? {
             return Err(io::Error::from(io::ErrorKind::StorageFull).into());
         }
         let mut data = Vec::new();
@@ -792,7 +863,7 @@ impl<S: ObjectStore> FileHandle<S> {
         stream.write_all(&Sha256::digest(&data))?;
         stream.write_all(&data)?;
         stream.rewind()?;
-        let object = self.inner.store.put(
+        let object = self.inner.store.put_new(
             &key,
             Upload {
                 bytes: len + 32,
@@ -800,7 +871,6 @@ impl<S: ObjectStore> FileHandle<S> {
             },
         )?;
         self.inner.shelf.cloud_object_put(&object, None)?;
-        debit(free, used, len + 32);
         Ok(())
     }
 
@@ -809,6 +879,12 @@ impl<S: ObjectStore> FileHandle<S> {
         if self.inner.cache.is_none() || self.inner.stopped.load(Ordering::Relaxed) {
             return Ok(None);
         }
+        let result = self.read_thumbnail(uid);
+        self.close_idle();
+        result
+    }
+
+    fn read_thumbnail(&self, uid: &str) -> anyhow::Result<Option<Vec<u8>>> {
         let Some(item) = self.inner.shelf.cloud_pending_item(uid)? else {
             return Ok(None);
         };
@@ -827,11 +903,6 @@ impl<S: ObjectStore> FileHandle<S> {
         }
         Ok(Some(bytes))
     }
-}
-
-fn debit(free: &mut Option<u64>, used: &mut Option<u64>, size: u64) {
-    *used = used.map(|used| used.saturating_add(size));
-    *free = free.map(|free| free.saturating_sub(size));
 }
 
 impl<S: ObjectStore> FileHandle<S> {

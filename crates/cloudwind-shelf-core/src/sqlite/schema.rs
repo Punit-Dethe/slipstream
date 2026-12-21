@@ -12,7 +12,7 @@ use crate::{
 
 /// The schema version this build writes. Databases with a higher version are refused (a newer
 /// Cloudwind created them), lower versions are migrated step by step.
-pub const SCHEMA_VERSION: i32 = 24;
+pub const SCHEMA_VERSION: i32 = 25;
 
 /// `meta` key: `"1"` when the FTS5 index exists, `"0"` when this SQLite lacks FTS5 (search then
 /// uses the `instr()` fallback).
@@ -412,6 +412,7 @@ fn apply(step: i32, tx: &Transaction<'_>) -> Result<()> {
         22 => super::cloud_sync::migrate_v22(tx)?,
         23 => super::cloud_sync::migrate_v23(tx)?,
         24 => super::library_sync::migrate_pending_files(tx)?,
+        25 => super::cloud_sync::migrate_v25(tx)?,
         _ => {
             return Err(ShelfError::Other(anyhow::anyhow!(
                 "unknown shelf schema step {step}"
