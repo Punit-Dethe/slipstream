@@ -10,6 +10,7 @@ mod library;
 mod notifications;
 mod send;
 mod settings;
+mod cloud_backup;
 mod single_instance;
 mod titlebar;
 
@@ -159,6 +160,7 @@ fn main() -> anyhow::Result<()> {
     devices::attach(&window, api.clone());
     computers::attach(&window, api.clone());
     settings::attach(&window, api.clone());
+    cloud_backup::attach(&window, api.clone());
 
     {
         let weak = window.as_weak();
@@ -177,6 +179,7 @@ fn main() -> anyhow::Result<()> {
                     settings::refresh(&w);
                     devices::refresh(&w);
                     computers::fetch_once();
+                    cloud_backup::refresh(&w);
                 }
                 _ => {}
             }
@@ -210,6 +213,7 @@ fn main() -> anyhow::Result<()> {
                 "send" => send::refresh(&w),
                 "settings" => {
                     settings::refresh_activity(&w, api.clone());
+                    cloud_backup::refresh(&w);
                     devices::refresh(&w);
                 }
                 _ => {}

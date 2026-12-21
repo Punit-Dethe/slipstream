@@ -183,6 +183,13 @@ records and blob ranges incrementally.
   Take it again for each request: signing in or out replaces it.
 - **Settings:** account, on/off, how much is backed up or waiting, what is over the limit, limits, Sync now, and signing out with "keep the backup" or "delete it from Drive".
 
+## Building with Google sign-in
+
+Set SLIPSTREAM_GOOGLE_CLIENT_ID and SLIPSTREAM_GOOGLE_CLIENT_SECRET in your local build environment,
+then run the usual packaging script or build the agent with cargo build --release -p cloudwind-agent --features shelf --bins.
+Use OAuth credentials for a Google Desktop app. Builds without both values hide Cloud backup in Settings.
+Cargo tracks both variables through option_env! and recompiles the agent when either value changes.
+
 ## Signing in, your devices and other people's computers
 
 - **Signing in with Google is a way in of its own.** Install Slipstream, choose "Sign in with Google", and the collections appear, with no other device switched on or nearby.
