@@ -51,6 +51,7 @@ struct ShelfHome: View {
     @State private var tooLarge = false
     @State private var received: Received?
     @State private var choosingComputer = false
+    @State private var editingSyncCategory: Category?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -137,9 +138,29 @@ struct ShelfHome: View {
                                             .foregroundStyle(swatch(category.color) ?? .secondary)
                                     }
                                     Spacer()
+                                    if !category.isShared {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .accessibilityLabel("Only on this device")
+                                    } else if !category.isCloudBackedUp {
+                                        Image(systemName: "icloud.slash")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .accessibilityLabel("Not backed up to Google Drive")
+                                    }
                                     Text("\(counts.byCategory[category.id] ?? 0)")
                                         .font(.subheadline)
                                         .foregroundStyle(.secondary)
+                                }
+                            }
+                            .contextMenu {
+                                if model.hasLocalLibrary {
+                                    Button {
+                                        editingSyncCategory = category
+                                    } label: {
+                                        Label("Sync & Backup", systemImage: "arrow.triangle.2.circlepath")
+                                    }
                                 }
                             }
                         }
@@ -227,6 +248,9 @@ struct ShelfHome: View {
         }
         .sheet(item: $received) { entry in
             ItemDetail(model: model, received: entry)
+        }
+        .sheet(item: $editingSyncCategory) { category in
+            CategorySyncSheet(model: model, categoryID: category.id)
         }
         .fileImporter(isPresented: $importer, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             do {
@@ -528,6 +552,12 @@ private struct CloudBackupSection: View {
     @ObservedObject var model: ShelfModel
     var onboarding = false
 
+    private var hasOtherDevices: Bool {
+        guard let pairing = model.pairing else { return false }
+        if !model.usesGroup { return true }
+        return model.devices.wire.contains { $0.live && $0.id != pairing.deviceID }
+    }
+
     var body: some View {
         Section {
             let info = model.cloudState
@@ -576,6 +606,8 @@ private struct CloudBackupSection: View {
             if model.cloudState.email == nil {
                 if onboarding {
                     Text("Gets the collections you back up. Your files are stored in your Google Drive without additional encryption from Slipstream.")
+                } else if hasOtherDevices {
+                    Text("Sign in with the same Google account as your other devices to keep your collections in sync away from home. Each device signs in on its own. Your files are stored in your Google Drive without additional encryption from Slipstream.")
                 } else {
                     Text("Back up your collections and keep them in sync away from home. Your files are stored in your Google Drive without additional encryption from Slipstream.")
                 }

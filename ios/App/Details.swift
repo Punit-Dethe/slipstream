@@ -410,6 +410,7 @@ struct ClipGrid: View {
     @State private var search = ""
     @State private var renaming = false
     @State private var deleting = false
+    @State private var syncSettings = false
     @State private var name = ""
 
     private var category: Category? {
@@ -499,12 +500,18 @@ struct ClipGrid: View {
                             }
                             Button("Clear Color") { model.edit(path(category, "update"), ["color": NSNull()]) }
                         }
+                        if model.hasLocalLibrary {
+                            Button("Sync & Backup") { syncSettings = true }
+                        }
                         Button("Delete Category", role: .destructive) { deleting = true }
                     } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Category Options") }
                 }
             }
         }
         .sheet(item: $selection) { ItemDetail(model: model, clip: $0) }
+        .sheet(isPresented: $syncSettings) {
+            if let category { CategorySyncSheet(model: model, categoryID: category.id) }
+        }
         .alert("Rename Category", isPresented: $renaming) {
             TextField("Name", text: $name)
             Button("Save") {
@@ -522,6 +529,55 @@ struct ClipGrid: View {
 
     private func path(_ category: Category, _ operation: String) -> String {
         "shelf/categories/\(wireEncode(category.id))/\(operation)"
+    }
+}
+
+struct CategorySyncSheet: View {
+    @ObservedObject var model: ShelfModel
+    var categoryID: String
+    @Environment(\.dismiss) private var dismiss
+
+    private var category: Category? { model.shelf.categories[categoryID] }
+
+    var body: some View {
+        NavigationStack {
+            if let category {
+                Form {
+                    Section {
+                        Toggle("Sync with your devices", isOn: Binding(
+                            get: { category.isShared },
+                            set: { model.setCategoryShared(category.id, $0) }
+                        ))
+                    } footer: {
+                        if !category.isShared {
+                            Text("Only on this device. Your other devices keep what they already have.")
+                        }
+                    }
+                    Section {
+                        Toggle("Back up to Google Drive", isOn: Binding(
+                            get: { category.isCloudBackedUp },
+                            set: { model.setCategoryCloud(category.id, $0) }
+                        ))
+                        .disabled(!category.isShared)
+                    } footer: {
+                        if category.isShared && !category.isCloudBackedUp {
+                            Text("Syncs only over your Wi-Fi. What's already in Google Drive stays there.")
+                        }
+                    }
+                }
+                .navigationTitle(category.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
+                }
+            }
+        }
+        .onChange(of: category == nil) { _, gone in
+            if gone { dismiss() }
+        }
+        .presentationDetents([.medium])
     }
 }
 

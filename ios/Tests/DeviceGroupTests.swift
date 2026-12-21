@@ -1126,6 +1126,131 @@ final class DeviceGroupTests: XCTestCase {
         XCTAssertLessThan(elapsed, 2.0, "25 edits + shelf + counts on 5,000 items took \(elapsed)s")
     }
 
+    func testCloudSwitchStampsOnlyOnChangeAndDoesNotReviveDeletedCollection() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let store = LibraryStore(disk: disk, writer: String(repeating: "a", count: 64))
+        try store.migrate()
+
+        let created = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Ideas"}"#.utf8)))
+        let category = try XCTUnwrap(created.ordered.first)
+        XCTAssertTrue(category.isShared)
+        XCTAssertTrue(category.isCloudBackedUp)
+        XCTAssertNil(try store.everything(after: 0).1.first?.cloud)
+
+        // Setting cloud=true when already default on must not stamp the field.
+        let beforeRev = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/categories/\(category.id)/update",
+                                    body: Data(#"{"cloud":true}"#.utf8)))
+        XCTAssertEqual(try store.revision(), beforeRev)
+        XCTAssertNil(try store.everything(after: 0).1.first?.cloud)
+
+        // Turning cloud off stamps cloud=false.
+        let cloudOff = try store.edit(Mutation(path: "shelf/categories/\(category.id)/update",
+                                               body: Data(#"{"cloud":false}"#.utf8)))
+        XCTAssertEqual(cloudOff.categories[category.id]?.isCloudBackedUp, false)
+        XCTAssertEqual(try store.everything(after: 0).1.first?.cloud?.v, false)
+
+        // Deleting then changing cloud must not revive the deleted collection.
+        _ = try store.edit(Mutation(path: "shelf/categories/\(category.id)/delete"))
+        XCTAssertNil(try store.shelf().categories[category.id])
+        let afterToggle = try store.edit(Mutation(path: "shelf/categories/\(category.id)/update",
+                                                  body: Data(#"{"cloud":true}"#.utf8)))
+        XCTAssertNil(afterToggle.categories[category.id])
+    }
+
+    func testPrivateCollectionStaysLocalAndIgnoresIncomingChanges() throws {
+        let disk = try makeDisk()
+        defer { try? FileManager.default.removeItem(at: disk.root) }
+        let writer = String(repeating: "a", count: 64)
+        let remote = String(repeating: "b", count: 64)
+        let store = LibraryStore(disk: disk, writer: writer)
+        try store.migrate()
+
+        // 1. A collection created private never leaves on LAN (collections, items, or unsent files).
+        let createdPrivate = try store.edit(Mutation(path: "shelf/categories",
+                                                     body: Data(#"{"name":"Secret","shared":false}"#.utf8)))
+        let secret = try XCTUnwrap(createdPrivate.ordered.first { $0.name == "Secret" })
+        XCTAssertFalse(secret.isShared)
+        XCTAssertTrue(try store.isPrivateCategory(secret.id))
+        let file = disk.root.appendingPathComponent("local-secret.bin")
+        try Data([9, 8, 7, 6]).write(to: file)
+        let afterAdd = try store.add([.text("Private note"), .file(file, name: "local-secret.bin", mime: "application/octet-stream")],
+                                     category: secret.id)
+        XCTAssertEqual(afterAdd.categoryCount(secret.id), 2)
+        let (_, lanCols, lanItems) = try store.everything(after: 0)
+        XCTAssertTrue(lanCols.isEmpty)
+        XCTAssertTrue(lanItems.isEmpty)
+        XCTAssertTrue(try store.unsent().isEmpty)
+
+        // 2. Shared collection turned private stops sending and ignores incoming changes.
+        let withShared = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Work"}"#.utf8)))
+        let work = try XCTUnwrap(withShared.ordered.first { $0.name == "Work" })
+        let withOther = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Public"}"#.utf8)))
+        let pub = try XCTUnwrap(withOther.ordered.first { $0.name == "Public" })
+        let added = try store.add([.text("Work only")], category: work.id)
+        let workItem = try XCTUnwrap(added.items.values.first { $0.text == "Work only" })
+        let addedMixed = try store.add([.text("Shared and private")], category: work.id)
+        let mixed = try XCTUnwrap(addedMixed.items.values.first { $0.text == "Shared and private" })
+        _ = try store.edit(Mutation(path: "shelf/items/\(mixed.id)/update",
+                                    body: try JSONSerialization.data(withJSONObject: ["add_category": pub.id])))
+
+        let revBeforePrivate = try store.revision()
+        let toggled = try store.edit(Mutation(path: "shelf/categories/\(work.id)/update",
+                                              body: Data(#"{"shared":false}"#.utf8)))
+        XCTAssertEqual(toggled.categories[work.id]?.isShared, false)
+        XCTAssertEqual(try store.revision(), revBeforePrivate)
+
+        // Outgoing LAN excludes Work and workItem, and sends mixed with ONLY Public membership.
+        let (_, colsAfter, itemsAfter) = try store.everything(after: 0)
+        XCTAssertEqual(colsAfter.map(\.uid), [pub.id])
+        XCTAssertEqual(itemsAfter.map(\.uid), [mixed.id])
+        XCTAssertEqual(itemsAfter.first?.membership?.keys.sorted(), [pub.id])
+
+        // Persist and reload from disk to confirm privacy survives restart.
+        let reloaded = LibraryStore(disk: disk, writer: writer)
+        XCTAssertTrue(try reloaded.isPrivateCategory(work.id))
+        XCTAssertEqual(try reloaded.shelf().categories[work.id]?.isShared, false)
+
+        // Incoming changes to private collection Work, its item, a new item in Work, and a same-named collection.
+        let later = LibraryClock.at(LibraryClock.wallTime() + 60_000, 1, remote)
+        let foreignWorkUID = String(repeating: "9", count: 32)
+        let remoteItemUID = String(repeating: "8", count: 32)
+        let incoming = LibraryPage(cursor: "pc.1", full: false, more: false,
+            collections: [
+                LibraryCollection(uid: work.id, name: Field(v: "Renamed Remotely", t: later)),
+                LibraryCollection(uid: foreignWorkUID, name: Field(v: "Work", t: later))
+            ],
+            items: [
+                Slipstream.LibraryItem(uid: workItem.id, deleted: Field(v: true, t: later),
+                                       membership: [work.id: Field(v: true, t: later)]),
+                Slipstream.LibraryItem(uid: remoteItemUID,
+                                       content: Field(v: LibraryContent(kind: "text", text: "From PC"), t: later),
+                                       membership: [work.id: Field(v: true, t: later)]),
+                Slipstream.LibraryItem(uid: mixed.id, title: Field(v: "Edited on PC", t: later),
+                                       membership: [pub.id: Field(v: true, t: later)])
+            ])
+        _ = try reloaded.apply(incoming, from: "pc", since: nil)
+        XCTAssertEqual(try reloaded.progress("pc").pull, "pc.1")
+        let shelfAfter = try reloaded.shelf()
+        XCTAssertEqual(shelfAfter.categories[work.id]?.name, "Work")
+        XCTAssertEqual(shelfAfter.categories[foreignWorkUID]?.name, "Work")
+        XCTAssertEqual(shelfAfter.items[workItem.id]?.text, "Work only")
+        XCTAssertNil(shelfAfter.items[remoteItemUID])
+        XCTAssertEqual(shelfAfter.items[mixed.id]?.custom_title, "Edited on PC")
+        XCTAssertEqual(Set(shelfAfter.items[mixed.id]?.effectiveCategories ?? []), [work.id, pub.id])
+
+        // Turning sync back on for Secret exposes it, its items, its unsent file, and resets pull cursors.
+        let beforeUnprivate = try reloaded.revision()
+        _ = try reloaded.edit(Mutation(path: "shelf/categories/\(secret.id)/update",
+                                       body: Data(#"{"shared":true}"#.utf8)))
+        XCTAssertNil(try reloaded.progress("pc").pull)
+        let (_, unprivateCols, unprivateItems) = try reloaded.everything(after: beforeUnprivate)
+        XCTAssertEqual(unprivateCols.map(\.uid), [secret.id])
+        XCTAssertEqual(unprivateItems.count, 2)
+        XCTAssertEqual(try reloaded.unsent().count, 1)
+    }
+
     // MARK: - Helpers
 
     private func makeDisk() throws -> Disk {

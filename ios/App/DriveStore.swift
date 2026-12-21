@@ -73,6 +73,7 @@ actor DriveStore {
     private let session: URLSession
     private let saveCredentials: (Account) throws -> Void
     private let uploadSessions: SessionStorage
+    private let retryScale: Double
     private var account: Account?
     private var access: (value: String, expiry: Date)?
     private var refresh: (id: UUID, task: Task<String, Error>)?
@@ -86,11 +87,13 @@ actor DriveStore {
          uploadSessions: SessionStorage = .keychain,
          saveCredentials: @escaping (Account) throws -> Void = {
              try CloudKeychain.save(JSONEncoder().encode($0), as: DriveStore.credential)
-         }) {
+         },
+         retryScale: Double = 1) {
         self.client = client
         self.account = account
         self.saveCredentials = saveCredentials
         self.uploadSessions = uploadSessions
+        self.retryScale = retryScale
         configuration.timeoutIntervalForRequest = 20
         configuration.urlCache = nil
         session = URLSession(configuration: configuration, delegate: DriveRedirects(), delegateQueue: nil)
@@ -112,8 +115,8 @@ actor DriveStore {
         guard let refreshToken = tokens.refresh_token, !refreshToken.isEmpty else { throw CloudError.signInAgain }
         var request = URLRequest(url: Self.url(Self.api + "about", ["fields": "user(emailAddress,permissionId)"]))
         request.setValue("Bearer \(tokens.access_token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: request)
-        let user = try JSONDecoder().decode(About.self, from: Self.check(data, response)).user
+        let data = try await signInAbout(request, epoch: signedInGeneration)
+        let user = try JSONDecoder().decode(About.self, from: data).user
         guard generation == signedInGeneration, let user, !user.permissionId.isEmpty, !user.emailAddress.isEmpty
         else { throw CloudError.invalid }
         try Task.checkCancellation()
@@ -198,6 +201,7 @@ actor DriveStore {
         case let status where extra.contains(status): return data
         case 401: throw CloudError.signInAgain
         case 404: throw CloudError.missing
+        case 429: throw CloudError.rateLimited
         case 403:
             struct Envelope: Decodable {
                 struct ErrorInfo: Decodable {
@@ -212,9 +216,55 @@ actor DriveStore {
                 response.value(forHTTPHeaderField: "WWW-Authenticate")?.contains("insufficient_scope") == true {
                 throw CloudError.signInAgain
             }
+            if reasons.contains("userRateLimitExceeded") || reasons.contains("rateLimitExceeded") {
+                throw CloudError.rateLimited
+            }
             throw CloudError.http(403)
         default: throw CloudError.http(response.statusCode)
         }
+    }
+
+    private static func isTransient(_ error: Error) -> Bool {
+        switch error as? CloudError {
+        case .rateLimited: return true
+        case .http(let status): return status == 403 || status == 429 || status >= 500
+        default: return false
+        }
+    }
+
+    private static func exhausted(_ error: Error) -> Error {
+        if let cloud = error as? CloudError {
+            switch cloud {
+            case .rateLimited: return CloudError.rateLimited
+            case .http(let status) where status >= 500: return CloudError.unavailable
+            default: return cloud
+            }
+        }
+        return error
+    }
+
+    private func backoffDelay(attempt: Int, response: HTTPURLResponse?, maxSeconds: Double = 30) -> Double {
+        let raw = response?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? pow(2, Double(attempt))
+        return min(maxSeconds, max(0.25, raw)) * retryScale
+    }
+
+    private func signInAbout(_ request: URLRequest, epoch: Int) async throws -> Data {
+        let maxAttempts = 6
+        for attempt in 0..<maxAttempts {
+            try Task.checkCancellation()
+            guard generation == epoch else { throw CancellationError() }
+            let (data, raw) = try await session.data(for: request)
+            guard generation == epoch, let http = raw as? HTTPURLResponse else { throw CancellationError() }
+            do { return try Self.check(data, http) }
+            catch let error where Self.isTransient(error) {
+                if attempt + 1 < maxAttempts {
+                    try await Task.sleep(for: .seconds(backoffDelay(attempt: attempt, response: http, maxSeconds: 15)))
+                } else {
+                    throw Self.exhausted(error)
+                }
+            }
+        }
+        throw CloudError.unavailable
     }
 
     private func response(_ original: URLRequest, extra: [Int] = [], retry: Bool = true) async throws -> (Data, HTTPURLResponse) {
@@ -222,7 +272,8 @@ actor DriveStore {
         let epoch = generation
         var bearer = try await token()
         var refreshed = false
-        for attempt in 0...3 {
+        let maxAttempts = 4
+        for attempt in 0..<maxAttempts {
             try Task.checkCancellation()
             guard generation == epoch else { throw CancellationError() }
             request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -234,9 +285,12 @@ actor DriveStore {
                 continue
             }
             do { return (try Self.check(data, http, extra: extra), http) }
-            catch let CloudError.http(status) where retry && attempt < 3 && (status == 403 || status == 429 || status >= 500) {
-                let delay = http.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? pow(2, Double(attempt))
-                try await Task.sleep(for: .seconds(min(30, max(0.25, delay))))
+            catch let error where retry && Self.isTransient(error) {
+                if attempt + 1 < maxAttempts {
+                    try await Task.sleep(for: .seconds(backoffDelay(attempt: attempt, response: http)))
+                } else {
+                    throw Self.exhausted(error)
+                }
             }
         }
         throw CloudError.unavailable
@@ -587,9 +641,9 @@ actor DriveStore {
                 }
                 let data: Data, http: HTTPURLResponse
                 do { (data, http) = try await response(request, extra: [308, 404, 410], retry: probe) }
-                catch let CloudError.http(status) where !probe && (status == 403 || status == 429 || status >= 500) {
+                catch let error where !probe && Self.isTransient(error) {
                     probe = true
-                    try await Task.sleep(for: .seconds(1))
+                    try await Task.sleep(for: .seconds(backoffDelay(attempt: 0, response: nil)))
                     continue
                 }
                 try Task.checkCancellation()
@@ -658,7 +712,8 @@ actor DriveStore {
             let epoch = generation
             var bearer = try await token()
             var accepted = false
-            for attempt in 0...3 {
+            let maxAttempts = 4
+            for attempt in 0..<maxAttempts {
                 try Task.checkCancellation()
                 guard generation == epoch else { throw CancellationError() }
                 request.setValue("Bearer \(bearer)", forHTTPHeaderField: "Authorization")
@@ -678,9 +733,12 @@ actor DriveStore {
                     errorBody = Data()
                 }
                 do { _ = try Self.check(errorBody, http) }
-                catch let CloudError.http(status) where [403, 429, 500, 502, 503, 504].contains(status) && attempt < 3 {
-                    try await Task.sleep(for: .seconds(Double(1 << attempt)))
-                    continue
+                catch let error where Self.isTransient(error) {
+                    if attempt + 1 < maxAttempts {
+                        try await Task.sleep(for: .seconds(backoffDelay(attempt: attempt, response: http)))
+                        continue
+                    }
+                    throw Self.exhausted(error)
                 }
                 guard fileSize(temporary) == end - offset + 1,
                       ranged ? http.statusCode == 206 && http.value(forHTTPHeaderField: "Content-Range") == "bytes \(offset)-\(end)/\(size)"

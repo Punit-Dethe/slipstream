@@ -74,6 +74,11 @@ final class CloudTests: XCTestCase {
         let cancelled = NSError(domain: ASWebAuthenticationSessionError.errorDomain,
                                 code: ASWebAuthenticationSessionError.Code.canceledLogin.rawValue)
         XCTAssertEqual(GoogleSignIn.callbackError(cancelled), .cancelled)
+        let presentationFailed = NSError(domain: ASWebAuthenticationSessionError.errorDomain,
+                                         code: ASWebAuthenticationSessionError.Code.presentationContextNotProvided.rawValue)
+        XCTAssertEqual(GoogleSignIn.callbackError(presentationFailed), .signInFailed)
+        XCTAssertEqual(GoogleSignIn.callbackError(nil), .signInFailed)
+        XCTAssertEqual(CloudError.signInFailed.localizedDescription, "Couldn’t open Google sign-in. Try again.")
         let fake = try FakeDrive(root: directory())
         fake.tokenScope = ""
         let signIn = fake.store(signedIn: false)
@@ -402,6 +407,689 @@ final class CloudTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.awaiting(hash).path))
         XCTAssertEqual(try fileDigest(library.blob(hash)).sha, hash)
     }
+
+    func testCloudOffWithholdsItemsAndFilesRetainsExistingDriveDataAndDoesNotDeleteOnReceive() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let writerA = String(repeating: "e", count: 64)
+        let writerB = String(repeating: "f", count: 64)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")), writer: writerA)
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")), writer: writerB)
+        try storeA.migrate()
+        try storeB.migrate()
+
+        let s1 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"LocalOnly"}"#.utf8)))
+        let offID = try XCTUnwrap(s1.ordered.first { $0.name == "LocalOnly" }?.id)
+        let s2 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"BackedUp"}"#.utf8)))
+        let onID = try XCTUnwrap(s2.ordered.first { $0.name == "BackedUp" }?.id)
+        let s3 = try storeA.add([.text("Already in Drive")], category: offID)
+        let existingID = try XCTUnwrap(s3.items.values.first { $0.text == "Already in Drive" }?.id)
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        _ = try await engineA.sync()
+        XCTAssertTrue(try fake.ownRecords().contains {
+            if case .item(let row) = $0 { return row.uid == existingID }
+            return false
+        })
+
+        // Turn off Drive backup for LocalOnly: collection record goes to Drive, existing Drive item stays there.
+        _ = try storeA.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":false}"#.utf8)))
+        let writesBeforeOff = fake.published.count
+        _ = try await engineA.sync()
+        XCTAssertEqual(fake.published.count, writesBeforeOff + 1)
+        let recordsAfterOff = try fake.ownRecords()
+        XCTAssertTrue(recordsAfterOff.contains {
+            if case .collection(let row) = $0 { return row.uid == offID && row.cloud?.v == false }
+            return false
+        })
+        XCTAssertTrue(recordsAfterOff.contains {
+            if case .item(let row) = $0 { return row.uid == existingID && row.content?.v.text == "Already in Drive" }
+            return false
+        })
+
+        // Add new items while cloud is off: off-only text & file are withheld, mixed goes with only BackedUp membership.
+        let s4 = try storeA.add([.text("WiFi only note")], category: offID)
+        let offOnlyID = try XCTUnwrap(s4.items.values.first { $0.text == "WiFi only note" }?.id)
+        let fileURL = root.appendingPathComponent("wifi-only.bin")
+        try Data([10, 20, 30, 40]).write(to: fileURL)
+        let fileHash = try fileDigest(fileURL).sha
+        let s5 = try storeA.add([.file(fileURL, name: "wifi-only.bin", mime: "application/octet-stream")], category: offID)
+        let offFileID = try XCTUnwrap(s5.items.values.first { $0.blobHash == fileHash }?.id)
+        let s6 = try storeA.add([.text("Mixed item")], category: offID)
+        let mixedID = try XCTUnwrap(s6.items.values.first { $0.text == "Mixed item" }?.id)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(mixedID)/update",
+                                     body: try JSONSerialization.data(withJSONObject: ["add_category": onID])))
+        // Also place a cloud-on item in the exact same shard bucket as existingID to test shard rewrite retention.
+        let targetBucket = CloudWire.bucket(existingID)
+        var sameBucketID = CloudWire.id()
+        while sameBucketID == existingID || CloudWire.bucket(sameBucketID) != targetBucket {
+            sameBucketID = CloudWire.id()
+        }
+        let sameBucketStamp = LibraryClock.at(LibraryClock.wallTime() + 1_000, 1, writerA)
+        let sameBucketItem = LibraryItem(uid: sameBucketID,
+                                         content: Field(v: LibraryContent(kind: "text", text: "Same bucket live"), t: sameBucketStamp),
+                                         membership: [onID: Field(v: true, t: sameBucketStamp)])
+        try storeA.applyCloud(collections: [], items: [sameBucketItem], identities: [])
+
+        _ = try await engineA.sync()
+        let backupResult = try await engineA.backupFiles(wifi: true)
+        XCTAssertFalse(backupResult.blobs.contains(fileHash))
+        let driveRecords = try fake.ownRecords()
+        XCTAssertFalse(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offOnlyID || row.uid == offFileID }
+            return false
+        })
+        let mixedInDrive = driveRecords.compactMap { record -> Slipstream.LibraryItem? in
+            if case .item(let row) = record, row.uid == mixedID { return row }
+            return nil
+        }.first
+        XCTAssertEqual(mixedInDrive?.membership?.keys.sorted(), [onID])
+        // Existing item previously in Drive is still retained even after its shard was rewritten with sameBucketID.
+        XCTAssertTrue(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == existingID }
+            return false
+        })
+        XCTAssertTrue(driveRecords.contains {
+            if case .item(let row) = $0 { return row.uid == sameBucketID }
+            return false
+        })
+
+        // Device B received everything over LAN first, then syncs from Drive: missing items/memberships never delete locally.
+        var outgoingA = try storeA.outgoing(after: 0)
+        let (lanCols, lanItems) = try storeA.nextPage(&outgoingA)
+        _ = try storeB.apply(LibraryPage(cursor: "lan.1", full: true, more: false, collections: lanCols, items: lanItems),
+                             from: "deviceA", since: nil)
+        let engineB = try CloudEngine(store: storeB, drive: fake.store(), account: "account")
+        _ = try await engineB.sync()
+        let shelfB = try storeB.shelf()
+        XCTAssertEqual(shelfB.categories[offID]?.isCloudBackedUp, false)
+        XCTAssertEqual(shelfB.items[offOnlyID]?.text, "WiFi only note")
+        XCTAssertEqual(Set(shelfB.items[mixedID]?.effectiveCategories ?? []), [offID, onID])
+
+        // Turning cloud back on uploads the withheld items and file to Drive.
+        _ = try storeA.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":true}"#.utf8)))
+        _ = try await engineA.sync()
+        let resumedResult = try await engineA.backupFiles(wifi: true)
+        XCTAssertTrue(resumedResult.blobs.contains(fileHash))
+        let finalRecords = try fake.ownRecords()
+        XCTAssertTrue(finalRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offOnlyID && row.content?.v.text == "WiFi only note" }
+            return false
+        })
+        XCTAssertTrue(finalRecords.contains {
+            if case .item(let row) = $0 { return row.uid == offFileID }
+            return false
+        })
+    }
+
+    func testPrivateCollectionNeverUploadsToDriveAndIgnoresDriveUpdates() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "e", count: 64))
+        try store.migrate()
+
+        let created = try store.edit(Mutation(path: "shelf/categories",
+                                              body: Data(#"{"name":"PrivateOnly","shared":false}"#.utf8)))
+        let secretID = try XCTUnwrap(created.ordered.first?.id)
+        _ = try store.add([.text("Never leaves")], category: secretID)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        XCTAssertTrue(fake.published.isEmpty)
+
+        // Seed a shared collection, back it up, then turn it private: Drive keeps old copy and ignores Drive edits.
+        let s = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Shared"}"#.utf8)))
+        let sharedID = try XCTUnwrap(s.ordered.first { $0.name == "Shared" }?.id)
+        _ = try store.add([.text("Shared item")], category: sharedID)
+        _ = try await engine.sync()
+        let publishedCount = fake.published.count
+        XCTAssertEqual(publishedCount, 2)
+
+        _ = try store.edit(Mutation(path: "shelf/categories/\(sharedID)/update", body: Data(#"{"shared":false}"#.utf8)))
+        _ = try store.edit(Mutation(path: "shelf/categories/\(sharedID)/update", body: Data(#"{"name":"Local Rename"}"#.utf8)))
+        _ = try await engine.sync()
+        XCTAssertEqual(fake.published.count, publishedCount)
+
+        // Another writer publishes a newer rename to Drive for the same collection: ignored locally while private.
+        let remoteWriter = CloudWire.id()
+        let key = CloudStateKey(writer: remoteWriter, bucket: CloudStateKey.collections)
+        let file = root.appendingPathComponent("remote-col.gz")
+        let futureStamp = LibraryClock.at(LibraryClock.wallTime() + 60_000, 1, String(repeating: "b", count: 16))
+        try CloudWire.write(file, key: key, device: String(repeating: "b", count: 64)) { append in
+            try append(.collection(LibraryCollection(uid: sharedID, name: Field(v: "Remote Rename", t: futureStamp))))
+        }
+        try fake.seed(key.path, Data(contentsOf: file), changed: true)
+        _ = try await engine.sync()
+        XCTAssertEqual(try store.shelf().categories[sharedID]?.name, "Local Rename")
+    }
+
+    func testDriveRateLimitAndSignInRetriesDistinguishErrors() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let auth = GoogleAuthorization(client: "123.apps.googleusercontent.com", verifier: "verifier", state: "state")
+
+        // Drive rate limit (403 userRateLimitExceeded, 403 rateLimitExceeded, 429) -> .rateLimited.
+        let rateLimits: [(Int, String?)] = [(403, "userRateLimitExceeded"), (403, "rateLimitExceeded"), (429, nil)]
+        for (status, reason) in rateLimits {
+            fake.filesError = (status, reason)
+            do {
+                _ = try await fake.store(retryScale: 0.001).list()
+                XCTFail("Expected rate limit error for \(status) \(reason ?? "")")
+            } catch {
+                XCTAssertEqual(error as? CloudError, .rateLimited)
+                XCTAssertEqual(error.localizedDescription, "Google Drive is busy. Slipstream will try again shortly.")
+            }
+        }
+
+        // Real Drive outage (503) -> .unavailable.
+        fake.filesError = (503, nil)
+        do {
+            _ = try await fake.store(retryScale: 0.001).list()
+            XCTFail("Expected unavailable error for 503")
+        } catch {
+            XCTAssertEqual(error as? CloudError, .unavailable)
+            XCTAssertEqual(error.localizedDescription, "Google Drive is temporarily unavailable.")
+        }
+        fake.filesError = nil
+
+        // During sign-in, transient rate limits on /about are retried longer (up to 6 attempts) so sign-in succeeds.
+        fake.aboutError = (429, nil, 4)
+        let account = try await fake.store(signedIn: false, retryScale: 0.001).completeSignIn(auth, code: "123")
+        XCTAssertEqual(account.email, "test@example.invalid")
+        XCTAssertEqual(fake.aboutRequests, 5)
+
+        // Persistent rate limit during sign-in ends in .rateLimited after 6 attempts.
+        fake.aboutRequests = 0
+        fake.aboutError = (403, "userRateLimitExceeded", 10)
+        do {
+            _ = try await fake.store(signedIn: false, retryScale: 0.001).completeSignIn(auth, code: "123")
+            XCTFail("Expected persistent rate limit to fail sign-in with .rateLimited")
+        } catch {
+            XCTAssertEqual(error as? CloudError, .rateLimited)
+            XCTAssertEqual(fake.aboutRequests, 6)
+        }
+    }
+
+    private func lanOutgoing(_ store: LibraryStore, after revision: Int64) throws -> ([LibraryCollection], [Slipstream.LibraryItem]) {
+        var rest = try store.outgoing(after: revision)
+        var collections: [LibraryCollection] = []
+        var items: [Slipstream.LibraryItem] = []
+        while !rest.isEmpty {
+            let (cols, rows) = try store.nextPage(&rest)
+            collections.append(contentsOf: cols)
+            items.append(contentsOf: rows)
+        }
+        return (collections, items)
+    }
+
+    private func hubRecords(_ engine: CloudEngine, after revision: Int64) async throws -> ([LibraryCollection], [Slipstream.LibraryItem]) {
+        let frames = try await engine.liveRecords(after: revision)
+        var collections: [LibraryCollection] = []
+        var items: [Slipstream.LibraryItem] = []
+        let decoder = JSONDecoder()
+        for frame in frames {
+            let message = try decoder.decode(HubMessage.self, from: frame)
+            collections.append(contentsOf: message.collections ?? [])
+            items.append(contentsOf: message.items ?? [])
+        }
+        return (collections, items)
+    }
+
+    private func driveItems(_ fake: FakeDrive) throws -> [Slipstream.LibraryItem] {
+        try fake.ownRecords().compactMap { record in
+            if case .item(let row) = record { return row }
+            return nil
+        }
+    }
+
+    private func driveCollections(_ fake: FakeDrive) throws -> [LibraryCollection] {
+        try fake.ownRecords().compactMap { record in
+            if case .collection(let row) = record { return row }
+            return nil
+        }
+    }
+
+    func testSendRulesDeletedAndProtectedInBackupOffCollection() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let writer = String(repeating: "e", count: 64)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+
+        let s1 = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"LocalOnly"}"#.utf8)))
+        let offID = try XCTUnwrap(s1.ordered.first?.id)
+        let s2 = try store.add([.text("Delete me"), .text("Protect me")], category: offID)
+        let delID = try XCTUnwrap(s2.items.values.first { $0.text == "Delete me" }?.id)
+        let protID = try XCTUnwrap(s2.items.values.first { $0.text == "Protect me" }?.id)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+        XCTAssertEqual(Set(try driveItems(fake).map(\.uid)), [delID, protID])
+
+        // Turn backup off; while live, existing Drive rows stay retained.
+        _ = try store.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":false}"#.utf8)))
+        _ = try await engine.sync()
+        XCTAssertEqual(try driveItems(fake).first { $0.uid == delID }?.content?.v.text, "Delete me")
+        XCTAssertEqual(try driveItems(fake).first { $0.uid == protID }?.content?.v.text, "Protect me")
+
+        // Delete one item and protect the other while only in the backup-off collection.
+        let beforeAction = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/items/\(delID)/delete", body: nil))
+        let protStamp = LibraryClock.at(LibraryClock.wallTime() + 1_000, 1, writer)
+        try store.applyCloud(collections: [],
+                             items: [Slipstream.LibraryItem(uid: protID, withdrawn: Field(v: true, t: protStamp))],
+                             identities: [])
+
+        // LAN: backup-off collection is still shared, so both send suppression with membership and no payload.
+        let (_, lanItems) = try lanOutgoing(store, after: beforeAction)
+        let lanDel = try XCTUnwrap(lanItems.first { $0.uid == delID })
+        let lanProt = try XCTUnwrap(lanItems.first { $0.uid == protID })
+        XCTAssertEqual(lanDel.deleted?.v, true)
+        XCTAssertNil(lanDel.content)
+        XCTAssertEqual(lanDel.membership?[offID]?.v, true)
+        XCTAssertEqual(lanProt.withdrawn?.v, true)
+        XCTAssertNil(lanProt.content)
+        XCTAssertEqual(lanProt.membership?[offID]?.v, true)
+
+        // Hub: bare records (uid + deleted/withdrawn, no content, no memberships).
+        let (_, hubItems) = try await hubRecords(engine, after: beforeAction)
+        let hubDel = try XCTUnwrap(hubItems.first { $0.uid == delID })
+        let hubProt = try XCTUnwrap(hubItems.first { $0.uid == protID })
+        XCTAssertEqual(hubDel.deleted?.v, true)
+        XCTAssertNil(hubDel.content)
+        XCTAssertNil(hubDel.title)
+        XCTAssertNil(hubDel.membership)
+        XCTAssertEqual(hubProt.withdrawn?.v, true)
+        XCTAssertNil(hubProt.content)
+        XCTAssertNil(hubProt.title)
+        XCTAssertNil(hubProt.membership)
+
+        // Drive: bare records replace the old plaintext rows; old rows are never retained.
+        _ = try await engine.sync()
+        let itemsInDrive = try driveItems(fake)
+        let driveDel = try XCTUnwrap(itemsInDrive.first { $0.uid == delID })
+        let driveProt = try XCTUnwrap(itemsInDrive.first { $0.uid == protID })
+        XCTAssertEqual(driveDel.deleted?.v, true)
+        XCTAssertNil(driveDel.content)
+        XCTAssertNil(driveDel.title)
+        XCTAssertNil(driveDel.membership)
+        XCTAssertEqual(driveProt.withdrawn?.v, true)
+        XCTAssertNil(driveProt.content)
+        XCTAssertNil(driveProt.title)
+        XCTAssertNil(driveProt.membership)
+
+        // An item created and deleted while backup-off (never in Drive) does not upload a Drive row.
+        let s3 = try store.add([.text("Never backed up")], category: offID)
+        let neverID = try XCTUnwrap(s3.items.values.first { $0.text == "Never backed up" }?.id)
+        _ = try store.edit(Mutation(path: "shelf/items/\(neverID)/delete", body: nil))
+        _ = try await engine.sync()
+        XCTAssertFalse(try driveItems(fake).contains { $0.uid == neverID })
+    }
+
+    func testSendRulesDeletedInPreviouslySharedPrivateCollection() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "e", count: 64))
+        try store.migrate()
+
+        let s1 = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"WasShared"}"#.utf8)))
+        let colID = try XCTUnwrap(s1.ordered.first?.id)
+        let s2 = try store.add([.text("Was in Drive")], category: colID)
+        let itemID = try XCTUnwrap(s2.items.values.first?.id)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+
+        // Make private: existing collection and live item stay in Drive (R8).
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":false}"#.utf8)))
+        _ = try await engine.sync()
+        XCTAssertEqual(try driveItems(fake).first { $0.uid == itemID }?.content?.v.text, "Was in Drive")
+
+        // Delete item while only in the private collection.
+        let beforeDelete = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/items/\(itemID)/delete", body: nil))
+
+        // LAN: stays quiet while the collection is private.
+        let (lanCols, lanItems) = try lanOutgoing(store, after: beforeDelete)
+        XCTAssertTrue(lanCols.isEmpty)
+        XCTAssertTrue(lanItems.isEmpty)
+
+        // Hub: sends bare delete record (no content, no memberships).
+        let (_, hubItems) = try await hubRecords(engine, after: beforeDelete)
+        let hubDel = try XCTUnwrap(hubItems.first { $0.uid == itemID })
+        XCTAssertEqual(hubDel.deleted?.v, true)
+        XCTAssertNil(hubDel.content)
+        XCTAssertNil(hubDel.title)
+        XCTAssertNil(hubDel.membership)
+
+        // Drive: replaces old plaintext row with bare delete record while keeping the private collection row.
+        _ = try await engine.sync()
+        let driveDel = try XCTUnwrap(try driveItems(fake).first { $0.uid == itemID })
+        XCTAssertEqual(driveDel.deleted?.v, true)
+        XCTAssertNil(driveDel.content)
+        XCTAssertNil(driveDel.title)
+        XCTAssertNil(driveDel.membership)
+        XCTAssertTrue(try driveCollections(fake).contains { $0.uid == colID })
+
+        // An item created and deleted in a never-shared private collection never uploads to Drive.
+        let sPriv = try store.edit(Mutation(path: "shelf/categories",
+                                            body: Data(#"{"name":"NeverShared","shared":false}"#.utf8)))
+        let neverSharedID = try XCTUnwrap(sPriv.ordered.first { $0.name == "NeverShared" }?.id)
+        let sPrivItem = try store.add([.text("Local secret")], category: neverSharedID)
+        let localSecretID = try XCTUnwrap(sPrivItem.items.values.first { $0.text == "Local secret" }?.id)
+        _ = try store.edit(Mutation(path: "shelf/items/\(localSecretID)/delete", body: nil))
+        _ = try await engine.sync()
+        XCTAssertFalse(try driveItems(fake).contains { $0.uid == localSecretID })
+    }
+
+    func testSendRulesMoveOutOfBackupOnIntoBackupOffAndPrivate() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")),
+                                 writer: String(repeating: "e", count: 64))
+        try store.migrate()
+
+        let sA = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"On"}"#.utf8)))
+        let onID = try XCTUnwrap(sA.ordered.first { $0.name == "On" }?.id)
+        let sOff = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Off","cloud":false}"#.utf8)))
+        let offID = try XCTUnwrap(sOff.ordered.first { $0.name == "Off" }?.id)
+        let sPriv = try store.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Priv","shared":false}"#.utf8)))
+        let privID = try XCTUnwrap(sPriv.ordered.first { $0.name == "Priv" }?.id)
+
+        let added = try store.add([.text("Move to off"), .text("Move to priv")], category: onID)
+        let offItemID = try XCTUnwrap(added.items.values.first { $0.text == "Move to off" }?.id)
+        let privItemID = try XCTUnwrap(added.items.values.first { $0.text == "Move to priv" }?.id)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+
+        // 1. Move from backup-on A into backup-off B.
+        let beforeMoveOff = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/items/\(offItemID)/update",
+                                    body: try JSONSerialization.data(withJSONObject: ["category": offID])))
+
+        let (_, lanOffItems) = try lanOutgoing(store, after: beforeMoveOff)
+        let lanOff = try XCTUnwrap(lanOffItems.first { $0.uid == offItemID })
+        XCTAssertEqual(lanOff.content?.v.text, "Move to off")
+        XCTAssertEqual(lanOff.membership?[onID]?.v, false)
+        XCTAssertEqual(lanOff.membership?[offID]?.v, true)
+
+        let (_, hubOffItems) = try await hubRecords(engine, after: beforeMoveOff)
+        let hubOff = try XCTUnwrap(hubOffItems.first { $0.uid == offItemID })
+        XCTAssertNil(hubOff.content)
+        XCTAssertNil(hubOff.title)
+        XCTAssertEqual(hubOff.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(hubOff.membership?[onID]?.v, false)
+
+        _ = try await engine.sync()
+        let driveOff = try XCTUnwrap(try driveItems(fake).first { $0.uid == offItemID })
+        XCTAssertNil(driveOff.content)
+        XCTAssertNil(driveOff.title)
+        XCTAssertEqual(driveOff.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(driveOff.membership?[onID]?.v, false)
+
+        // 2. Move from backup-on A into private B.
+        let beforeMovePriv = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/items/\(privItemID)/update",
+                                    body: try JSONSerialization.data(withJSONObject: ["category": privID])))
+
+        let (_, lanPrivItems) = try lanOutgoing(store, after: beforeMovePriv)
+        let lanPriv = try XCTUnwrap(lanPrivItems.first { $0.uid == privItemID })
+        XCTAssertNil(lanPriv.content)
+        XCTAssertNil(lanPriv.title)
+        XCTAssertEqual(lanPriv.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(lanPriv.membership?[onID]?.v, false)
+
+        let (_, hubPrivItems) = try await hubRecords(engine, after: beforeMovePriv)
+        let hubPriv = try XCTUnwrap(hubPrivItems.first { $0.uid == privItemID })
+        XCTAssertNil(hubPriv.content)
+        XCTAssertNil(hubPriv.title)
+        XCTAssertEqual(hubPriv.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(hubPriv.membership?[onID]?.v, false)
+
+        _ = try await engine.sync()
+        let drivePriv = try XCTUnwrap(try driveItems(fake).first { $0.uid == privItemID })
+        XCTAssertNil(drivePriv.content)
+        XCTAssertNil(drivePriv.title)
+        XCTAssertEqual(drivePriv.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(drivePriv.membership?[onID]?.v, false)
+    }
+
+    func testSendRulesMixedItemRepublishedAndCoveredCheckIgnoresWithheld() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let storeA = LibraryStore(disk: try Disk(root: root.appendingPathComponent("a")),
+                                  writer: String(repeating: "e", count: 64))
+        try storeA.migrate()
+
+        let s1 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"On"}"#.utf8)))
+        let onID = try XCTUnwrap(s1.ordered.first { $0.name == "On" }?.id)
+        let s2 = try storeA.edit(Mutation(path: "shelf/categories", body: Data(#"{"name":"Off"}"#.utf8)))
+        let offID = try XCTUnwrap(s2.ordered.first { $0.name == "Off" }?.id)
+        let s3 = try storeA.add([.text("Mixed note")], category: onID)
+        let mixedID = try XCTUnwrap(s3.items.values.first?.id)
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(mixedID)/update",
+                                     body: try JSONSerialization.data(withJSONObject: ["add_category": offID])))
+
+        let engineA = try CloudEngine(store: storeA, drive: fake.store(), account: "account")
+        _ = try await engineA.sync()
+        XCTAssertEqual(try driveItems(fake).first { $0.uid == mixedID }?.membership?.keys.sorted(), [onID, offID].sorted())
+
+        // Turning Off backup-off causes our republish to drop the old backup-off membership from Drive.
+        _ = try storeA.edit(Mutation(path: "shelf/categories/\(offID)/update", body: Data(#"{"cloud":false}"#.utf8)))
+        _ = try await engineA.sync()
+        let driveMixed = try XCTUnwrap(try driveItems(fake).first { $0.uid == mixedID })
+        XCTAssertEqual(driveMixed.membership?.keys.sorted(), [onID])
+        XCTAssertEqual(driveMixed.content?.v.text, "Mixed note")
+
+        // LAN still sends both memberships; Hub sends only the backup-on membership.
+        let (_, lanItems) = try lanOutgoing(storeA, after: 0)
+        XCTAssertEqual(lanItems.first { $0.uid == mixedID }?.membership?.keys.sorted(), [onID, offID].sorted())
+        let beforeTitle = try storeA.revision()
+        _ = try storeA.edit(Mutation(path: "shelf/items/\(mixedID)/update", body: Data(#"{"title":"Mixed title"}"#.utf8)))
+        let (_, hubItems) = try await hubRecords(engineA, after: beforeTitle)
+        XCTAssertEqual(hubItems.first { $0.uid == mixedID }?.membership?.keys.sorted(), [onID])
+
+        // A fresh device restoring from Drive sees the mixed item in On only.
+        _ = try await engineA.sync()
+        let fresh = LibraryStore(disk: try Disk(root: root.appendingPathComponent("fresh")),
+                                 writer: String(repeating: "d", count: 64))
+        let freshEngine = try CloudEngine(store: fresh, drive: fake.store(), account: "account")
+        _ = try await freshEngine.sync()
+        XCTAssertEqual(try fresh.shelf().items[mixedID]?.effectiveCategories, [onID])
+
+        // When Drive already has a row from another writer carrying the old backup-off membership,
+        // the "Drive already has it" check ignores the withheld membership and does not relay or republish.
+        let drive2Root = root.appendingPathComponent("drive2")
+        try FileManager.default.createDirectory(at: drive2Root, withIntermediateDirectories: true)
+        let fake2 = try FakeDrive(root: drive2Root)
+        let remoteWriter = CloudWire.id()
+        let remoteDevice = String(repeating: "b", count: 64)
+        let stamp = LibraryClock.at(1_713_691_951_104, 0, remoteDevice)
+        let colOn = CloudWire.id()
+        let colOff = CloudWire.id()
+        let itemUID = CloudWire.id()
+
+        let colKey = CloudStateKey(writer: remoteWriter, bucket: CloudStateKey.collections)
+        let colFile = root.appendingPathComponent("r7-cols.gz")
+        let sortedCols = [
+            LibraryCollection(uid: colOn, name: Field(v: "On", t: stamp)),
+            LibraryCollection(uid: colOff, name: Field(v: "Off", t: stamp), cloud: Field(v: false, t: stamp))
+        ].sorted { $0.uid < $1.uid }
+        try CloudWire.write(colFile, key: colKey, device: remoteDevice) { append in
+            for col in sortedCols { try append(.collection(col)) }
+        }
+        try fake2.seed(colKey.path, Data(contentsOf: colFile))
+
+        let itemKey = CloudStateKey(writer: remoteWriter, bucket: CloudWire.bucket(itemUID))
+        let itemFile = root.appendingPathComponent("r7-item.gz")
+        let remoteMixed = Slipstream.LibraryItem(
+            uid: itemUID,
+            content: Field(v: LibraryContent(kind: "text", text: "From older writer"), t: stamp),
+            membership: [colOn: Field(v: true, t: stamp), colOff: Field(v: true, t: stamp)]
+        )
+        try CloudWire.write(itemFile, key: itemKey, device: remoteDevice) { append in
+            try append(.item(remoteMixed))
+        }
+        try fake2.seed(itemKey.path, Data(contentsOf: itemFile))
+
+        let storeB = LibraryStore(disk: try Disk(root: root.appendingPathComponent("b")),
+                                  writer: String(repeating: "f", count: 64))
+        let engineB = try CloudEngine(store: storeB, drive: fake2.store(), account: "account")
+        let start = Date(timeIntervalSince1970: 2_000)
+        let firstSync = try await engineB.sync(now: start)
+        XCTAssertTrue(fake2.published.isEmpty)
+        XCTAssertNil(firstSync.wake)
+        let laterSync = try await engineB.sync(now: start.addingTimeInterval(400))
+        XCTAssertTrue(fake2.published.isEmpty)
+        XCTAssertNil(laterSync.wake)
+    }
+
+    func testSendRulesPrivateCollectionEditedThenSharedAgain() async throws {
+        let root = try directory()
+        let fake = try FakeDrive(root: root)
+        let writer = String(repeating: "e", count: 64)
+        let store = LibraryStore(disk: try Disk(root: root.appendingPathComponent("phone")), writer: writer)
+        try store.migrate()
+
+        let t0 = Date()
+        let t1 = t0.addingTimeInterval(10)
+        let t2 = t0.addingTimeInterval(20)
+        let tReshare = t0.addingTimeInterval(30)
+
+        let s1 = try store.edit(Mutation(path: "shelf/categories",
+                                         body: Data(##"{"name":"Work","color":"#111111"}"##.utf8)), now: t0)
+        let colID = try XCTUnwrap(s1.ordered.first?.id)
+        let s2 = try store.add([.text("Keep me"), .text("Remove me"), .text("Delete me")], category: colID, now: t0)
+        let keepID = try XCTUnwrap(s2.items.values.first { $0.text == "Keep me" }?.id)
+        let removeID = try XCTUnwrap(s2.items.values.first { $0.text == "Remove me" }?.id)
+        let deleteID = try XCTUnwrap(s2.items.values.first { $0.text == "Delete me" }?.id)
+
+        let engine = try CloudEngine(store: store, drive: fake.store(), account: "account")
+        _ = try await engine.sync()
+
+        // Establish a LAN pull cursor to verify re-sharing resets it.
+        _ = try store.apply(LibraryPage(cursor: "pc.1", full: true, more: false, collections: [], items: []),
+                            from: "pc", since: nil)
+        XCTAssertEqual(try store.progress("pc").pull, "pc.1")
+
+        // Turn collection private, then edit it locally while private (rename, recolor, remove, delete, add).
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":false}"#.utf8)), now: t0)
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update",
+                                    body: Data(##"{"name":"Work Local","color":"#222222"}"##.utf8)), now: t1)
+        _ = try store.edit(Mutation(path: "shelf/items/\(removeID)/update",
+                                    body: try JSONSerialization.data(withJSONObject: ["remove_category": colID])), now: t1)
+        _ = try store.edit(Mutation(path: "shelf/items/\(deleteID)/delete", body: nil), now: t1)
+        let sAdded = try store.add([.text("Added while private")], category: colID, now: t1)
+        let addedLocalID = try XCTUnwrap(sAdded.items.values.first { $0.text == "Added while private" }?.id)
+
+        // Meanwhile, another writer publishes a newer rename (t2 > t1) and a new item in Work to Drive.
+        let remoteWriter = CloudWire.id()
+        let remoteDevice = String(repeating: "b", count: 64)
+        let t2Stamp = LibraryClock.at(LibraryClock.adjustedTime(t2), 0, remoteDevice)
+        let addedRemoteID = CloudWire.id()
+
+        let remoteColKey = CloudStateKey(writer: remoteWriter, bucket: CloudStateKey.collections)
+        let remoteColFile = root.appendingPathComponent("e-remote-col.gz")
+        try CloudWire.write(remoteColFile, key: remoteColKey, device: remoteDevice) { append in
+            try append(.collection(LibraryCollection(uid: colID, name: Field(v: "Work Remote", t: t2Stamp))))
+        }
+        try fake.seed(remoteColKey.path, Data(contentsOf: remoteColFile), changed: true)
+
+        let remoteItemKey = CloudStateKey(writer: remoteWriter, bucket: CloudWire.bucket(addedRemoteID))
+        let remoteItemFile = root.appendingPathComponent("e-remote-item.gz")
+        try CloudWire.write(remoteItemFile, key: remoteItemKey, device: remoteDevice) { append in
+            try append(.item(Slipstream.LibraryItem(
+                uid: addedRemoteID,
+                content: Field(v: LibraryContent(kind: "text", text: "Added on PC while private"), t: t2Stamp),
+                membership: [colID: Field(v: true, t: t2Stamp)]
+            )))
+        }
+        try fake.seed(remoteItemKey.path, Data(contentsOf: remoteItemFile), changed: true)
+
+        // Sync while still private: Drive caches the remote rows, but local store ignores them.
+        _ = try await engine.sync()
+        XCTAssertEqual(try store.shelf().categories[colID]?.name, "Work Local")
+        XCTAssertNil(try store.shelf().items[addedRemoteID])
+
+        // Turn "Sync with your devices" back on at tReshare (> t2): restamps name/color/order & present memberships,
+        // never restamps cloud, keeps recorded removal & delete, and resets LAN pull cursors.
+        let beforeReshare = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":true}"#.utf8)),
+                           now: tReshare)
+        XCTAssertNil(try store.progress("pc").pull)
+
+        let reshareMillis = LibraryClock.adjustedTime(tReshare)
+
+        // LAN sends restamped collection (without stamping cloud), restamped current memberships, and recorded removal/delete.
+        let (lanCols, lanItems) = try lanOutgoing(store, after: beforeReshare)
+        let lanCol = try XCTUnwrap(lanCols.first { $0.uid == colID })
+        XCTAssertEqual(lanCol.name?.v, "Work Local")
+        XCTAssertEqual((lanCol.color?.v ?? nil), "#222222")
+        XCTAssertGreaterThanOrEqual(stampMillis(lanCol.name?.t), reshareMillis)
+        XCTAssertGreaterThanOrEqual(stampMillis(lanCol.color?.t), reshareMillis)
+        XCTAssertGreaterThanOrEqual(stampMillis(lanCol.order?.t), reshareMillis)
+        XCTAssertNil(lanCol.cloud)
+
+        let lanKeep = try XCTUnwrap(lanItems.first { $0.uid == keepID })
+        let lanAdded = try XCTUnwrap(lanItems.first { $0.uid == addedLocalID })
+        let lanRemoved = try XCTUnwrap(lanItems.first { $0.uid == removeID })
+        let lanDeleted = try XCTUnwrap(lanItems.first { $0.uid == deleteID })
+        XCTAssertEqual(lanKeep.membership?[colID]?.v, true)
+        XCTAssertGreaterThanOrEqual(stampMillis(lanKeep.membership?[colID]?.t), reshareMillis)
+        XCTAssertEqual(lanAdded.membership?[colID]?.v, true)
+        XCTAssertGreaterThanOrEqual(stampMillis(lanAdded.membership?[colID]?.t), reshareMillis)
+        XCTAssertEqual(lanRemoved.membership?[colID]?.v, false)
+        XCTAssertNil(lanRemoved.content)
+        XCTAssertEqual(lanDeleted.deleted?.v, true)
+        XCTAssertNil(lanDeleted.content)
+
+        // Hub sends the restamped collection and changes as well.
+        let (hubCols, hubItems) = try await hubRecords(engine, after: beforeReshare)
+        XCTAssertEqual(hubCols.first { $0.uid == colID }?.name?.v, "Work Local")
+        XCTAssertNil(hubCols.first { $0.uid == colID }?.cloud)
+        XCTAssertEqual(hubItems.first { $0.uid == keepID }?.membership?[colID]?.v, true)
+        XCTAssertEqual(hubItems.first { $0.uid == addedLocalID }?.membership?[colID]?.v, true)
+        XCTAssertEqual(hubItems.first { $0.uid == removeID }?.membership?[colID]?.v, false)
+        XCTAssertEqual(hubItems.first { $0.uid == deleteID }?.deleted?.v, true)
+
+        // Drive sync re-merges previously skipped cached Drive rows even with no new Drive writes,
+        // keeps restamped local name over older remote rename, and publishes all local changes.
+        _ = try await engine.sync()
+        let shelfAfter = try store.shelf()
+        XCTAssertEqual(shelfAfter.categories[colID]?.name, "Work Local")
+        XCTAssertEqual(shelfAfter.items[addedRemoteID]?.text, "Added on PC while private")
+        XCTAssertEqual(shelfAfter.items[addedRemoteID]?.effectiveCategories, [colID])
+        XCTAssertEqual(shelfAfter.items[keepID]?.effectiveCategories, [colID])
+        XCTAssertEqual(shelfAfter.items[addedLocalID]?.effectiveCategories, [colID])
+        XCTAssertEqual(shelfAfter.items[removeID]?.effectiveCategories ?? [], [])
+        XCTAssertNil(shelfAfter.items[deleteID])
+
+        let driveCol = try XCTUnwrap(try driveCollections(fake).first { $0.uid == colID })
+        XCTAssertEqual(driveCol.name?.v, "Work Local")
+        XCTAssertNil(driveCol.cloud)
+        let itemsInDrive = try driveItems(fake)
+        XCTAssertEqual(itemsInDrive.first { $0.uid == keepID }?.membership?[colID]?.v, true)
+        XCTAssertEqual(itemsInDrive.first { $0.uid == addedLocalID }?.membership?[colID]?.v, true)
+        XCTAssertEqual(itemsInDrive.first { $0.uid == removeID }?.membership?[colID]?.v, false)
+        XCTAssertNil(itemsInDrive.first { $0.uid == removeID }?.content)
+        XCTAssertEqual(itemsInDrive.first { $0.uid == deleteID }?.deleted?.v, true)
+        XCTAssertNil(itemsInDrive.first { $0.uid == deleteID }?.content)
+
+        // Re-sharing also never restamps an existing cloud=false stamp.
+        let tOff = tReshare.addingTimeInterval(10)
+        let tReshare2 = tReshare.addingTimeInterval(20)
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"cloud":false}"#.utf8)), now: tOff)
+        let cloudBefore = try XCTUnwrap(try lanOutgoing(store, after: 0).0.first { $0.uid == colID }?.cloud)
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":false}"#.utf8)), now: tOff)
+        let beforeReshare2 = try store.revision()
+        _ = try store.edit(Mutation(path: "shelf/categories/\(colID)/update", body: Data(#"{"shared":true}"#.utf8)), now: tReshare2)
+        let resharedCol = try XCTUnwrap(try lanOutgoing(store, after: beforeReshare2).0.first { $0.uid == colID })
+        XCTAssertEqual(resharedCol.cloud, cloudBefore)
+        XCTAssertGreaterThanOrEqual(stampMillis(resharedCol.name?.t), LibraryClock.adjustedTime(tReshare2))
+    }
 }
 
 final class FakeDrive {
@@ -420,6 +1108,9 @@ final class FakeDrive {
     var cutDownloadAt: Int64?
     var mediaError: String?
     var mediaFailures = 0
+    var filesError: (status: Int, reason: String?)?
+    var aboutError: (status: Int, reason: String?, remaining: Int)?
+    var aboutRequests = 0
     var wrongUploadChecksum = false
     var startRequests = 0
     var probes = 0
@@ -451,7 +1142,7 @@ final class FakeDrive {
         try seed("@readme", Data())
     }
 
-    func store(signedIn: Bool = true) -> DriveStore {
+    func store(signedIn: Bool = true, retryScale: Double = 1) -> DriveStore {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [FakeDriveProtocol.self]
         FakeDriveProtocol.register(self)
@@ -461,7 +1152,7 @@ final class FakeDrive {
             remove: { [self] id in sessionLock.withLock { sessions[id] = nil } }
         )
         return DriveStore(client: "test-client", account: signedIn ? .init(id: "account", email: "test@example.invalid", refresh: "test-refresh") : nil,
-                          configuration: config, uploadSessions: storage, saveCredentials: { _ in })
+                          configuration: config, uploadSessions: storage, saveCredentials: { _ in }, retryScale: retryScale)
     }
 
     private func id() -> String { next += 1; return "test-\(next)" }
@@ -543,6 +1234,15 @@ final class FakeDrive {
             return try json(["access_token": "test-access", "refresh_token": "test-refresh", "expires_in": 3600, "scope": tokenScope])
         }
         if path.hasSuffix("/about") {
+            aboutRequests += 1
+            if var failure = aboutError, failure.remaining > 0 {
+                failure.remaining -= 1
+                aboutError = failure
+                if let reason = failure.reason {
+                    return try json(["error": ["errors": [["reason": reason]]]], status: failure.status)
+                }
+                return try json([:], status: failure.status)
+            }
             return try json(["user": ["emailAddress": "test@example.invalid", "permissionId": "account"],
                              "storageQuota": ["limit": String(quota), "usage": "0"]])
         }
@@ -565,6 +1265,12 @@ final class FakeDrive {
             return try json(["ids": (0..<(Int(query["count"] ?? "") ?? 1)).map { _ in self.id() }])
         }
         if path == "/drive/v3/files", method == "GET" {
+            if let failure = filesError {
+                if let reason = failure.reason {
+                    return try json(["error": ["errors": [["reason": reason]]]], status: failure.status)
+                }
+                return try json([:], status: failure.status)
+            }
             let filter = query["q"] ?? ""
             if filter.contains(CloudWire.blob) { blobSearches += 1 }
             let objects = entries.values.filter { entry in

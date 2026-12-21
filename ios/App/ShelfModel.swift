@@ -438,8 +438,18 @@ final class ShelfModel: ObservableObject {
             if let library { shelf = try library.edit(mutation) }
             else { try disk.enqueue([], mutation: mutation) }
             updateQueue()
-            nudgeWork(after: revision)
+            if library == nil || (try? library?.revision()) != revision {
+                nudgeWork(after: revision)
+            }
         } catch { message = error.localizedDescription }
+    }
+
+    func setCategoryShared(_ id: String, _ shared: Bool) {
+        edit("shelf/categories/\(wireEncode(id))/update", ["shared": shared])
+    }
+
+    func setCategoryCloud(_ id: String, _ cloud: Bool) {
+        edit("shelf/categories/\(wireEncode(id))/update", ["cloud": cloud])
     }
 
     func createCategory(_ name: String) {

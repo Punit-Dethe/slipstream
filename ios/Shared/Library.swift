@@ -112,6 +112,7 @@ struct LibraryCollection: Codable, Equatable {
     var color: Field<String?>?
     var order: Field<Int>?
     var deleted: Field<Bool>?
+    var cloud: Field<Bool>?
     var aliases: [String]?
     var keys: [String]?
     var sources: [String: String]?
@@ -122,13 +123,14 @@ struct LibraryCollection: Codable, Equatable {
         return max(name?.t ?? "", color?.t ?? "") > deleted.t
     }
 
-    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t].compactMap { $0 } }
+    var stamps: [String] { [name?.t, color?.t, order?.t, deleted?.t, cloud?.t].compactMap { $0 } }
 
     mutating func merge(_ other: Self) {
         name = newest(name, other.name)
         color = newest(color, other.color)
         order = newest(order, other.order)
         deleted = newest(deleted, other.deleted)
+        if let incoming = other.cloud { cloud = newest(cloud, incoming) }
         aliases = joined(aliases, other.aliases, excluding: uid)
         if let otherSources = other.sources {
             // The greater uid wins, so the order of exchange does not matter.
@@ -196,7 +198,10 @@ struct LibraryItem: Codable, Equatable {
 
     var wire: Self {
         let shared = membership?.values.contains(where: \.v) == true
-        guard suppressed || !shared else { return self }
+        return suppressed || !shared ? withoutPayload : self
+    }
+
+    var withoutPayload: Self {
         var record = self
         record.content = nil
         record.title = nil
@@ -206,6 +211,20 @@ struct LibraryItem: Codable, Equatable {
         record.created = nil
         record.meta_t = nil
         record.keys = nil
+        return record
+    }
+
+    func filteringMemberships(_ includes: (String) -> Bool) -> Self {
+        var record = self
+        if let filtered = membership?.filter({ includes($0.key) }) {
+            record.membership = filtered.isEmpty ? nil : filtered
+        }
+        if let filtered = keys?.filter({ key in
+            guard let slash = key.firstIndex(of: "/") else { return false }
+            return includes(String(key[..<slash]))
+        }) {
+            record.keys = filtered.isEmpty ? nil : filtered
+        }
         return record
     }
 
@@ -313,11 +332,49 @@ struct LibraryState {
     var clock = LibraryClock()
     var collections: [String: LibraryCollection] = [:]
     var items: [String: LibraryItem] = [:]
+    var privateCollections: Set<String> = []
     private(set) var collectionIndex = LibraryIndex()
     private(set) var itemIndex = LibraryIndex()
 
     static func nameKey(_ name: String) -> String {
         name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    func isPrivate(_ uid: String) -> Bool { privateCollections.contains(collectionIndex.resolve(uid)) }
+
+    func outgoing(_ item: LibraryItem, cloud: Bool) -> LibraryItem? {
+        let row = item.filteringMemberships { uid in
+            !isPrivate(uid) && (!cloud || collections[collectionIndex.resolve(uid)]?.cloud?.v != false)
+        }
+        let memberships = row.membership ?? [:]
+        let hasLiveMembership = memberships.contains { uid, field in
+            field.v && (!cloud || collections[collectionIndex.resolve(uid)]?.visible != false)
+        }
+        if memberships.isEmpty, item.membership?.isEmpty == false {
+            return cloud && item.suppressed ? row.withoutPayload : nil
+        }
+        if cloud, memberships.isEmpty, !item.suppressed { return nil }
+        return hasLiveMembership ? row.wire : row.withoutPayload
+    }
+
+    func isWithheldForCloud(_ item: LibraryItem) -> Bool {
+        !item.suppressed && item.membership?.isEmpty == false && outgoing(item, cloud: true) == nil
+    }
+
+    mutating func refreshCollectionKeys(comparedTo prior: [String: LibraryCollection]) -> Set<String> {
+        var changed: Set<String> = []
+        let names = Dictionary(grouping: collections.values.filter { $0.visible && !privateCollections.contains($0.uid) }) {
+            Self.nameKey($0.name?.v ?? "")
+        }
+        for id in Array(collections.keys) {
+            guard var row = collections[id] else { continue }
+            let key = row.name.map { Self.nameKey($0.v) }
+            row.keys = row.visible && !privateCollections.contains(id) && key.flatMap({ names[$0]?.count }) == 1
+                ? key.map { [$0] } : nil
+            collections[id] = row
+            if prior[id] != row { changed.insert(id) }
+        }
+        return changed
     }
 
     mutating func index() {
@@ -337,11 +394,14 @@ struct LibraryState {
 
     @discardableResult
     mutating func applyTracking(_ page: LibraryPage, now: Int64 = LibraryClock.wallTime(),
-                                observeClock: Bool = true, cloudCollections: Set<String>? = nil) -> LibraryDelta {
+                                observeClock: Bool = true, cloudCollections: Set<String>? = nil,
+                                local: Bool = false) -> LibraryDelta {
         var delta = LibraryDelta()
         var remappedCollections: Set<String> = []
         let priorCollections = page.collections.isEmpty ? [:] : collections
         for row in page.collections {
+            let matchesPrivate = isPrivate(row.uid) || (row.aliases ?? []).contains(where: isPrivate)
+            if !local && matchesPrivate { continue }
             if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
             let previous = collectionIndex.resolve(row.uid)
             let known = collections[previous]
@@ -350,10 +410,11 @@ struct LibraryState {
             // Another device has joined the aliases. Refusing that here would leave the devices apart for good,
             // so only a match by name looks at what was kept side by side. Without a key the sender saw several
             // collections with this name and cannot say which one it is.
-            if known?.visible != true, let key,
+            if !matchesPrivate, known?.visible != true, let key,
                cloudCollections != nil || row.sources?.isEmpty != false || row.keys?.isEmpty == false {
                 let candidates = collections.values.filter {
-                    guard $0.visible && $0.name.map({ Self.nameKey($0.v) }) == key else { return false }
+                    guard $0.visible && !privateCollections.contains($0.uid),
+                          $0.name.map({ Self.nameKey($0.v) }) == key else { return false }
                     guard let cloudCollections else { return true }
                     return !cloudCollections.contains($0.uid) && ($0.aliases ?? []).allSatisfy { !cloudCollections.contains($0) }
                 }
@@ -389,17 +450,9 @@ struct LibraryState {
             for id in matches where id != uid { remappedCollections.insert(id) }
         }
         if !page.collections.isEmpty {
-            let names = Dictionary(grouping: collections.values.filter(\.visible)) { Self.nameKey($0.name?.v ?? "") }
-            for id in Array(collections.keys) {
-                guard var row = collections[id] else { continue }
-                let key = row.name.map { Self.nameKey($0.v) }
-                row.keys = row.visible && key.flatMap({ names[$0]?.count }) == 1 ? key.map { [$0] } : nil
-                collections[id] = row
-                if priorCollections[id] != row {
-                    delta.collectionsChanged.insert(id)
-                    delta.collectionsRemoved.remove(id)
-                }
-            }
+            let changed = refreshCollectionKeys(comparedTo: priorCollections)
+            delta.collectionsChanged.formUnion(changed)
+            delta.collectionsRemoved.subtract(changed)
         }
         if !remappedCollections.isEmpty {
             let affected = items.values.filter { row in
@@ -420,8 +473,16 @@ struct LibraryState {
             }
         }
         for row in page.items {
-            if observeClock { for stamp in row.stamps { clock.observe(stamp, now: now) } }
-            mergeItem(row, matchContent: cloudCollections == nil, delta: &delta)
+            let incoming = local || privateCollections.isEmpty ? row : row.filteringMemberships { !isPrivate($0) }
+            if !local, !privateCollections.isEmpty, incoming.membership?.values.contains(where: \.v) != true {
+                let known = itemIndex.candidates(row.uid, aliases: row.aliases, keys: nil).compactMap { items[$0] }
+                let hasShared = known.contains { ($0.membership ?? [:]).contains { $0.value.v && !isPrivate($0.key) } }
+                let hasPrivate = known.contains { ($0.membership ?? [:]).contains { $0.value.v && isPrivate($0.key) } }
+                let filteredAll = row.membership?.isEmpty == false && incoming.membership?.isEmpty != false
+                if !hasShared && (hasPrivate || filteredAll) { continue }
+            }
+            if observeClock { for stamp in incoming.stamps { clock.observe(stamp, now: now) } }
+            mergeItem(incoming, matchContent: cloudCollections == nil, delta: &delta)
         }
         return delta
     }
@@ -508,7 +569,8 @@ struct LibraryState {
             guard let name = row.name else { continue }
             let id = collectionIDs[row.uid] ?? row.sources?[replica] ?? row.uid
             view.categories[id] = Category(id: id, name: name.v, color: row.color?.v,
-                order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()), syncUID: row.uid)
+                order: row.order?.v ?? 0, updated: stampMillis(row.stamps.max()), syncUID: row.uid,
+                shared: isPrivate(row.uid) ? false : nil, cloud: row.cloud?.v)
         }
         view.items.reserveCapacity(items.count)
         for row in items.values {

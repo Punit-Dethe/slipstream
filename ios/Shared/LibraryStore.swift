@@ -157,6 +157,8 @@ struct LibraryStore {
         var legacyItems: [String: String] = [:]
         var imported: Set<String> = []
         var hiddenHistory: Set<String>? = nil
+        var privateCollections: Set<String>? = nil
+        var cloudRemerge: Int64? = nil
     }
 
     private final class Engine {
@@ -200,6 +202,7 @@ struct LibraryStore {
                 collections: Dictionary(uniqueKeysWithValues: collections.map { ($0.uid, $0) }),
                 items: Dictionary(uniqueKeysWithValues: items.map { ($0.uid, $0) }))
             loadedState.index()
+            loadedState.privateCollections = Set((loadedMeta.privateCollections ?? []).map(loadedState.collectionIndex.resolve))
             meta = loadedMeta
             state = loadedState
             shelf = LibraryStore.project(loadedState, meta: loadedMeta)
@@ -267,6 +270,7 @@ struct LibraryStore {
 
                 if !delta.collectionsChanged.isEmpty || !delta.collectionsRemoved.isEmpty
                     || nextMeta.hiddenHistory != previousMeta.hiddenHistory
+                    || nextMeta.privateCollections != previousMeta.privateCollections
                     || nextMeta.legacyCollections != previousMeta.legacyCollections
                     || nextMeta.legacyItems != previousMeta.legacyItems {
                     nextShelf = Self.project(nextState, meta: nextMeta)
@@ -351,6 +355,32 @@ struct LibraryStore {
         return try metadata(db).revision
     }
 
+    func cloudRemergeGeneration() throws -> Int64 {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        let version = try db.dataVersion()
+        if let meta = engine.meta, engine.dataVersion == version { return meta.cloudRemerge ?? 0 }
+        return try metadata(db).cloudRemerge ?? 0
+    }
+
+    func cloudMembershipFilter() throws -> (String) -> String? {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return { $0 } }
+            let aliases = state.collectionIndex.aliases
+            let privateSet = state.privateCollections
+            let cloudOff = Set(state.collections.values.filter { $0.cloud?.v == false }.map(\.uid))
+            return { uid in
+                let canonical = aliases[uid] ?? uid
+                return privateSet.contains(canonical) || cloudOff.contains(canonical) ? nil : canonical
+            }
+        }
+    }
+
     func legacyID(for uid: String) throws -> String? {
         engine.lock.lock()
         defer { engine.lock.unlock() }
@@ -390,6 +420,45 @@ struct LibraryStore {
         }
     }
 
+    func isPrivateCategory(_ id: String) throws -> Bool {
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state, let meta = engine.meta else { return false }
+            return state.isPrivate(meta.legacyCollections[id] ?? id)
+        }
+    }
+
+    func withheldCloudUIDs(collections: Bool, candidates: [String]) throws -> Set<String> {
+        guard !candidates.isEmpty else { return [] }
+        engine.lock.lock()
+        defer { engine.lock.unlock() }
+        let db = try engine.database()
+        return try db.transaction(writing: false) {
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return [] }
+            var result: Set<String> = []
+            if collections {
+                for uid in candidates {
+                    let resolved = state.collectionIndex.resolve(uid)
+                    if state.collections[resolved] != nil, state.isPrivate(resolved) {
+                        result.insert(uid)
+                    }
+                }
+            } else {
+                for uid in candidates {
+                    let resolved = state.itemIndex.resolve(uid)
+                    if let local = state.items[resolved], state.isWithheldForCloud(local) {
+                        result.insert(uid)
+                    }
+                }
+            }
+            return result
+        }
+    }
+
     func visitCloudRows(collections: Bool, ids: [String]? = nil, after revision: Int64? = nil,
                         collection: (LibraryCollection) throws -> Void,
                         item: (LibraryItem) throws -> Void) throws {
@@ -402,27 +471,14 @@ struct LibraryStore {
             if collections {
                 let selected = try ids ?? revision.map { try db.ids(Self.collection, after: $0) } ?? state.collections.keys.sorted()
                 for uid in selected {
-                    if let row = state.collections[uid] {
+                    if let row = state.collections[uid], !state.isPrivate(uid) {
                         if !row.stamps.isEmpty { try collection(row) }
                     }
                 }
             } else {
                 let selected = try ids ?? revision.map { try db.ids(Self.item, after: $0) } ?? state.items.keys.sorted()
                 for uid in selected {
-                    guard var row = state.items[uid] else { continue }
-                    if !row.suppressed, !(row.membership ?? [:]).contains(where: {
-                        $0.value.v && (state.collections[$0.key]?.visible != false)
-                    }) {
-                        row.content = nil
-                        row.title = nil
-                        row.favorite = nil
-                        row.origin = nil
-                        row.app = nil
-                        row.created = nil
-                        row.meta_t = nil
-                        row.keys = nil
-                    }
-                    row = row.wire
+                    guard let stored = state.items[uid], let row = state.outgoing(stored, cloud: true) else { continue }
                     if !row.stamps.isEmpty, row.membership?.isEmpty == false || row.suppressed { try item(row) }
                 }
             }
@@ -491,37 +547,39 @@ struct LibraryStore {
         defer { engine.lock.unlock() }
         let db = try engine.database()
         return try db.transaction(writing: false) {
-            let decoder = JSONDecoder()
+            try engine.ensureLoaded(db: db)
+            guard let state = engine.state else { return ([], []) }
             var collections: [LibraryCollection] = []
             var items: [LibraryItem] = []
             while collections.count < limit, let id = rest.collections.first {
                 rest.collections.removeFirst()
-                if let body = try db.row(Self.collection, id: id) {
-                    collections.append(try decoder.decode(LibraryCollection.self, from: body))
+                if !state.isPrivate(id), let row = state.collections[id] {
+                    collections.append(row)
                 }
             }
             var bytes = 0
             while collections.count + items.count < limit, let id = rest.items.first {
                 if let body = try db.row(Self.item, id: id) {
                     if !items.isEmpty, bytes + body.count > maxBytes { break }
-                    bytes += body.count
-                    var row = try decoder.decode(LibraryItem.self, from: body).wire
-                    // Cloud stores long text inline. LAN peers expect it through the blob endpoint.
-                    if var content = row.content, let text = content.v.text, text.utf8.count > 64 * 1024 {
-                        let bytes = Data(text.utf8)
-                        let hash = hex(SHA256.hash(data: bytes))
-                        let file = blob(hash)
-                        if !FileManager.default.fileExists(atPath: file.path) {
-                            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
-                                                                   withIntermediateDirectories: true)
-                            try bytes.write(to: file, options: .atomic)
+                    if let stored = state.items[id], var row = state.outgoing(stored, cloud: false) {
+                        bytes += body.count
+                        // Cloud stores long text inline. LAN peers expect it through the blob endpoint.
+                        if var content = row.content, let text = content.v.text, text.utf8.count > 64 * 1024 {
+                            let bytes = Data(text.utf8)
+                            let hash = hex(SHA256.hash(data: bytes))
+                            let file = blob(hash)
+                            if !FileManager.default.fileExists(atPath: file.path) {
+                                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                                       withIntermediateDirectories: true)
+                                try bytes.write(to: file, options: .atomic)
+                            }
+                            content.v.text = nil
+                            content.v.sha256 = hash
+                            content.v.size = Int64(bytes.count)
+                            row.content = content
                         }
-                        content.v.text = nil
-                        content.v.sha256 = hash
-                        content.v.size = Int64(bytes.count)
-                        row.content = content
+                        items.append(row)
                     }
-                    items.append(row)
                 }
                 rest.items.removeFirst()
             }
@@ -542,9 +600,11 @@ struct LibraryStore {
         let db = try engine.database()
         return try db.transaction(writing: false) {
             try engine.ensureLoaded(db: db)
-            guard let items = engine.state?.items.values else { return [] }
-            return items.filter { $0.content?.v.hash.map(hashes.contains) == true }.map(\.wire)
-                .filter { $0.content != nil }.sorted { $0.uid < $1.uid }
+            guard let state = engine.state else { return [] }
+            return state.items.values
+                .compactMap { state.outgoing($0, cloud: false) }
+                .filter { $0.content?.v.hash.map(hashes.contains) == true }
+                .sorted { $0.uid < $1.uid }
         }
     }
 
@@ -599,7 +659,7 @@ struct LibraryStore {
             return
         }
         var importedIDs: Set<String> = []
-        try update { state, meta, _ in
+        try update { state, meta, db in
             var delta = LibraryDelta()
             if !meta.migrated {
                 let mirror = disk.load(Shelf.self, "shelf.json", fallback: Shelf())
@@ -641,7 +701,7 @@ struct LibraryStore {
                         origin: item.source, meta_t: baseline, created: max(0, item.created))
                 }
                 let d = state.applyTracking(LibraryPage(cursor: "", full: false, more: false,
-                                                        collections: categories, items: items))
+                                                        collections: categories, items: items), local: true)
                 delta.merge(d)
                 meta.migrated = true
             }
@@ -652,7 +712,7 @@ struct LibraryStore {
                 let time = milliseconds(job.created)
                 counter = previousMillis == time ? counter + 1 : 1
                 previousMillis = time
-                let d = try importJob(job, state: &state, meta: &meta, historicalCounter: counter)
+                let d = try importJob(job, state: &state, meta: &meta, db: db, historicalCounter: counter)
                 delta.merge(d)
                 meta.imported.insert(job.id)
             }
@@ -665,9 +725,9 @@ struct LibraryStore {
     }
 
     func edit(_ mutation: Mutation, now: Date = Date()) throws -> Shelf {
-        try update { state, meta, _ in
+        try update { state, meta, db in
             let stamp = state.clock.stamp(writer: writer, now: LibraryClock.adjustedTime(now))
-            let (_, delta) = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: false)
+            let (_, delta) = try apply(mutation, state: &state, meta: &meta, db: db, stamp: stamp, historical: false)
             return ((), delta)
         }
         return try shelf()
@@ -678,10 +738,10 @@ struct LibraryStore {
             Mutation(path: "shelf/categories", body: try JSONSerialization.data(withJSONObject: ["name": $0]))
         }
         let job = try disk.enqueue(input, category: category ?? "", mutation: mutation, created: now)
-        try update { state, meta, _ in
+        try update { state, meta, db in
             var delta = LibraryDelta()
             if !meta.imported.contains(job.id) {
-                delta = try importJob(job, state: &state, meta: &meta)
+                delta = try importJob(job, state: &state, meta: &meta, db: db)
                 meta.imported.insert(job.id)
             }
             return ((), delta)
@@ -690,7 +750,7 @@ struct LibraryStore {
         return try shelf()
     }
 
-    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata,
+    private func importJob(_ job: Job, state: inout LibraryState, meta: inout Metadata, db: LibraryDatabase,
                            historicalCounter: Int? = nil) throws -> LibraryDelta {
         let time = max(0, historicalCounter == nil ? LibraryClock.adjustedTime(job.created) : milliseconds(job.created))
         let stamp = historicalCounter.map { LibraryClock.at(time, $0, writer) }
@@ -698,7 +758,8 @@ struct LibraryStore {
         var category = job.category
         var delta = LibraryDelta()
         if let mutation = job.mutation {
-            let (created, d) = try apply(mutation, state: &state, meta: &meta, stamp: stamp, historical: historicalCounter != nil)
+            let (created, d) = try apply(mutation, state: &state, meta: &meta, db: db, stamp: stamp,
+                                         historical: historicalCounter != nil)
             delta.merge(d)
             category = created ?? category
         }
@@ -718,12 +779,23 @@ struct LibraryStore {
                 membership: [id: Field(v: true, t: stamp)], origin: SharedConfig.deviceName, meta_t: stamp, created: time)
         }
         let d = state.applyTracking(LibraryPage(cursor: "", full: false, more: false, collections: [], items: rows),
-                                    observeClock: historicalCounter != nil)
+                                    observeClock: historicalCounter != nil, local: true)
         delta.merge(d)
         return delta
     }
 
-    private func apply(_ mutation: Mutation, state: inout LibraryState, meta: inout Metadata,
+    private func resetPullCursors(_ db: LibraryDatabase) throws {
+        let decoder = JSONDecoder()
+        for data in try db.rows(Self.progress) {
+            var entry = try decoder.decode(ComputerProgress.self, from: data)
+            if entry.progress.pull != nil {
+                entry.progress.pull = nil
+                try db.put(entry, kind: Self.progress, id: entry.id, revision: 0)
+            }
+        }
+    }
+
+    private func apply(_ mutation: Mutation, state: inout LibraryState, meta: inout Metadata, db: LibraryDatabase,
                        stamp actionStamp: String, historical: Bool) throws -> (String?, LibraryDelta) {
         let body = try mutation.body.flatMap { try JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         let parts = mutation.path.split(separator: "/").map(String.init)
@@ -731,32 +803,88 @@ struct LibraryStore {
         if parts == ["shelf", "categories"], let name = body["name"] as? String {
             let id = newID()
             let order = state.collections.values.compactMap { $0.order?.v }.max() ?? 0
+            let cloudField: Field<Bool>? = (body["cloud"] as? Bool) == false ? Field(v: false, t: actionStamp) : nil
+            if (body["shared"] as? Bool) == false {
+                state.privateCollections.insert(id)
+                var set = meta.privateCollections ?? []
+                set.insert(id)
+                meta.privateCollections = set
+            }
             page.collections = [LibraryCollection(uid: id, name: Field(v: name, t: actionStamp),
                 color: Field(v: body["color"] as? String, t: actionStamp), order: Field(v: order + 1_000, t: actionStamp),
-                deleted: Field(v: false, t: actionStamp), sources: [replica: id])]
-            let delta = state.applyTracking(page, observeClock: historical)
+                deleted: Field(v: false, t: actionStamp), cloud: cloudField, sources: [replica: id])]
+            let delta = state.applyTracking(page, observeClock: historical, local: true)
             return (id, delta)
         }
         guard parts.count == 4, parts.first == "shelf", let raw = parts[2].removingPercentEncoding else {
             return (nil, LibraryDelta())
         }
         let deleting = parts[3] == "delete"
+        var extraDelta = LibraryDelta()
         switch parts[1] {
         case "categories":
             let id = state.collectionIndex.resolve(meta.legacyCollections[raw] ?? raw)
             let current = state.collections[id]
+            var reshared = false
+            if let shared = body["shared"] as? Bool {
+                let wasPrivate = state.isPrivate(id)
+                if !shared && !wasPrivate {
+                    state.privateCollections.insert(id)
+                    var set = meta.privateCollections ?? []
+                    set.insert(id)
+                    meta.privateCollections = set
+                } else if shared && wasPrivate {
+                    state.privateCollections.remove(id)
+                    var set = meta.privateCollections ?? []
+                    set.remove(id)
+                    for alias in current?.aliases ?? [] {
+                        state.privateCollections.remove(alias)
+                        set.remove(alias)
+                    }
+                    meta.privateCollections = set.isEmpty ? nil : set
+                    let prior = state.collections
+                    extraDelta.collectionsChanged.formUnion(state.refreshCollectionKeys(comparedTo: prior))
+                    if current != nil {
+                        reshared = true
+                        extraDelta.collectionsChanged.insert(id)
+                        for item in state.items.values where item.membership?[id] != nil {
+                            extraDelta.itemsChanged.insert(item.uid)
+                        }
+                        try resetPullCursors(db)
+                        meta.cloudRemerge = (meta.cloudRemerge ?? 0) + 1
+                    }
+                }
+            }
             let stamp = historical ? actionStamp : LibraryClock.advancing(actionStamp, beyond: current?.stamps.max(), writer: writer)
             var row = LibraryCollection(uid: id)
             if deleting { row.deleted = Field(v: true, t: stamp) }
             if let name = body["name"] as? String, historical || current?.name?.v != name {
                 row.name = Field(v: name, t: stamp)
+            } else if reshared, let current, current.visible, let name = current.name {
+                row.name = Field(v: name.v, t: stamp)
             }
             let color = body["color"] as? String
             if body["color"] != nil, historical || current?.color?.v != color { row.color = Field(v: color, t: stamp) }
+            else if reshared, let current, current.visible {
+                row.color = Field(v: current.color.flatMap(\.v), t: stamp)
+            }
             if let order = body["order"] as? Int, historical || current?.order?.v != order {
                 row.order = Field(v: order, t: stamp)
+            } else if reshared, let current, current.visible {
+                row.order = Field(v: max(0, current.order?.v ?? 0), t: stamp)
+            }
+            if let cloud = body["cloud"] as? Bool, historical || (current?.cloud?.v ?? true) != cloud {
+                row.cloud = Field(v: cloud, t: stamp)
             }
             if !row.stamps.isEmpty { page.collections = [row] }
+            if reshared, let current, current.visible {
+                for item in state.items.values.sorted(by: { $0.uid < $1.uid })
+                where item.membership?[id]?.v == true && !item.suppressed {
+                    let itemStamp = historical ? actionStamp
+                        : LibraryClock.advancing(actionStamp, beyond: item.stamps.max(), writer: writer)
+                    page.items.append(LibraryItem(uid: item.uid, membership: [id: Field(v: true, t: itemStamp)]))
+                }
+            }
         case "items":
             let id = state.itemIndex.resolve(meta.legacyItems[raw] ?? raw)
             let current = state.items[id]
@@ -799,7 +927,8 @@ struct LibraryStore {
             if !row.stamps.isEmpty { page.items = [row] }
         default: return (nil, LibraryDelta())
         }
-        let delta = state.applyTracking(page, observeClock: historical)
+        var delta = state.applyTracking(page, observeClock: historical, local: true)
+        delta.merge(extraDelta)
         return (nil, delta)
     }
 }
