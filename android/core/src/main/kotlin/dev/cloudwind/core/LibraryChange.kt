@@ -179,7 +179,8 @@ internal class LibraryChange(
     fun changeMemberships(id: String, at: Long?, change: (Fields) -> Map<String, Boolean>) = editItem(id, at) { current ->
         val wanted = change(current)
         val content = content(current)
-        for ((category, present) in wanted) if (present) {
+        // What changes nothing is not told to the others either, so it must not leave a key here.
+        for ((category, present) in wanted) if (present && current[category]?.v != "true") {
             useCollection(category)
             content?.let { matchKey(category, it) }?.let { addKey(it, db.shown(ITEM, id)) }
         }
