@@ -270,14 +270,17 @@ impl Devices {
 
         let read = match change {
             Change::Put(object) if object.bytes <= MAX_BYTES => match get_bytes(store, key) {
-                Ok(bytes) => Introduction::decode(key, &bytes, now).map(|intro| (intro.at, bytes)),
-                Err(error) => {
-                    let error = anyhow::Error::new(error);
-                    if super::files::network_down(&error) {
-                        return Err(error);
-                    }
-                    None
+                Ok(bytes) if (bytes.len() as u64) < object.bytes => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "Device details download ended early",
+                    )
+                    .into());
                 }
+                Ok(bytes) => Introduction::decode(key, &bytes, now).map(|intro| (intro.at, bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                // Keep the change checkpoint behind a failed read so the next pass retries it.
+                Err(error) => return Err(error.into()),
             },
             _ => None,
         };

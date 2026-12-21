@@ -170,6 +170,29 @@ fn signing_in_is_enough_in_either_order_and_at_once() {
     }
 }
 
+#[test]
+fn a_failed_introduction_download_retries_without_a_new_publication() {
+    let cloud = Fake::default();
+    let mut a = Computer::new(&cloud, "A");
+    let b = Computer::new(&cloud, "B");
+    a.sign_in();
+    a.check();
+    b.sign_in();
+    let key = cloud
+        .keys()
+        .into_iter()
+        .find(|key| path_id(key) == Some(b.id()))
+        .unwrap();
+    for fault in [Fault::Fail, Fault::Cut(20)] {
+        cloud.file_fault(&key, false, fault);
+        a.engine.wake();
+        assert!(a.engine.tick(Tick::default()).is_err());
+        assert!(!a.known(b.id()));
+    }
+    assert_eq!(a.check(), ["B"]);
+    assert!(a.known(b.id()));
+}
+
 fn paired(a: &Computer, b: &Computer) {
     let a_members = &a.devices.peers.members;
     let b_members = &b.devices.peers.members;
